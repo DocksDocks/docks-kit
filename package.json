@@ -1,6 +1,6 @@
 {
   "name": "docks-kit",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Portable AI coding agent config kit — SoT sync engine + typed CLI for Oh My Pi",
   "type": "module",
   "license": "MIT",
@@ -28,6 +28,7 @@
   ],
   "scripts": {
     "typecheck": "bun check --no-script -b -p cli",
+    "check:types": "effect-tsgo tsc --noEmit -p cli",
     "build:bundle": "bun cli/scripts/build-bundle.ts",
     "smoke:package": "bun cli/scripts/package-smoke.ts",
     "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
@@ -35,28 +36,29 @@
     "golden:dryrun": "bun cli/test/golden-dryrun.ts",
     "golden:mutation": "bun cli/test/golden-mutation.ts",
     "test:unit": "vitest run",
+    "test:changed": "vitest run --changed",
+    "test:since": "vitest run --since-last-run",
     "test:unit:portable": "vitest run --project unit --project backstop",
     "test:ci": "bun run check:generated && bun run --parallel typecheck test:unit:portable golden:dryrun golden:mutation format:check",
     "test:integration": "bun run --parallel golden:dryrun golden:mutation",
     "test": "bun run --parallel test:unit test:integration",
     "lint": "oxlint",
-    "lint:effect": "effect-tsgo diagnostics --project cli/tsconfig.json --strict --format text",
     "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk vitest.config.ts",
     "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk vitest.config.ts",
-    "check": "bun run --parallel lint lint:effect format:check typecheck check:generated test"
+    "check": "bun run --parallel lint check:types format:check check:generated test"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.5",
-    "@effect/platform-node-shared": "4.1.5",
-    "effect": "4.1.5",
+    "@effect/platform-bun": "4.1.7",
+    "@effect/platform-node-shared": "4.1.7",
+    "effect": "4.1.7",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.73.4",
+    "@effect/tsgo": "0.74.1",
     "@types/bun": "1.4.5",
     "fast-check": "4.11.0",
     "oxlint": "1.95.0",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   }
 }

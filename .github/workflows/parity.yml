@@ -1,56 +1,38 @@
-name: golden-regression
-
-# EngineNative portable and Linux-canonical golden-regression gates. The
-# portable lane runs as one job each on Linux and macOS. On Windows, two
-# unit-test shards and one checks job run in parallel, and the gate job
-# `portable (windows-2025)` passes only when all three pass.
+name: CI
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "cli/**"
-      - "SoT/**"
-      - "docks-kit"
-      - "docks-kit.ps1"
-      - "install.sh"
-      - "install.ps1"
-      - "package.json"
-      - "bun.lock"
-      - "vitest.config.ts"
-      - ".github/actions/setup-bun-cache/**"
-      - ".github/workflows/*.yml"
   pull_request:
-    paths:
-      - "cli/**"
-      - "SoT/**"
-      - "docks-kit"
-      - "docks-kit.ps1"
-      - "install.sh"
-      - "install.ps1"
-      - "package.json"
-      - "bun.lock"
-      - "vitest.config.ts"
-      - ".github/actions/setup-bun-cache/**"
-      - ".github/workflows/*.yml"
-  workflow_dispatch:
-
-concurrency:
-  # A pull request keeps one group, so a newer head cancels the stale run.
-  # Every other run gets its own group. In one group, GitHub replaces a
-  # pending run with the newer run, also with `cancel-in-progress: false`.
-  # The old shared `main` group did this to run 39826349216 (2026-10-22): it
-  # ended cancelled with 0 jobs, so its `main` commit got no green run. With
-  # a group per run, every `main` run finishes.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: true
+    types: [ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
+  request:
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Confirm maintainer access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_BY: ${{ github.triggering_actor }}
+        run: |
+          can_push() {
+            test "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$1/permission" --jq '.user.permissions.push')" = true
+          }
+          can_push "$GITHUB_ACTOR"
+          if [[ "$REQUESTED_BY" != "$GITHUB_ACTOR" ]]; then can_push "$REQUESTED_BY"; fi
+      - name: Record the candidate
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: printf 'Head %s\nBase %s\nTest merge %s\n' "$HEAD_SHA" "$BASE_SHA" "$GITHUB_SHA"
+
   # Workflow lint runs once on its pinned Linux actionlint artifact.
   lint:
+    needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -74,53 +56,37 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 
-  # Portable lane proves the typed CLI and the npm package on Linux and macOS.
-  # The Windows jobs below run the same lane.
   portable:
-    permissions:
-      contents: read
+    needs: request
+    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
-    # 3 x (p90 + cold setup), rounded up: Ubuntu 3 x (48 s + 9 s) = 171 s,
-    # macOS 3 x (102 s + 8 s) = 330 s.
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 6 || 3 }}
+    # Recent p90: full Linux checks 281 s; portable macOS 308 s.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+        with:
+          # The Linux review-benchmark tests resolve case commits against origin/main.
+          fetch-depth: ${{ matrix.os == 'ubuntu-24.04' && '0' || '1' }}
       - uses: ./.github/actions/setup-bun-cache
-
       - name: Install dependencies
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun install --frozen-lockfile
-
-      - name: Audit dependencies for vulnerabilities
-        if: matrix.os == 'ubuntu-24.04'
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun audit
-
-      - name: Generated payload is fresh
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun run check:generated
-
-      - name: Typecheck
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun run typecheck
-
-      - name: Unit tests (vitest)
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        # The check job already runs the Linux-only review-benchmark project
-        # on the same Ubuntu image, so this job runs the portable projects.
-        run: bun run test:unit:portable
-
-      - name: Clean-room package install smoke
+      - name: Linux audit and static checks
+        if: runner.os == 'Linux'
+        run: |
+          bun audit
+          bun run --parallel lint format:check check:types check:generated
+      - name: macOS static checks
+        if: runner.os == 'macOS'
+        run: bun run --parallel typecheck check:generated
+      - name: Unit tests
+        run: bun run ${{ runner.os == 'Linux' && 'test:unit' || 'test:unit:portable' }}
+      - name: Clean-room package install
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run smoke:package
@@ -131,6 +97,8 @@ jobs:
   # (p90 76 s). Two shards run in parallel on separate runners. The shard
   # file lists together equal the unsharded list, and the test counts add up.
   portable-windows-unit:
+    needs: request
+    if: github.run_attempt == '1'
     name: portable (windows-2025) unit ${{ matrix.shard }}/2
     permissions:
       contents: read
@@ -161,6 +129,8 @@ jobs:
   # unit-test bundle, so they run on their own runner in parallel with the
   # shards.
   portable-windows-checks:
+    needs: request
+    if: github.run_attempt == '1'
     name: portable (windows-2025) checks
     permissions:
       contents: read
@@ -218,30 +188,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output "docks-kit.exe sync --dry-run: exit 0"
 
-  # Gate for the split Windows lane. It keeps the check name
-  # `portable (windows-2025)` of the former single Windows job, and it fails
-  # when a shard or the checks job fails, or is cancelled or skipped while
-  # the run goes on. When the whole run is cancelled, `!cancelled()` skips the
-  # gate, and GitHub counts a skipped job as passing for a required check; the
-  # shard and checks jobs then report `cancelled`.
-  portable-windows:
-    name: portable (windows-2025)
-    needs: [portable-windows-unit, portable-windows-checks]
-    if: ${{ !cancelled() }}
-    # No checkout and no API call, so the job token gets no scope.
+  gate:
+    name: Full CI
+    needs: [request, lint, portable, portable-windows-unit, portable-windows-checks, golden-dryrun, golden-mutation]
+    if: always()
     permissions: {}
-    runs-on: ubuntu-24.04 # pinned label, never *-latest
-    # No checkout and no install, so the 2-minute floor applies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: All Windows jobs passed
+      - name: Require every job to pass
         env:
-          UNIT: ${{ needs.portable-windows-unit.result }}
-          CHECKS: ${{ needs.portable-windows-checks.result }}
-        run: test "$UNIT" = success && test "$CHECKS" = success
+          RESULTS: ${{ toJSON(needs) }}
+        shell: node {0}
+        run: |
+          const jobs = JSON.parse(process.env.RESULTS);
+          const required = ['request', 'lint', 'portable', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
+          if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
+              !required.every(id => jobs[id]?.result === 'success') ||
+              !Object.values(jobs).every(job => job.result === 'success')) process.exit(1);
 
   # Snapshot lane keeps Linux-canonical goldens and their prove-red checks.
   golden-dryrun:
+    needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -291,6 +260,8 @@ jobs:
           fi
 
   golden-mutation:
+    needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest

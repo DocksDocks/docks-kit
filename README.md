@@ -49,13 +49,26 @@ docks-kit docs [topic]                          self-documentation (9 topics)
 
 The CLI is a typed Effect 4 front-end on Bun; all mutation runs through
 EngineNative in `cli/src/engine-native/`, with golden-regression coverage for
-dry-run output, mutation snapshots, and argv logs. Its dependency graph is
-`effect@4.1.2` (including `effect/cli`), `@effect/platform-bun@4.1.2`
-(`BunServices.layer` and `BunRuntime.runMain`), and
-`@effect/platform-node-shared@4.1.2`. Tests run on `vitest@5.1.0`.
-`bun run lint:effect` checks the Effect rules through `@effect/tsgo`. The
-same package can run as the editor's TypeScript language server
-(`node_modules/.bin/effect-tsgo tsc --lsp --stdio`).
+dry-run output, mutation snapshots, and command arguments. `package.json` pins
+Effect, its Bun and Node adapters, and Vitest. `bun run check:types` reports
+TypeScript errors and Effect diagnostics in one pass. `bun run typecheck` runs
+the native Bun checker without Effect diagnostics. For the editor, use
+`node_modules/.bin/effect-tsgo tsc --lsp --stdio`.
+
+### Pull request checks
+
+CI runs on request, not when a pull request opens, receives a push, or merges.
+Open a draft pull request. Update it against `main`, then review that exact
+candidate, including changes to workflows and commands they run. A maintainer
+requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
+If the head or base changes, or the run fails, convert the PR back to draft
+(`gh pr ready <pr> --undo`). Repeat the update, review and request.
+Merge only when GitHub accepts the successful required check for that candidate.
+The rule identifies GitHub Actions, not immutable workflow contents. A local
+pass or a targeted `probe.yml` run cannot authorize a merge.
+
+For local feedback, run `bun run test:changed origin/main` or `bun run test:since`.
+The latter uses local file timestamps. Neither replaces the full gate.
 
 ### Key flags (`docks-kit sync`)
 

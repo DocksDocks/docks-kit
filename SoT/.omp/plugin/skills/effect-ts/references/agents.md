@@ -24,7 +24,7 @@ For APIs that the guide does not cover, search `node_modules/effect/src/` and `n
 Do not use web search, blog posts, or memory for Effect APIs. They often show Effect 3 or beta names.
 `Effect.Service`, `Context.Tag`, `catchAll`, `Either`, `ServiceMap`, `TaggedErrorClass`, and `effect/unstable/*` do not exist in Effect 4.
 Run Effect programs only in <entry-file>. All other code returns an Effect.
-Check: `<pm> run typecheck` runs `effect-tsgo tsc` with Effect diagnostics. It must exit 0.
+Check: `<pm> run typecheck` runs `effect-tsgo tsc`. One pass reports type errors and Effect diagnostics. It must exit 0. Do not run a second type check in its place or next to it.
 Tests: `@effect/vitest` (`it.effect`, `layer(...)`, `TestClock` from `effect/testing`). Run `<pm> run test`.
 Never silence a type error or an Effect diagnostic with `as any`, `@ts-expect-error`, or an `@effect-diagnostics` comment, unless the user approves an exception.
 ```
@@ -75,12 +75,12 @@ curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/<branch>/package.json | 
 
 ## Feedback loop
 
-1. **Check command.** The block names `<pm> run typecheck`. One pass reports type errors and Effect diagnostics. The agent fixes the code until the command exits 0.
-2. **One line per finding.** `effect-tsgo diagnostics --project tsconfig.json --format text` prints the rule name on each line. Use `--format json` for tools that parse the output.
+1. **Check command.** The block names `<pm> run typecheck`. One pass reports type errors and Effect diagnostics. Effect errors and warnings make it fail. The agent fixes the code until the command exits 0.
+2. **One line per finding, for investigation.** `effect-tsgo diagnostics --project tsconfig.json --format text` prints the rule name on each line. Use `--format json` for tools that parse the output. It type checks again and skips plain type errors, so it does not replace the check command.
 3. **Pre-push hook.** A hook runs the check command before each push. Continuous integration (CI) runs the same command. The `ci-speed` skill covers hook tools.
 4. **Language Server Protocol (LSP).** A harness with LSP support can start `effect-tsgo tsc --lsp --stdio` for live diagnostics and quick fixes. To confirm it, open a file with a floating Effect and look for `floatingEffect`.
 
-By default, suggestions print in the type check output (`includeSuggestionsInTsc`). They steer the agent, but they do not fail the check.
+By default, suggestions and messages print in the type check output (`includeSuggestionsInTsc`). They steer the agent, but they do not fail the check.
 
 ## Official skills
 
@@ -89,5 +89,5 @@ The Effect team publishes agent skills in https://github.com/Effect-TS/skills (M
 ## Sources
 
 - https://github.com/Effect-TS/skills/blob/main/skills/effect-ts/SKILL.md
-- https://github.com/Effect-TS/tsgo: `diagnostics` formats, LSP command, `includeSuggestionsInTsc`
+- https://github.com/Effect-TS/tsgo: `diagnostics` formats, LSP command, `includeSuggestionsInTsc`, exit options
 - https://effect.website/blog/the-one-weird-git-trick-that-makes-coding-agents-more-effect-ive
