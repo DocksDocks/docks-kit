@@ -58,6 +58,8 @@ const REVIEW_VERDICTS = new Set(['pass', 'repair', 'fixes-required']);
 // The base-instructions folder of a code review (`prepare.mjs` writeBaseInstructions): the instruction files of the
 // merge base and their MANIFEST, in the case folder and in each later round folder of a loop.
 export const BASE_INSTRUCTIONS = 'base-instructions';
+// The input folders of a case folder, which hold no arm.
+const CASE_INPUTS = new Set(['snapshot', BASE_INSTRUCTIONS]);
 // Read scope (see readScope). In each input folder of a run, a reviewer may read these folders and files and the
 // `*.diff` files.
 const INPUT_FOLDERS = ['snapshot', 'prompts', BASE_INSTRUCTIONS];
@@ -316,12 +318,25 @@ function readText(file, hint = '', probe = undefined) {
 function writeJson(file, data) {
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 }
-function directories(dir) {
+// The names of the folders of `dir`. With `links`, also the names of its symbolic links to folders. A link that does
+// not resolve to a folder, for example a dangling link or a link loop, names none: no write can go through it either.
+function directories(dir, links = false, include = () => true) {
   return fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    .filter(
+      (entry) => include(entry.name) &&
+        (entry.isDirectory() || (links && entry.isSymbolicLink() && isLinkedFolder(path.join(dir, entry.name)))),
+    )
     .map((entry) => entry.name)
     .sort(compare);
+}
+function isLinkedFolder(link) {
+  try {
+    return fs.statSync(link).isDirectory();
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return false;
+    throw error;
+  }
 }
 // The names of the files of `dir` that end with `extension`, without it; none when `dir` does not exist (see
 // presentRead).
@@ -641,8 +656,9 @@ function checkBundledRuns(command, folders) {
     for (const reviewer of bundled) bundledSchema(reviewer);
     const metaFile = path.join(dir, 'meta.json');
     const recorded = fs.existsSync(metaFile) ? readJson(metaFile)?.bundledOmp : undefined;
-    if (typeof recorded !== 'string') unrecorded.push(refusalField(label));
-    else if (recorded !== BUNDLED_OMP_VERSION) others.push(`${refusalField(label)} (omp ${refusalField(recorded)})`);
+    const status = bundledReleaseStatus(recorded);
+    if (status === 'unrecorded') unrecorded.push(refusalField(label));
+    if (status === 'stale') others.push(`${refusalField(label)} (omp ${refusalField(recorded)})`);
   }
   const lines = [];
   if (unrecorded.length) {
@@ -656,6 +672,11 @@ function checkBundledRuns(command, folders) {
     );
   }
   if (lines.length) fail(lines.join('\n'));
+}
+
+function bundledReleaseStatus(recorded) {
+  if (typeof recorded !== 'string') return 'unrecorded';
+  return recorded === BUNDLED_OMP_VERSION ? 'current' : 'stale';
 }
 
 // A run label or a recorded release in a line of a refusal: the text as it is when it is not empty and has no comma,
@@ -769,8 +790,7 @@ export function readWorkspace(ws) {
     const caseData = readJson(caseFile);
     if (caseData.id !== folder) fail(`${caseFile} has id ${caseData.id}, but its folder is ${folder}`);
     const family = caseFamily(caseData.kind);
-    const inputs = new Set(['snapshot', BASE_INSTRUCTIONS]);
-    for (const arm of directories(path.join(ws, folder)).filter((name) => !inputs.has(name))) {
+    for (const arm of directories(path.join(ws, folder)).filter((name) => !CASE_INPUTS.has(name))) {
       const armDir = path.join(ws, folder, arm);
       const runNames = directories(armDir).filter((name) => RUN_DIR.test(name));
       for (const run of runNames.sort((a, b) => runNumber(a) - runNumber(b))) {
@@ -795,6 +815,119 @@ export function readWorkspace(ws) {
   }
   if (runs.length === 0) fail(`no case runs under ${ws}`);
   return runs;
+}
+
+// The check of `prepare.mjs case` and `sequential-plan` before they write to the workspace `ws`: each bundled run of
+// `ws` must record BUNDLED_OMP_VERSION, else its prompts and the new ones would mix two omp releases. It walks the
+// layout of readWorkspace, a case folder with case.json, its arm folders, their `run-<k>` folders, and their round
+// folders, and it follows a symbolic link to a folder at each of these levels, as the writes of prepare.mjs do. Each
+// level has a fixed depth, so a link loop ends. A folder that holds no run folder is no case: its files stay unread, so
+// another JSON file such as `notes/case.json` does not stop the call. A case with run folders must have a case.json
+// whose id names its folder and whose kind is known. A bundled reviewer prompt, block or `bundledOmp` stamp marks
+// its folder as bundled. The bundled arm also identifies flat runs and individual rounds, but not their containers.
+// Malformed ordinary metadata records no stamp.
+export function checkPreparationRuns(ws, isBundledArm) {
+  const folders = scanRead(ws, (dir) => directories(dir, true), true) ?? [];
+  for (const folder of folders) {
+    const caseDir = path.join(ws, folder);
+    const caseFile = path.join(caseDir, 'case.json');
+    if (!scanRead(caseFile, fs.lstatSync, true)) continue;
+    let kind;
+    for (const arm of scanFolders(caseDir, (name) => name !== 'case.json' && !CASE_INPUTS.has(name))) {
+      const armDir = path.join(caseDir, arm);
+      const runs = scanFolders(armDir, (name) => RUN_DIR.test(name));
+      if (runs.length === 0) continue;
+      kind ??= preparationKind(caseFile, folder, folders);
+      if (kind === null) break; // A second name for a case that the scan visits under its recorded id.
+      const bundledArm = isBundledArm(kind, arm);
+      for (const run of runs) {
+        const runDir = path.join(armDir, run);
+        const rounds = scanFolders(runDir, (name) => ROUND_DIR.test(name));
+        for (const dir of [runDir, ...rounds.map((round) => path.join(runDir, round))]) {
+          const problem = preparationProblem(dir, bundledArm && (dir !== runDir || !rounds.length));
+          if (problem !== null) {
+            fail(
+              `bundled run ${refusalField(path.relative(ws, dir))} has ${problem}; use a fresh --out for omp ${BUNDLED_OMP_VERSION}`,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+// The result of `read(file)` in checkPreparationRuns; a filesystem error stops it with the file and the error code.
+function scanRead(file, read, optional = false) {
+  try {
+    return read(file);
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
+    fail(`cannot read ${refusalField(file)} to check the workspace: ${refusalField(error.code ?? error.message)}`);
+  }
+}
+const scanFolders = (dir, include) => scanRead(dir, (item) => directories(item, true, include));
+
+function readScanFile(file, optional = false) {
+  return scanRead(file, (item) => {
+    const fd = fs.openSync(item, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error('expected a regular file');
+      return fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }, optional);
+}
+
+// The kind of a case of checkPreparationRuns, from its case.json `file` in the case folder `folder`.
+function preparationKind(file, folder, folders) {
+  const text = readScanFile(file);
+  let caseData;
+  try {
+    caseData = JSON.parse(text);
+  } catch (error) {
+    fail(`${refusalField(file)} is not valid JSON: ${refusalField(error.message)}`);
+  }
+  if (typeof caseData?.id !== 'string') fail(`${refusalField(file)} has a missing or non-string case id`);
+  if (caseData.id !== folder) {
+    const dir = path.dirname(file);
+    const id = caseData.id;
+    if (folders.includes(id) && scanRead(dir, fs.lstatSync).isSymbolicLink()) {
+      const other = scanRead(path.join(path.dirname(dir), id), fs.realpathSync, true);
+      if (other === scanRead(dir, fs.realpathSync)) return null;
+    }
+    fail(`${refusalField(file)} has id ${refusalField(id)}, but its folder is ${refusalField(folder)}`);
+  }
+  if (typeof caseData.kind !== 'string') fail(`${refusalField(file)} has a missing or non-string case kind`);
+  if (!CASE_KINDS.has(caseData.kind)) {
+    fail(`${refusalField(file)} has the unknown case kind ${refusalField(caseData.kind)}`);
+  }
+  return caseData.kind;
+}
+
+// Return a release problem or null. A round container needs its own evidence, independent of the arm.
+function preparationProblem(dir, bundledArm) {
+  const bundled =
+    bundledArm ||
+    hasBundledFile(path.join(dir, 'prompts'), '.txt') ||
+    hasBundledFile(path.join(dir, 'blocks'), '.md');
+  const text = readScanFile(path.join(dir, 'meta.json'), true);
+  if (text === null && !bundled) return null;
+  let recorded;
+  try {
+    recorded = text === null ? undefined : JSON.parse(text)?.bundledOmp;
+  } catch (error) {
+    return bundled ? `a meta.json that is not valid JSON: ${refusalField(error.message)}` : null;
+  }
+  if (!bundled && recorded === undefined) return null;
+  const status = bundledReleaseStatus(recorded);
+  if (status === 'current') return null;
+  return status === 'stale' ? `omp ${refusalField(recorded)}` : 'no recorded omp release';
+}
+
+function hasBundledFile(dir, extension) {
+  return scanRead(dir, fs.readdirSync, true)?.some((name) =>
+    name.endsWith(extension) && isBundledReviewer(name.slice(0, -extension.length))) ?? false;
 }
 
 // The blocks and findings of a round folder get its `round`. A run without round folders is round 1: its blocks and

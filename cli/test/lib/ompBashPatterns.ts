@@ -41,6 +41,12 @@
  */
 
 export type OmpApproval = "allow" | "prompt" | "deny";
+type Restriction = Exclude<OmpApproval, "allow">;
+
+interface CompiledRestriction {
+  readonly approval: Restriction;
+  readonly regex: RegExp;
+}
 
 export interface OmpBashRule {
   readonly match: string;
@@ -50,10 +56,12 @@ export interface OmpBashRule {
 const SHELL_CONTROL = /[\n\r;&|<>`$()]/u;
 const REINTERPRETED_ARGUMENT = /(?:^|[ \t])(?:-[^- \t]*[ce]|--(?:command|eval))(?:[= \t]|$)/u;
 
-function patternRegExp(pattern: string): RegExp {
-  const escaped = pattern
-    .trim()
-    .replace(/\s+/gu, " ")
+function normalizePatternText(text: string): string {
+  return text.trim().replace(/\s+/gu, " ");
+}
+
+function patternRegExp(normalized: string): RegExp {
+  const escaped = normalized
     .split("*")
     .map((part) => part.replace(/[\\^$+?.()|[\]{}]/gu, "\\$&"))
     .join(".*");
@@ -157,25 +165,25 @@ function restrictionRule(
   rules: ReadonlyArray<OmpBashRule>,
   whole: string,
   segments: ReadonlyArray<string>,
-): OmpBashRule | undefined {
-  const restrictions = rules.filter(({ approval }) => approval !== "allow");
-  // `commandMatchesBashApprovalPattern` normalizes each candidate before it matches.
-  const matches = (rule: OmpBashRule, text: string): boolean => {
-    const candidate = text.trim().replace(/\s+/gu, " ");
-    return candidate.length > 0 && patternRegExp(rule.match).test(candidate);
-  };
-  let promptRule: OmpBashRule | undefined;
-  for (const rule of restrictions) {
-    if (!matches(rule, whole) || segments.some((segment) => matches(rule, segment))) continue;
-    if (rule.approval === "deny") return rule;
-    promptRule ??= rule;
+): Restriction | undefined {
+  const restrictions: Array<CompiledRestriction> = [];
+  for (const { match, approval } of rules) {
+    if (approval !== "allow")
+      restrictions.push({ approval, regex: patternRegExp(normalizePatternText(match)) });
   }
-  for (const segment of segments) {
-    const segmentRule = restrictions.find((rule) => matches(rule, segment));
-    if (segmentRule?.approval === "deny") return segmentRule;
-    if (segmentRule !== undefined) promptRule ??= segmentRule;
+  const candidates = segments.map(normalizePatternText).filter(Boolean);
+  let prompt: "prompt" | undefined;
+  for (const { approval, regex } of restrictions) {
+    if (!regex.test(whole) || candidates.some((text) => regex.test(text))) continue;
+    if (approval === "deny") return approval;
+    prompt = "prompt";
   }
-  return promptRule;
+  for (const text of candidates) {
+    const first = restrictions.find(({ regex }) => regex.test(text));
+    if (first?.approval === "deny") return first.approval;
+    if (first) prompt = "prompt";
+  }
+  return prompt;
 }
 
 /**
@@ -191,13 +199,13 @@ export function ompApproval(
   rules: ReadonlyArray<OmpBashRule>,
   command: string,
 ): OmpApproval | undefined {
-  const whole = command.trim().replace(/\s+/gu, " ");
+  const whole = normalizePatternText(command);
   if (whole.length === 0) return undefined;
   const segments = commandSegments(command);
-  if (hasShellControl(command)) return restrictionRule(rules, whole, segments)?.approval;
+  if (hasShellControl(command)) return restrictionRule(rules, whole, segments);
   const leadingAssignment = SHELL_ASSIGNMENT.test(command.trimStart());
   const rule = rules.find(({ match, approval }) => {
-    const pattern = match.trim().replace(/\s+/gu, " ");
+    const pattern = normalizePatternText(match);
     const regex = patternRegExp(pattern);
     if (approval === "allow")
       return (!leadingAssignment || SHELL_ASSIGNMENT.test(pattern)) && regex.test(whole);

@@ -12,8 +12,9 @@
 //   model gpt-6.1-terra, effort low, tier override flex) whose pinned requests failed (`stopReason: "error"`, no
 //   served tier): the codex API refused the tier, omp wrote a retry-fallback model_change to gpt-6.2-sol, whose
 //   request failed too, and then a second one to claude-opus-5-5, which served the reply, omp 19.2.1;
-// - main-session.jsonl: a whole main session of `omp -p` with two prompts and `model_usage` side calls (a task label
-//   and two `find` calls), the session that dispatched FailProbeFlex.jsonl, omp 19.2.1.
+// - main-session.jsonl: a whole main session of `omp -p` with two prompts (two user messages), one `task` dispatch
+//   whose label is a `model_usage` side call, and one `find` call that wrote two `model_usage` side-call records, the
+//   session that dispatched FailProbeFlex.jsonl, omp 19.2.1.
 // The synthetic test 'a failed request without a served tier stays out of the model and tier checks and keeps its
 // time' adds the case that the failed-request fixture does not show: a message that stopped on an error with a
 // served tier.
@@ -39,11 +40,13 @@ import {
 } from '../scripts/score.mjs';
 import {
   CODE_KNOWN,
+  CONFIGS,
   judgedArm,
   put,
   readJson,
   REPO_ROOT,
   scratch,
+  toolTranscript,
   transcriptEntry,
   VERIFIED_OMP,
 } from './helpers.mjs';
@@ -286,8 +289,8 @@ test('the code-reviewer fixture records its reads, the column cut, and a middle 
     .map((entry) => entry.message.details);
   // A read with a line longer than the column limit records the limit (score.mjs resultLines).
   assert.ok(details.some((detail) => Number.isInteger(detail?.meta?.limits?.columnTruncated?.maxColumn)));
-  // A middle cut of omp 19 shows its head and tail ranges, while its line numbers cover the whole file. So the read
-  // coverage takes the ranges (score.mjs resultLines).
+  // A middle cut of omp 19 shows its head and tail ranges, while its line numbers cover the whole file. The test below
+  // checks that the read coverage of score.mjs counts the ranges.
   const middle = details.find((detail) => detail?.meta?.truncation?.headRange);
   assert.deepEqual(
     [middle.meta.truncation.headRange, middle.meta.truncation.tailRange],
@@ -300,6 +303,41 @@ test('the code-reviewer fixture records its reads, the column cut, and a middle 
   assert.deepEqual([numbers.length, numbers[0], numbers.at(-1)], [1521, 1, 1521]);
   // A read of a file by an end cut gives its shown range.
   assert.ok(details.some((detail) => Number.isInteger(detail?.meta?.truncation?.shownRange?.start)));
+});
+
+test('transcripts counts the head and tail of the recorded middle cut as read and not the 809 lines between', () => {
+  const file = 'CodeReview253Fixture.jsonl';
+  // The recorded tail ends at 1522. The scorer clips it to the synthetic diff's last line, 1521.
+  const middle = records(fixtureText(file))
+    .filter((entry) => entry.type === 'message' && entry.message.role === 'toolResult')
+    .map((entry) => entry.message.details)
+    .find((detail) => detail?.meta?.truncation?.headRange);
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const sessions = path.join(root, 'sessions');
+  const caseDir = path.join(ws, 'code-7');
+  const runDir = path.join(caseDir, 'C1-low', 'run-1');
+  const fullDiff = path.join(caseDir, 'full.diff');
+  put(ws, 'code-7/case.json', { id: 'code-7', kind: 'code', split: 'dev' });
+  put(caseDir, 'full.diff', Array.from({ length: 1521 }, (_, index) => `+line ${index + 1}\n`).join(''));
+  put(runDir, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
+  const dispatch = dispatchName('code-7', 'C1-low', 'run-1', 'full');
+  // The diffCoverage that transcripts gives the full reviewer, whose own diff is full.diff, after the reads `reads`,
+  // each [path, details of its tool result].
+  const coverage = (...reads) => {
+    put(runDir, 'meta.json', { config: CONFIGS.low });
+    const calls = reads.map(([target]) => ['read', { path: target }]);
+    const results = Object.fromEntries(reads.map(([, details], index) => [`call-${index + 1}`, details]));
+    put(sessions, `${dispatch}.jsonl`, toolTranscript(caseDir, 30, calls, undefined, { results }));
+    assert.deepEqual(transcriptsCommand(ws, sessions), [dispatch]);
+    return readJson(path.join(runDir, 'meta.json')).reviewers.full.diffCoverage;
+  };
+  // The head 1-348 and the tail 1158-1521 count, 712 lines; a scorer that took the line numbers would give 1.
+  assert.equal(coverage([fullDiff, middle]), 712 / 1521);
+  // A read of lines 349-1157 alone adds exactly the 809 lines that the middle cut left out, so the cut counted none of
+  // them.
+  assert.equal(coverage([`${fullDiff}:349-1157`, { totalLines: 1521 }]), 809 / 1521);
+  assert.equal(coverage([fullDiff, middle], [`${fullDiff}:349-1157`, { totalLines: 1521 }]), 1);
 });
 
 test('the nested dispatch fixture is picked by its child name and keeps its side calls out of the tokens', () => {
@@ -339,15 +377,21 @@ test('the nested dispatch fixture is picked by its child name and keeps its side
   assert.equal(transcriptSession(entries).cwd, CHECKOUT);
 });
 
-test('the main-session fixture marks more than one task as revived and lists its model_usage side calls', () => {
+test('the main-session fixture is revived by two user messages and has one find call with two records', () => {
   const file = 'main-session.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
   assert.deepEqual(parseTranscript(entries, file, OPUS), { seconds: 10.8, tokens: 95747 });
   assert.equal(parseTranscript(entries, file, OPUS).tokens, totalTokens(text, OPUS));
   const facts = transcriptFacts(entries);
+  // A transcript with more than one user message is revived: this one holds two prompts.
   assert.equal(facts.revived, true);
   assert.equal(facts.requestedTier, null);
+  // One `task` dispatch wrote the task-label side call, and one `find` call wrote the two `find` records.
+  assert.deepEqual(
+    facts.toolCalls.filter((call) => call.name === 'task' || call.name === 'find').map((call) => call.name),
+    ['task', 'find'],
+  );
   assert.deepEqual(
     facts.sideCalls.map((call) => [call.model, call.purpose]),
     [
