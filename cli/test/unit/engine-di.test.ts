@@ -95,7 +95,7 @@ describe("sync pipeline coordinator", () => {
     expect(queued).toBe(false);
   });
 
-  it("waits for active work before rejecting with an undefined reason", async () => {
+  it("keeps an undefined rejection when a later input fails during drain", async () => {
     const failing = deferred<void>();
     const active = deferred<void>();
     const events: Array<string> = [];
@@ -112,15 +112,18 @@ describe("sync pipeline coordinator", () => {
     const settled = run.then(
       () => events.push("fulfilled"),
       (reason: unknown) => {
-        expect(reason).toBeUndefined();
         events.push("rejected");
+        return reason;
       },
     );
     failing.reject(undefined);
-    await nextTurn();
-    expect(events).toEqual([]);
-    active.resolve();
-    await settled;
+    try {
+      await nextTurn();
+      expect(events).toEqual([]);
+    } finally {
+      active.reject(new Error("later input failed"));
+    }
+    expect(await settled).toBeUndefined();
     expect(events).toEqual(["rejected"]);
   });
 });
