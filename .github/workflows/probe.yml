@@ -1,14 +1,7 @@
 name: probe
 
-# Targeted single-runner lane for iterating on one host, especially Windows.
-# NEVER a gate: golden-regression stays the only acceptance signal, and this
-# workflow runs one narrowed vitest filter instead of the full suite chain.
-#
-# Two entry points, because `workflow_dispatch` only appears once the file has
-# landed on the default branch:
-#   gh workflow run probe.yml --ref <branch> -f runner=windows-2025 -f tests=cli/test/unit/bun.test.ts
-#   git push origin HEAD:probe/<slug>    # any branch, no default-branch wait
-# Use a fresh <slug> per run so the push never needs a force update.
+# Manual diagnostics only. This workflow cannot satisfy the Full CI check.
+# gh workflow run probe.yml --ref <branch> -f runner=windows-2025 -f tests=cli/test/unit/bun.test.ts
 on:
   workflow_dispatch:
     inputs:
@@ -31,9 +24,6 @@ on:
         options:
           - default
           - verbose
-  push:
-    branches:
-      - probe/**
 
 concurrency:
   group: probe-${{ github.ref }}
@@ -46,14 +36,11 @@ jobs:
   probe:
     permissions:
       contents: read
-    runs-on: ${{ inputs.runner || 'windows-2025' }} # pinned label, never *-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
-    # `runner` is unavailable in job-level env, so BUN_INSTALL_CACHE_DIR sits on
-    # each step exactly as the gate sets it. `inputs` is job-level legal and is
-    # simply empty for a probe/** push, which selects the defaults below.
     env:
-      PROBE_TESTS: ${{ inputs.tests || 'cli/test/unit' }}
-      PROBE_REPORTER: ${{ inputs.reporter || 'default' }}
+      PROBE_TESTS: ${{ inputs.tests }}
+      PROBE_REPORTER: ${{ inputs.reporter }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -73,11 +60,11 @@ jobs:
         shell: pwsh
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bunx vitest run $env:PROBE_TESTS --reporter=$env:PROBE_REPORTER
+        run: bunx --no-install vitest run $env:PROBE_TESTS --reporter=$env:PROBE_REPORTER
 
       - name: Targeted tests (POSIX)
         if: runner.os != 'Windows'
         shell: bash
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bunx vitest run "$PROBE_TESTS" --reporter="$PROBE_REPORTER"
+        run: bunx --no-install vitest run "$PROBE_TESTS" --reporter="$PROBE_REPORTER"
