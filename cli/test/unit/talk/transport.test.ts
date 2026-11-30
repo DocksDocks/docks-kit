@@ -2409,7 +2409,7 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it.skipIf(WINDOWS)(
-    "reads not-live through the rebind route after the last registration ended and the listener rebound, also beside a silent old socket, until eight probes hold every slot",
+    "reads not-live through the rebound listener beside a silent old socket, but probes time out while all dial slots are held",
     async () => {
       const r = await startPeer();
       const registration = await r.call<Registration>("register", { sessionId: "rebind-x" });
@@ -2417,6 +2417,7 @@ describe("talk transport between spawned Bun peers", () => {
       const oldPath = unixPath((await status(r)).endpoint);
       await b.call("list");
       const silentListeners: Array<FakeListener> = [];
+      const reads: SocketReads = { count: 0 };
       try {
         await withClient(
           folder,
@@ -2442,31 +2443,38 @@ describe("talk transport between spawned Bun peers", () => {
                 yield* promised(() => b.send("request", { target, kind: "echo" })),
               ).toMatchObject(ended);
               expect(yield* promised(() => b.send("probe", { target }))).toMatchObject(ended);
-              const gauge: Gauge = { open: 0, max: 0 };
-              const silent = yield* promised(() =>
-                startFakeListener(oldPath, { mode: "silent", gauge }),
-              );
+              const silent = yield* promised(() => startFakeListener(oldPath, { mode: "silent" }));
               silentListeners.push(silent);
               expect(
                 yield* promised(() => b.send("request", { target, kind: "echo" })),
               ).toMatchObject(ended);
               expect(yield* promised(() => b.send("probe", { target }))).toMatchObject(ended);
-              yield* promised(() => waitFor(() => gauge.open === 0, SETTLE_MS, "the closes of B"));
-              // A batch of eight probes of this client keeps every slot on the silent socket; the
-              // test clock holds their deadline while the test looks. The batch reads the socket
-              // names once (on macOS that read waits for an `ls -led` child), so all eight probes
-              // take their slots in the same turn, before the process-id route of any probe can
-              // dial the rebound listener.
-              const before = silent.accepted();
-              const probes = yield* Effect.forkChild(
-                client.probeAll(Array.from({ length: DIAL_SLOTS }, () => target)),
+              // Hold the slots with requests whose deadlines outlast the probes. If the probes
+              // held their own slots, one timeout could let a sibling reach the rebound listener.
+              const holder = targetOf(
+                yield* promised(() => r.call<Registration>("register", { sessionId: "holder" })),
+              );
+              yield* client.retain(holder);
+              const targets = Array.from({ length: DIAL_SLOTS }, () => target);
+              const holders = yield* Effect.forkChild(
+                Effect.forEach(targets, () => client.request(holder, "wait", null), {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
               );
               yield* promised(() =>
-                waitFor(() => gauge.open === DIAL_SLOTS, SETTLE_MS, "eight silent dials"),
+                waitFor(
+                  async () => (await status(r)).heldRequests === DIAL_SLOTS,
+                  SETTLE_MS,
+                  "eight held requests",
+                ),
               );
-              yield* promised(() => sleep(200));
-              expect(silent.accepted() - before).toBe(DIAL_SLOTS);
-              expect((yield* promised(() => status(r))).unauthenticated).toBe(0);
+              const accepted = silent.accepted();
+              const readsBeforeBatch = reads.count;
+              const probes = yield* Effect.forkChild(client.probeAll(targets));
+              yield* promised(() =>
+                waitFor(() => reads.count > readsBeforeBatch, SETTLE_MS, "the probe socket lookup"),
+              );
               yield* TestClock.adjust(TRANSPORT_DEFAULTS.probeTimeoutMs);
               const results = yield* Fiber.join(probes);
               expect(
@@ -2474,10 +2482,13 @@ describe("talk transport between spawned Bun peers", () => {
                   result._tag === "Failure" ? result.failure.outcome : "answered",
                 ),
               ).toEqual(Array.from({ length: DIAL_SLOTS }, () => "timeout"));
-              // With free slots, the same client gets the proof of the end.
+              expect(silent.accepted()).toBe(accepted);
+              expect((yield* promised(() => status(r))).heldRequests).toBe(DIAL_SLOTS);
+              yield* Fiber.interrupt(holders);
               expect((yield* Effect.flip(probeOne(client, target))).outcome).toBe("not-live");
             }),
           "test",
+          reads,
         );
       } finally {
         for (const listener of silentListeners) closeFake(listener);
