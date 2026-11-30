@@ -551,7 +551,7 @@ function bundledWorkspace() {
   const runDir = path.join(ws, STALE_RUN);
   const { config } = readJson(path.join(runDir, 'meta.json'));
   const stamp = (fields) => put(runDir, 'meta.json', { config, ...fields });
-  return { root, ws, project, plain, caseA, caseB, cli, stamp, config };
+  return { root, ws, project, plain, caseA, caseB, cli, script, stamp, config };
 }
 
 // Runs `args`, an otherwise valid request of ordinary arms, once for each stamp of STALE_STAMPS on the run of case A:
@@ -816,7 +816,10 @@ test('a linked round cannot hide a stale flat run, and a second name for a compa
   assert.match(scanProblem(ws), /fresh --out/);
   stamp({ bundledOmp: BUNDLED_OMP_VERSION });
   assert.equal(scanProblem(ws), null);
-  replaceRun(run, { 'round-1/meta.json': { bundledOmp: BUNDLED_OMP_VERSION } });
+  replaceRun(run, { 'round-1/meta.json': {} });
+  const problem = scanProblem(ws);
+  assert.ok(problem?.includes(path.join(STALE_RUN, 'round-1')) && problem.includes('no recorded omp release'), problem);
+  put(run, 'round-1/meta.json', { bundledOmp: BUNDLED_OMP_VERSION });
   assert.equal(scanProblem(ws), null, 'the round container is not a second bundled run');
 });
 
@@ -874,17 +877,20 @@ test('preparation rejects non-string case identity and non-regular metadata', ()
 });
 
 test('preparation rejects a FIFO without waiting for a writer', () => {
-  const { ws, plain, caseB } = bundledWorkspace();
+  const { ws, plain, caseB, script, stamp } = bundledWorkspace();
   const fifo = path.join(ws, STALE_RUN, 'meta.json');
   fs.unlinkSync(fifo);
   const made = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
   assert.equal(made.status, 0, made.stderr);
-  const result = spawnSync(BUN_RUNTIME, [
-    path.join(SKILL_DIR, 'scripts', 'prepare.mjs'), 'case', '--case', caseB,
-    '--arms', 'C1', '--runs', '1', '--out', ws, '--project', plain,
-  ], { timeout: 5000, encoding: 'utf8' });
+  const args = [script, 'case', '--case', caseB, '--arms', 'C1', '--runs', '1', '--out', ws, '--project', plain];
+  const run = () => spawnSync(BUN_RUNTIME, args, { timeout: 5000, encoding: 'utf8' });
+  const result = run();
   assert.equal(result.status, 1, result.error?.message ?? result.stderr);
   assert.match(result.stderr, /regular file/);
+  fs.unlinkSync(fifo);
+  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
+  const recovered = run();
+  assert.equal(recovered.status, 0, recovered.error?.message ?? recovered.stderr);
 });
 
 test('the preparation scan does not skip a stale run behind a linked case, arm, or run folder', () => {

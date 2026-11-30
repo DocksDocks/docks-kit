@@ -823,10 +823,9 @@ export function readWorkspace(ws) {
 // folders, and it follows a symbolic link to a folder at each of these levels, as the writes of prepare.mjs do. Each
 // level has a fixed depth, so a link loop ends. A folder that holds no run folder is no case: its files stay unread, so
 // another JSON file such as `notes/case.json` does not stop the call. A case with run folders must have a case.json
-// whose id names its folder and whose kind is known. A run or round folder is a bundled run when a prompt or block of
-// a bundled reviewer is there (see isBundledReviewer), when its arm folder is the folder of a bundled arm (see
-// `isBundledArm(kind, armFolder)`, which prepare.mjs takes from its arms), or when its meta.json records `bundledOmp`.
-// Malformed metadata of an ordinary run records no stamp. Escape values and read errors before printing them.
+// whose id names its folder and whose kind is known. A bundled reviewer prompt, block or `bundledOmp` stamp marks
+// its folder as bundled. The bundled arm also identifies flat runs and individual rounds, but not their containers.
+// Malformed ordinary metadata records no stamp.
 export function checkPreparationRuns(ws, isBundledArm) {
   const folders = scanRead(ws, (dir) => directories(dir, true), true) ?? [];
   for (const folder of folders) {
@@ -906,8 +905,7 @@ function preparationKind(file, folder, folders) {
   return caseData.kind;
 }
 
-// What a run or round folder `dir` of checkPreparationRuns lacks as a bundled run, or null when it is no bundled run
-// or records BUNDLED_OMP_VERSION. `bundledArm` tells whether its arm folder is that of a bundled arm.
+// Return a release problem or null. A round container needs its own evidence, independent of the arm.
 function preparationProblem(dir, bundledArm) {
   const bundled =
     bundledArm ||
