@@ -125,14 +125,21 @@ describe("on-demand CI", () => {
         join(dir, "unrelated.test.js"),
         'test("must not run", () => { throw Error("wrong selection") });',
       );
-      const run = spawnSync(process.execPath, ["-e", command], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, PROBE_TESTS: "selected.test.js", PROBE_REPORTER: "default" },
-      });
-      if (run.error) throw run.error;
-      expect(run.status, run.stdout + run.stderr).toBe(0);
+      const runProbe = (filter: string) => {
+        const run = spawnSync(process.execPath, ["-e", command], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, PROBE_TESTS: filter, PROBE_REPORTER: "default" },
+        });
+        if (run.error) throw run.error;
+        return run;
+      };
+      const passed = runProbe("selected.test.js");
+      expect(passed.status, passed.stdout + passed.stderr).toBe(0);
       expect(readFileSync(join(dir, "selected.ran"), "utf8")).toBe("yes");
+      const failed = runProbe("unrelated.test.js");
+      expect(failed.status).toBe(1);
+      expect(failed.stdout + failed.stderr).toContain("wrong selection");
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     }
