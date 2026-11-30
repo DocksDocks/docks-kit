@@ -654,9 +654,8 @@ test('sequential-plan refuses a workspace with a bundled run of another or no re
 
 // Plan #262 round 1: the scan before a write finds the bundled runs by their actual run folders. The arm of a code case
 // (R1, V1, and their A/A copies AR1 and AV1) marks a bundled run also when the run lost its prompt, block, and stamp;
-// the variant arm V1 of a plan case is no bundled arm. The scan reads no metadata of an ordinary run or of a folder
-// without run folders, and a link to a case, arm, or run folder does not hide a stale run. A refusal stays one line
-// without raw control characters, whatever the workspace data and paths hold.
+// the variant arm V1 of a plan case is not bundled. Ordinary metadata can carry a stamp, but malformed ordinary
+// metadata does not block preparation. The scan skips unrelated folders and follows linked run folders.
 
 // A control character, a line break, and text that a terminal would show as a line of its own.
 const FORGED = '\u001b[2K\nforged';
@@ -702,8 +701,9 @@ test('the preparation scan finds a bundled run of a code case by its stamp, its 
   const fixture = bundledWorkspace();
   const { config } = fixture;
   const scenarios = [
-    ['a stale stamp only', 'R1-low', { 'meta.json': { config, bundledOmp: OLDER_OMP } }],
-    ['an unrecorded block only', 'R1-low', { 'meta.json': { config }, 'blocks/reviewer.md': 'reply\n' }],
+    ['a stale stamp only', 'C1-low', { 'meta.json': { config, bundledOmp: OLDER_OMP } }],
+    ['an unrecorded block only', 'C1-low', { 'blocks/reviewer.md': 'reply\n' }],
+    ['an unrecorded prompt only', 'C1-low', { 'prompts/security-reviewer.txt': 'prompt\n' }],
     ['an R1 run without prompt, block, and stamp', 'R1-low', { 'meta.json': { config } }],
     ['an empty R1 run', 'R1-low', {}],
     ['a V1 run without prompt, block, and stamp', 'V1-low', { 'meta.json': { config } }],
@@ -805,9 +805,55 @@ test('the preparation scan reports malformed data of a run folder on one line wi
   }
 });
 
+test('a linked round cannot hide a stale flat run, and a second name for a compatible case is harmless', () => {
+  const { ws, stamp } = bundledWorkspace();
+  const run = path.join(ws, STALE_RUN);
+  const round = path.join(ws, 'round-store');
+  put(round, 'meta.json', { bundledOmp: BUNDLED_OMP_VERSION });
+  fs.symlinkSync(round, path.join(run, 'round-1'), 'dir');
+  fs.symlinkSync(path.join(ws, CASE_A), path.join(ws, 'alias'), 'dir');
+  stamp({ bundledOmp: OLDER_OMP });
+  assert.match(scanProblem(ws), /fresh --out/);
+  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
+  assert.equal(scanProblem(ws), null);
+});
+
+test.skipIf(process.getuid?.() === 0)('preparation reports inaccessible cases but skips excluded links', () => {
+  const { root, ws } = bundledWorkspace();
+  const hidden = path.join(root, 'hidden');
+  fs.mkdirSync(path.join(hidden, 'input'), { recursive: true });
+  const notes = path.join(ws, 'notes');
+  fs.mkdirSync(notes);
+  fs.chmodSync(hidden, 0);
+  try {
+    fs.symlinkSync(path.join(hidden, 'input'), path.join(notes, 'snapshot'));
+    put(notes, 'case.json', {});
+    assert.equal(scanProblem(ws), null);
+    fs.chmodSync(notes, 0);
+    assert.match(scanProblem(ws), /EACCES/);
+  } finally {
+    fs.chmodSync(notes, 0o700);
+    fs.chmodSync(hidden, 0o700);
+  }
+});
+
+test('preparation rejects non-string case identity and non-regular metadata', () => {
+  const { ws } = bundledWorkspace();
+  const data = readJson(path.join(ws, CASE_A, 'case.json'));
+  for (const field of ['id', 'kind']) {
+    put(ws, `${CASE_A}/case.json`, { ...data, [field]: { toString: null } });
+    assert.match(scanProblem(ws), new RegExp(`non-string case ${field}`));
+  }
+  put(ws, `${CASE_A}/case.json`, data);
+  const file = path.join(ws, STALE_RUN, 'meta.json');
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.match(scanProblem(ws), /regular file/);
+});
+
 test('the preparation scan does not skip a stale run behind a linked case, arm, or run folder', () => {
   const fixture = bundledWorkspace();
-  const { root, stamp } = fixture;
+  const { root } = fixture;
   const scenarios = [
     ['case', (run) => path.dirname(path.dirname(run))],
     ['arm', (run) => path.dirname(run)],
@@ -821,9 +867,11 @@ test('the preparation scan does not skip a stale run behind a linked case, arm, 
     });
     const problem = scanProblem(ws);
     assert.notEqual(problem, null, `a linked ${label} folder hides the stale run`);
+    assert.ok(problem.includes(STALE_RUN) && problem.includes('fresh --out'), problem);
     assert.equal(UNSAFE.test(problem), false, `${label}: ${JSON.stringify(problem)}`);
+    put(ws, `${STALE_RUN}/meta.json`, { bundledOmp: BUNDLED_OMP_VERSION });
+    assert.equal(scanProblem(ws), null);
   }
-  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
 });
 
 test('case --extend refuses to write through a linked case folder that holds a stale bundled run', () => {
@@ -832,12 +880,17 @@ test('case --extend refuses to write through a linked case folder that holds a s
   const store = path.join(root, 'store', CASE_A);
   linkAway(path.join(ws, CASE_A), store);
   const before = [treeOf(ws), treeOf(store)];
-  const result = cli('case', '--case', caseA, '--arms', 'V1', '--runs', '1', '--out', ws, '--project', project, '--extend');
+  const args = ['case', '--case', caseA, '--arms', 'V1', '--runs', '1', '--out', ws, '--project', project, '--extend'];
+  const result = cli(...args);
   const error = result.stderr.trim();
   assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
   assert.ok(error.startsWith('prepare.mjs: '), error);
+  assert.ok(error.includes(STALE_RUN) && error.includes('fresh --out'), error);
   assert.equal(error.includes('\n'), false, error);
   assert.deepEqual([treeOf(ws), treeOf(store)], before, 'the refused request changed the linked case');
+  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
+  const retry = cli(...args);
+  assert.equal(retry.status, 0, retry.stderr);
 });
 
 test('case and sequential-plan write beside unrelated malformed metadata and a notes/case.json', () => {
@@ -860,11 +913,12 @@ test('case and sequential-plan write beside unrelated malformed metadata and a n
     '--looks',
     '1,2',
     '--out',
-    path.join(path.dirname(ws), 'ws-plan'),
+    ws,
     '--project',
     plain,
   );
   assert.equal(planned.status, 0, planned.stderr);
+  assert.ok(fs.existsSync(path.join(ws, 'run-plan.json')));
 });
 
 test('case refuses a bundled arm of a project whose bundled agents another or no recorded release rendered', () => {

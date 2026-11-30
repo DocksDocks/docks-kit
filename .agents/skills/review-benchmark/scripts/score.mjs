@@ -320,11 +320,12 @@ function writeJson(file, data) {
 }
 // The names of the folders of `dir`. With `links`, also the names of its symbolic links to folders. A link that does
 // not resolve to a folder, for example a dangling link or a link loop, names none: no write can go through it either.
-function directories(dir, links = false) {
+function directories(dir, links = false, include = () => true) {
   return fs
     .readdirSync(dir, { withFileTypes: true })
     .filter(
-      (entry) => entry.isDirectory() || (links && entry.isSymbolicLink() && isLinkedFolder(path.join(dir, entry.name))),
+      (entry) => include(entry.name) &&
+        (entry.isDirectory() || (links && entry.isSymbolicLink() && isLinkedFolder(path.join(dir, entry.name)))),
     )
     .map((entry) => entry.name)
     .sort(compare);
@@ -827,23 +828,22 @@ export function readWorkspace(ws) {
 // `isBundledArm(kind, armFolder)`, which prepare.mjs takes from its arms), or when its meta.json records `bundledOmp`.
 // Malformed metadata of an ordinary run records no stamp. Escape values and read errors before printing them.
 export function checkPreparationRuns(ws, isBundledArm) {
-  if (!fs.existsSync(ws)) return;
-  for (const folder of scanFolders(ws)) {
+  for (const folder of scanRead(ws, (dir) => directories(dir, true), true) ?? []) {
     const caseDir = path.join(ws, folder);
     const caseFile = path.join(caseDir, 'case.json');
-    if (!fs.existsSync(caseFile)) continue;
+    if (!scanRead(caseFile, fs.statSync, true)) continue;
     let kind;
-    for (const arm of scanFolders(caseDir)) {
-      if (CASE_INPUTS.has(arm)) continue;
+    for (const arm of scanFolders(caseDir, (name) => !CASE_INPUTS.has(name))) {
       const armDir = path.join(caseDir, arm);
-      const runs = scanFolders(armDir).filter((name) => RUN_DIR.test(name));
+      const runs = scanFolders(armDir, (name) => RUN_DIR.test(name));
       if (runs.length === 0) continue;
       kind ??= preparationKind(caseFile, folder);
+      if (kind === null) break; // A second name for a case that the scan visits under its recorded id.
       const bundledArm = isBundledArm(kind, arm);
       for (const run of runs) {
         const runDir = path.join(armDir, run);
-        const rounds = scanFolders(runDir).filter((name) => ROUND_DIR.test(name));
-        for (const dir of rounds.length ? rounds.map((round) => path.join(runDir, round)) : [runDir]) {
+        const rounds = scanFolders(runDir, (name) => ROUND_DIR.test(name));
+        for (const dir of [runDir, ...rounds.map((round) => path.join(runDir, round))]) {
           const problem = preparationProblem(dir, bundledArm);
           if (problem !== null) {
             fail(
@@ -857,29 +857,50 @@ export function checkPreparationRuns(ws, isBundledArm) {
 }
 
 // The result of `read(file)` in checkPreparationRuns; a filesystem error stops it with the file and the error code.
-function scanRead(file, read) {
+function scanRead(file, read, optional = false) {
   try {
     return read(file);
   } catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
     fail(`cannot read ${refusalField(file)} to check the workspace: ${refusalField(error.code ?? error.message)}`);
   }
 }
-const scanFolders = (dir) => scanRead(dir, (item) => directories(item, true));
+const scanFolders = (dir, include) => scanRead(dir, (item) => directories(item, true, include));
+
+function readScanFile(file, optional = false) {
+  return scanRead(file, (item) => {
+    const fd = fs.openSync(item, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error('expected a regular file');
+      return fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }, optional);
+}
 
 // The kind of a case of checkPreparationRuns, from its case.json `file` in the case folder `folder`.
 function preparationKind(file, folder) {
-  const text = scanRead(file, (item) => fs.readFileSync(item, 'utf8'));
+  const text = readScanFile(file);
   let caseData;
   try {
     caseData = JSON.parse(text);
   } catch (error) {
     fail(`${refusalField(file)} is not valid JSON: ${refusalField(error.message)}`);
   }
-  if (caseData?.id !== folder) {
-    fail(`${refusalField(file)} has id ${refusalField(String(caseData?.id))}, but its folder is ${refusalField(folder)}`);
+  if (typeof caseData?.id !== 'string') fail(`${refusalField(file)} has a missing or non-string case id`);
+  if (caseData.id !== folder) {
+    const dir = path.dirname(file);
+    const id = caseData.id;
+    if (id && id !== '.' && id !== '..' && path.basename(id) === id && scanRead(dir, fs.lstatSync).isSymbolicLink()) {
+      const other = scanRead(path.join(path.dirname(dir), id), fs.realpathSync, true);
+      if (other === scanRead(dir, fs.realpathSync)) return null;
+    }
+    fail(`${refusalField(file)} has id ${refusalField(id)}, but its folder is ${refusalField(folder)}`);
   }
+  if (typeof caseData.kind !== 'string') fail(`${refusalField(file)} has a missing or non-string case kind`);
   if (!CASE_KINDS.has(caseData.kind)) {
-    fail(`${refusalField(file)} has the unknown case kind ${refusalField(String(caseData.kind))}`);
+    fail(`${refusalField(file)} has the unknown case kind ${refusalField(caseData.kind)}`);
   }
   return caseData.kind;
 }
@@ -889,9 +910,9 @@ function preparationKind(file, folder) {
 function preparationProblem(dir, bundledArm) {
   const bundled =
     bundledArm ||
-    scanRead(path.join(dir, 'prompts'), (item) => baseNames(item, '.txt')).some(isBundledReviewer) ||
-    scanRead(path.join(dir, 'blocks'), (item) => baseNames(item, '.md')).some(isBundledReviewer);
-  const text = scanRead(path.join(dir, 'meta.json'), (item) => presentText(item));
+    hasBundledFile(path.join(dir, 'prompts'), '.txt') ||
+    hasBundledFile(path.join(dir, 'blocks'), '.md');
+  const text = readScanFile(path.join(dir, 'meta.json'), true);
   if (text === null && !bundled) return null;
   let recorded;
   try {
@@ -903,6 +924,11 @@ function preparationProblem(dir, bundledArm) {
   const status = bundledReleaseStatus(recorded);
   if (status === 'current') return null;
   return status === 'stale' ? `omp ${refusalField(recorded)}` : 'no recorded omp release';
+}
+
+function hasBundledFile(dir, extension) {
+  return scanRead(dir, fs.readdirSync, true)?.some((name) =>
+    name.endsWith(extension) && isBundledReviewer(name.slice(0, -extension.length))) ?? false;
 }
 
 // The blocks and findings of a round folder get its `round`. A run without round folders is round 1: its blocks and

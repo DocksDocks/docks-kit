@@ -648,7 +648,7 @@ done
 bun "$skill/scripts/score.mjs" names "$ws"
 ```
 
-Before dispatch, compare `omp --version` with `bundledOmp` in each run's `meta.json`. If the releases differ, do not dispatch. Use the recorded release, or prepare the runs again in a fresh `--out` with matching bundled agents. The preflight checks the installed binary, not an existing session. Start a fresh session with the matching binary.
+Before dispatch, compare each run's `meta.json` field `bundledOmp` with `omp --version` and the project's `.omp/agents/review-bench-configs.json` field `bundled.ompVersion`. All three must identify the same release. If they differ, do not dispatch. Restore the matching binary and agent project, or prepare new runs with the current release in a fresh `--out`. Start a fresh session with the matching binary. Run only one preparation command at a time for each `--out`; the version check is not a lock.
 
 Start the omp session that dispatches the prompts in `$project`, the folder of the bundled agents: omp reads the project agents from the working folder of the session. Dispatch the prompts as background tasks in groups of at most 8 concurrent tasks, so that every run stays below the worker-thread boundary (see omp compatibility, Dispatch cap). Interleave the configurations: give each group the same prompts at each configuration, in alternating order, for example 4 prompts at `<production>` and the same 4 prompts at `<candidate>`, and start the next group when the group before it ends. So both configurations run under the same load and the same execution conditions. Save no block. A cancelled dispatch follows step 3 above. Then:
 
