@@ -11,6 +11,7 @@ Measure each continuous integration (CI) job before you change it. Split each jo
 - [Wall time and billed minutes](#wall-time-and-billed-minutes)
 - [Time inside a test run](#time-inside-a-test-run)
 - [How many runs to compare](#how-many-runs-to-compare)
+- [Failures, timeouts, and cold runs](#failures-timeouts-and-cold-runs)
 - [Report template](#report-template)
 - [Sources](#sources)
 
@@ -42,16 +43,22 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
   --jq '.jobs[] | .name as $j | .steps[] | select(.completed_at != null)
         | [$j, .number, .name, ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv'
 
-# Last 10 successful runs of one workflow (TSV: run_id, job, queue_s, run_s)
-for id in $(gh run list -R OWNER/REPO -w ci.yml -s success -L 10 --json databaseId -q '.[].databaseId'); do
+# Last 10 successful gate runs of one workflow (TSV: run_id, job, queue_s, run_s)
+for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -s success -L 10 --json databaseId -q '.[].databaseId'); do
   gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100" \
     --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name,
       ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
 done
+
+# Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s)
+for id in $(gh run list -R OWNER/REPO -w ci.yml -L 50 --json databaseId -q '.[].databaseId'); do
+  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100&filter=all" \
+    --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name, .conclusion,
+      ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
+done
 ```
 
 - `gh run view <run-id> --json jobs` has no job `createdAt` field. It cannot give queue time, so use `gh api`.
-- To include earlier attempts of a re-run, add `filter=all` to the jobs query. The default is `latest`.
 - Do not build on `GET /repos/{owner}/{repo}/actions/runs/{run_id}/timing`. GitHub documents it as closing down.
 - Wall time of one run: the last job `completed_at` minus the first job `created_at`.
 
@@ -62,10 +69,8 @@ In one observed public run, a job with `needs:` got its `created_at` when its up
 ```bash
 # A downstream created_at close to the upstream completed_at confirms the behavior
 gh api "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
-  --jq '.jobs[] | [.name, .created_at, .started_at, .completed_at] | @tsv'
+  --jq '.jobs[] | [.name, .created_at, .started_at, .completed_at] | @tsv' # if confirmed, read the needs wait from the critical path
 ```
-
-If the check confirms it, read the `needs` wait from the critical path, not from the queue time.
 
 ## Insights pages
 
@@ -76,9 +81,7 @@ Open the repository or the organization, then open Insights.
 | Actions Usage Metrics | Minutes by workflow, job, repository, operating system, and runner type |
 | Actions Performance Metrics | Average run time, average queue time, and failure rate per workflow and job |
 
-- Both pages export comma-separated values (CSV). They leave out skipped runs and zero-minute runs.
-- Organization owners grant access with the "View organization Actions metrics" custom role.
-- If a page is missing for your plan, use the commands above.
+- Both pages export comma-separated values (CSV) and leave out skipped and zero-minute runs. Organization owners grant access with the "View organization Actions metrics" custom role. If a page is missing for your plan, use the commands above.
 
 ## Wall time and billed minutes
 
@@ -90,31 +93,29 @@ Open the repository or the organization, then open Insights.
 - GitHub rounds each job up to the next whole minute. So many short jobs cost more than one merged job.
 - Each runner class has its own per-minute rate. Read the rates on the [runner pricing page](https://docs.github.com/en/billing/reference/actions-runner-pricing). Do not use fixed multipliers between operating systems.
 - Standard GitHub-hosted runners are free in public repositories. Larger runners are billed in public repositories too.
-- GitHub lists self-hosted runner minutes as free. Before you compare vendors, read the [billing page](https://docs.github.com/en/billing/concepts/product-billing/github-actions) for self-hosted charges.
-- A third-party runner vendor sends its own bill.
-- Cancelled and failed jobs also use minutes. Count them.
+- GitHub lists self-hosted runner minutes as free. Before you compare vendors, read the [billing page](https://docs.github.com/en/billing/concepts/product-billing/github-actions) for self-hosted charges. A third-party runner vendor sends its own bill.
 - Sharding and larger runners cut wall time and can raise billed minutes. Merged jobs cut billed minutes and can raise wall time.
 
 ## Time inside a test run
 
-| Runner | Command | What it shows |
-|---|---|---|
-| Vitest | Read the `Duration` line at the end of `vitest run` | Time per phase: environment, import, transform, setup, worker, tests |
-| Vitest | `vitest run --reporter=verbose` | The duration of each test |
-| Vitest | `vitest doctor` | Timings under other configurations, and whether the tests pass with `isolate: false` |
-| Bun | `bun test --timings=<file> --update-timings` | Per-file durations as JSON. `--shard` uses the same file to balance shards. |
-| pytest | `pytest --durations=20 --durations-min=1.0` | The slowest test calls, setups, and teardowns |
-
-If the `tests` phase is small next to import and setup, tune the configuration before you touch the tests. For the levers, read [tests.md](tests.md).
+Read the per-phase and per-test timings of the runner before you change a test job. The probes for Vitest, Bun, Jest, and pytest are in [tests.md](tests.md), section Find the slow phase. If the `tests` phase is small next to import and setup, tune the configuration before you touch the tests.
 
 ## How many runs to compare
 
-- Compare runs of the same workflow, event, and runner label. `pull_request` runs and `push` runs use different cache scopes.
+- Compare runs of the same workflow, event, and runner label. Gate runs (`pull_request`, `labeled`) and manual `workflow_dispatch` runs use different cache scopes.
 - Baseline: take at least 10 successful runs. For a cost audit, take at least two weeks of runs.
 - After a change, leave out the first run after a cache key change. Then take as many runs as the baseline.
 - Compare the median and the 90th percentile (p90) for each job and each bucket. Do not compare means or single runs.
 - If the p90 values spread wide, add more runs before you decide.
 - Mark each estimate that you did not measure as "unmeasured".
+
+## Failures, timeouts, and cold runs
+
+- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too.
+- A timeout is a failure, not a fast pass. In observed runs, a job that reached `timeout-minutes` reported `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout.
+- Example: one portable test job exceeded its 3-minute limit in 20 of 65 attempts. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
+- Report cold and warm runs apart. A run is cold after a cache key change, on a new runner image, or when its pull request has no cache yet. Gate runs are rare, so many restore from the base branch only.
+- Local command benchmarks: same inputs, one warm-up run left out, at least 3 warm samples, and the median. Run the commands one after another. Commands that run in parallel in CI need a CI wall-time measure too. A failed or timed-out sample is a failure, not a time.
 
 ## Report template
 
@@ -123,6 +124,7 @@ Give the parts in this order: where the time goes, why, the changes, and what yo
 ```markdown
 ## CI speed report: <workflow>
 Baseline: <N> successful <event> runs. After: <N> runs, cold runs left out.
+Failed, cancelled, or timed-out attempts: <n> of <N> before, <n> of <N> after.
 
 ### Where the time goes
 | Job | On critical path | Queue median/p90 (s) | Setup median/p90 (s) | Work median/p90 (s) |
@@ -146,5 +148,3 @@ Why: <one line per slow bucket>
 - GitHub CLI: https://cli.github.com/manual/gh_run_view, https://cli.github.com/manual/gh_run_list
 - Actions metrics: https://docs.github.com/en/actions/concepts/metrics, https://docs.github.com/en/actions/how-tos/administer/view-metrics
 - Billing: https://docs.github.com/en/billing/reference/actions-runner-pricing, https://docs.github.com/en/billing/concepts/product-billing/github-actions
-- Vitest: https://vitest.dev/guide/improving-performance, https://vitest.dev/guide/cli, https://vitest.dev/guide/reporters
-- Bun test: https://bun.com/docs/test. pytest: https://docs.pytest.org/en/stable/how-to/usage.html

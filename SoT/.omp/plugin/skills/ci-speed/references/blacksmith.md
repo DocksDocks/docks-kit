@@ -13,7 +13,11 @@
 - [Cost](#cost)
 - [Alternatives](#alternatives)
 
-Read this file when a continuous integration (CI) workflow uses Blacksmith runners, or when the user asks about them. A runner vendor swap is a proposal with a measured gain. Make it only when the user asks. For one workflow that also runs on GitHub-hosted runners, read [runner-fallback.md](runner-fallback.md).
+Read this file when a continuous integration (CI) workflow uses Blacksmith runners, or when the user asks about them. A runner vendor swap is a proposal with a measured gain. The repository owner must approve the vendor and each moved job. Never install the app or switch runners automatically. For one workflow that also runs on GitHub-hosted runners, read [runner-fallback.md](runner-fallback.md).
+
+- Public repositories: keep standard GitHub-hosted runners. They are free ([GitHub billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
+- Private Linux x64 jobs: evaluate Checklane first ([checklane.md](checklane.md)). Compare Blacksmith on the same jobs only when the owner asks.
+- Blacksmith also runs Linux arm64, Windows, and macOS jobs. Checklane does not.
 
 ## What it is
 
@@ -37,7 +41,7 @@ Label format: `blacksmith-<N>vcpu-<os>-<version>[-arm]`, where `<N>` is the virt
 
 | Family | Label pattern | GitHub-hosted counterpart ([reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)) | Note |
 |---|---|---|---|
-| Linux x64 | `blacksmith-<N>vcpu-ubuntu-2404`, `blacksmith-<N>vcpu-ubuntu-2604` | `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-26.04`. For more vCPUs, a larger runner with a custom label (Team or Enterprise plan) | Quickstart maps `ubuntu-latest` to `blacksmith-2vcpu-ubuntu-2404`, the same size in private repositories. Public repositories get a larger GitHub-hosted runner. Pin a release, because `ubuntu-latest` follows GitHub image rollouts. The largest sizes differ |
+| Linux x64 | `blacksmith-<N>vcpu-ubuntu-2404`, `blacksmith-<N>vcpu-ubuntu-2604` | `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-26.04`. For more vCPUs, a larger runner with a custom label (Team or Enterprise plan) | Quickstart maps `ubuntu-latest` to `blacksmith-2vcpu-ubuntu-2604`, the same size in private repositories. Public repositories get a larger GitHub-hosted runner. Pin the release that the GitHub-hosted job uses, because `ubuntu-latest` follows GitHub image rollouts. The largest sizes differ |
 | Linux arm64 | `blacksmith-<N>vcpu-ubuntu-2404-arm`, `blacksmith-<N>vcpu-ubuntu-2604-arm` | `ubuntu-24.04-arm`, `ubuntu-26.04-arm` | Less memory per vCPU than x64 and than the GitHub-hosted runner. No nested virtualization |
 | Ubuntu 22.04 | `blacksmith-<N>vcpu-ubuntu-2204`, `blacksmith-<N>vcpu-ubuntu-2204-arm` | `ubuntu-22.04` | Deprecated (verify: https://docs.blacksmith.sh/blacksmith-runners/overview). Move to 24.04 or 26.04 |
 | Windows Server 2025 | `blacksmith-<N>vcpu-windows-2025` | `windows-latest`, `windows-2025` | Public beta (verify: https://docs.blacksmith.sh/blacksmith-runners/overview). No Linux containers and no full Visual Studio application |
@@ -117,8 +121,8 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 
 | Topic | Fact | Source |
 |---|---|---|
-| Concurrency | The docs state no concurrency limit. For very large bursts, confirm the limit with Blacksmith | https://docs.blacksmith.sh/blacksmith-runners/concurrency |
-| Regions | Regions in the United States and Europe. A region move goes through support | https://docs.blacksmith.sh/blacksmith-runners/overview |
+| Concurrency | The docs state no concurrency limit. For very large bursts, confirm the limit with Blacksmith. Jobs that stay queued usually mean the app is not installed on the repository | https://docs.blacksmith.sh/blacksmith-runners/concurrency |
+| Regions | `us-east`, `us-west`, `eu-west`, `eu-central`. A region move goes through support | https://docs.blacksmith.sh/blacksmith-runners/overview |
 | Isolation | Each Linux or Windows job runs in its own Firecracker microVM. The runner token is valid for one job | https://www.blacksmith.sh/security |
 | Nested virtualization | Kernel-based Virtual Machine (KVM) works on x64 Linux only, not on arm64 | https://docs.blacksmith.sh/blacksmith-runners/overview |
 | Windows | No Linux containers. Only process-isolated Windows Server containers | https://docs.blacksmith.sh/blacksmith-runners/overview |
@@ -129,15 +133,19 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 
 ## Cost
 
-- Read the rates on https://www.blacksmith.sh/pricing and https://docs.github.com/en/billing/reference/actions-runner-pricing.
-- Compare cost per job, not rate alone, and do not trust a headline savings claim. Cost per job is the rate times the job minutes that you measure on each runner. A larger size has a higher rate, so it saves money only when it cuts the minutes by a larger factor.
-- Check the GitHub billing page for free cases, for example standard runners in public repositories. Check it also for a charge on self-hosted runner minutes, because GitHub counts Blacksmith jobs as self-hosted: https://docs.github.com/en/billing/concepts/product-billing/github-actions
+- Read the rates on https://www.blacksmith.sh/pricing and https://docs.github.com/en/billing/reference/actions-runner-pricing. Blacksmith lists per-minute rates, for example $0.004 a minute for 2-vCPU Ubuntu x64. Its docs do not state the rounding. Checklane's comparison lists Blacksmith as billed by the minute ([compare](https://checklane.sh/compare/blacksmith)). Confirm the rounding with Blacksmith before you compare short jobs.
+- Free tier: 3,000 x64 2-vCPU minutes a month per organization. Larger sizes use them faster in proportion to vCPUs. Other platforms use them at a conversion rate: 1 arm64 2-vCPU minute = 0.625, 1 Windows 2-vCPU minute = 2, and 1 macOS 6-vCPU minute = 20 x64 2-vCPU minutes ([FAQ](https://docs.blacksmith.sh/blacksmith-runners/overview)).
+- Compare cost per job, not rate alone, and do not trust a headline savings claim. Cost per job is the rate times the billed job minutes that you measure on each runner. A larger size has a higher rate, so it saves money only when it cuts the minutes by a larger factor.
+- For private Linux x64 jobs, compare with Checklane on the same jobs ([checklane.md](checklane.md#cost)). The [RunnersBench evidence](checklane.md#evidence-from-runnersbench) has only 3 samples per runner. It does not choose a winner.
+- GitHub lists self-hosted runner use as free, and Blacksmith jobs run as self-hosted runners. Read the GitHub billing page again before you compare, because terms change: https://docs.github.com/en/billing/concepts/product-billing/github-actions
+- Flex scheduling (`;scheduling=flex` after the label) costs 40% less, but a job can wait up to 24 hours to start ([flex](https://docs.blacksmith.sh/blacksmith-runners/flex-scheduling)). Never use it for a required check.
 - Read Blacksmith minutes and estimated cost with `blacksmith usage --since 30d`: https://docs.blacksmith.sh/blacksmith-cli/usage
 
 ## Alternatives
 
 | Option | URL | Note |
 |---|---|---|
+| Checklane | [checklane.md](checklane.md) | Linux x64 only. Evaluate it first for private Linux x64 jobs |
 | GitHub larger runners | https://docs.github.com/en/actions/concepts/runners/larger-runners | Team or Enterprise plan only. Billed for public repositories too |
 | Depot | https://depot.dev/docs/github-actions/overview | Ephemeral single-tenant runners |
 | Namespace | https://namespace.so/docs/solutions/github-actions | Linux, Windows, and macOS runners |

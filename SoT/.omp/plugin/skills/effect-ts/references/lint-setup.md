@@ -1,15 +1,16 @@
 # Effect diagnostics as lint rules
 
-The Effect language service reports Effect mistakes as diagnostics. This file connects them to the editor, the package scripts, and continuous integration (CI). Agents, hooks, and CI run one gate command.
+The Effect language service reports Effect mistakes as diagnostics. This file connects them to the editor, the package scripts, and continuous integration (CI). Agents, hooks, and CI run one gate command: `effect-tsgo tsc --noEmit -p <tsconfig>`. It reports plain type errors and Effect diagnostics in one pass.
 
 ## Contents
 
 - [Pick the package](#pick-the-package)
 - [Install](#install)
 - [tsconfig plugin block](#tsconfig-plugin-block)
-- [Unstable APIs](#unstable-apis)
+- [Unstable and experimental APIs](#unstable-and-experimental-apis)
 - [Scripts and CI](#scripts-and-ci)
-- [Output formats and exit codes](#output-formats-and-exit-codes)
+- [Exit options](#exit-options)
+- [Output formats](#output-formats)
 - [Suppression, Oxlint, and editors](#suppression-oxlint-and-editors)
 - [Setup check](#setup-check)
 
@@ -44,7 +45,7 @@ grep -n -A8 'Supported Package Versions' node_modules/@effect/tsgo/README.md  # 
     "plugins": [
       {
         "name": "@effect/language-service",
-        // Defaults: Effect errors and warnings fail effect-tsgo tsc; suggestions do not
+        // Defaults: Effect errors and warnings fail effect-tsgo tsc; suggestions and messages do not
         "ignoreEffectErrorsInTscExitCode": false,
         "ignoreEffectWarningsInTscExitCode": false,
         "ignoreEffectSuggestionsInTscExitCode": true,
@@ -65,7 +66,7 @@ grep -n -A8 'Supported Package Versions' node_modules/@effect/tsgo/README.md  # 
 }
 ```
 
-The defaults already fail on errors and warnings, for example `floatingEffect`, `missingReturnYieldStar`, and `duplicatePackage`. The block raises rules that catch common agent mistakes. Read each default in `node_modules/@effect/tsgo/schema.json`.
+The defaults already fail on errors and warnings, for example `floatingEffect`, `missingReturnYieldStar`, and `duplicatePackage`. The block raises rules that catch common agent mistakes. Read each default in `node_modules/@effect/tsgo/schema.json`. Put the block in the tsconfig that `-p` names, or in a config that it `extends`. Per-file `overrides` entries replace the base value of an option, for example `allowedUnstableApis`, for the files that they include.
 
 | Rule | Catches |
 |---|---|
@@ -77,9 +78,9 @@ The defaults already fail on errors and warnings, for example `floatingEffect`, 
 | `leakingRequirements` | a service method that leaks a dependency to its callers |
 | `global*InEffect` | `Date`, `console`, `fetch`, `Math.random`, timers, or `JSON` inside Effect code |
 
-## Unstable APIs
+## Unstable and experimental APIs
 
-`unstableApiUsage` warns on each application programming interface (API) with the `@stability unstable` tag, for example `BunRuntime`, `@effect/vitest`, and `effect/http`. Confirm a tag with `grep -n '@stability' node_modules/@effect/platform-bun/src/BunRuntime.ts`. Run the type check and read each `effect(unstableApiUsage)` line. Add each module that the project uses on purpose to `allowedUnstableApis`. An entry such as `effect/http` allows the module and its children. An entry such as `effect/http/HttpClient#get` allows one export.
+`unstableApiUsage` warns on each application programming interface (API) with the `@stability unstable` tag, for example `BunRuntime`, `@effect/vitest`, and `effect/http`. `experimentalApiUsage` warns on each API with the `@stability experimental` tag. Confirm a tag with `grep -n '@stability' node_modules/@effect/platform-bun/src/BunRuntime.ts`. Run the type check and read each `effect(unstableApiUsage)` and `effect(experimentalApiUsage)` line. Add each module that the project uses on purpose to `allowedUnstableApis` or `allowedExperimentalApis`. An entry such as `effect/http` allows the module and its children. An entry such as `effect/http/HttpClient#get` allows one export.
 
 ## Scripts and CI
 
@@ -92,28 +93,41 @@ The defaults already fail on errors and warnings, for example `floatingEffect`, 
 }
 ```
 
-- `typecheck` is the gate. It reports plain type errors and Effect diagnostics in one pass.
-- `lint:effect` reports only Effect diagnostics. A plain type error does not make it fail.
-- Do not name a script `check`: `bun check` runs that script instead of the type checker.
-- Prefer `effect-tsgo tsc` to `effect-tsgo patch`. `patch` rewrites the compiler in `node_modules`. With a shared store (pnpm global virtual store, Yarn PnP, Nix), the change reaches other projects.
-- Add `"prepare": "effect-tsgo patch"` only when an editor or a tool starts stock `tsc` and the store is not shared. `effect-tsgo unpatch` restores the files. An install with `--ignore-scripts` skips `prepare`, so stock `tsc` then exits 0 without Effect diagnostics.
+- `typecheck` is the gate. It reports plain type errors and Effect diagnostics in one pass. Do not add `tsc`, `bun check`, or `lint:effect` to the same gate: each one type checks again.
+- `lint:effect` is for investigation. It prints one line per Effect finding, with the rule name. A plain type error does not make it fail.
+- Bun runs a package script in place of a built-in command with the same name: `bun check` runs a `check` script, and `bun fmt` runs a `fmt` script. For the built-in command, write `bun check --no-script` or `bun fmt --no-script`. `bun run <name>` always runs the script.
+- Use `effect-tsgo tsc`, not `effect-tsgo patch`, in scripts, hooks, and CI. `patch` rewrites the compiler in `node_modules`. With a shared store (pnpm global virtual store, Yarn PnP, Nix), the change reaches other projects. The gate does not need a patch.
 
-GitHub Actions steps for a job with `timeout-minutes` and a checkout with `persist-credentials: false`. `--strict` makes Effect warnings fail. The last step adds annotations to the pull request and type checks a second time.
+GitHub Actions steps for a job with `timeout-minutes` and a checkout with `persist-credentials: false`. The gate runs once. The optional last step adds Effect annotations to the pull request only after the gate failed, so a green run type checks once.
 
 ```yaml
 - run: bun install --frozen-lockfile
-- run: bun run typecheck
-- if: ${{ !cancelled() }} # annotate also when the type check failed
+- id: typecheck
+  run: bun run typecheck
+- if: ${{ failure() && steps.typecheck.outcome == 'failure' }}
   run: bun x --no-install effect-tsgo diagnostics --project tsconfig.json --format github-actions --strict
 # pnpm: pnpm install --frozen-lockfile, pnpm run typecheck, pnpm exec effect-tsgo diagnostics ...
 ```
 
-## Output formats and exit codes
+## Exit options
+
+These plugin options control the exit code of `effect-tsgo tsc`. They do not change `effect-tsgo diagnostics`.
+
+| Option | Default | Result |
+|---|---|---|
+| `ignoreEffectErrorsInTscExitCode` | `false` | Effect errors fail the gate |
+| `ignoreEffectWarningsInTscExitCode` | `false` | Effect warnings fail the gate |
+| `ignoreEffectSuggestionsInTscExitCode` | `true` | Suggestions and messages do not fail the gate |
+| `includeSuggestionsInTsc` | `true` | Suggestions and messages print in the output. `false` hides them |
+
+Keep the defaults. Plain type errors always fail the gate. To make a finding fail the gate, raise its rule to `warning` or `error` in `diagnosticSeverity`.
+
+## Output formats
 
 | Command | Output | Exits 1 on |
 |---|---|---|
-| `effect-tsgo tsc -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)` | type errors, Effect errors, Effect warnings |
-| `effect-tsgo diagnostics --format text` | `<path>(4,3): error effect(floatingEffect): <message>`, then a summary | Effect errors; with `--strict`, Effect warnings too |
+| `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | plain type errors, Effect errors, Effect warnings |
+| `effect-tsgo diagnostics --format text` | `<path>(4,3): error effect(floatingEffect): <message>`, then a summary. Suggestions print as `message` | Effect errors; with `--strict`, Effect warnings too. Never on messages |
 | `diagnostics --format github-actions` or `json` | `::error file=<path>,line=4,...,title=floatingEffect::<message>`, or `{ "diagnostics": [...], "summary": {...} }` | as for `text` |
 | `effect-tsgo oxlint --type-aware` | `src/main.ts:4:3: error effecttsgo(floating-effect): <message>` | errors |
 
@@ -126,25 +140,32 @@ GitHub Actions steps for a job with `timeout-minutes` and a checkout with `persi
 1. Install `oxlint` and `oxlint-tsgolint` at versions from the tsgo support table.
 2. In `.oxlintrc.json`, set `"$schema": "./node_modules/@effect/tsgo/oxlint-schema.json"` and `"extends": ["./node_modules/@effect/tsgo/oxlint-presets/recommended.json"]`. Other presets: `strict`, `correctness`, `antipattern`, `effect-native`, `style`, `maintainers`.
 3. Run `effect-tsgo oxlint --type-aware`. Stock `oxlint` fails with `Unknown plugin: 'effecttsgo'`.
-4. To make Oxlint the Effect gate instead, do all of this in one change: set every rule that the tsconfig plugin enables, with its severity, in `.oxlintrc.json`; add `--deny-warnings`; keep a plain type check in the gate (`tsc --noEmit`), because Oxlint reports TypeScript errors only with its experimental `--type-check` flag; update every gate command (package script, CI, hook, `AGENTS.md`). Then run the Setup check below, and also plant one plain type error, such as `export const total: number = "x"`: the gate must fail on both.
+4. To make Oxlint the Effect gate instead, do all of this in one change: set every rule that the tsconfig plugin enables, with its severity, in `.oxlintrc.json`; add `--deny-warnings`; keep a plain type check in the gate (`tsc --noEmit`), because Oxlint reports TypeScript errors only with its experimental `--type-check` flag; update every gate command (package script, CI, hook, `AGENTS.md`). Then run the Setup check below against the new gate.
 
-**Editors.** Use `effect-tsgo` instead of `tsgo`, not next to it, because two servers give duplicate diagnostics. A Language Server Protocol (LSP) client starts `effect-tsgo tsc --lsp --stdio`. For VS Code, run `pnpm exec effect-tsgo setup --project tsconfig.json --non-interactive --accept-defaults --typescript --vscode` (Bun: `bun x --no-install effect-tsgo setup` with the same flags). Without `--apply`, it prints the changes and writes nothing. With `--apply`, it writes `.vscode/settings.json` (`"js/ts.experimental.useTsgo": true`) and a `prepare` script that runs `effect-tsgo patch`, because these settings need the patched `typescript`. Keep that script only when the store is not shared.
+**Editors.** Use `effect-tsgo` instead of `tsgo`, not next to it, because two servers give duplicate diagnostics. A Language Server Protocol (LSP) client starts `effect-tsgo tsc --lsp --stdio` and needs no patch. For VS Code, run `pnpm exec effect-tsgo setup --project tsconfig.json --non-interactive --accept-defaults --typescript --vscode` (Bun: `bun x --no-install effect-tsgo setup` with the same flags). Without `--apply`, it prints the changes and writes nothing. With `--apply`, it writes `.vscode/settings.json` (`"js/ts.experimental.useTsgo": true`) and a `prepare` script that runs `effect-tsgo patch`, because these settings need the patched `typescript`. Keep that script only for the editor and only when the store is not shared. The gate stays `effect-tsgo tsc`: an install with `--ignore-scripts` skips `prepare`, and stock `tsc` then exits 0 without Effect diagnostics. `effect-tsgo unpatch` restores the files.
 
 ## Setup check
 
-Confirm that the gate fails on a floating Effect. The probe gets a unique name in a folder of the tsconfig `include`. No-clobber mode (`set -C`) never writes over a file, and the trap removes only the probe.
+Confirm that the gate passes on the current tree and fails on each of a plain type error, an Effect error, and an Effect warning. The warning probe uses `globalDateInEffect`, which the block above sets to `warning`. With another config, use a rule that the config sets to `warning`. The probe gets a unique name in a folder of the tsconfig `include`. No-clobber mode (`set -C`) never writes over a file, and the trap removes only the probe.
 
 ```sh
 ( # the subshell keeps the trap and exit out of your shell
+  bun run typecheck || { echo "fix the current tree first" >&2; exit 2; }   # or pnpm run typecheck
   probe="src/effect-setup-probe-$$.ts"   # a folder in tsconfig "include"
-  (set -C; printf 'import { Effect } from "effect"\nexport const probe = Effect.gen(function*() {\n  Effect.log("never runs")\n})\n' > "$probe") || exit 1
+  (set -C; : > "$probe") || exit 2
   trap 'rm -f -- "$probe"' EXIT
-  bun run typecheck   # or pnpm run typecheck; must exit 1 and print effect(floatingEffect)
+  for body in 'export const plain: Effect.Effect<number> = Effect.succeed("x")' \
+    'export const floating = Effect.gen(function*() { Effect.log("never runs") })' \
+    'export const clock = Effect.sync(() => Date.now())'; do
+    printf 'import { Effect } from "effect"\n%s\n' "$body" >| "$probe"
+    if bun run typecheck >/dev/null 2>&1; then echo "gate passed: $body" >&2; exit 1; fi
+  done
+  echo "setup check passed"
 )
 ```
 
 ## Sources
 
-- https://github.com/Effect-TS/tsgo: support table, `tsc`, `patch`, `diagnostics`, `setup`, `allowedUnstableApis`, LSP command. Oxlint setup and presets: https://github.com/Effect-TS/tsgo/blob/main/docs/README.md
+- https://github.com/Effect-TS/tsgo: support table, `tsc`, `patch`, `diagnostics`, `setup`, plugin options (exit options, `allowedUnstableApis`, `allowedExperimentalApis`, `overrides`), LSP command, and "LSP-based linter" (one type check in `tsc` mode, a second in `diagnostics` mode). Oxlint setup and presets: https://github.com/Effect-TS/tsgo/blob/main/docs/README.md
 - https://github.com/Effect-TS/language-service: TypeScript 5 and 6 plugin, `diagnostics`, and `patch`
 - https://bun.com/docs/runtime/check, https://bun.com/docs/pm/bunx, https://pnpm.io/global-virtual-store, https://oxc.rs/docs/guide/usage/linter/config, https://oxc.rs/docs/guide/usage/linter/cli (`--deny-warnings`)

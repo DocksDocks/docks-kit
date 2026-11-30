@@ -25,10 +25,11 @@ Use this file to make test jobs faster in continuous integration (CI). Each chan
 | Jest | `--verbose` | Each test with its duration |
 | pytest | `--durations=<n> --durations-min=<seconds>` | The slowest test phases |
 
-- If the `tests` phase is small and `import` or `environment` is large, change the configuration, not the tests. More cores help when module loading takes most of the time.
-- `NODE_COMPILE_CACHE` reuses V8 bytecode when you cache its directory between runs.
+- If the `tests` phase is small and `import` or `environment` is large, change the configuration, not the tests. More cores help when module loading takes most of the time. `NODE_COMPILE_CACHE` reuses V8 bytecode when you cache its directory between runs.
 
 ## Vitest
+
+Vitest 5.1.2 is the latest stable release (npm `latest` tag, published 2026-11-25; `5.2.0-beta.1` is a beta). Read the tag with `npm view vitest dist-tags.latest` before an upgrade. Pin the exact version, install with a frozen lockfile, and run the local binary (`bun x --no-install vitest`). Affected-only flags (`--changed`, `--since-last-run`) are in [affected-and-hooks.md](affected-and-hooks.md#changed-file-test-modes).
 
 | Pool | Use it for | Risk |
 |---|---|---|
@@ -56,13 +57,12 @@ export default defineConfig({ test: { environment: 'node', projects: [
 - `maxWorkers` defaults to all available parallelism in run mode, and `VITEST_MAX_WORKERS` sets it. Keep workers at or below the runner core count: too many workers on few cores cause timeouts and flaky tests.
 - On a runner with many cores, the one Vite server in the main thread can limit speed. Run several shards on that machine, each with a lower `VITEST_MAX_WORKERS`.
 - Vitest 4 moved pool options to the top level. `poolOptions` is gone, and `maxThreads` and `maxForks` became `maxWorkers`. Old guides show the old keys.
-- Shard by file with `vitest run --reporter=blob --shard=<i>/<n>`. Merge with `vitest --merge-reports`. Vitest 5 writes the blobs to `.vitest/blob/`, and Vitest 4 writes them to `.vitest-reports/` ([Vitest 4 guide](https://v4.vitest.dev/guide/improving-performance)). Read the folder for the installed major.
-- In the sketch, `<report-dir>` is `.vitest` on Vitest 5 and `.vitest-reports` on Vitest 4. Verify each action major first: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+- Shard by file with `vitest run --reporter=blob --shard=<i>/<n>`. Merge with `vitest --merge-reports`. Vitest 5 writes the blobs to `.vitest/blob/`, and Vitest 4 writes them to `.vitest-reports/` ([Vitest 4 guide](https://v4.vitest.dev/guide/improving-performance)). In the sketch, `<report-dir>` is `.vitest` on Vitest 5 and `.vitest-reports` on Vitest 4. Verify each action major first: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
 
 ```yaml
 permissions: { contents: read }
 jobs:
-  test:
+  test: # in the full gate, add needs: request and list test and report in the aggregate needs
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy: { matrix: { shard: [1, 2, 3, 4] } }
@@ -90,12 +90,11 @@ jobs:
 
 ## bun test
 
+- Bun 1.4.5 `bun test` does not replace Vitest. It does not run Vitest `projects`, `globalSetup`, or `vi.hoisted`. Before a swap, prove the same file list and counts with the checklist below.
 - By default, `bun test` runs all files in one process with one shared global. It is fast but not isolated.
-- `--parallel[=<n>]` runs files in worker processes and implies `--isolate`. On a single-core runner, it gives no gain.
-- Warning: `--parallel --no-isolate` is the fastest mode. It has the same leak risk as Vitest `isolate: false`.
+- `--parallel[=<n>]` runs files in worker processes and implies `--isolate`. On a single-core runner, it gives no gain. Warning: `--parallel --no-isolate` is the fastest mode. It has the same leak risk as Vitest `isolate: false`.
 - `--isolate=modules` keeps just-in-time (JIT) compiled code but gives each file fresh modules.
-- `--shard=<i>/<n>` splits files across jobs. Add `--timings=<file> --update-timings` to balance the shards by duration.
-- `--concurrent` runs the tests inside one file at the same time. It helps input/output-bound tests. `--max-concurrency` caps it.
+- `--shard=<i>/<n>` splits files across jobs. Add `--timings=<file> --update-timings` to balance the shards by duration. `--concurrent` runs the tests inside one file at the same time. It helps input/output-bound tests. `--max-concurrency` caps it.
 - `--reporter=junit --reporter-outfile=<path>` writes JUnit XML. With `--parallel`, the coordinator merges the output.
 
 ## Playwright and Jest
@@ -141,7 +140,7 @@ Run these checks on the same commit before and after a test-speed change:
 1. The test file list is the same. Save the output of `vitest list --filesOnly`, `jest --listTests`, or `playwright test --list` before and after. Check that neither file is empty. Then `diff` the two files. For shards, combine the lists of all shards or read the merged report.
 2. The passed, skipped, and todo counts are the same.
 3. After an isolation or pool change, run the suite several times. Also run it in shuffled order with a fixed seed. Every run passes.
-4. The required check still reports. A matrix changes job names, so keep one aggregator job with the required name.
+4. The required check still reports. A matrix changes job names, so keep one aggregator job with the required name. It lists every matrix job in `needs` and fails unless each result is `success`.
 5. Wall time and billed time moved in the expected direction against the baseline from `measure.md`.
 
 ## Sources
