@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-24"
-  content_hash: "1f5115a03e22aa9c93e8fb34fa4a587640d4766eb6c4b37a2322b974b4f570c7"
+  updated: "2026-11-30"
+  content_hash: "8eea461b17eeaf1fe137f76351d7e583c0d73c8a44da91ca555c4a6d509c3c7b"
 ---
 
 # Yolo
@@ -227,6 +227,25 @@ without a merge. The contract's Round ceiling also says this.
 
 ## Landing
 
+Read the target repository's landing rules and workflow triggers before opening
+the pull request. If CI runs on `pull_request: ready_for_review`, use the
+[Full CI gate](../ci-speed/SKILL.md#full-ci-gate) as follows:
+
+- Create new pull requests with `gh pr create --draft` in step 5. For an
+  existing ready pull request, reuse a verified passing or active run for the
+  same reviewed head and base. If a fresh request is needed, convert it to a
+  draft with `gh pr ready <url> --undo` before updating or repairing it.
+- After code review passes, verify the remote head and current base still
+  match the reviewed commits. If either changed, update and review again.
+  With push access, run `gh pr ready <url>` on the verified draft to request
+  CI. Do this before waiting, including after a repair. Do not rerun old jobs.
+- Wait for the required run on that candidate and verify its result before
+  asking to merge. If the request fails or the required check never appears,
+  leave the PR open. A local pass or a diagnostic workflow cannot replace it.
+
+For automatic CI, keep the usual PR creation and wait. For another manual
+trigger, follow the repository's documented request procedure instead.
+
 1. Confirm that `git status --porcelain` prints nothing. The reviewed head is
    `HEAD`.
 2. Fetch the default branch. If it is not an ancestor of `HEAD`, merge
@@ -242,13 +261,15 @@ without a merge. The contract's Round ceiling also says this.
    lookup verified. Otherwise open the pull request with `gh pr create
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
-6. Wait for checks as the contract says. If a check fails, fix it, rerun
-   acceptance, review again, and push. Right after the push, build the
+6. Request manual CI as above, then wait for checks as the contract says.
+   If a check fails, fix it, rerun acceptance, review again, and push.
+   Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
-   with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Then wait
-   again. When the same check still fails after the third fix attempt, stop
-   fixing it. That is a stall: apply the Stall rule of the contract's Delegated
-   decisions, then the contract's Round ceiling, as its Checks and merge says.
+   with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request
+   manual CI as above before waiting again. When the same check still fails
+   after the third fix attempt, stop fixing it. That is a stall: apply the
+   Stall rule of the contract's Delegated decisions, then the contract's
+   Round ceiling, as its Checks and merge says.
 7. Confirm that `gh pr view <url> --json headRefOid,baseRefName` shows the
    reviewed head and the default branch. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run
