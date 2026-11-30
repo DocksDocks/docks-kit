@@ -62,12 +62,13 @@ install) reports zero untrusted dependencies with scripts. Neither
 `@parcel/watcher` nor `esbuild` is in the consumer graph.
 
 The install prints no peer dependency warning. The root pins `effect`,
-`@effect/platform-bun`, and `@effect/platform-node-shared` at exactly `4.1.2`.
-`@effect/platform-bun@4.1.2` also pins `@effect/platform-node-shared` at
-exactly `4.1.2`, and both packages accept `effect@^4.1.2` as a peer. So a
-fresh registry resolution installs exactly one copy of each package. The root
-pin of `@effect/platform-node-shared` lets the offline nested-copy guard catch
-a copy that lags behind the pinned release.
+`@effect/platform-bun`, and `@effect/platform-node-shared` at one exact
+version, which the root `package.json` records. `@effect/platform-bun` pins
+`@effect/platform-node-shared` at exactly its own version, and both packages
+accept `effect` at a caret over that version as a peer. So a fresh registry
+resolution installs exactly one copy of each package. The root pin of
+`@effect/platform-node-shared` lets the offline nested-copy guard catch a copy
+that lags behind the pinned release.
 
 ## 3. curl installer (POSIX)
 
