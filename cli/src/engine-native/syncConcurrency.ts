@@ -7,6 +7,16 @@
 export type SyncConcurrency = 1 | 2 | 3;
 export type SyncTask<T> = () => Promise<T>;
 
+type PoolState =
+  | { readonly kind: "accepting"; nextIndex: number }
+  | { readonly kind: "draining"; readonly index: number; readonly reason: unknown };
+
+function drainAfterFailure(state: PoolState, index: number, reason: unknown): PoolState {
+  return state.kind === "draining" && state.index < index
+    ? state
+    : { kind: "draining", index, reason };
+}
+
 /**
  * Run input-ordered tasks with bounded overlap. Once one task rejects, queued
  * tasks stay queued while already-started tasks drain; the earliest rejection
@@ -17,27 +27,20 @@ export async function runBounded<T>(
   concurrency: SyncConcurrency,
 ): Promise<Array<T>> {
   const results = new Array<T>(tasks.length);
-  const failures = new Map<number, unknown>();
-  let nextIndex = 0;
-  let stopped = false;
+  const pool: { state: PoolState } = { state: { kind: "accepting", nextIndex: 0 } };
 
   const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
-    for (;;) {
-      if (stopped || nextIndex >= tasks.length) return;
-      const index = nextIndex;
-      nextIndex += 1;
+    while (pool.state.kind === "accepting" && pool.state.nextIndex < tasks.length) {
+      const index = pool.state.nextIndex++;
       try {
         results[index] = await tasks[index]!();
-      } catch (error) {
-        failures.set(index, error);
-        stopped = true;
+      } catch (reason) {
+        pool.state = drainAfterFailure(pool.state, index, reason);
       }
     }
   });
   await Promise.all(workers);
 
-  for (let index = 0; index < tasks.length; index += 1) {
-    if (failures.has(index)) throw failures.get(index);
-  }
+  if (pool.state.kind === "draining") throw pool.state.reason;
   return results;
 }

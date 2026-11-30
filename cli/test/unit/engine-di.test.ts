@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { runBounded, runEngineNative } from "../../src/engine-native";
 import { syncLockPath } from "../../src/engine-native/scratch";
@@ -92,6 +93,35 @@ describe("sync pipeline coordinator", () => {
     first.reject(firstFailure);
     await result;
     expect(queued).toBe(false);
+  });
+
+  it("waits for active work before rejecting with an undefined reason", async () => {
+    const failing = deferred<void>();
+    const active = deferred<void>();
+    const events: Array<string> = [];
+    const run = runBounded(
+      [
+        () => failing.promise,
+        () => active.promise,
+        async () => {
+          events.push("queued task started");
+        },
+      ],
+      2,
+    );
+    const settled = run.then(
+      () => events.push("fulfilled"),
+      (reason: unknown) => {
+        expect(reason).toBeUndefined();
+        events.push("rejected");
+      },
+    );
+    failing.reject(undefined);
+    await nextTurn();
+    expect(events).toEqual([]);
+    active.resolve();
+    await settled;
+    expect(events).toEqual(["rejected"]);
   });
 });
 
