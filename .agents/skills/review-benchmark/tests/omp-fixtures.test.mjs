@@ -307,8 +307,7 @@ test('the code-reviewer fixture records its reads, the column cut, and a middle 
 
 test('transcripts counts the head and tail of the recorded middle cut as read and not the 809 lines between', () => {
   const file = 'CodeReview253Fixture.jsonl';
-  // The details of the recorded middle cut: a read of a file of 1521 lines that shows lines 1-348 and 1158-1521, with
-  // `displayContent.lineNumbers` 1 to 1521.
+  // The recorded tail ends at 1522. The scorer clips it to the synthetic diff's last line, 1521.
   const middle = records(fixtureText(file))
     .filter((entry) => entry.type === 'message' && entry.message.role === 'toolResult')
     .map((entry) => entry.message.details)

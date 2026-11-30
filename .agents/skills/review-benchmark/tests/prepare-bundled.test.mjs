@@ -535,13 +535,14 @@ const STALE_STAMPS = [
 ];
 
 // The fixture of bundledRepo with a workspace `ws` whose case A holds the R1 run STALE_RUN, which `case` prepared with
-// the bundled project, and `plain`, the project of an ordinary `agents` run with the configuration low. `caseB` is the
-// case file of case B, `cli(...args)` runs the copied prepare.mjs on Bun, and `stamp(fields)` writes the meta.json of
-// the run of case A with its configuration and `fields`.
+// the bundled project `project` from the case file `caseA`, and `plain`, the project of an ordinary `agents` run with
+// the configuration low. `caseB` is the case file of case B, `cli(...args)` runs the copied prepare.mjs on Bun, and
+// `stamp(fields)` writes the meta.json of the run of case A with its configuration and `fields`.
 function bundledWorkspace() {
-  const { root, script, writeCase, runCase, seed, fix } = bundledRepo();
+  const { root, project, script, writeCase, runCase, seed, fix } = bundledRepo();
   const ws = path.join(root, 'ws');
-  const prepared = runCase(writeCase(CASE_A, { seed, fix }), 'R1', ws);
+  const caseA = writeCase(CASE_A, { seed, fix });
+  const prepared = runCase(caseA, 'R1', ws);
   assert.equal(prepared.status, 0, prepared.stderr);
   const plain = path.join(root, 'plain');
   put(plain, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
@@ -550,7 +551,7 @@ function bundledWorkspace() {
   const runDir = path.join(ws, STALE_RUN);
   const { config } = readJson(path.join(runDir, 'meta.json'));
   const stamp = (fields) => put(runDir, 'meta.json', { config, ...fields });
-  return { ws, plain, caseB, cli, stamp };
+  return { root, ws, project, plain, caseA, caseB, cli, stamp, config };
 }
 
 // Runs `args`, an otherwise valid request of ordinary arms, once for each stamp of STALE_STAMPS on the run of case A:
@@ -651,17 +652,234 @@ test('sequential-plan refuses a workspace with a bundled run of another or no re
   assert.ok(fs.existsSync(path.join(ws, 'run-plan.json')));
 });
 
+// Plan #262 round 1: the scan before a write finds the bundled runs by their actual run folders. The arm of a code case
+// (R1, V1, and their A/A copies AR1 and AV1) marks a bundled run also when the run lost its prompt, block, and stamp;
+// the variant arm V1 of a plan case is no bundled arm. The scan reads no metadata of an ordinary run or of a folder
+// without run folders, and a link to a case, arm, or run folder does not hide a stale run. A refusal stays one line
+// without raw control characters, whatever the workspace data and paths hold.
+
+// A control character, a line break, and text that a terminal would show as a line of its own.
+const FORGED = '\u001b[2K\nforged';
+const UNSAFE = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+
+// The message of the workspace check of `ws` before a write (prepare.checkPreparationWorkspace), or null when the
+// check passes.
+function scanProblem(ws) {
+  assert.equal(typeof prepare.checkPreparationWorkspace, 'function', 'prepare.mjs exports no checkPreparationWorkspace');
+  try {
+    prepare.checkPreparationWorkspace(ws);
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+// A copy of the workspace of bundledWorkspace, whose run of case A records the vendored release, at `name` under
+// `root`, changed by `edit(ws, run)` (`run` is the folder of STALE_RUN in the copy).
+function workspaceCopy({ root, ws, stamp }, name, edit) {
+  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
+  const copy = path.join(root, name);
+  fs.cpSync(ws, copy, { recursive: true, verbatimSymlinks: true });
+  edit(copy, path.join(copy, STALE_RUN));
+  return copy;
+}
+
+// Leaves `run` with the files `files` only (relative path to content).
+function replaceRun(run, files) {
+  fs.rmSync(run, { recursive: true, force: true });
+  fs.mkdirSync(run, { recursive: true });
+  for (const [file, content] of Object.entries(files)) put(run, file, content);
+}
+
+// Moves the folder `dir` to `target` and leaves a link to it at `dir`.
+function linkAway(dir, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.renameSync(dir, target);
+  fs.symlinkSync(target, dir, 'dir');
+}
+
+test('the preparation scan finds a bundled run of a code case by its stamp, its block, or its arm alone', () => {
+  const fixture = bundledWorkspace();
+  const { config } = fixture;
+  const scenarios = [
+    ['a stale stamp only', 'R1-low', { 'meta.json': { config, bundledOmp: OLDER_OMP } }],
+    ['an unrecorded block only', 'R1-low', { 'meta.json': { config }, 'blocks/reviewer.md': 'reply\n' }],
+    ['an R1 run without prompt, block, and stamp', 'R1-low', { 'meta.json': { config } }],
+    ['an empty R1 run', 'R1-low', {}],
+    ['a V1 run without prompt, block, and stamp', 'V1-low', { 'meta.json': { config } }],
+    ['an A/A copy of R1 without prompt, block, and stamp', 'AR1-low', { 'meta.json': { config } }],
+    ['an empty A/A copy of V1', 'AV1-low', {}],
+  ];
+  for (const [index, [label, arm, files]] of scenarios.entries()) {
+    const ws = workspaceCopy(fixture, `scan-${index}`, (copy, run) => {
+      const armDir = path.join(copy, CASE_A, arm);
+      if (arm !== 'R1-low') fs.renameSync(path.dirname(run), armDir);
+      replaceRun(path.join(armDir, 'run-1'), files);
+    });
+    const problem = scanProblem(ws);
+    assert.notEqual(problem, null, `${label}: the scan passes`);
+    const runLabel = path.join(CASE_A, arm, 'run-1');
+    assert.ok(problem.includes(runLabel), `${label}: the refusal does not name ${runLabel}: ${problem}`);
+    assert.ok(problem.includes('fresh --out'), `${label}: ${problem}`);
+    assert.equal(UNSAFE.test(problem), false, `${label}: ${JSON.stringify(problem)}`);
+  }
+});
+
+test('the preparation scan passes plan variants, ordinary metadata, and folders without run folders', () => {
+  const fixture = bundledWorkspace();
+  const { config } = fixture;
+  const caseData = readJson(path.join(fixture.ws, CASE_A, 'case.json'));
+  const scenarios = [
+    [
+      'the variant arm V1 and its A/A copy of a plan case',
+      (copy) => {
+        put(copy, 'plan-1/case.json', { ...caseData, id: 'plan-1', kind: 'plan' });
+        for (const arm of ['V1-low', 'AV1-low']) {
+          put(copy, `plan-1/${arm}/run-1/meta.json`, { config });
+          put(copy, `plan-1/${arm}/run-1/prompts/plan.txt`, 'agent: review-bench-variant-1-low\n');
+        }
+      },
+    ],
+    [
+      'an ordinary run with a truncated meta.json',
+      (copy) => {
+        put(copy, `${CASE_B}/case.json`, { ...caseData, id: CASE_B });
+        put(copy, `${CASE_B}/C1-low/run-1/meta.json`, '{"config": {"name": "lo');
+        put(copy, `${CASE_B}/C1-low/run-1/prompts/full.txt`, 'agent: review-bench-candidate-low\n');
+      },
+    ],
+    [
+      'a notes/case.json that holds {} and no run folders',
+      (copy) => {
+        put(copy, 'notes/case.json', {});
+        put(copy, 'notes/drafts/todo.md', '# Later\n');
+      },
+    ],
+    ['a truncated notes/case.json and no run folders', (copy) => put(copy, 'notes/case.json', '{"id": "no')],
+  ];
+  for (const [index, [label, edit]] of scenarios.entries()) {
+    const ws = workspaceCopy(fixture, `pass-${index}`, edit);
+    assert.equal(scanProblem(ws), null, label);
+  }
+});
+
+test('the preparation scan reports malformed data of a run folder on one line without raw control characters', () => {
+  const fixture = bundledWorkspace();
+  const caseData = readJson(path.join(fixture.ws, CASE_A, 'case.json'));
+  const folder = `forged${FORGED}`;
+  const scenarios = [
+    [
+      'a truncated meta.json of a bundled run under a forged path',
+      `ws${FORGED}`,
+      (_copy, run) => put(run, 'meta.json', `{"config": "${FORGED}`),
+    ],
+    [
+      'a forged case kind of a case with a run folder',
+      'kind',
+      (copy) => {
+        put(copy, `${folder}/case.json`, { ...caseData, id: folder, kind: `code${FORGED}` });
+        fs.mkdirSync(path.join(copy, folder, 'R1-low', 'run-1'), { recursive: true });
+      },
+    ],
+    [
+      'a forged case id of a case with a run folder',
+      'id',
+      (copy) => {
+        put(copy, 'other/case.json', { ...caseData, id: `other${FORGED}` });
+        fs.mkdirSync(path.join(copy, 'other', 'R1-low', 'run-1'), { recursive: true });
+      },
+    ],
+    [
+      'a truncated case.json with forged text of a case with a run folder',
+      'json',
+      (copy) => {
+        put(copy, `${folder}/case.json`, `{"id": "${FORGED}`);
+        fs.mkdirSync(path.join(copy, folder, 'R1-low', 'run-1'), { recursive: true });
+      },
+    ],
+  ];
+  for (const [label, name, edit] of scenarios) {
+    const problem = scanProblem(workspaceCopy(fixture, name, edit));
+    assert.notEqual(problem, null, `${label}: the scan passes`);
+    assert.equal(UNSAFE.test(problem), false, `${label}: ${JSON.stringify(problem)}`);
+  }
+});
+
+test('the preparation scan does not skip a stale run behind a linked case, arm, or run folder', () => {
+  const fixture = bundledWorkspace();
+  const { root, stamp } = fixture;
+  const scenarios = [
+    ['case', (run) => path.dirname(path.dirname(run))],
+    ['arm', (run) => path.dirname(run)],
+    ['run', (run) => run],
+  ];
+  for (const [label, linked] of scenarios) {
+    const ws = workspaceCopy(fixture, `linked-${label}`, (_copy, run) => {
+      put(run, 'meta.json', { config: fixture.config, bundledOmp: OLDER_OMP });
+      const dir = linked(run);
+      linkAway(dir, path.join(root, `store-${label}`, path.basename(dir)));
+    });
+    const problem = scanProblem(ws);
+    assert.notEqual(problem, null, `a linked ${label} folder hides the stale run`);
+    assert.equal(UNSAFE.test(problem), false, `${label}: ${JSON.stringify(problem)}`);
+  }
+  stamp({ bundledOmp: BUNDLED_OMP_VERSION });
+});
+
+test('case --extend refuses to write through a linked case folder that holds a stale bundled run', () => {
+  const { root, ws, project, caseA, cli, stamp } = bundledWorkspace();
+  stamp({ bundledOmp: OLDER_OMP });
+  const store = path.join(root, 'store', CASE_A);
+  linkAway(path.join(ws, CASE_A), store);
+  const before = [treeOf(ws), treeOf(store)];
+  const result = cli('case', '--case', caseA, '--arms', 'V1', '--runs', '1', '--out', ws, '--project', project, '--extend');
+  const error = result.stderr.trim();
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.ok(error.startsWith('prepare.mjs: '), error);
+  assert.equal(error.includes('\n'), false, error);
+  assert.deepEqual([treeOf(ws), treeOf(store)], before, 'the refused request changed the linked case');
+});
+
+test('case and sequential-plan write beside unrelated malformed metadata and a notes/case.json', () => {
+  const { ws, plain, caseB, cli } = bundledWorkspace();
+  const caseData = readJson(path.join(ws, CASE_A, 'case.json'));
+  put(ws, 'notes/case.json', {});
+  put(ws, 'code-8/case.json', { ...caseData, id: 'code-8' });
+  put(ws, 'code-8/C1-low/run-1/meta.json', '{"config": {"name": "lo');
+  const written = cli('case', '--case', caseB, '--arms', 'C1', '--runs', '1', '--out', ws, '--project', plain);
+  assert.equal(written.status, 0, written.stderr);
+  assert.ok(fs.existsSync(path.join(ws, CASE_B, 'C1-low', 'run-1', 'meta.json')));
+  const planned = cli(
+    'sequential-plan',
+    '--cases',
+    caseB,
+    '--reference',
+    'C1@low',
+    '--candidates',
+    'B0@low',
+    '--looks',
+    '1,2',
+    '--out',
+    path.join(path.dirname(ws), 'ws-plan'),
+    '--project',
+    plain,
+  );
+  assert.equal(planned.status, 0, planned.stderr);
+});
+
 test('case refuses a bundled arm of a project whose bundled agents another or no recorded release rendered', () => {
-  const { root, project, writeCase, runCase, seed, fix } = bundledRepo();
+  const { root, project, script, writeCase, runCase, seed, fix } = bundledRepo();
   const casePath = writeCase(CASE_A, { seed, fix });
-  const refuses = (name, bundled) => {
-    put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled });
+  const refuses = (name, bundled, dir = project) => {
+    put(dir, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled });
     const out = path.join(root, `ws-${name}`);
-    const result = runCase(casePath, 'R1', out);
+    const args = ['case', '--case', casePath, '--arms', 'R1', '--runs', '1', '--out', out, '--project', dir];
+    const result = spawnSync(BUN_RUNTIME, [script, ...args], { encoding: 'utf8' });
     const error = result.stderr.trim();
     assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`);
     assert.ok(error.startsWith('prepare.mjs: '), `${name}: ${error}`);
     assert.equal(error.includes('\n'), false, `${name}: the refusal spans lines: ${error}`);
+    assert.equal(/[\p{Cc}\p{Zl}\p{Zp}]/u.test(error), false, `${name}: ${JSON.stringify(error)}`);
     assert.ok(isEmptyOut(out), `${name}: the refused call wrote into ${out}`);
     return error;
   };
@@ -683,6 +901,12 @@ test('case refuses a bundled arm of a project whose bundled agents another or no
     const error = refuses(name, bundled);
     assert.ok(error.includes('missing or non-string ompVersion'), `${name}: ${error}`);
   }
+  // A control character of the project path prints as an escape too, in each refusal of the recorded version.
+  const forgedProject = path.join(root, `project${forged}`);
+  const olderAt = refuses('control-path-older', { ompVersion: OLDER_OMP }, forgedProject);
+  assert.ok(olderAt.includes(OLDER_OMP), olderAt);
+  const missingAt = refuses('control-path-missing', {}, forgedProject);
+  assert.ok(missingAt.includes('missing or non-string ompVersion'), missingAt);
   // The vendored release prepares the same case.
   put(project, '.omp/agents/review-bench-configs.json', {
     configs: [CONFIGS.low],
