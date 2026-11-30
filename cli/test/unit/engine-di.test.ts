@@ -2,26 +2,28 @@ import { describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { runBounded, runEngineNative } from "../../src/engine-native";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { makeEngineServices } from "../../src/engine-native/services";
 
 describe("sync pipeline coordinator", () => {
-  function deferred<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((onResolve, onReject) => {
-      resolve = onResolve;
-      reject = onReject;
-    });
-    return { promise, resolve, reject };
+  function gatedFailure(reason: unknown) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    return {
+      release: resolve,
+      task: async () => {
+        await promise;
+        throw reason;
+      },
+    };
   }
 
   it("caps overlap and returns results in selection order", async () => {
     const names = ["first", "second", "third"] as const;
-    const controls = names.map(() => deferred<string>());
-    const thirdStarted = deferred<void>();
+    const controls = names.map(() => Promise.withResolvers<string>());
+    const thirdStarted = Promise.withResolvers<void>();
     const started: Array<string> = [];
     let active = 0;
     let maxActive = 0;
@@ -48,8 +50,8 @@ describe("sync pipeline coordinator", () => {
   });
 
   it("runs the next pipeline only after the prior one settles at cap one", async () => {
-    const first = deferred<number>();
-    const secondStarted = deferred<void>();
+    const first = Promise.withResolvers<number>();
+    const secondStarted = Promise.withResolvers<void>();
     const started: Array<string> = [];
     const run = runBounded(
       [
@@ -72,14 +74,14 @@ describe("sync pipeline coordinator", () => {
   });
 
   it("drains started pipelines, stops queued work, and reports the first input failure", async () => {
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const second = gatedFailure(new Error("second failed"));
     const firstFailure = new Error("first failed");
+    const first = gatedFailure(firstFailure);
     let queued = false;
     const run = runBounded(
       [
-        async () => await first.promise,
-        async () => await second.promise,
+        first.task,
+        second.task,
         async () => {
           queued = true;
           return "should not run";
@@ -88,10 +90,42 @@ describe("sync pipeline coordinator", () => {
       2,
     );
     const result = expect(run).rejects.toBe(firstFailure);
-    second.reject(new Error("second failed"));
-    first.reject(firstFailure);
+    second.release();
+    first.release();
     await result;
     expect(queued).toBe(false);
+  });
+
+  it("keeps an undefined rejection when a later input fails during drain", async () => {
+    const failing = gatedFailure(undefined);
+    const active = gatedFailure(new Error("later input failed"));
+    const events: Array<string> = [];
+    const run = runBounded(
+      [
+        failing.task,
+        active.task,
+        async () => {
+          events.push("queued task started");
+        },
+      ],
+      2,
+    );
+    const settled = run.then(
+      () => events.push("fulfilled"),
+      (reason: unknown) => {
+        events.push("rejected");
+        return reason;
+      },
+    );
+    failing.release();
+    try {
+      await nextTurn();
+      expect(events).toEqual([]);
+    } finally {
+      active.release();
+    }
+    expect(await settled).toBeUndefined();
+    expect(events).toEqual(["rejected"]);
   });
 });
 
