@@ -90,7 +90,7 @@ Each fact must hold. Otherwise request the gate again or leave the pull request 
 - Every job of attempt 1 has the result `success`, the `Full CI` job too.
 - The tested merge commit has two parents: the reviewed base, which is still the base tip, and the head.
 - Check the commit GitHub evaluates. If the current test merge commit has checks or commit statuses, use its result; otherwise use the head. On that commit require the latest `Full CI` from the requested run and attempt: match job ID, GitHub Actions app ID 15368, suite ID and `success`. Do not require a second copy on the other commit. A matching name alone is insufficient ([head and merge commit](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit)).
-- `mergeStateStatus` is `CLEAN`, and the merge box shows `Full CI` as passed. `BEHIND` means update the branch and request again. `BLOCKED` means a rule is not met: read it in the merge box. A lost or missing result is a failed check, not permission to bypass the rule.
+- Read `mergeStateStatus` for diagnosis, not as a substitute for required checks. `BEHIND` calls for an update and a new request. An optional failure can show `UNSTABLE` even when required checks pass. Check the repository's merge policy separately. Merge only when the merge box accepts the correlated required result and the repository permits the merge.
 
 ## Triggers and concurrency
 

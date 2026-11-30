@@ -150,7 +150,7 @@ Confirm that the gate passes on the current tree, fails on each of a plain type 
 
 ```sh
 ( # the subshell keeps the trap and exit out of your shell
-  gate() { bun run typecheck; }   # or pnpm run typecheck
+  gate() { bun run typecheck --pretty false; }   # forward this compiler option through the project's typecheck script
   gate >/dev/null 2>&1 || { echo "fix the current tree first" >&2; exit 2; }
   probe="src/effect-setup-probe-$$.ts"   # a folder in tsconfig "include"
   log="$(mktemp)" || exit 2

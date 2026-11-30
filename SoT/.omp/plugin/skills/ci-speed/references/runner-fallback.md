@@ -49,7 +49,7 @@ gh variable set CI_RUNNER_LINUX --body ubuntu-24.04                  # this repo
 gh variable set CI_RUNNER_LINUX --org <org> --repos <repo-a>,<repo-b> --body checklane-2vcpu-ubuntu-2404  # only repositories with the vendor app
 ```
 
-`gh variable delete CI_RUNNER_LINUX` does not select GitHub-hosted runners when an organization variable reaches the repository: the run then reads the organization value, which can be a vendor label. Delete the repository variable only when this command prints nothing or a GitHub-hosted label: `gh api "repos/OWNER/REPO/actions/organization-variables" --paginate --jq '.variables[] | select(.name == "CI_RUNNER_LINUX") | .value'` ([organization variables for a repository](https://docs.github.com/en/rest/actions/variables#list-repository-organization-variables)).
+Keep the explicit GitHub-hosted override during fallback. Deleting it can restore an organization variable that selects the unavailable vendor.
 
 - GitHub larger runners need a Team or Enterprise plan and a custom label that you create. Without them, use the standard label as the literal (https://docs.github.com/en/actions/concepts/runners/larger-runners).
 - Keep gate jobs, for example the aggregate required check, on `ubuntu-slim` in both modes when they fit its limits (https://docs.github.com/en/actions/reference/runners/github-hosted-runners). It has no vendor twin. It is a small unprivileged container with no Docker and a 15-minute job cap.
@@ -70,9 +70,9 @@ Agree a queue threshold with the owner before the first switch, for example 10 m
    - Checklane: check that the label has the [documented form](checklane.md#labels). Then read the Runners and Billing pages for room, credit, and the spend limit.
    - Blacksmith: check that the app is installed on the repository ([onboarding](blacksmith.md#onboarding)). Then read https://status.blacksmith.sh and the billing settings.
 3. Report the cause to the owner. The owner decides whether to switch.
-4. The owner sets the repository variable of each queued class to its GitHub-hosted label, for example `gh variable set CI_RUNNER_LINUX --body ubuntu-24.04`. Do not delete the variable unless the inherited value is known to be GitHub-hosted ([Runner variable](#runner-variable-with-a-literal-fallback)). A job without a variable needs a reviewed pull request that changes `runs-on` back.
+4. The owner sets the repository variable of each queued class to its GitHub-hosted label, for example `gh variable set CI_RUNNER_LINUX --body ubuntu-24.04`. A job without a variable needs a reviewed pull request that changes `runs-on` back.
 5. Cancel the waiting run with `gh run cancel <run-id>`. Wait until it stops: `gh run watch <run-id>`.
-6. Request the required check again with a new event, the way the repository requests it. Rerunning the cancelled run is not a new request: a gate that authorizes only the first attempt rejects it. With a ready-for-review gate, convert the pull request back to draft (`gh pr ready <pr> --undo`), review the exact head and base again, and the maintainer marks it ready (`gh pr ready <pr>`). A new run reads the variable again. A `workflow_dispatch` run does not satisfy a required pull request check (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
+6. Follow the [full CI request procedure](../SKILL.md#full-ci-gate): convert to draft, update the branch, review the exact head and base, then mark ready. The new run reads the new variable. Do not rerun the cancelled attempt.
 7. Check the label of each job in the new run with the command in [Proof](#proof). A missing or queued required result never permits a merge.
 
 Switch back to the vendor only when the owner approves it and the cause is fixed.
@@ -98,6 +98,6 @@ Switch back to the vendor only when the owner approves it and the cause is fixed
 Test both modes once before the first real switch. Use a manual, non-gating workflow (`workflow_dispatch`) when the repository has one, so the test starts no required check.
 
 1. The owner runs `gh variable set CI_RUNNER_LINUX --body <approved-vendor-label>`. Start one run.
-2. The owner runs `gh variable set CI_RUNNER_LINUX --body ubuntu-24.04`, the GitHub-hosted label. Start one more run. Prove a deleted variable separately, only after the inherited value passes the check in [Runner variable](#runner-variable-with-a-literal-fallback).
+2. The owner sets the repository override to `ubuntu-24.04`. Start a new run. Keep the override in place while using GitHub-hosted runners.
 3. For each run, print the label and the runner of every job: `gh api "repos/OWNER/REPO/actions/runs/<run-id>/jobs" --jq '.jobs[] | [.name, (.labels | join(",")), .runner_name] | @tsv'`. Check each label against the mode. The "Set up job" log also names the runner.
 4. Check that release jobs and gate jobs show their literal GitHub-hosted labels in both runs.

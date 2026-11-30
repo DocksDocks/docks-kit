@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-11-30"
-  content_hash: "98f359b3c60857935d37e4f7c9dedf7f9b109eec4d155d7a8ace8994f0627ec2"
+  content_hash: "568e398563505c78a9426304f751c808fc23e715cf684cc8b9626f01e2241322"
 ---
 
 # CI Speed
@@ -214,8 +214,10 @@ jobs:
       - env: { RESULTS: "${{ toJSON(needs) }}" }
         run: | # name each job ID: a missing job or result is null, not success
           test "$GITHUB_RUN_ATTEMPT" = 1
-          jq -e '[.request.result, .test.result] | all(. == "success")' <<< "$RESULTS"
+          jq -e 'has("request") and has("test") and all(.[]; .result == "success")' <<< "$RESULTS"
 ```
+
+When adding a job, add its ID to both `needs` and the required-ID check. The aggregate rejects a missing required ID or a non-success result from any dependency.
 
 Runner variable ([`vars` context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context)):
 

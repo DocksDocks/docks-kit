@@ -59,20 +59,13 @@ jobs:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun install --frozen-lockfile
 
-      # Inputs travel through env, never interpolated into the script body, and
-      # each host keeps the parent shell the gate uses so behaviour matches.
-      # The shells are explicit because `runs-on` is an expression: without them
-      # actionlint reads every body as bash and shellcheck flags $env: as $env.
-      - name: Targeted tests (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Run selected tests
+        shell: node {0}
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bunx --no-install vitest run $env:PROBE_TESTS --reporter=$env:PROBE_REPORTER
-
-      - name: Targeted tests (POSIX)
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bunx --no-install vitest run "$PROBE_TESTS" --reporter="$PROBE_REPORTER"
+        run: |
+          const { spawnSync } = require('node:child_process');
+          const run = spawnSync('bun', ['x', '--no-install', 'vitest', 'run', process.env.PROBE_TESTS,
+            '--reporter', process.env.PROBE_REPORTER], { stdio: 'inherit' });
+          if (run.error) throw run.error;
+          process.exitCode = run.status ?? 1;

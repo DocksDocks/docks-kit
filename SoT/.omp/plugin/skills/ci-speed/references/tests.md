@@ -62,7 +62,7 @@ export default defineConfig({ test: { environment: 'node', projects: [
 ```yaml
 permissions: { contents: read }
 jobs:
-  test: # a full gate job: list test and report in the needs of the aggregate
+  test: # add test and report to both the aggregate's needs and its required-ID check
     needs: request
     if: github.run_attempt == '1' # a re-run reuses the first authorization
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
