@@ -816,6 +816,8 @@ test('a linked round cannot hide a stale flat run, and a second name for a compa
   assert.match(scanProblem(ws), /fresh --out/);
   stamp({ bundledOmp: BUNDLED_OMP_VERSION });
   assert.equal(scanProblem(ws), null);
+  replaceRun(run, { 'round-1/meta.json': { bundledOmp: BUNDLED_OMP_VERSION } });
+  assert.equal(scanProblem(ws), null, 'the round container is not a second bundled run');
 });
 
 test.skipIf(process.getuid?.() === 0)('preparation reports inaccessible cases but skips excluded links', () => {
@@ -829,11 +831,31 @@ test.skipIf(process.getuid?.() === 0)('preparation reports inaccessible cases bu
     fs.symlinkSync(path.join(hidden, 'input'), path.join(notes, 'snapshot'));
     put(notes, 'case.json', {});
     assert.equal(scanProblem(ws), null);
+    fs.unlinkSync(path.join(notes, 'case.json'));
+    fs.symlinkSync(path.join(hidden, 'input', 'case.json'), path.join(notes, 'case.json'));
+    assert.equal(scanProblem(ws), null, 'no run needs the linked notes marker');
     fs.chmodSync(notes, 0);
     assert.match(scanProblem(ws), /EACCES/);
   } finally {
     fs.chmodSync(notes, 0o700);
     fs.chmodSync(hidden, 0o700);
+  }
+});
+
+test.skipIf(process.getuid?.() === 0)('lookup errors in ordinary run artifacts stop the scan', () => {
+  const { ws } = bundledWorkspace();
+  const run = path.join(ws, CASE_A, 'C1-low', 'run-1');
+  for (const name of ['prompts', 'blocks', 'meta.json']) {
+    const target = path.join(run, name);
+    if (name === 'meta.json') put(run, name, {});
+    else fs.mkdirSync(target, { recursive: true });
+    fs.chmodSync(target, 0);
+    try {
+      const problem = scanProblem(ws);
+      assert.ok(problem?.includes(target) && problem.includes('EACCES'), problem);
+    } finally {
+      fs.chmodSync(target, 0o700);
+    }
   }
 });
 
@@ -849,6 +871,20 @@ test('preparation rejects non-string case identity and non-regular metadata', ()
   fs.unlinkSync(file);
   fs.mkdirSync(file);
   assert.match(scanProblem(ws), /regular file/);
+});
+
+test('preparation rejects a FIFO without waiting for a writer', () => {
+  const { ws, plain, caseB } = bundledWorkspace();
+  const fifo = path.join(ws, STALE_RUN, 'meta.json');
+  fs.unlinkSync(fifo);
+  const made = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  const result = spawnSync(BUN_RUNTIME, [
+    path.join(SKILL_DIR, 'scripts', 'prepare.mjs'), 'case', '--case', caseB,
+    '--arms', 'C1', '--runs', '1', '--out', ws, '--project', plain,
+  ], { timeout: 5000, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.error?.message ?? result.stderr);
+  assert.match(result.stderr, /regular file/);
 });
 
 test('the preparation scan does not skip a stale run behind a linked case, arm, or run folder', () => {

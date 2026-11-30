@@ -828,23 +828,24 @@ export function readWorkspace(ws) {
 // `isBundledArm(kind, armFolder)`, which prepare.mjs takes from its arms), or when its meta.json records `bundledOmp`.
 // Malformed metadata of an ordinary run records no stamp. Escape values and read errors before printing them.
 export function checkPreparationRuns(ws, isBundledArm) {
-  for (const folder of scanRead(ws, (dir) => directories(dir, true), true) ?? []) {
+  const folders = scanRead(ws, (dir) => directories(dir, true), true) ?? [];
+  for (const folder of folders) {
     const caseDir = path.join(ws, folder);
     const caseFile = path.join(caseDir, 'case.json');
-    if (!scanRead(caseFile, fs.statSync, true)) continue;
+    if (!scanRead(caseFile, fs.lstatSync, true)) continue;
     let kind;
-    for (const arm of scanFolders(caseDir, (name) => !CASE_INPUTS.has(name))) {
+    for (const arm of scanFolders(caseDir, (name) => name !== 'case.json' && !CASE_INPUTS.has(name))) {
       const armDir = path.join(caseDir, arm);
       const runs = scanFolders(armDir, (name) => RUN_DIR.test(name));
       if (runs.length === 0) continue;
-      kind ??= preparationKind(caseFile, folder);
+      kind ??= preparationKind(caseFile, folder, folders);
       if (kind === null) break; // A second name for a case that the scan visits under its recorded id.
       const bundledArm = isBundledArm(kind, arm);
       for (const run of runs) {
         const runDir = path.join(armDir, run);
         const rounds = scanFolders(runDir, (name) => ROUND_DIR.test(name));
         for (const dir of [runDir, ...rounds.map((round) => path.join(runDir, round))]) {
-          const problem = preparationProblem(dir, bundledArm);
+          const problem = preparationProblem(dir, bundledArm && (dir !== runDir || !rounds.length));
           if (problem !== null) {
             fail(
               `bundled run ${refusalField(path.relative(ws, dir))} has ${problem}; use a fresh --out for omp ${BUNDLED_OMP_VERSION}`,
@@ -880,7 +881,7 @@ function readScanFile(file, optional = false) {
 }
 
 // The kind of a case of checkPreparationRuns, from its case.json `file` in the case folder `folder`.
-function preparationKind(file, folder) {
+function preparationKind(file, folder, folders) {
   const text = readScanFile(file);
   let caseData;
   try {
@@ -892,7 +893,7 @@ function preparationKind(file, folder) {
   if (caseData.id !== folder) {
     const dir = path.dirname(file);
     const id = caseData.id;
-    if (id && id !== '.' && id !== '..' && path.basename(id) === id && scanRead(dir, fs.lstatSync).isSymbolicLink()) {
+    if (folders.includes(id) && scanRead(dir, fs.lstatSync).isSymbolicLink()) {
       const other = scanRead(path.join(path.dirname(dir), id), fs.realpathSync, true);
       if (other === scanRead(dir, fs.realpathSync)) return null;
     }
