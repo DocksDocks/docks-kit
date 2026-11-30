@@ -25,7 +25,7 @@ Before you copy a snippet, read the highest release tag of each action: `git ls-
 | Checklane holds new jobs in the queue when free minutes and credit run out, at a spend limit, or at its concurrency limit | A budget stop looks like stuck queued jobs | https://checklane.sh/docs/runners/concurrency#waiting |
 | Blacksmith has no hard spend cap. It can suspend an account that is behind on payment | Same symptom: queued jobs | https://docs.blacksmith.sh/introduction/settings, https://docs.blacksmith.sh/about/terms-of-service |
 | `runs-on` accepts only the `github`, `needs`, `strategy`, `matrix`, `vars`, and `inputs` contexts | `secrets`, `env`, `runner`, and `steps` cannot choose the runner | https://docs.github.com/en/actions/reference/workflows-and-actions/contexts |
-| Configuration variables are empty in fork pull request runs. Dependabot runs get them. An empty `runs-on` fails | Every `runs-on` expression needs a literal fallback. Fork code then runs on the GitHub-hosted literal | https://github.com/orgs/community/discussions/44322, https://github.com/orgs/community/discussions/44088 |
+| Configuration variables are empty in fork pull request runs, unless a private repository sends secrets and variables to fork workflows. Dependabot runs get them. An empty `runs-on` fails | Every `runs-on` expression needs a literal fallback. Fork code then runs on the GitHub-hosted literal. In a private repository, the owner first verifies that fork workflows get no write token, secrets, or variables ([owner approval](checklane.md#owner-approval)) | https://github.com/orgs/community/discussions/44322, https://github.com/orgs/community/discussions/44088, https://docs.github.com/en/rest/actions/permissions#get-private-repo-fork-pr-workflow-settings-for-a-repository |
 
 ## Runner variable with a literal fallback
 
@@ -41,13 +41,15 @@ jobs:
     timeout-minutes: 45
 ```
 
-The owner switches a class with `gh`, the GitHub command-line interface (CLI), in a clone. Outside a clone, add `-R OWNER/REPO` (https://cli.github.com/manual/gh_variable_set). A repository variable overrides an organization variable of the same name. Environment-level variables cannot choose the runner (https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
+The owner switches a class with `gh`, the GitHub command-line interface (CLI), in a clone. Outside a clone, add `-R OWNER/REPO` (https://cli.github.com/manual/gh_variable_set). A repository variable overrides an organization variable of the same name, so the fallback sets the repository variable to an explicit GitHub-hosted label. Environment-level variables cannot choose the runner (https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
 
 ```bash
 gh variable set CI_RUNNER_LINUX --body checklane-2vcpu-ubuntu-2404   # this repository to the approved vendor label
-gh variable delete CI_RUNNER_LINUX                                   # back to the organization value or the literal
+gh variable set CI_RUNNER_LINUX --body ubuntu-24.04                  # this repository to GitHub-hosted, whatever the organization sets
 gh variable set CI_RUNNER_LINUX --org <org> --repos <repo-a>,<repo-b> --body checklane-2vcpu-ubuntu-2404  # only repositories with the vendor app
 ```
+
+`gh variable delete CI_RUNNER_LINUX` does not select GitHub-hosted runners when an organization variable reaches the repository: the run then reads the organization value, which can be a vendor label. Delete the repository variable only when this command prints nothing or a GitHub-hosted label: `gh api "repos/OWNER/REPO/actions/organization-variables" --paginate --jq '.variables[] | select(.name == "CI_RUNNER_LINUX") | .value'` ([organization variables for a repository](https://docs.github.com/en/rest/actions/variables#list-repository-organization-variables)).
 
 - GitHub larger runners need a Team or Enterprise plan and a custom label that you create. Without them, use the standard label as the literal (https://docs.github.com/en/actions/concepts/runners/larger-runners).
 - Keep gate jobs, for example the aggregate required check, on `ubuntu-slim` in both modes when they fit its limits (https://docs.github.com/en/actions/reference/runners/github-hosted-runners). It has no vendor twin. It is a small unprivileged container with no Docker and a 15-minute job cap.
@@ -68,9 +70,9 @@ Agree a queue threshold with the owner before the first switch, for example 10 m
    - Checklane: check that the label has the [documented form](checklane.md#labels). Then read the Runners and Billing pages for room, credit, and the spend limit.
    - Blacksmith: check that the app is installed on the repository ([onboarding](blacksmith.md#onboarding)). Then read https://status.blacksmith.sh and the billing settings.
 3. Report the cause to the owner. The owner decides whether to switch.
-4. The owner switches the class back: `gh variable delete CI_RUNNER_LINUX`. A job without a variable needs a reviewed pull request that changes `runs-on` back.
+4. The owner sets the repository variable of each queued class to its GitHub-hosted label, for example `gh variable set CI_RUNNER_LINUX --body ubuntu-24.04`. Do not delete the variable unless the inherited value is known to be GitHub-hosted ([Runner variable](#runner-variable-with-a-literal-fallback)). A job without a variable needs a reviewed pull request that changes `runs-on` back.
 5. Cancel the waiting run with `gh run cancel <run-id>`. Wait until it stops: `gh run watch <run-id>`.
-6. Request the required check again, the way the repository requests it, for example: remove and apply the request label again. A new run reads the variable again. A `workflow_dispatch` run does not satisfy a required pull request check (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
+6. Request the required check again with a new event, the way the repository requests it. Rerunning the cancelled run is not a new request: a gate that authorizes only the first attempt rejects it. With a ready-for-review gate, convert the pull request back to draft (`gh pr ready <pr> --undo`), review the exact head and base again, and the maintainer marks it ready (`gh pr ready <pr>`). A new run reads the variable again. A `workflow_dispatch` run does not satisfy a required pull request check (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
 7. Check the label of each job in the new run with the command in [Proof](#proof). A missing or queued required result never permits a merge.
 
 Switch back to the vendor only when the owner approves it and the cause is fixed.
@@ -80,8 +82,8 @@ Switch back to the vendor only when the owner approves it and the cause is fixed
 | Feature | Checklane | Blacksmith | GitHub-hosted | Portable choice |
 |---|---|---|---|---|
 | `actions/cache`, `actions/setup-*` caches | Checklane cache ([docs](https://checklane.sh/docs/caching)) | Blacksmith cache ([docs](https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions)) | GitHub cache | Keep the upstream actions. The backends do not share entries, so the first run after each switch is cold |
-| Package stores without a step | npm, pnpm, yarn, Go, pip, cargo, Playwright, from default-branch runs ([docs](https://checklane.sh/docs/caching/package-folders)) | Go, Turborepo, and Bazel server-side caches, when an admin turns them on ([blacksmith.md](blacksmith.md#caches)) | Absent | Keep an explicit cache step, so GitHub-hosted runs stay warm |
-| Cache writes | Default branch only, from `push`, `schedule`, or `workflow_dispatch` ([docs](https://checklane.sh/docs/security/cache-trust)) | Branch-scoped with Branch Protection on ([blacksmith.md](blacksmith.md#onboarding)) | Branch-scoped | Save caches only from trusted default-branch runs. Where CI runs only on request, seed them with a manual `workflow_dispatch` run |
+| `actions/cache` writes | A job reads its own branch, then the default branch, and saves to its own branch. A pull request never saves into the default-branch cache ([docs](https://checklane.sh/docs/security/cache-trust)) | Branch-scoped with Branch Protected Caches on ([blacksmith.md](blacksmith.md#onboarding)) | A pull request run saves under its own ref and reads the base branch ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Pull request entries help only that pull request. Seed the shared default-branch entries from a trusted default-branch run. Where CI runs only on request, use a manual `workflow_dispatch` run on the default branch |
+| Package stores without a step | npm, pnpm, yarn, Go, pip, cargo, Playwright. Every job restores them. Only a successful `push`, `schedule`, or `workflow_dispatch` run on the default branch, from the repository itself, saves them ([docs](https://checklane.sh/docs/caching/package-folders)) | Go, Turborepo, and Bazel server-side caches, when an admin turns them on ([blacksmith.md](blacksmith.md#caches)) | Absent | Keep an explicit cache step, so GitHub-hosted runs stay warm. Seed the Checklane stores with the same default-branch run |
 | Docker `cache-from`/`cache-to` `type=gha` | Not documented. Check with `gh cache list` after one run | GitHub cache ([docs](https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions)) | GitHub cache | Set `scope=<image>` on both keys ([docs](https://docs.docker.com/build/cache/backends/gha/)) |
 | `useblacksmith/build-push-action`, `useblacksmith/setup-docker-builder` | Not supported | Works | Not supported. The builder falls back to a local builder unless `nofallback: true` ([README](https://github.com/useblacksmith/setup-docker-builder)) | Gate each with `if: startsWith(vars.CI_RUNNER_LINUX, 'blacksmith-')`. Add a `docker/*` twin with `if: ${{ !startsWith(vars.CI_RUNNER_LINUX, 'blacksmith-') }}`: a leading `!` needs `${{ }}` |
 | `useblacksmith/stickydisk` | Empty folder, keeps nothing ([compare](https://checklane.sh/compare/blacksmith)) | Persistent disk | Plain directory that does not persist ([source](https://github.com/useblacksmith/stickydisk/blob/main/src/main.ts)) | Gate it. Use `actions/cache` elsewhere |
@@ -96,6 +98,6 @@ Switch back to the vendor only when the owner approves it and the cause is fixed
 Test both modes once before the first real switch. Use a manual, non-gating workflow (`workflow_dispatch`) when the repository has one, so the test starts no required check.
 
 1. The owner runs `gh variable set CI_RUNNER_LINUX --body <approved-vendor-label>`. Start one run.
-2. The owner runs `gh variable delete CI_RUNNER_LINUX`. Start one more run.
+2. The owner runs `gh variable set CI_RUNNER_LINUX --body ubuntu-24.04`, the GitHub-hosted label. Start one more run. Prove a deleted variable separately, only after the inherited value passes the check in [Runner variable](#runner-variable-with-a-literal-fallback).
 3. For each run, print the label and the runner of every job: `gh api "repos/OWNER/REPO/actions/runs/<run-id>/jobs" --jq '.jobs[] | [.name, (.labels | join(",")), .runner_name] | @tsv'`. Check each label against the mode. The "Set up job" log also names the runner.
 4. Check that release jobs and gate jobs show their literal GitHub-hosted labels in both runs.

@@ -80,6 +80,7 @@ These modes give fast local feedback. Never use them in the required gate.
 - `--since-last-run` turns on `experimental.recordDependencies` and the `mtime` provider. A test file that failed in its last run, a new test file, and a test without a record always run. It needs the Vitest cache, and `--clearCache` starts over.
 - The records do not see a file that no test loaded, such as a new `.env` or `__mocks__` file. A `git checkout` or an unpacked archive that sets old modification times hides an edit. So do not copy the cache to another checkout or a CI runner.
 - Neither mode sees inputs that tests do not import: data files, YAML, shell scripts, and the files a subprocess reads. Add a direct regression test for each such input, or run the full suite.
+- With `--changed`, a change to a `forceRerunTriggers` file (by default each `package.json` and the Vitest and Vite config files) runs the whole suite. Vitest documents that trigger for the Git diff only, and the defaults leave out lockfiles. So after a manifest or lockfile change, run the full suite, with no filter.
 - `vitest related` cannot be combined with `--changed` or `--since-last-run`.
 - Run the full suite once, with no filter, before you request the gate.
 
@@ -143,6 +144,6 @@ pre-push:
 - Nx: https://nx.dev/docs/features/ci-features/affected
 - Turborepo: https://turborepo.com/docs/reference/run
 - pnpm: https://pnpm.io/filtering, https://pnpm.io/cli/list
-- Changed-file modes: https://vitest.dev/guide/recipes/affected-tests, https://vitest.dev/guide/cli#since-last-run, https://vitest.dev/config/changed, https://vitest.dev/config/experimental#experimental-recorddependencies, https://bun.com/docs/test, https://jestjs.io/docs/cli, https://playwright.dev/docs/test-cli
+- Changed-file modes: https://vitest.dev/guide/recipes/affected-tests, https://vitest.dev/guide/cli#since-last-run, https://vitest.dev/config/changed, https://vitest.dev/config/forcereruntriggers, https://vitest.dev/config/experimental#experimental-recorddependencies, https://bun.com/docs/test, https://jestjs.io/docs/cli, https://playwright.dev/docs/test-cli
 - Required checks: https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks, https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions
 - Hooks: https://lefthook.dev/configuration/run, https://lefthook.dev/configuration/parallel, https://typicode.github.io/husky/how-to.html, https://pre-commit.com/, https://git-scm.com/docs/git-push, https://git-scm.com/docs/githooks

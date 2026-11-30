@@ -146,20 +146,27 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 
 ## Setup check
 
-Confirm that the gate passes on the current tree and fails on each of a plain type error, an Effect error, and an Effect warning. The warning probe uses `globalDateInEffect`, which the block above sets to `warning`. With another config, use a rule that the config sets to `warning`. The probe gets a unique name in a folder of the tsconfig `include`. No-clobber mode (`set -C`) never writes over a file, and the trap removes only the probe.
+Confirm that the gate passes on the current tree, fails on each of a plain type error, an Effect error, and an Effect warning, and passes again after the probe is gone. Each probe must make the gate exit nonzero and print the expected category and rule for the probe file, so an unrelated failure, for example an unresolved `effect` import or a compiler crash, does not count. The warning probe uses `globalDateInEffect`, which the block above sets to `warning`. With another config, use a rule that the config sets to `warning`. The probe gets a unique name in a folder of the tsconfig `include`. No-clobber mode (`set -C`) never writes over a file, and the trap removes only the probe and the log.
 
 ```sh
 ( # the subshell keeps the trap and exit out of your shell
-  bun run typecheck || { echo "fix the current tree first" >&2; exit 2; }   # or pnpm run typecheck
+  gate() { bun run typecheck; }   # or pnpm run typecheck
+  gate >/dev/null 2>&1 || { echo "fix the current tree first" >&2; exit 2; }
   probe="src/effect-setup-probe-$$.ts"   # a folder in tsconfig "include"
+  log="$(mktemp)" || exit 2
+  trap 'rm -f -- "$log"' EXIT
   (set -C; : > "$probe") || exit 2
-  trap 'rm -f -- "$probe"' EXIT
-  for body in 'export const plain: Effect.Effect<number> = Effect.succeed("x")' \
-    'export const floating = Effect.gen(function*() { Effect.log("never runs") })' \
-    'export const clock = Effect.sync(() => Date.now())'; do
-    printf 'import { Effect } from "effect"\n%s\n' "$body" >| "$probe"
-    if bun run typecheck >/dev/null 2>&1; then echo "gate passed: $body" >&2; exit 1; fi
-  done
+  trap 'rm -f -- "$probe" "$log"' EXIT
+  expect() { # $1: probe code; $2: pattern that the gate must print for the probe file
+    printf 'import { Effect } from "effect"\n%s\n' "$1" >| "$probe" || exit 2
+    if gate >"$log" 2>&1; then echo "gate passed: $1" >&2; exit 1; fi
+    grep -F -- "$probe(" "$log" | grep -Eq -- "$2" || { echo "missing '$2' for: $1" >&2; cat -- "$log" >&2; exit 1; }
+  }
+  expect 'export const plain: Effect.Effect<number> = Effect.succeed("x")' ': error TS2322: '
+  expect 'export const floating = Effect.gen(function*() { Effect.log("never runs") })' ': error TS[0-9]+: .*effect\(floatingEffect\)$'
+  expect 'export const clock = Effect.sync(() => Date.now())' ': warning TS[0-9]+: .*effect\(globalDateInEffect\)$'
+  rm -f -- "$probe" || exit 2
+  gate >/dev/null 2>&1 || { echo "gate fails after the probe is removed" >&2; exit 1; }
   echo "setup check passed"
 )
 ```

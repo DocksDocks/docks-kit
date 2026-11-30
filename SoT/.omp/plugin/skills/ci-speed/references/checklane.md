@@ -40,7 +40,7 @@ A third party runs the repository code and receives the job secrets. The reposit
    - Organization Members and Self-hosted runners read and write.
    - Actions read, for the dashboard.
    - Contents, Pull requests, and Workflows write, for the pull requests that change `runs-on`. Checklane uses them only when you pick jobs to move.
-3. The secrets and tokens that each moved job reads. The app cannot read repository secrets. The runner still gets each secret that a step uses, as on any runner ([isolation](https://checklane.sh/docs/security)). A workflow from a fork gets no secrets.
+3. The secrets and tokens that each moved job reads. The app cannot read repository secrets. The runner still gets each secret that a step uses, as on any runner ([isolation](https://checklane.sh/docs/security)). A fork pull request run gets a read-only `GITHUB_TOKEN` and no secrets by default. In a private repository, the settings under Settings > Actions > General, Fork pull request workflows, can send fork code a write token and every secret and variable ([fork settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#enabling-workflows-for-forks-of-private-repositories)). Before fork code runs through the gate or on Checklane, the owner checks that `send_write_tokens_to_workflows` and `send_secrets_and_variables` are `false` in both `gh api repos/OWNER/REPO/actions/permissions/fork-pr-workflows-private-repos` and `gh api orgs/<org>/actions/permissions/fork-pr-workflows-private-repos`.
 4. The jobs to move. Name each job and its label.
 5. The spend controls: a spend limit, the credit amount, and whether auto top-up is on ([spend](https://checklane.sh/docs/billing/spend)).
 
@@ -72,7 +72,7 @@ Sources: [pricing and credit](https://checklane.sh/docs/billing), [free minutes]
 
 - Compare cost per job, not rate alone. Per job: Checklane cost = vCPUs × billed seconds ÷ 60 × $0.001. GitHub cost = rounded-up minutes × the rate of the runner class.
 - Rounding matters for short jobs. Example at list price: a 25-second job on 2 vCPUs costs about $0.0008 on Checklane and $0.006 on a private `ubuntu-24.04` runner, because GitHub bills a whole minute.
-- Count the included use first. Monthly vCPU-minutes = jobs a month × vCPUs × median job minutes. Below 6,000, Checklane compute costs nothing.
+- Count the included use first. Monthly vCPU-minutes = the sum, over every job, of vCPUs × billed seconds ÷ 60. Do not multiply a median: 60 one-minute jobs and 40 forty-minute jobs on 4 vCPUs use 6,640 vCPU-minutes, while job count × median gives 400. For a forecast, add runs a month × vCPUs × mean billed minutes for each job class. Below 6,000, Checklane compute costs nothing.
 - Cached disks are not available yet. When they come, credit pays for them and free minutes do not ([billing](https://checklane.sh/docs/billing#cached-disk-charges)).
 - Vendor claims, for example "75% less than GitHub", compare paid GitHub rates. They do not apply to free public-repository runners ([pricing](https://checklane.sh/pricing)).
 
@@ -97,9 +97,9 @@ Warning: in each case GitHub shows the job as queued, not failed. GitHub does no
 
 Sources: [cache security](https://checklane.sh/docs/security/cache-trust), [caching](https://checklane.sh/docs/caching).
 
-- Keep `actions/cache`. It works without a change. A job reads its own branch, then the default branch, and saves to its own branch. A pull request never saves into the default-branch cache.
-- Checklane also keeps some package stores without a step: npm, pnpm, yarn, Go, pip, cargo, and Playwright ([dependency caching](https://checklane.sh/docs/caching/package-folders)). The Bun cache is not in the list, so keep its `actions/cache` step. Checklane saves these stores only from a successful `push`, `schedule`, or `workflow_dispatch` run on the default branch, from the repository itself.
-- In a repository where CI runs only on request, no `push` run seeds these caches. Seed them with a manual `workflow_dispatch` run on the default branch before you measure warm jobs.
+- Keep `actions/cache`. It works without a change. A job reads its own branch, then the default branch, and saves to its own branch, so a pull request run can save entries for itself. A pull request never saves into the default-branch cache.
+- Checklane also keeps some package stores without a step: npm, pnpm, yarn, Go, pip, cargo, and Playwright ([dependency caching](https://checklane.sh/docs/caching/package-folders)). The Bun cache is not in the list, so keep its `actions/cache` step. Every job restores these stores. Checklane saves them only from a successful `push`, `schedule`, or `workflow_dispatch` run on the default branch, from the repository itself.
+- In a repository where CI runs only on request, no `push` run seeds the package stores or the default-branch `actions/cache` entries. Seed both with a manual `workflow_dispatch` run on the default branch before you measure warm jobs.
 - The GitHub cache and the Checklane cache do not share entries. The first run after each switch is cold.
 
 ## Evaluation

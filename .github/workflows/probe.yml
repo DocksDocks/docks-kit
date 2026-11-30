@@ -42,6 +42,14 @@ jobs:
       PROBE_TESTS: ${{ inputs.tests }}
       PROBE_REPORTER: ${{ inputs.reporter }}
     steps:
+      - name: Validate test filter
+        shell: node {0}
+        run: |
+          const filter = process.env.PROBE_TESTS;
+          if (!filter || filter.trim() !== filter || filter.startsWith('-')) {
+            console.error('Provide a nonempty file or directory filter, not a Vitest option.');
+            process.exit(2);
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-bun-cache

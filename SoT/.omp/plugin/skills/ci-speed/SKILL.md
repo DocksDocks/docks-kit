@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-11-30"
-  content_hash: "228715e9d2cb5fee188dde229f8f3fee6c84bc578ee56fd03392b54cd9df2ff6"
+  content_hash: "98f359b3c60857935d37e4f7c9dedf7f9b109eec4d155d7a8ace8994f0627ec2"
 ---
 
 # CI Speed
@@ -15,7 +15,7 @@ This skill makes continuous integration (CI) runs faster and cheaper. It targets
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 <constraint>
-Full CI is mandatory before each merge, and it runs only on request. A maintainer with push access requests it on the current pull request head, which is up to date with the base. Before the request, the maintainer reviews the changes to the workflows and to the commands that CI runs. No routine full CI runs on open, update, push, or schedule. A new head or a moved base makes the result stale. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
+Full CI is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows and to the commands that CI runs at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule. A new head or a moved base makes the result stale. A re-run never counts: request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
 </constraint>
 
 <constraint>
@@ -75,14 +75,15 @@ A faster job off the critical path saves billed minutes only. It does not cut th
 
 ## Full CI gate
 
-The gate is one workflow on `pull_request: types: [labeled]`. Its aggregate job is the only required context, and it gets that name only when the event added `run-ci`. Workflow rules, the ruleset, and the verification commands are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
+The gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
 
-1. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs. The gate runs the workflow file of the pull request merge commit, so an unreviewed change runs as the gate.
+1. Keep the pull request a draft while it changes. If it is ready, convert it back: `gh pr ready --undo <pr>`.
 2. Update the branch until it is up to date with the base.
-3. A maintainer with push access adds `run-ci`. If the label is already present, remove it and add it again: only the add event starts the gate.
-4. Verify the run before the merge: the label actor and run actors, the event, the run head, the tested merge commit and its parents, each job result, and the required context from the GitHub Actions app. Use the commands in [references/github-actions.md](references/github-actions.md#verify-a-gate-result).
-5. After a new push or a base update, request the gate again. After a failure, fix the cause and request again.
-6. Merge only when the ruleset shows the required context as passed on the current head. A local pass, a manual probe, an empty check list, or an older run does not count.
+3. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs, at that head and base. Record both SHAs. The gate runs the workflow file of the test merge commit, so an unreviewed change runs as the gate. For a pull request from a fork, also check the [fork settings](references/github-actions.md#fork-pull-requests).
+4. Confirm that the head and the base still match the review. Then a maintainer with push access marks the pull request ready: `gh pr ready <pr>`. This also requests code owner reviews.
+5. Verify before the merge: the ready event and its actor, the run event, attempt, and actors, each job result, the tested merge commit and its parents, and the `Full CI` check that GitHub evaluates. Follow [references/github-actions.md](references/github-actions.md#verify-a-gate-result).
+6. To retry after a failure, a push, or a base update, start again at step 1. Never re-run the gate: a re-run keeps the first authorization and earlier job results, so `Full CI` fails on every attempt after the first.
+7. Merge only when the merge box accepts that `Full CI` result on the current head. A local pass, a manual probe, an empty check list, a re-run, or an older run does not count.
 
 For diagnostics, use a `workflow_dispatch` workflow with one runner and one test filter. GitHub does not count its checks as required pull request checks, so it can never unlock a merge. Do not change release workflows for this gate.
 
@@ -91,7 +92,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 | Measured bottleneck | First lever | Proof | Reference |
 |---|---|---|---|
 | Queue time | Check the plan concurrency limit and the runner label. Then try an approved third-party runner: Checklane first for eligible private Linux x64 jobs. | Queue median and p90 per label fall | [references/measure.md](references/measure.md), [references/checklane.md](references/checklane.md), [references/blacksmith.md](references/blacksmith.md) |
-| Routine or duplicate runs | Remove `push`, `schedule`, and the default `pull_request` types from CI. Full CI runs on the `run-ci` label only. Diagnostics use `workflow_dispatch`. | The event inventory shows only label and dispatch runs; release triggers are unchanged | [references/github-actions.md](references/github-actions.md#triggers-and-concurrency) |
+| Routine or duplicate runs | Remove `push`, `schedule`, and every `pull_request` type except `ready_for_review` from CI. Diagnostics use `workflow_dispatch`. | The event inventory shows only ready-for-review and dispatch runs; release triggers are unchanged | [references/github-actions.md](references/github-actions.md#triggers-and-concurrency) |
 | Serial single job | Split independent checks into parallel jobs or in-job parallel steps | Critical path falls; billed minutes reported | [references/github-actions.md](references/github-actions.md) |
 | Checkout | Keep `fetch-depth: 1`. If the job needs history, use `fetch-depth: 0` with `filter: blob:none`. | Checkout step falls; history commands still work | [references/github-actions.md](references/github-actions.md) |
 | Install | Frozen install of only the packages that the job needs | Install step falls; lockfile unchanged | [references/js-toolchain.md](references/js-toolchain.md) |
@@ -110,7 +111,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 | Runner class | Use it for | Limits |
 |---|---|---|
 | GitHub-hosted standard (`ubuntu-latest`, `ubuntu-24.04`, `ubuntu-24.04-arm`) | The default for every job | Specs differ for public and private repositories. Free in public repositories. |
-| `ubuntu-slim` | Small gate jobs: aggregate checks, labelers, small format checks | 1 vCPU, 15-minute job limit, unprivileged container, no Docker-in-Docker |
+| `ubuntu-slim` | Small gate jobs: aggregate checks, API-only jobs, small format checks | 1 vCPU, 15-minute job limit, unprivileged container, no Docker-in-Docker |
 | GitHub larger runners | CPU-bound jobs on Team or Enterprise Cloud plans | Billed in public repositories too. Smaller pools can add queue time. |
 | Checklane | Private Linux x64 jobs, evaluated first, after owner approval | Linux x64 only. Separate bill. The vendor runs your code with the job secrets. Public repositories stay on free GitHub-hosted runners. |
 | Blacksmith and other vendors | Queue time or CPU time, after the owner approves the vendor | Separate bill. The vendor runs your code with your secrets. |
@@ -122,7 +123,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 - For Blacksmith setup, read [references/blacksmith.md](references/blacksmith.md).
 - For one workflow that runs on both runner types, read [references/runner-fallback.md](references/runner-fallback.md).
 
-Rule: each `runs-on` that reads a variable keeps a literal GitHub-hosted fallback. GitHub passes no configuration variables to `pull_request` runs from forks, and an empty `runs-on` fails ([community discussion](https://github.com/orgs/community/discussions/44322)).
+Rule: each `runs-on` that reads a variable keeps a literal GitHub-hosted fallback. Fork pull request runs get no configuration variables unless a private repository sends secrets and variables to fork workflows, which the gate forbids. An empty `runs-on` fails ([community discussion](https://github.com/orgs/community/discussions/44322)).
 
 ## BAD / GOOD
 
@@ -156,39 +157,46 @@ Cache key ([dependency caching](https://docs.github.com/en/actions/reference/wor
   with: { path: ~/.bun/install/cache, key: "${{ steps.deps.outputs.cache-primary-key }}" }
 ```
 
-Required check ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks)):
+Required check ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks), [re-runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)):
 
 ```yaml
-# BAD: another label skips the aggregate under the required name, and GitHub reads the skip as success.
-# The step also accepts skipped needs.
+# BAD: "Re-run failed jobs" runs test again under the first authorization of request.
+# The step passes when a job is missing from needs, skipped, or has no result.
+  test:
+    needs: request
   full-ci:
-    needs: [test]
-    if: always() && github.event.label.name == 'run-ci'
+    needs: [request, test]
+    if: always()
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
 ```
 
 ```yaml
-# GOOD: only an added run-ci label runs the gate. Each need must succeed.
+# GOOD: only the ready transition starts the gate. Each candidate job runs on attempt 1 only.
 on:
   pull_request:
-    types: [labeled] # no opened, synchronize, push, or schedule runs; no workflow-level concurrency
+    types: [ready_for_review] # no opened, synchronize, labeled, push, or schedule runs; no workflow-level concurrency
 permissions: { contents: read }
 jobs:
   request:
-    if: github.event.label.name == 'run-ci'
+    if: github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - env: { GH_TOKEN: "${{ github.token }}", ACTORS: "${{ github.actor }} ${{ github.triggering_actor }}" }
-        run: | # a triage user can add labels; the gate needs push access
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ACTORS: ${{ github.actor }} ${{ github.triggering_actor }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: | # the author can mark a pull request ready; the gate needs push access
           for actor in $ACTORS; do
             test "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .user.permissions.push)" = true
           done
-          echo "Tested merge $GITHUB_SHA"
+          echo "Head $HEAD_SHA, base $BASE_SHA, tested merge $GITHUB_SHA"
   test:
     needs: request
+    if: github.run_attempt == '1' # a partial re-run would otherwise reuse the old request
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -196,15 +204,17 @@ jobs:
         with: { persist-credentials: false }
       - run: <full test command, no affected-only filter>
   full-ci:
-    name: ${{ github.event.label.name == 'run-ci' && 'Full CI' || 'Ignored label' }}
+    name: Full CI # one fixed name; the job never skips
     needs: [request, test] # every gating job
-    if: always() && github.event.label.name == 'run-ci'
+    if: always()
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - env: { RESULTS: "${{ toJSON(needs) }}" }
-        run: jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+        run: | # name each job ID: a missing job or result is null, not success
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          jq -e '[.request.result, .test.result] | all(. == "success")' <<< "$RESULTS"
 ```
 
 Runner variable ([`vars` context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context)):
@@ -223,9 +233,10 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| An unrelated label satisfies or cancels the required check | The aggregate keeps the required name when `if:` skips it, or a workflow-level `concurrency` group puts each label run together | Give the aggregate another name on other events, and drop workflow-level concurrency, as in the GOOD required check |
-| Each later label reruns the gate | Jobs test `contains(github.event.pull_request.labels.*.name, 'run-ci')`, which stays true while the label stays | Test `github.event.label.name == 'run-ci'` |
-| The merge box still waits after a passed gate | A new push or a base update made the head stale, or the required context comes from another app | Update the branch and request the gate again. Require the context with `integration_id` 15368. |
+| A push to a ready pull request starts no gate, and the merge box waits | Only `ready_for_review` starts the gate, and the strict rule needs a result on the current head | Convert to draft, update, review, and mark ready again, as in [Full CI gate](#full-ci-gate) |
+| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition |
+| The ready event runs no tests | The pull request author or another user without push access marked it ready | A maintainer converts it to draft and marks it ready |
+| The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |
 | `bun check` or `bun fmt` runs something unexpected | A `package.json` script with the same name runs instead ([check](https://bun.com/docs/runtime/check), [fmt](https://bun.com/docs/format)) | Use `bun check --no-script` and `bun fmt --no-script --check` |
 | `bun lint` prints `Script not found "lint"` | Bun 1.4.5 has no native linter; `bun lint` only runs a `lint` script | Run the linter binary, for example `bun x --no-install oxlint` |
@@ -240,7 +251,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 ## References
 
 - [references/measure.md](references/measure.md): queue, setup, and work per job; failures, timeouts, and cold runs; billed minutes and wall time; the report template.
-- [references/github-actions.md](references/github-actions.md): the manual full CI gate, its ruleset and verification, triggers, concurrency, path filters, job graph, checkout, caching, artifacts, timeouts, runner classes, and merge queue.
+- [references/github-actions.md](references/github-actions.md): the manual full CI gate, fork settings, its ruleset and verification, triggers, concurrency, path filters, job graph, checkout, caching, artifacts, timeouts, runner classes, and merge queue.
 - [references/js-toolchain.md](references/js-toolchain.md): install, format, lint, and type check for JavaScript and TypeScript projects (Bun, pnpm, npm).
 - [references/tests.md](references/tests.md): test runner speed, isolation, sharding, and proof that no test was lost.
 - [references/affected-and-hooks.md](references/affected-and-hooks.md): affected-only feedback, changed-file test modes, skip-logic proof, and pre-push hooks.
@@ -248,7 +259,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 - [references/blacksmith.md](references/blacksmith.md): Blacksmith runners.
 - [references/runner-fallback.md](references/runner-fallback.md): one workflow for a third-party runner (Checklane or Blacksmith) and GitHub-hosted runners, with a manual fallback.
 
-Ideas restated, no text copied: enesgules `optimise-github-actions` (https://github.com/enesgules/dotfiles/tree/main/skills/optimise-github-actions), Owen Gretzinger's CI post (https://x.com/owengretzinger/status/2117003552472355024), and Linear's CI post (https://linear.app/now/ci-bottleneck-reworked).
+Ideas restated, no text copied: enesgules `optimise-github-actions` (https://github.com/enesgules/stack/tree/main/skills/optimise-github-actions), Owen Gretzinger's CI post (https://x.com/owengretzinger/status/2117003552472355024), and Linear's CI post (https://linear.app/now/ci-bottleneck-reworked).
 
 ## Report a problem with this skill
 

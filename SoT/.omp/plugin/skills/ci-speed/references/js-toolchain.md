@@ -97,13 +97,15 @@ diff <(printf '%s\n' "$old_codes") <(printf '%s\n' "$new_codes")
 
 ## Job sketches
 
-Both sketches are jobs of the full gate, which `github-actions.md` describes: add `needs: request` and list each job in the aggregate. They use `runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}`, which `runner-fallback.md` explains. The release marked Latest can be an older major. So verify each action major before you copy a sketch: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+Both sketches are candidate jobs of the full gate, which `github-actions.md` describes: keep the `request` job, and list `check` in the needs of the aggregate. They use `runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}`, which `runner-fallback.md` explains. The release marked Latest can be an older major. So verify each action major before you copy a sketch: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
 
 ```yaml
 # Bun project. package.json has "packageManager": "bun@<version>".
 permissions: { contents: read }
 jobs:
   check:
+    needs: request
+    if: github.run_attempt == '1' # a re-run reuses the first authorization
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -128,6 +130,8 @@ jobs:
 permissions: { contents: read }
 jobs:
   check:
+    needs: request
+    if: github.run_attempt == '1' # a re-run reuses the first authorization
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:

@@ -58,11 +58,14 @@ the native Bun checker without Effect diagnostics. For the editor, use
 ### Pull request checks
 
 CI runs on request, not when a pull request opens, receives a push, or merges.
-A maintainer reviews changes to the workflows and their commands, then applies
-`run-ci` to the up-to-date pull request. **Full CI** must pass before merge.
-If the candidate changes, remove and reapply the label after review. GitHub
-requires the named check from GitHub Actions; it does not pin workflow contents.
-The targeted `probe.yml` workflow is manual and cannot authorize a merge.
+Open a draft pull request. Update it against `main`, then review that exact
+candidate, including changes to workflows and commands they run. A maintainer
+requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
+If the head or base changes, or the run fails, convert the PR back to draft
+(`gh pr ready <pr> --undo`). Repeat the update, review and request.
+Merge only when GitHub accepts the successful required check for that candidate.
+The rule identifies GitHub Actions, not immutable workflow contents. A local
+pass or a targeted `probe.yml` run cannot authorize a merge.
 
 For local feedback, run `bun run test:changed origin/main` or `bun run test:since`.
 The latter uses local file timestamps. Neither replaces the full gate.

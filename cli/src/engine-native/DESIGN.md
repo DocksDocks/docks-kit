@@ -203,7 +203,7 @@ active logger binding.
 - `bun run golden:mutation` compares live native mutation snapshots, argv logs,
   output, and the channel and migration invariants to
   `cli/test/goldens/mutation.json`.
-- A maintainer requests `.github/workflows/parity.yml` by applying `run-ci` to a reviewed pull request. Linux runs the full unit suite with benchmark history, audit, lint, formatting, types, generated files and package smoke. macOS runs portable tests, types, generated checks and package smoke. Windows runs two unit shards alongside the type, generated and global-install checks. Linux also runs the canonical goldens, the source-entry dry run and both prove-red checks. `Full CI` requires every job to pass.
+- A maintainer requests `.github/workflows/parity.yml` by marking a reviewed, up-to-date draft pull request ready. Linux runs the full unit suite with benchmark history, audit, lint, formatting, types, generated files and package smoke. macOS runs portable tests, types, generated checks and package smoke. Windows runs two unit shards alongside the type, generated and global-install checks. Linux also runs the canonical goldens, the source-entry dry run and both prove-red checks. `Full CI` requires every job to pass on the initial attempt. Request a fresh run rather than rerunning jobs with reused results.
 - `.github/workflows/release-cli.yml` attaches the bundle's source map
   `docks-kit.js.map` to the GitHub release and publishes the npm package with
   provenance.

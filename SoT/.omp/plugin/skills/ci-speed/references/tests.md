@@ -62,7 +62,9 @@ export default defineConfig({ test: { environment: 'node', projects: [
 ```yaml
 permissions: { contents: read }
 jobs:
-  test: # in the full gate, add needs: request and list test and report in the aggregate needs
+  test: # a full gate job: list test and report in the needs of the aggregate
+    needs: request
+    if: github.run_attempt == '1' # a re-run reuses the first authorization
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy: { matrix: { shard: [1, 2, 3, 4] } }
@@ -75,7 +77,7 @@ jobs:
         with: { name: "blob-${{ matrix.shard }}", path: <report-dir>, include-hidden-files: true, retention-days: 1 }
   report:
     needs: test
-    if: ${{ !cancelled() }}
+    if: ${{ github.run_attempt == '1' && !cancelled() }}
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:   # install steps follow the checkout

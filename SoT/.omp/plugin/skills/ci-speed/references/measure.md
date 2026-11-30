@@ -102,7 +102,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 
 ## How many runs to compare
 
-- Compare runs of the same workflow, event, and runner label. Gate runs (`pull_request`, `labeled`) and manual `workflow_dispatch` runs use different cache scopes.
+- Compare runs of the same workflow, event, and runner label. Gate runs (`pull_request`, `ready_for_review`) and manual `workflow_dispatch` runs use different cache scopes.
 - Baseline: take at least 10 successful runs. For a cost audit, take at least two weeks of runs.
 - After a change, leave out the first run after a cache key change. Then take as many runs as the baseline.
 - Compare the median and the 90th percentile (p90) for each job and each bucket. Do not compare means or single runs.
@@ -111,7 +111,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 
 ## Failures, timeouts, and cold runs
 
-- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too.
+- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, a re-run fails by design, so time attempt 1 only.
 - A timeout is a failure, not a fast pass. In observed runs, a job that reached `timeout-minutes` reported `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout.
 - Example: one portable test job exceeded its 3-minute limit in 20 of 65 attempts. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
 - Report cold and warm runs apart. A run is cold after a cache key change, on a new runner image, or when its pull request has no cache yet. Gate runs are rare, so many restore from the base branch only.

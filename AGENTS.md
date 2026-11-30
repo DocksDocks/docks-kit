@@ -78,7 +78,7 @@ Spawning-suite bundle and `DOCKS_KIT_TEST_CLI_ENTRY`: `cli/AGENTS.md`.
 
 ## Landing changes
 
-Open a pull request for every change to `main`, including prose. Review changes to workflows, local actions and commands they run before requesting CI. A maintainer with push access applies `run-ci` to the reviewed, up-to-date pull request. If the head or base changes, update the branch and remove and reapply the label. Confirm the label actor and run against the reviewed head and base. Wait for GitHub to accept `Full CI` before asking to merge. A local pass, a probe, a skipped check or an earlier run cannot authorize merge. Do not push directly to `main`.
+Open a draft pull request for every change to `main`, including prose. Update the branch, then review the exact head and base, including workflows, local actions and their commands. A maintainer with push access marks the draft ready to request `Full CI`. If the head or base changes or the run fails, convert the PR to draft and repeat the update, review and request. Verify the ready event, run, attempt and tested commits. Before asking to merge, confirm that GitHub accepts the required `Full CI` from GitHub Actions on the tested candidate. A local pass, probe, skipped check or previous run cannot authorize merge. Do not push directly to `main`.
 
 Never rewrite published `main` history to correct a routing mistake. Use a follow-up commit and say what happened.
 

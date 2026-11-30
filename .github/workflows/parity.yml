@@ -2,14 +2,14 @@ name: CI
 
 on:
   pull_request:
-    types: [labeled]
+    types: [ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   request:
-    if: github.event.label.name == 'run-ci'
+    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -32,6 +32,7 @@ jobs:
   # Workflow lint runs once on its pinned Linux actionlint artifact.
   lint:
     needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -57,6 +58,7 @@ jobs:
 
   portable:
     needs: request
+    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +98,7 @@ jobs:
   # file lists together equal the unsharded list, and the test counts add up.
   portable-windows-unit:
     needs: request
+    if: github.run_attempt == '1'
     name: portable (windows-2025) unit ${{ matrix.shard }}/2
     permissions:
       contents: read
@@ -127,6 +130,7 @@ jobs:
   # shards.
   portable-windows-checks:
     needs: request
+    if: github.run_attempt == '1'
     name: portable (windows-2025) checks
     permissions:
       contents: read
@@ -185,11 +189,9 @@ jobs:
           Write-Output "docks-kit.exe sync --dry-run: exit 0"
 
   gate:
-    # GitHub accepts skipped jobs as required checks. Never give another
-    # label's skipped job the context that protects main.
-    name: ${{ github.event.label.name == 'run-ci' && 'Full CI' || 'Ignored label' }}
+    name: Full CI
     needs: [request, lint, portable, portable-windows-unit, portable-windows-checks, golden-dryrun, golden-mutation]
-    if: always() && github.event.label.name == 'run-ci'
+    if: always()
     permissions: {}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -199,12 +201,16 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         shell: node {0}
         run: |
-          const jobs = Object.values(JSON.parse(process.env.RESULTS));
-          if (!jobs.length || !jobs.every(job => job.result === 'success')) process.exit(1);
+          const jobs = JSON.parse(process.env.RESULTS);
+          const required = ['request', 'lint', 'portable', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
+          if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
+              !required.every(id => jobs[id]?.result === 'success') ||
+              !Object.values(jobs).every(job => job.result === 'success')) process.exit(1);
 
   # Snapshot lane keeps Linux-canonical goldens and their prove-red checks.
   golden-dryrun:
     needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -255,6 +261,7 @@ jobs:
 
   golden-mutation:
     needs: request
+    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
