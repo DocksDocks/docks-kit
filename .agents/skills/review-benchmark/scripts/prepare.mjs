@@ -41,6 +41,7 @@ import {
   CONTRACT_COPY,
   CONTROL_PREFIX,
   caseFilePath,
+  checkPreparationWorkspace,
   FIXER_DIR,
   FIXER_NAME,
   fixPlan,
@@ -55,6 +56,7 @@ import {
   RUN_PLAN,
   readKnown,
   readRunPlan,
+  refusalField,
   PLUGIN_LAYOUTS,
   reviewerSkillPaths,
   runLabel,
@@ -1070,8 +1072,11 @@ function parseArms(value, kind, lists) {
       );
     }
     if (spec.side === BUNDLED && lists.bundled.ompVersion !== BUNDLED_OMP_VERSION) {
+      if (typeof lists.bundled.ompVersion !== 'string') {
+        fail(`${lists.file} has a missing or non-string ompVersion for its bundled agents; run prepare.mjs agents --bundled in that project again`);
+      }
       fail(
-        `arm ${arm} runs a bundled agent of omp ${String(lists.bundled.ompVersion)} (${lists.file}), but this checkout vendors the bundled agents of omp ${BUNDLED_OMP_VERSION}; run prepare.mjs agents --bundled in that project again`,
+        `arm ${arm} runs a bundled agent of omp ${refusalField(lists.bundled.ompVersion)} (${lists.file}), but this checkout vendors the bundled agents of omp ${BUNDLED_OMP_VERSION}; run prepare.mjs agents --bundled in that project again`,
       );
     }
     if (spec.side !== BUNDLED && lists.bundled) {
@@ -1627,6 +1632,7 @@ export function sequentialPlan(options, repo) {
   if (fs.existsSync(file)) {
     fail(`${file} exists; a sequential decision declares its plan once, so choose another --out`);
   }
+  fromScore(() => checkPreparationWorkspace(path.dirname(file)));
   const reference = parseEntry(options.reference, '--reference');
   const candidates = parseList(options.candidates, '--candidates').map((text) => parseEntry(text, '--candidates'));
   const entries = [reference, ...candidates];
@@ -1759,6 +1765,7 @@ export function prepareCase(options, repo) {
   const runs = options.sequential ? FIRST_LOOK_RUNS : parseRuns(options.runs);
   // A loop records the fixer setting, so that `score.mjs report` can check the transcript of each fixer against it.
   if (options.loop && !fixer) fail(`${configsFile} has no fixer setting; run prepare.mjs agents again`);
+  fromScore(() => checkPreparationWorkspace(path.resolve(options.out)));
   const caseDir = path.join(path.resolve(options.out), caseData.id);
   const paths = workspacePaths(caseDir, caseData);
   const addLook = options.sequential && fs.existsSync(caseDir);

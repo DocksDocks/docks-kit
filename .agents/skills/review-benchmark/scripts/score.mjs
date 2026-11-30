@@ -623,6 +623,15 @@ export function structuredProblem(reviewer, value) {
   return problems.length ? `the result fails the output schema of ${reviewer}: ${problems.join(', ')}` : null;
 }
 
+// For preparation, a recorded stamp also identifies a bundled run if its prompt is missing.
+// Scoring only consumes runs identified by their reviewer, and checks their schemas separately.
+function bundledVersionProblem(dir, bundled) {
+  const file = path.join(dir, 'meta.json');
+  const recorded = fs.existsSync(file) ? readJson(file)?.bundledOmp : undefined;
+  if ((!bundled && recorded === undefined) || recorded === BUNDLED_OMP_VERSION) return null;
+  return { version: typeof recorded === 'string' ? recorded : null };
+}
+
 // The check of `command` (`transcripts` or `findings`) before it reads a reply of a bundled reviewer. `folders` are
 // the run or round folders of the command, each `{ label, dir, reviewers }`. For each folder with a bundled reviewer
 // (see isBundledReviewer), the folder of an R1 or V1 run, it loads the output schema of each such reviewer (see
@@ -639,10 +648,10 @@ function checkBundledRuns(command, folders) {
     const bundled = reviewers.filter(isBundledReviewer);
     if (bundled.length === 0) continue;
     for (const reviewer of bundled) bundledSchema(reviewer);
-    const metaFile = path.join(dir, 'meta.json');
-    const recorded = fs.existsSync(metaFile) ? readJson(metaFile)?.bundledOmp : undefined;
-    if (typeof recorded !== 'string') unrecorded.push(refusalField(label));
-    else if (recorded !== BUNDLED_OMP_VERSION) others.push(`${refusalField(label)} (omp ${refusalField(recorded)})`);
+    const problem = bundledVersionProblem(dir, true);
+    if (problem === null) continue;
+    if (problem.version === null) unrecorded.push(refusalField(label));
+    else others.push(`${refusalField(label)} (omp ${refusalField(problem.version)})`);
   }
   const lines = [];
   if (unrecorded.length) {
@@ -760,9 +769,7 @@ function roundFolders(runDir) {
 }
 
 // One entry per review round of each run. `dir` holds the prompts, blocks, and meta.json of the round.
-export function readWorkspace(ws) {
-  if (!fs.existsSync(ws)) fail(`workspace not found: ${ws}`);
-  const runs = [];
+function* workspaceRuns(ws) {
   for (const folder of directories(ws)) {
     const caseFile = path.join(ws, folder, 'case.json');
     if (!fs.existsSync(caseFile)) continue;
@@ -778,7 +785,7 @@ export function readWorkspace(ws) {
         for (const { round, dir } of roundFolders(runDir)) {
           const prompts = baseNames(path.join(dir, 'prompts'), '.txt');
           const reviewers = [...new Set([...prompts, ...baseNames(path.join(dir, 'blocks'), '.md')])].sort(byReviewer);
-          runs.push({
+          yield {
             caseId: folder,
             caseData,
             family,
@@ -788,11 +795,26 @@ export function readWorkspace(ws) {
             dir,
             prompts: new Set(prompts),
             reviewers,
-          });
+          };
         }
       }
     }
   }
+}
+
+export function checkPreparationWorkspace(ws) {
+  if (!fs.existsSync(ws)) return;
+  for (const { dir, reviewers } of workspaceRuns(ws)) {
+    const problem = bundledVersionProblem(dir, reviewers.some(isBundledReviewer));
+    if (problem === null) continue;
+    const release = problem.version === null ? 'no recorded omp release' : `omp ${refusalField(problem.version)}`;
+    fail(`bundled run ${refusalField(path.relative(ws, dir))} has ${release}; use a fresh --out for omp ${BUNDLED_OMP_VERSION}`);
+  }
+}
+
+export function readWorkspace(ws) {
+  if (!fs.existsSync(ws)) fail(`workspace not found: ${ws}`);
+  const runs = [...workspaceRuns(ws)];
   if (runs.length === 0) fail(`no case runs under ${ws}`);
   return runs;
 }
