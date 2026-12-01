@@ -144,42 +144,41 @@ export interface ListenerStatus {
 }
 
 /**
- * The requests that one authenticated connection holds (E8 Withdrawal). A
- * withdrawal ends the set: it takes every held id in one step, so a handler
- * that did not start does not start, and a handler that ends later has no
- * claim to answer.
+ * The requests that one authenticated connection holds (E8 Withdrawal). The
+ * set exists until a withdrawal ends it: the end takes every held id in one
+ * step, so a handler that did not start does not start, a handler that ends
+ * later has no claim to answer, and no later id is admitted.
  */
 export class HeldRequests {
-  #ended = false;
-  readonly #ids = new Set<number>();
+  #ids: Set<number> | undefined = new Set();
 
   get size(): number {
-    return this.#ids.size;
+    return this.#ids?.size ?? 0;
   }
 
   /** Admits a request id; false after the end and for an id that the set holds. */
   admit(id: number): boolean {
-    if (this.#ended || this.#ids.has(id)) return false;
-    this.#ids.add(id);
+    const ids = this.#ids;
+    if (ids === undefined || ids.has(id)) return false;
+    ids.add(id);
     return true;
   }
 
   /** True while the set holds the id: the handler may start. The end takes every id. */
   mayStart(id: number): boolean {
-    return this.#ids.has(id);
+    return this.#ids?.has(id) ?? false;
   }
 
   /** Takes the right to answer the request; false when the end took it first. */
   claim(id: number): boolean {
-    return this.#ids.delete(id);
+    return this.#ids?.delete(id) ?? false;
   }
 
   /** Ends the set: gives every held id and admits no more. */
   end(): ReadonlyArray<number> {
-    this.#ended = true;
-    const ids = [...this.#ids];
-    this.#ids.clear();
-    return ids;
+    const ids = this.#ids;
+    this.#ids = undefined;
+    return ids === undefined ? [] : [...ids];
   }
 }
 
@@ -201,23 +200,48 @@ export const closeAfterDefect = (
   connection: Connection,
 ): Effect.Effect<void> => Effect.suspend(() => (held.claim(id) ? connection.close : Effect.void));
 
-/** A registration that this listener served; ended ones stay until the process ends. */
-interface Served {
+/** The identity of a registration that its entry names; it never changes. */
+interface ServedIdentity {
   readonly instanceId: string;
   readonly sessionId: string;
+  readonly startTime: number;
+  readonly secret: Buffer;
+}
+
+/**
+ * The entry that a registration owns (E8). A registration exists only after its
+ * first publication. Live: it admits requests and keeps the descriptor of its
+ * last successful publication; `stale` marks that the entry waits for a
+ * publication (replaced, or its endpoint changed), and a failed one keeps that
+ * descriptor. Withdrawing: admission has stopped; the descriptor and its stale
+ * mark stay while the withdrawal answers the held requests. Ended: the
+ * descriptor is released.
+ */
+type Publication =
+  | { readonly _tag: "Live"; readonly entry: PublishedEntry; readonly stale: boolean }
+  | { readonly _tag: "Withdrawing"; readonly entry: PublishedEntry; readonly stale: boolean }
+  | { readonly _tag: "Ended" };
+
+type LivePublication = Extract<Publication, { readonly _tag: "Live" }>;
+
+/** A registration that this listener served; ended ones stay until the process ends. */
+interface Served extends ServedIdentity {
   /** `update` changes the name and the folder; the identity stays. */
   name: string;
   cwd: string;
-  readonly startTime: number;
-  readonly secret: Buffer;
   readonly fileName: string;
-  live: boolean;
-  /** The entry needs a publication: never published, replaced, or its endpoint changed. */
-  stale: boolean;
-  /** The last successful publication; its descriptor stays until a replacement publishes. */
-  published: PublishedEntry | undefined;
+  publication: Publication;
   readonly connections: Set<ServedConnection>;
 }
+
+type LiveServed = Served & { publication: LivePublication };
+
+const isLive = (served: Served): served is LiveServed => served.publication._tag === "Live";
+
+/** Marks the entry of a live registration as waiting for a publication; its descriptor stays. */
+const markStale = (served: LiveServed): void => {
+  if (!served.publication.stale) served.publication = { ...served.publication, stale: true };
+};
 
 type HandshakeEnd =
   | { readonly _tag: "Ready"; readonly served: Served }
@@ -259,21 +283,21 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   let repairPasses = 0;
   let lastRepairFailure = "";
 
-  /** The entry of a registration; `metadata` gives the name and folder to publish. */
+  /** The entry of a registration with `metadata` as its name and folder. */
   const entryOf = (
-    served: Served,
+    identity: ServedIdentity,
     endpoint: Endpoint,
-    metadata: RegistrationUpdate = served,
+    metadata: RegistrationUpdate,
   ): RegistryEntry => ({
     version: PROTOCOL_VERSION,
-    instanceId: served.instanceId,
-    sessionId: served.sessionId,
+    instanceId: identity.instanceId,
+    sessionId: identity.sessionId,
     name: metadata.name,
     cwd: metadata.cwd,
     processId: process.pid,
     endpoint,
-    startTime: served.startTime,
-    secret: served.secret.toString("hex"),
+    startTime: identity.startTime,
+    secret: identity.secret.toString("hex"),
   });
 
   // --- Handshake and requests ---------------------------------------------------
@@ -301,7 +325,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       return yield* new TalkHandshakeFailed({ reason: "the client proof does not match" });
     }
     // The client accepts `ended` only after the listener proof, so only the secret holder can report the end.
-    if (!served.live) {
+    if (!isLive(served)) {
       yield* connection.write({ type: "ended" });
       const ended: HandshakeEnd = { _tag: "Ended" };
       return ended;
@@ -316,8 +340,8 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     served: Served,
     request: RequestFrame,
   ) {
-    // A withdrawal that came first took the request: the handler does not start.
-    if (!served.live || !link.held.mayStart(request.id)) return;
+    // A withdrawal that came first ended the set and took the request: the handler does not start.
+    if (!link.held.mayStart(request.id)) return;
     const handler = handlers.get(request.kind);
     const result: ResponseResult =
       handler === undefined
@@ -355,13 +379,14 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   };
 
   const serveRequests = Effect.fnUntraced(function* (connection: Connection, served: Served) {
-    if (!served.live) return yield* connection.finish;
+    if (!isLive(served)) return yield* connection.finish;
     const link: ServedConnection = { connection, held: new HeldRequests() };
     served.connections.add(link);
     yield* Effect.gen(function* () {
       for (;;) {
         const request = yield* Effect.flatMap(connection.read, decodeRequest);
-        if (!served.live || !link.held.admit(request.id)) continue;
+        // A withdrawal ended the set: it admits no more requests.
+        if (!link.held.admit(request.id)) continue;
         if (!admitted(served)) {
           // The withdrawal answers the held request with `not-live` and ends the connection.
           yield* withdraw(served);
@@ -419,27 +444,26 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   const bind = bindEndpoint({ folder: registry.folder, platform: options.platform, onConnection });
 
   /**
-   * Publishes the entry of a registration with `endpoint`, and with
+   * Publishes the entry of a live registration with `endpoint`, and with
    * `metadata` as its name and folder. The kept descriptor of the last
    * publication stays until the new one succeeds, and the served name and
    * folder change only then; a failure leaves the entry stale with the old
-   * name and folder, and passes up.
+   * descriptor, name and folder, and passes up.
    */
   const publishServed = Effect.fnUntraced(function* (
-    served: Served,
+    served: LiveServed,
     endpoint: Endpoint,
     metadata: RegistrationUpdate = served,
   ) {
-    served.stale = true;
-    const published = yield* registry.publish(entryOf(served, endpoint, metadata));
-    const previous = served.published;
-    served.published = published;
+    markStale(served);
+    const entry = yield* registry.publish(entryOf(served, endpoint, metadata));
+    const previous = served.publication.entry;
+    served.publication = { _tag: "Live", entry, stale: false };
     served.name = metadata.name;
     served.cwd = metadata.cwd;
-    served.stale = false;
     // A replacement of that name is published: a pending removal of the name must not remove it.
     pendingRemovals.delete(served.fileName);
-    if (previous !== undefined) yield* registry.release(previous);
+    yield* registry.release(previous);
   });
 
   const register = Effect.fn("TalkListener.register")(function* (input: RegistrationInput) {
@@ -471,23 +495,25 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         yield* registry.prepare;
         if (bound === undefined) bound = yield* bind;
         const instanceId = chosen ?? randomNameHex();
-        const served: Served = {
+        const identity: ServedIdentity = {
           instanceId,
           sessionId,
-          name: input.name,
-          cwd: input.cwd,
           startTime: yield* Clock.currentTimeMillis,
           secret: randomBytes(SECRET_BYTES),
-          fileName: entryFileName(instanceId, sessionId),
-          live: true,
-          stale: true,
-          published: undefined,
-          connections: new Set(),
         };
-        yield* publishServed(served, bound.endpoint);
-        registrations.set(targetKey(instanceId, sessionId), served);
+        // A failed first publication leaves no registration and no descriptor.
+        const entry = yield* registry.publish(entryOf(identity, bound.endpoint, input));
+        const fileName = entryFileName(instanceId, sessionId);
+        registrations.set(targetKey(instanceId, sessionId), {
+          ...identity,
+          name: input.name,
+          cwd: input.cwd,
+          fileName,
+          publication: { _tag: "Live", entry, stale: false },
+          connections: new Set(),
+        });
         servedIds.add(instanceId);
-        const registration: Registration = { instanceId, sessionId, fileName: served.fileName };
+        const registration: Registration = { instanceId, sessionId, fileName };
         return registration;
       }),
     ).pipe(
@@ -507,7 +533,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     yield* locked(
       Effect.gen(function* () {
         const served = registrations.get(targetKey(instanceId, registration.sessionId));
-        if (served === undefined || !served.live || bound === undefined) {
+        if (served === undefined || !isLive(served) || bound === undefined) {
           return yield* new TalkUpdateError({
             instanceId,
             reason: "no live registration of this listener matches",
@@ -526,13 +552,17 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     );
   });
 
-  // E8 Withdrawal: mark ended, answer held requests with not-live, close the connections, then drop the entry.
+  /**
+   * E8 Withdrawal of a live registration: stop admission and take the held
+   * requests, answer them with not-live, finish the connections, then release
+   * the descriptor and remove the entry. An ended registration is left alone.
+   */
   const endServed = Effect.fnUntraced(function* (served: Served) {
-    // One step: the registration ends and takes every held request before any other fiber runs.
-    const claims = yield* Effect.sync(() => {
-      served.live = false;
-      return [...served.connections].map((link) => ({ link, ids: link.held.end() }));
-    });
+    const live = served.publication;
+    if (live._tag !== "Live") return;
+    // One step: admission stops and every held set ends before any other fiber runs.
+    served.publication = { _tag: "Withdrawing", entry: live.entry, stale: live.stale };
+    const claims = [...served.connections].map((link) => ({ link, ids: link.held.end() }));
     for (const { link, ids } of claims) {
       for (const id of ids) {
         yield* Effect.ignore(
@@ -542,10 +572,8 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       yield* link.connection.finish;
     }
     served.connections.clear();
-    served.stale = false;
-    const published = served.published;
-    served.published = undefined;
-    if (published !== undefined) yield* registry.release(published);
+    served.publication = { _tag: "Ended" };
+    yield* registry.release(live.entry);
     const removed = yield* Effect.result(registry.remove(served.fileName));
     if (Result.isFailure(removed)) {
       pendingRemovals.add(served.fileName);
@@ -561,15 +589,14 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         const served = registrations.get(
           targetKey(registration.instanceId, registration.sessionId),
         );
-        return served === undefined || !served.live ? Effect.void : endServed(served);
+        return served === undefined ? Effect.void : endServed(served);
       }),
     );
   });
 
   // --- Lifetime (E8) ----------------------------------------------------------------
 
-  const liveServed = (): Array<Served> =>
-    [...registrations.values()].filter((served) => served.live);
+  const liveServed = (): Array<LiveServed> => [...registrations.values()].filter(isLive);
 
   const noteRepairFailure = (subject: string, error: unknown) => {
     lastRepairFailure = `${subject}: ${describeFailure(error)}`;
@@ -577,14 +604,9 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   };
 
   // One entry: check it, and publish it again when it is stale or replaced.
-  const repairEntry = Effect.fnUntraced(function* (served: Served, endpoint: Endpoint) {
-    if (
-      !served.stale &&
-      served.published !== undefined &&
-      (yield* registry.check(served.published)) === "intact"
-    ) {
-      return;
-    }
+  const repairEntry = Effect.fnUntraced(function* (served: LiveServed, endpoint: Endpoint) {
+    const { publication } = served;
+    if (!publication.stale && (yield* registry.check(publication.entry)) === "intact") return;
     yield* publishServed(served, endpoint);
   });
 
@@ -602,7 +624,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     if (!(yield* registry.folderPresent)) {
       // The entries went with the folder; on POSIX the socket went too. Windows keeps its port.
       yield* registry.prepare;
-      for (const served of live) served.stale = true;
+      for (const served of live) markStale(served);
       rebind = registry.endpointKind === "unix";
     } else if (endpointState(current) === "replaced") {
       rebind = true;
@@ -615,7 +637,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       endpoint = candidate.endpoint;
       yield* closeEndpoint(current);
       closedListeners += 1;
-      for (const served of live) served.stale = true;
+      for (const served of live) markStale(served);
     }
     // Each entry on its own: a failure of one entry does not stop the others.
     for (const served of live) {
@@ -652,8 +674,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       Effect.forEach(
         liveServed(),
         (served) => {
-          const published = served.published;
-          if (published === undefined) return Effect.void;
+          const published = served.publication.entry;
           return registry
             .refresh(published)
             .pipe(
@@ -701,13 +722,16 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       closedListeners,
       unauthenticated: handshaking.size,
       heldRequests,
-      registrations: [...registrations.values()].map((served) => ({
-        instanceId: served.instanceId,
-        sessionId: served.sessionId,
-        fileName: served.fileName,
-        live: served.live,
-        stale: served.stale,
-      })),
+      registrations: [...registrations.values()].map(
+        ({ instanceId, sessionId, fileName, publication }) => ({
+          instanceId,
+          sessionId,
+          fileName,
+          live: publication._tag === "Live",
+          // Withdrawal keeps the stale mark of the descriptor that it holds until it releases it.
+          stale: publication._tag !== "Ended" && publication.stale,
+        }),
+      ),
       pendingRemovals: [...pendingRemovals],
       repairPasses,
       lastRepairFailure,

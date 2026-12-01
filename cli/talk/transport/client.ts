@@ -91,16 +91,16 @@ type Exchange =
   /** The guard of the caller refused the body after the mutual proof; no body went out. */
   | { readonly _tag: "Cancelled" };
 
-/** What one connection gave: an exchange, or `Lost` when another route completed the proof first. */
-type Attempt = Exchange | { readonly _tag: "Lost" };
-
-/** The end of one route; `won` when it took the claim of the request. */
-interface RouteEnd {
-  readonly won: boolean;
-  readonly attempt: Attempt;
+interface LostRoute {
+  readonly _tag: "Lost";
 }
 
-const LOST: Attempt = { _tag: "Lost" };
+type Attempt = Exchange | LostRoute;
+
+/** Only a route that finished its exchange can settle the claim or supply a fallback. */
+type RouteEnd = LostRoute | { readonly _tag: "Claimed" | "Unclaimed"; readonly result: Exchange };
+
+const LOST: LostRoute = { _tag: "Lost" };
 const AUTH_FAILED: Attempt = { _tag: "AuthFailed" };
 const ENDED: Attempt = { _tag: "Ended" };
 const CANCELLED: Attempt = { _tag: "Cancelled" };
@@ -449,10 +449,9 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
           Deferred.await(claim),
           Effect.suspend(() => (won ? Effect.never : Effect.succeed(LOST))),
         );
-        return Effect.map(Effect.raceFirst(run(take), lost), (end): RouteEnd => ({
-          won,
-          attempt: end,
-        }));
+        return Effect.map(Effect.raceFirst(run(take), lost), (result): RouteEnd =>
+          result._tag === "Lost" ? result : { _tag: won ? "Claimed" : "Unclaimed", result },
+        );
       });
 
     const path249 = (dialed: Effect.Effect<void>) =>
@@ -482,14 +481,13 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
         let fallback: Exchange = { _tag: "Unreachable", reason: "no route answered" };
         const settle = (end: RouteEnd, of249: boolean) =>
           Effect.suspend(() => {
-            const result = end.attempt;
-            if (result._tag === "Lost") {
+            if (end._tag === "Lost") {
               open -= 1;
               return Effect.void;
             }
-            if (end.won) return Deferred.succeed(settled, result);
+            if (end._tag === "Claimed") return Deferred.succeed(settled, end.result);
             // A socket found by process id alone never replaces the result of the #249 path.
-            if (of249) fallback = result;
+            if (of249) fallback = end.result;
             open -= 1;
             return open === 0 ? Deferred.succeed(settled, fallback) : Effect.void;
           });

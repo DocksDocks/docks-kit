@@ -60,17 +60,14 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
   const decoder = makeFrameDecoder();
   const ready: Array<unknown> = [];
   let buffered = 0;
-  let paused = false;
   const closed = (reason: string): void => {
     Queue.failCauseUnsafe(chunks, Cause.fail(new TalkConnectionClosed({ reason })));
   };
   socket.on("data", (chunk: Uint8Array) => {
+    const previous = buffered;
     buffered += chunk.byteLength;
     Queue.offerUnsafe(chunks, chunk);
-    if (!paused && buffered > MAX_BUFFERED_BYTES) {
-      paused = true;
-      socket.pause();
-    }
+    if (previous <= MAX_BUFFERED_BYTES && buffered > MAX_BUFFERED_BYTES) socket.pause();
   });
   socket.on("error", (error) => closed(error.message));
   socket.on("end", () => closed("the peer ended the connection"));
@@ -79,11 +76,9 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
   const read = Effect.gen(function* () {
     while (ready.length === 0) {
       const chunk = yield* Queue.take(chunks);
+      const previous = buffered;
       buffered -= chunk.byteLength;
-      if (paused && buffered <= MAX_BUFFERED_BYTES) {
-        paused = false;
-        socket.resume();
-      }
+      if (previous > MAX_BUFFERED_BYTES && buffered <= MAX_BUFFERED_BYTES) socket.resume();
       for (const value of yield* decoder.push(chunk)) ready.push(value);
     }
     return ready.shift();

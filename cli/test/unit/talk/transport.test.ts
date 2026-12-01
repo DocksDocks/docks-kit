@@ -811,6 +811,88 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
     }
   });
 
+  it("drains a stale registration before releasing its descriptor and removing its entry", async () => {
+    fresh();
+    let failPublish = false;
+    const ready = Promise.withResolvers<Listener>();
+    let published: PublishedEntry | undefined;
+    const order: Array<"release" | "remove"> = [];
+    try {
+      await withListener(
+        folder,
+        (real) => ({
+          ...real,
+          publish: (entry) =>
+            failPublish
+              ? Effect.fail(new TalkFileError({ path: folder, reason: "the disk is full" }))
+              : Effect.tap(real.publish(entry), (done) =>
+                  Effect.sync(() => {
+                    published = done;
+                  }),
+                ),
+          release: (entry) =>
+            Effect.gen(function* () {
+              const listener = yield* Effect.promise(() => ready.promise);
+              const status = yield* listener.status;
+              expect(status.registrations).toMatchObject([{ live: false, stale: false }]);
+              expect(status.heldRequests).toBe(0);
+              expect(entry).toBe(published);
+              expect(existsSync(entry.path)).toBe(true);
+              order.push("release");
+              yield* real.release(entry);
+            }),
+          remove: (fileName) =>
+            Effect.andThen(
+              Effect.sync(() => order.push("remove")),
+              real.remove(fileName),
+            ),
+        }),
+        (listener, registry) =>
+          Effect.gen(function* () {
+            ready.resolve(listener);
+            const late = Promise.withResolvers<void>();
+            let started = false;
+            yield* listener.handle("hold", () =>
+              Effect.sync(() => {
+                started = true;
+              }).pipe(Effect.andThen(Effect.promise(() => late.promise)), Effect.as("late")),
+            );
+            const registration = yield* register(listener, "drain");
+            failPublish = true;
+            const refused = yield* Effect.flip(
+              listener.update(registration, { name: "renamed", cwd: base }),
+            );
+            expect(refused.reason).toContain("the disk is full");
+            expect((yield* listener.status).registrations).toMatchObject([
+              { live: true, stale: true },
+            ]);
+            // The failed replacement keeps the published entry and its name.
+            const kept = yield* registry.read(registration.fileName);
+            expect(Option.getOrUndefined(kept)?.name).toBe("drain");
+            const reply = withClient(folder, (client) =>
+              Effect.flip(client.request(registration, "hold", null)),
+            );
+            yield* statusUntil(
+              listener,
+              (status) => started && status.heldRequests === 1,
+              "the held request",
+            );
+            yield* listener.withdraw(registration);
+            // The held set ended before the release, and the file goes only after the descriptor.
+            expect(order).toEqual(["release", "remove"]);
+            expect((yield* promised(() => reply)).outcome).toBe("not-live");
+            late.resolve();
+            expect(existsSync(join(folder, registration.fileName))).toBe(false);
+            expect((yield* listener.status).registrations).toMatchObject([
+              { live: false, stale: false },
+            ]);
+          }),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
   it("refuses a chosen instance id that a live or a withdrawn registration holds, from an index of served ids", async () => {
     fresh();
     const chosen = "0123456789abcdef";
