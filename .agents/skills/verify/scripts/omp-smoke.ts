@@ -70,6 +70,7 @@ import {
   TalkPosixSystem,
   TalkTrustError,
 } from "../../../../cli/talk/transport/trustPosix.ts";
+import { PEER_CLOSE_MS, peerShutdown, type PeerResult } from "./smokePeerShutdown.ts";
 import {
   type Attribution,
   decodeAttribution,
@@ -357,11 +358,14 @@ function isolatedEnv(isolation: Isolation): Record<string, string> {
   return env;
 }
 
-interface OmpResult {
+interface OmpDiagnostics {
+  readonly stderr: string;
+}
+
+interface OmpResult extends OmpDiagnostics {
   readonly argv: readonly string[];
   readonly code: number | "timeout" | null;
   readonly stdout: string;
-  readonly stderr: string;
 }
 
 /**
@@ -1261,7 +1265,7 @@ function pluginMarkers(plugin: LinkedPlugin | null): string[] {
  */
 function countWarnings(
   skillWarnings: readonly Json[],
-  results: readonly OmpResult[],
+  results: readonly OmpDiagnostics[],
   stateDir: string,
   markers: readonly string[],
 ): string[] {
@@ -1304,7 +1308,7 @@ interface Run {
   readonly workDir: string;
   readonly requests: JsonObject[];
   readonly script: Script;
-  readonly results: OmpResult[];
+  readonly results: OmpDiagnostics[];
   readonly omp: (argv: readonly string[], options?: OmpOptions) => Promise<OmpResult>;
   readonly plugin: LinkedPlugin | null;
   /** The modification time of the fresh sweep stamp in the scratch home. */
@@ -1383,7 +1387,7 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
   if (setup.configYaml !== null)
     writeFileSync(join(isolation.stateDir, "agent", "config.yml"), setup.configYaml);
 
-  const results: OmpResult[] = [];
+  const results: OmpDiagnostics[] = [];
   const omp = async (argv: readonly string[], options: OmpOptions = {}): Promise<OmpResult> => {
     const result = await runOmp(
       argv,
@@ -2030,9 +2034,6 @@ const LIST_ATTEMPTS = 20;
 const LIST_RETRY_MS = 250;
 /** The wait before a check that expects no entry, so that a late append would show. */
 const SETTLE_MS = 500;
-const PEER_CLOSE_MS = 10_000;
-/** Allow buffered RPC output to drain after exit, but not an inherited pipe to keep the fixture open. */
-const RPC_OUTPUT_DRAIN_MS = 250;
 /** The number of session id characters that a `list` line shows. */
 const SHORT_ID_LENGTH = 8;
 
@@ -2079,9 +2080,9 @@ interface RpcPeer {
   readonly send: (command: JsonObject) => Promise<Json>;
   /**
    * Ends stdin and waits for the exit; SIGTERM, then SIGKILL, when omp does not exit in time. A process that
-   * already exited, or never started, gives its result at once. Repeated calls share the first result.
+   * already exited still receives its bounded output drain. Repeated calls share the first result.
    */
-  readonly close: () => Promise<OmpResult>;
+  readonly close: () => Promise<PeerResult>;
 }
 
 /** A spawned RPC omp: its handle, and its ready line, which fails when the process ends first or takes too long. */
@@ -2107,32 +2108,32 @@ function startRpcOmp(
   let ended = false;
   const waiting = new Map<string, Deferred<Json>>();
   const ready = Promise.withResolvers<void>();
-  let drainTimer: NodeJS.Timeout | undefined;
-  const exited = Promise.withResolvers<number | null>();
   const output = createInterface({ input: child.stdout });
-  /** Settle once, after the peer exits and its output drains or the drain deadline expires. */
-  const end = (code: number | null, problem: string): void => {
-    if (ended) return;
-    ended = true;
-    clearTimeout(drainTimer);
-    children.delete(child);
-    output.close();
-    child.stdin.destroy();
-    child.stdout.destroy();
-    child.stderr.destroy();
-    const gone = new Error(`${problem}: ${short(stderr)}`);
-    for (const reply of waiting.values()) reply.reject(gone);
-    waiting.clear();
-    ready.reject(gone);
-    exited.resolve(code);
-  };
+  const shutdown = peerShutdown({
+    endInput: () => child.stdin.end(),
+    signal: (signal) => child.kill(signal),
+    unref: () => child.unref(),
+    release: (problem) => {
+      ended = true;
+      children.delete(child);
+      output.close();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      const gone = new Error(`${problem}: ${short(stderr)}`);
+      for (const reply of waiting.values()) reply.reject(gone);
+      waiting.clear();
+      ready.reject(gone);
+      return stderr;
+    },
+  });
   child.stdin.on("error", () => undefined);
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
   child.on("error", (error) => {
     stderr += String(error);
-    if (child.pid === undefined) end(null, "the peer omp did not start");
+    if (child.pid === undefined) shutdown.failedToStart();
   });
   output.on("line", (line) => {
     const message = parseJsonText(line);
@@ -2151,14 +2152,8 @@ function startRpcOmp(
       );
     else reply.resolve(message["data"] ?? null);
   });
-  child.once("exit", (code) => {
-    // A descendant can hold stdout or stderr after the peer exits. Keep its
-    // buffered replies until `close`, but never wait indefinitely for EOF.
-    drainTimer = setTimeout(() => end(code, `the peer omp exited ${code}`), RPC_OUTPUT_DRAIN_MS);
-  });
-  child.on("close", (code) => {
-    end(code, `the peer omp exited ${code}`);
-  });
+  child.once("exit", shutdown.exited);
+  child.once("close", shutdown.pipesClosed);
 
   const send = (rpcCommand: JsonObject): Promise<Json> => {
     if (ended) return Promise.reject(new Error("the peer omp has ended"));
@@ -2169,32 +2164,16 @@ function startRpcOmp(
     child.stdin.write(`${JSON.stringify({ id, ...rpcCommand })}\n`);
     return withTimeout(reply.promise, STEP_TIMEOUT_MS, `RPC ${String(rpcCommand["type"])}`);
   };
-  const exitWithin = (ms: number): Promise<number | null | undefined> =>
-    withTimeout(exited.promise, ms, "the exit").catch(() => undefined);
-  const stop = async (): Promise<OmpResult> => {
-    if (!ended) child.stdin.end();
-    let code = await exitWithin(PEER_CLOSE_MS);
-    if (code === undefined) {
-      child.kill("SIGTERM");
-      code = await exitWithin(PEER_CLOSE_MS);
-    }
-    if (code === undefined) {
-      child.kill("SIGKILL");
-      code = await exitWithin(PEER_CLOSE_MS);
-      if (code === undefined) {
-        child.unref();
-        end(null, "the peer omp did not exit after SIGKILL");
-        return { argv, code: "timeout", stdout: "", stderr };
-      }
-    }
-    return { argv, code, stdout: "", stderr };
-  };
-  let closing: Promise<OmpResult> | undefined;
-  const close = (): Promise<OmpResult> => (closing ??= stop());
   return {
-    peer: { pid: child.pid, send, close },
+    peer: { pid: child.pid, send, close: shutdown.close },
     ready: withTimeout(ready.promise, STEP_TIMEOUT_MS, "the ready line of the peer omp"),
   };
+}
+
+function peerSessionFailure(result: PeerResult | null, excerpt: (stderr: string) => string): string {
+  if (result === null) return "the peer omp did not run";
+  if (result.kind === "unconfirmed") return result.reason;
+  return result.code === 0 ? "" : `the peer omp exited ${result.code}: ${excerpt(result.stderr)}`;
 }
 
 /**
@@ -2412,7 +2391,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   const pass = (): void => {
     results.set(step, "");
   };
-  let peer: FixtureProcess<RpcPeer> = { kind: "absent" };
+  let peer: FixtureProcess<RpcPeer, PeerResult> = { kind: "absent" };
   let senderRun: Promise<OmpResult> | null = null;
   // The registrations that the mode attributed for each omp process, and the problems of the `registry` line.
   const peerAttributed: Attributed[] = [];
@@ -2763,6 +2742,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     // The smoke ends the peer here; the sender stays live until the end of the mode.
     await finalScan(peerAttributed);
     peer = { kind: "closed", result: await rpc.close() };
+    if (peer.result.kind === "unconfirmed") failStep(peer.result.reason);
     const closed = await sender.call(TALK_TOOL, {
       action: "send",
       instance: afterFork.instance,
@@ -2794,16 +2774,13 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
           return senderRun;
         });
   const sessionFailures: string[] = [];
-  for (const [name, result] of [
-    ["sender", senderResult],
-    ["peer", peerResult],
-  ] as const) {
-    if (result === null) sessionFailures.push(`the ${name} omp did not run`);
-    else if (result.code !== 0)
-      sessionFailures.push(
-        `the ${name} omp exited ${result.code}: ${short(result.stderr || result.stdout)}`,
-      );
-  }
+  if (senderResult === null) sessionFailures.push("the sender omp did not run");
+  else if (senderResult.code !== 0)
+    sessionFailures.push(
+      `the sender omp exited ${senderResult.code}: ${short(senderResult.stderr || senderResult.stdout)}`,
+    );
+  const peerFailure = peerSessionFailure(peerResult, short);
+  if (peerFailure) sessionFailures.push(peerFailure);
   if (peerResult !== null) run.results.push(peerResult);
   const warnings = countWarnings(
     [],
@@ -3224,10 +3201,10 @@ class TerminalOmp {
  * One omp process of a talk mode: not started, open while the driver holds a handle to close (whether or not the
  * process passed its readiness check), or closed with its exit result.
  */
-type FixtureProcess<Handle> =
+type FixtureProcess<Handle, Completion> =
   | { readonly kind: "absent" }
   | { readonly kind: "open"; readonly handle: Handle }
-  | { readonly kind: "closed"; readonly result: OmpResult };
+  | { readonly kind: "closed"; readonly result: Completion };
 
 /** One `talk` call of the RPC peer that the driver waits for. */
 interface MarkedCall {
@@ -3377,8 +3354,8 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   const pass = (): void => {
     results.set(step, "");
   };
-  let terminal: FixtureProcess<TerminalOmp> = { kind: "absent" };
-  let peer: FixtureProcess<RpcPeer> = { kind: "absent" };
+  let terminal: FixtureProcess<TerminalOmp, OmpResult> = { kind: "absent" };
+  let peer: FixtureProcess<RpcPeer, PeerResult> = { kind: "absent" };
 
   /**
    * omp before 19.2.0: one capability notice, no load error, no `/talk` command, and no `talk` tool. The first
@@ -3921,14 +3898,15 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   if (peer.kind === "open") peer = { kind: "closed", result: await peer.handle.close() };
   const peerResult = peer.kind === "closed" ? peer.result : null;
   const sessionFailures: string[] = [];
-  const sessions: Array<readonly [string, OmpResult | null]> = [["TUI", terminalResult]];
-  if (checks === UI_CHECKS) sessions.push(["peer", peerResult]);
-  for (const [name, result] of sessions) {
-    if (result === null) sessionFailures.push(`the ${name} omp did not run`);
-    else if (result.code !== 0)
-      sessionFailures.push(
-        `the ${name} omp exited ${result.code}: ${short(result.stderr.slice(-600))}`,
-      );
+  const excerpt = (stderr: string): string => short(stderr.slice(-600));
+  if (terminalResult === null) sessionFailures.push("the TUI omp did not run");
+  else if (terminalResult.code !== 0)
+    sessionFailures.push(
+      `the TUI omp exited ${terminalResult.code}: ${excerpt(terminalResult.stderr)}`,
+    );
+  if (checks === UI_CHECKS) {
+    const peerFailure = peerSessionFailure(peerResult, excerpt);
+    if (peerFailure) sessionFailures.push(peerFailure);
   }
   for (const result of [terminalResult, peerResult]) if (result !== null) run.results.push(result);
   const warnings = countWarnings(
