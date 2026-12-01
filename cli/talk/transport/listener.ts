@@ -144,10 +144,9 @@ export interface ListenerStatus {
 }
 
 /**
- * The requests that one authenticated connection holds (E8 Withdrawal). The
- * set exists until a withdrawal ends it: the end takes every held id in one
- * step, so a handler that did not start does not start, a handler that ends
- * later has no claim to answer, and no later id is admitted.
+ * One connection owns its admitted request IDs. Withdrawal takes the IDs to send the final replies.
+ * Connection cleanup discards them instead. After either transition, no handler can start or claim
+ * a reply through this set.
  */
 export class HeldRequests {
   #ids: Set<number> | undefined = new Set();

@@ -2571,7 +2571,6 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     await waitPeerIdle();
     pass();
 
-    // The fake model holds the slow peer turn, so the peer is busy until the cancel check releases it.
     step = "talk-queued";
     const slow = rpc.send({ type: "prompt", message: SLOW_PROMPT });
     slow.catch(() => undefined);
