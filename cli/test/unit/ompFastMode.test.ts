@@ -1,4 +1,5 @@
 import { BunServices } from "@effect/platform-bun";
+import { spawnSync } from "node:child_process";
 import { Effect, Exit } from "effect";
 import { Command } from "effect/cli";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,9 @@ import {
 import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { childEnv } from "../lib/goldenResources";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const roots: Array<string> = [];
 
@@ -78,6 +82,45 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
 
   it("rejects a tier key that is not a mapping", () => {
     expect(() => toggleFast("tier: fast\n")).toThrow("omp config.yml key 'tier' must be a mapping");
+  });
+
+  it.each([
+    ["an empty tier", "tier:\n"],
+    ["tier: null", "tier: null\n"],
+    ["tier: ~", "tier: ~\n"],
+  ])("treats %s as off, turns fast on, then off again, and keeps the rest", (_name, tier) => {
+    const text = `# user note\n${tier}advisor:\n  enabled: true\n`;
+    const on = toggleFast(text);
+    expect(on).toMatchObject({ previous: "none", next: "priority" });
+    expect(on.text.startsWith("# user note\n")).toBe(true);
+    expect(parse(on.text)).toEqual({ tier: { openai: "priority" }, advisor: { enabled: true } });
+
+    const off = toggleFast(on.text);
+    expect(off).toMatchObject({ previous: "priority", next: "none" });
+    expect(parse(off.text)).toEqual({ tier: { openai: "none" }, advisor: { enabled: true } });
+  });
+
+  it("keeps the comment of a null tier value", () => {
+    const toggle = toggleFast("tier: null # set by hand\nadvisor:\n  enabled: true\n");
+    expect(toggle.text).toContain("# set by hand");
+    expect(parse(toggle.text)).toEqual({
+      tier: { openai: "priority" },
+      advisor: { enabled: true },
+    });
+  });
+
+  it("refuses a null tier that carries an anchor and names the recovery", () => {
+    expect(() => toggleFast("tier: &unset null\nautoResume: *unset\n")).toThrow(
+      "omp config.yml key 'tier' is a null value with YAML anchor &unset, which the toggle does not rewrite; if other keys use *unset, replace each with its value first, then write 'tier: {}' and retry",
+    );
+  });
+
+  it.each([
+    ["a number", "tier: 5\n"],
+    ["a quoted 'null' string", "tier: 'null'\n"],
+    ["a sequence", "tier:\n  - openai\n"],
+  ])("still rejects %s as tier", (_name, text) => {
+    expect(() => toggleFast(text)).toThrow("omp config.yml key 'tier' must be a mapping");
   });
 
   it("survives a sync merge with the shipped SoT config", () => {
@@ -346,4 +389,44 @@ describe("omp --ultrafast", () => {
     expect(run.output).toContain("--ultrafast toggles ultrafast mode and exits; pass it alone");
     expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
   });
+});
+
+describe("spawned docks-kit omp --fast", () => {
+  it(
+    "turns fast on for a deployed config.yml with tier: null and keeps the other keys",
+    () => {
+      const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-null-")));
+      roots.push(home);
+      const agentDir = join(home, ".omp", "agent");
+      mkdirSync(agentDir, { recursive: true });
+      const configPath = join(agentDir, "config.yml");
+      writeFileSync(configPath, "# user note\ntier: null\nadvisor:\n  enabled: true\n");
+
+      // The four agent-folder variables are empty, so the child resolves
+      // `<home>/.omp/agent` and never a real profile folder.
+      const run = spawnSync(BUN_RUNTIME, [cliEntry(), "omp", "--fast"], {
+        encoding: "utf8",
+        env: childEnv({
+          HOME: home,
+          USERPROFILE: home,
+          DOCKS_KIT_ENGINE: "",
+          PI_CODING_AGENT_DIR: "",
+          OMP_PROFILE: "",
+          PI_PROFILE: "",
+          PI_CONFIG_DIR: "",
+          DOCKS_KIT_SYNC_LOCK_WAIT_MS: "100",
+        }),
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain("tier.openai none -> priority");
+      expect(parse(readFileSync(configPath, "utf8"))).toEqual({
+        tier: { openai: "priority" },
+        advisor: { enabled: true },
+      });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

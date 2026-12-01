@@ -6,7 +6,7 @@
  * declare `tier.openai`, so the additive sync merge keeps the toggled value.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { isMap, parseDocument } from "yaml";
+import { isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
 
@@ -37,6 +37,7 @@ export function toggleOpenAiTier(configText: string, onTier: OpenAiOnTier): Fast
   if (doc.contents !== null && !isMap(doc.contents)) {
     throw new Error("omp config.yml root must be a mapping");
   }
+  replaceNullTier(doc);
   const tier = doc.get("tier", true);
   if (tier !== undefined && tier !== null && !isMap(tier)) {
     throw new Error("omp config.yml key 'tier' must be a mapping");
@@ -47,6 +48,27 @@ export function toggleOpenAiTier(configText: string, onTier: OpenAiOnTier): Fast
   const next = previous === onTier ? FAST_OFF_TIER : onTier;
   doc.setIn(["tier", "openai"], next);
   return { previous, next, text: doc.toString() };
+}
+
+/**
+ * omp reads `tier:`, `tier: null`, and `tier: ~` as an empty mapping, so
+ * replace such a value with a map that keeps its comments. An anchored null
+ * stays: omp parses config.yml with Bun's YAML reader, which binds a repeated
+ * anchor name differently from this parser, so a rewrite could change the
+ * value of another key that aliases the anchor.
+ */
+function replaceNullTier(doc: Document): void {
+  const tier = doc.get("tier", true);
+  if (!isScalar(tier) || tier.value !== null) return;
+  if (tier.anchor !== undefined) {
+    throw new Error(
+      `omp config.yml key 'tier' is a null value with YAML anchor &${tier.anchor}, which the toggle does not rewrite; if other keys use *${tier.anchor}, replace each with its value first, then write 'tier: {}' and retry`,
+    );
+  }
+  const map = doc.createNode({});
+  map.commentBefore = tier.commentBefore;
+  map.comment = tier.comment;
+  doc.set("tier", map);
 }
 
 /** Throw the error of the toggle when the deployed config.yml is missing. */
