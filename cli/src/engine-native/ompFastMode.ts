@@ -322,12 +322,12 @@ function sameSnapshot(a: ConfigSnapshot, b: ConfigSnapshot): boolean {
  * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
  * atomic 0600 write, checked against omp's reader. The toggle resolves a
  * symlinked config.yml once and writes its target, so the link stays. Right
- * before the write it resolves the link again, refuses at once when it names
- * another file, and else compares the file's type, identity, time, and raw
- * bytes with what it read; any change refuses. A missing file is
- * `ConfigMissing` at each step. A writer that changes the file after that
- * last check and before the rename still loses its change: omp shares no
- * lock with the kit.
+ * before the write it resolves the link and reads the file's type, identity,
+ * and time again, refuses any change before it reads the bytes, reads them,
+ * and checks the link and the identity once more, so a replace or a retarget
+ * during that read also refuses. A missing file is `ConfigMissing` at each
+ * step. A writer that changes the file after that last check and before the
+ * rename still loses its change: omp shares no lock with the kit.
  */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
@@ -344,33 +344,40 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
             : Effect.fail(error),
       ),
     );
-  const snapshotOf = (target: string) =>
-    Effect.gen(function* () {
-      const info = yield* missingAsRefusal(fs.lstat(target));
-      const bytes = yield* missingAsRefusal(fs.readFile(target));
-      const snapshot: ConfigSnapshot = {
-        target,
-        type: info.type,
-        dev: info.dev,
-        ino: Option.getOrUndefined(info.ino),
-        mtimeMs: Option.getOrUndefined(info.mtime)?.getTime(),
-        bytes,
-      };
-      return snapshot;
-    });
+  // The file that config.yml names now, with its type, identity, and time.
+  const identityOf = Effect.gen(function* () {
+    const target = yield* missingAsRefusal(fs.realPath(configPath));
+    const info = yield* missingAsRefusal(fs.lstat(target));
+    return {
+      target,
+      type: info.type,
+      dev: info.dev,
+      ino: Option.getOrUndefined(info.ino),
+      mtimeMs: Option.getOrUndefined(info.mtime)?.getTime(),
+    };
+  });
   const changed = refuse(
     new ConfigChanged({
       message: `${configPath} changed while the toggle checked it; run the toggle again`,
     }),
   );
 
-  const before = yield* snapshotOf(yield* missingAsRefusal(fs.realPath(configPath)));
+  const identity = yield* identityOf;
+  const before: ConfigSnapshot = {
+    ...identity,
+    bytes: yield* missingAsRefusal(fs.readFile(identity.target)),
+  };
   // Decoding drops a UTF-8 byte order mark, as omp's reader does; the change
   // check compares the raw bytes, so an added or removed mark still counts.
   const toggle = yield* toggleOpenAiTier(new TextDecoder().decode(before.bytes), onTier);
-  const targetNow = yield* missingAsRefusal(fs.realPath(configPath));
-  if (targetNow !== before.target) return yield* changed;
-  if (!sameSnapshot(before, yield* snapshotOf(targetNow))) return yield* changed;
+  // Refuse a changed identity before reading again, read, then check the
+  // identity once more, so a replace or a retarget during that read counts.
+  const same = (now: Omit<ConfigSnapshot, "bytes">) =>
+    sameSnapshot(before, { ...now, bytes: before.bytes });
+  if (!same(yield* identityOf)) return yield* changed;
+  const bytesNow = yield* missingAsRefusal(fs.readFile(before.target));
+  if (!same(yield* identityOf)) return yield* changed;
+  if (!sameSnapshot(before, { ...before, bytes: bytesNow })) return yield* changed;
   yield* Effect.try({
     try: () => replaceFile(before.target, toggle.text, { mode: 0o600 }),
     catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),

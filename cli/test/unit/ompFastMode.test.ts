@@ -14,7 +14,9 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -342,9 +344,15 @@ describe("toggleDeployedOpenAiTier", () => {
       const configPath = join(root, "config.yml");
       writeFileSync(configPath, CONFIG);
       const changed = edit(CONFIG);
-      // The reader stands in for omp, which saves while the toggle reads.
+      // The reader stands in for omp, which saves while the toggle reads. The
+      // save keeps the inode and the modification time, so only the bytes
+      // tell the change.
       const read = (text: string) => {
-        if (text === CONFIG) writeFileSync(configPath, changed);
+        if (text === CONFIG) {
+          const { atime, mtime } = statSync(configPath);
+          writeFileSync(configPath, changed);
+          utimesSync(configPath, atime, mtime);
+        }
         return parse(text);
       };
 
@@ -600,10 +608,10 @@ describe("--fast failures at the CLI boundary", () => {
     const run = await runRoot(["--fast"]);
 
     expect(run.exitCode).toBe(1);
-    // The native cause follows the path, so the line is more than the prefix.
-    const prefix = `cannot take the lock ${syncLockPath(home)}: `;
-    const line = run.output.split("\n").find((text) => text.includes(prefix)) ?? "";
-    expect(line.slice(line.indexOf(prefix) + prefix.length).trim()).not.toBe("");
+    // SQLite's cause follows the path.
+    expect(run.output).toContain(
+      `cannot take the lock ${syncLockPath(home)}: unable to open database file`,
+    );
     expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
   });
 
