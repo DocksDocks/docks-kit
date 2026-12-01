@@ -6,6 +6,7 @@
  * declare `tier.openai`, so the additive sync merge keeps the toggled value.
  */
 import { Context, Effect, FileSystem, Layer, Predicate, Schema } from "effect";
+import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
@@ -61,7 +62,13 @@ export class RewriteChangesSettings extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("RewriteChangesSettings", { message: Schema.String }) {}
 
-/** The toggle refuses config.yml and writes nothing; the run exits 2 with `reason.message`. */
+/** Another writer changed config.yml, or the target of its link, while the toggle checked it. */
+export class ConfigChanged extends Schema.TaggedError<
+  ConfigChanged,
+  { readonly brand: unique symbol }
+>()("ConfigChanged", { message: Schema.String }) {}
+
+/** The toggle refuses config.yml and leaves it unchanged; the run exits 2 with `reason.message`. */
 export class TierToggleError extends Schema.TaggedError<
   TierToggleError,
   { readonly brand: unique symbol }
@@ -73,6 +80,7 @@ export class TierToggleError extends Schema.TaggedError<
     TierNotMapping,
     LegacyServiceTier,
     RewriteChangesSettings,
+    ConfigChanged,
   ]),
 }) {}
 
@@ -233,12 +241,6 @@ function replaceNullTier(doc: Document): void {
   doc.set("tier", map);
 }
 
-/** The objects of two readings that a comparison has paired, in both directions. */
-interface Pairing {
-  readonly leftToRight: Map<object, object>;
-  readonly rightToLeft: Map<object, object>;
-}
-
 /**
  * Deep equality of two YAML readings: `Object.is` for scalars, so `.inf`,
  * `.nan`, and `-0` compare exactly; mapping keys in order, because omp reads
@@ -246,53 +248,57 @@ interface Pairing {
  * because an alias shares one object between settings and omp's settings
  * migration can change a shared object in place. Each object pairs with one
  * object of the other reading in both directions, which also ends the walk
- * at a cyclic alias.
+ * at a cyclic alias. The walk keeps its own list of pending pairs, so a long
+ * alias chain cannot exhaust the call stack.
  */
-function sameValue(
-  a: unknown,
-  b: unknown,
-  pairing: Pairing = { leftToRight: new Map(), rightToLeft: new Map() },
-): boolean {
-  if (Object.is(a, b)) return true;
-  if (!Predicate.isObjectOrArray(a) || !Predicate.isObjectOrArray(b)) return false;
-  const partner = pairing.leftToRight.get(a);
-  if (partner !== undefined || pairing.rightToLeft.has(b)) {
-    return partner === b && pairing.rightToLeft.get(b) === a;
+function sameValue(left: unknown, right: unknown): boolean {
+  const leftToRight = new Map<object, object>();
+  const rightToLeft = new Map<object, object>();
+  const pending: Array<readonly [unknown, unknown]> = [[left, right]];
+  for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+    const [a, b] = pair;
+    if (Object.is(a, b)) continue;
+    if (!Predicate.isObjectOrArray(a) || !Predicate.isObjectOrArray(b)) return false;
+    const partner = leftToRight.get(a);
+    if (partner !== undefined || rightToLeft.has(b)) {
+      if (partner !== b || rightToLeft.get(b) !== a) return false;
+      continue;
+    }
+    leftToRight.set(a, b);
+    rightToLeft.set(b, a);
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    const otherKeys = Object.keys(b);
+    if (keys.length !== otherKeys.length) return false;
+    for (const [index, key] of keys.entries()) {
+      if (otherKeys[index] !== key) return false;
+      pending.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+    }
   }
-  pairing.leftToRight.set(a, b);
-  pairing.rightToLeft.set(b, a);
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, index) => sameValue(item, b[index], pairing))
-    );
-  }
-  const keys = Object.keys(a);
-  const otherKeys = Object.keys(b);
-  return (
-    keys.length === otherKeys.length &&
-    keys.every((key, index) => otherKeys[index] === key && sameValue(a[key], b[key], pairing))
-  );
+  return true;
 }
+
+const missingConfig = (configPath: string) =>
+  refuse(
+    new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
+  );
 
 /** Refuse the toggle when the deployed config.yml is missing. */
 export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
   configPath: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(configPath))) {
-    return yield* refuse(
-      new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
-    );
-  }
+  if (!(yield* fs.exists(configPath))) return yield* missingConfig(configPath);
 });
 
 /**
  * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
- * atomic 0600 write, checked against omp's reader. replaceFile writes through
- * a symlinked config.yml, so the link stays.
+ * atomic 0600 write, checked against omp's reader. The toggle resolves a
+ * symlinked config.yml once and writes its target, so the link stays. Right
+ * before the write it reads the link and the file again, and refuses when
+ * another writer changed either; a missing file is `ConfigMissing` at each
+ * read. A writer that changes the file after that last read and before the
+ * rename still loses its change: omp shares no lock with the kit.
  */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
@@ -300,9 +306,30 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
 ) {
   yield* requireDeployedConfig(configPath);
   const fs = yield* FileSystem.FileSystem;
-  const toggle = yield* toggleOpenAiTier(yield* fs.readFileString(configPath), onTier);
+  const missingAsRefusal = <A>(read: Effect.Effect<A, PlatformError>) =>
+    read.pipe(
+      Effect.catchTag(
+        "PlatformError",
+        (error): Effect.Effect<never, PlatformError | TierToggleError> =>
+          error.reason._tag === "NotFound"
+            ? Effect.fail(missingConfig(configPath))
+            : Effect.fail(error),
+      ),
+    );
+  const target = yield* missingAsRefusal(fs.realPath(configPath));
+  const text = yield* missingAsRefusal(fs.readFileString(target));
+  const toggle = yield* toggleOpenAiTier(text, onTier);
+  const targetNow = yield* missingAsRefusal(fs.realPath(configPath));
+  const textNow = yield* missingAsRefusal(fs.readFileString(target));
+  if (targetNow !== target || textNow !== text) {
+    return yield* refuse(
+      new ConfigChanged({
+        message: `${configPath} changed while the toggle checked it; run the toggle again`,
+      }),
+    );
+  }
   yield* Effect.try({
-    try: () => replaceFile(configPath, toggle.text, { mode: 0o600 }),
+    try: () => replaceFile(target, toggle.text, { mode: 0o600 }),
     catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),
   });
   return toggle;

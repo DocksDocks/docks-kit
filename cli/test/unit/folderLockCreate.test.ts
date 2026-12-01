@@ -101,16 +101,23 @@ describe("homeAndFolderLocks lock lifetime", () => {
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(Effect.scoped(homeAndFolderLocks(root, [folder])));
           // Wait until the run holds the home lock and polls the folder lock. A
-          // probe that gets the home lock first gives it back at once.
-          for (;;) {
-            const probe = yield* Effect.promise(() =>
+          // probe that gets the home lock first gives it back at once. The
+          // probe stops long before the 10-second lock wait could end.
+          let running = false;
+          for (let probe = 0; probe < 200 && !running; probe += 1) {
+            const result = yield* Effect.promise(() =>
               acquireKitLock(syncLockPath(root), { waitMs: 0, privateDirectory: true }),
             );
-            if (probe.kind === "held") break;
-            releaseKitLock(probe.lock);
-            yield* Effect.sleep(10);
+            if (result.kind === "held") running = true;
+            else {
+              releaseKitLock(result.lock);
+              yield* Effect.sleep(10);
+            }
           }
-          yield* Fiber.interrupt(fiber);
+          expect(running).toBe(true);
+          // An interrupt that waited for the lock deadline would take 10 seconds.
+          const interrupted = yield* Effect.timeoutOption(Fiber.interrupt(fiber), 2000);
+          expect(interrupted._tag).toBe("Some");
         }),
       );
 

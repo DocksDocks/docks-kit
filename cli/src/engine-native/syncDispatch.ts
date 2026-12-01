@@ -223,10 +223,7 @@ const scopedKitLock = (
         catch: lockFailure(path),
       });
       const clock = yield* Clock.Clock;
-      const start = yield* clock.monotonicTimeNanos;
-      const elapsedMs = Effect.map(clock.monotonicTimeNanos, (now) =>
-        Number((now - start) / NANOS_PER_MS),
-      );
+      const deadline = (yield* clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
       const held = new KitLockHeld({ path, message: heldLine(path) });
       for (;;) {
         const lock = yield* Effect.try({
@@ -234,10 +231,11 @@ const scopedKitLock = (
           catch: lockFailure(path),
         });
         if (lock !== undefined) return lock;
-        const remaining = waitMs - (yield* elapsedMs);
-        if (remaining <= 0) return yield* held;
-        yield* Effect.interruptible(Effect.sleep(Math.min(KIT_LOCK_POLL_MS, remaining)));
-        if ((yield* elapsedMs) > waitMs) return yield* held;
+        const remaining = deadline - (yield* clock.monotonicTimeNanos);
+        if (remaining <= 0n) return yield* held;
+        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+        yield* Effect.interruptible(Effect.sleep(sleepMs));
+        if ((yield* clock.monotonicTimeNanos) >= deadline) return yield* held;
       }
     }),
     (lock) => Effect.sync(() => releaseKitLock(lock)),

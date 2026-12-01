@@ -9,7 +9,7 @@ import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
 import { p } from "../engine-native/exec";
-import { errorMessage } from "../engine-native/errorText";
+import { errorMessage, printable } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
 import {
   displayTier,
@@ -102,7 +102,7 @@ const toggleTierUnderLocks = Effect.fn("toggleTierUnderLocks")(function* (
   const mode = TIER_MODES[onTier];
   const state = toggle.next === onTier ? "ON" : "OFF";
   yield* Console.log(
-    `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${displayTier(toggle.previous)} -> ${toggle.next} in ${configPath}`,
+    `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${displayTier(toggle.previous)} -> ${toggle.next} in ${printable(configPath)}`,
   );
   yield* Console.log(
     `New omp sessions use it; in a running session, use ${mode.slash} or restart omp.`,
@@ -123,15 +123,17 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     const agentDir = ompPaths({ home, env: process.env, platform: process.platform }).agentDir;
     // A refusal leaves config.yml unchanged and exits 2; a held lock, a lock
     // that cannot be opened, or a failed read or write exits 1, as a sync does.
+    // Each line passes through `printable`: it can quote config.yml or a path.
+    const fail = (message: string, code: number) => bail(printable(message), code);
     yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
       Effect.catchTags({
-        TierToggleError: (error) => bail(error.reason.message, 2),
-        LockWaitInvalid: (error) => bail(error.message, 2),
-        KitLockHeld: (error) => bail(error.message, 1),
-        LockAcquireError: (error) => bail(error.message, 1),
-        ConfigWriteError: (error) => bail(error.message, 1),
+        TierToggleError: (error) => fail(error.reason.message, 2),
+        LockWaitInvalid: (error) => fail(error.message, 2),
+        KitLockHeld: (error) => fail(error.message, 1),
+        LockAcquireError: (error) => fail(error.message, 1),
+        ConfigWriteError: (error) => fail(error.message, 1),
         PlatformError: (error) =>
-          bail(
+          fail(
             error.cause === undefined
               ? error.message
               : `${error.message}: ${errorMessage(error.cause)}`,

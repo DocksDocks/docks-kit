@@ -676,8 +676,9 @@ describe("spawned docks-kit tidy --apply", () => {
   it(
     "prints the held line, exits 0, and changes nothing while another tidy run holds its lock",
     async () => {
-      const home = realpathSync.native(mkdtempSync(join(tmpdir(), "tidy-held-")));
+      const created = mkdtempSync(join(tmpdir(), "tidy-held-"));
       try {
+        const home = realpathSync.native(created);
         // An old scratch entry that an unlocked tidy --apply would remove.
         const scratch = join(kitCacheDir(home), "scratch", "old-entry");
         mkdirSync(scratch, { recursive: true });
@@ -708,7 +709,7 @@ describe("spawned docks-kit tidy --apply", () => {
           releaseKitLock(held.lock);
         }
       } finally {
-        rmSync(home, { recursive: true, force: true });
+        rmSync(created, { recursive: true, force: true });
       }
     },
     SPAWN_TIMEOUT_MS,

@@ -17,6 +17,8 @@ toggle leaves `config.yml` unchanged and names the manual edit. It also
 leaves `config.yml` unchanged when the legacy key `serviceTier` sets omp's
 OpenAI tier: replace that key with the `tier` values that omp derives from
 it, replace each alias of `serviceTier` with its value, then run the toggle
+again. When another writer changes `config.yml` or the target of its link
+during the check, the toggle leaves the file unchanged and asks you to run it
 again.
 
 A refusal of `config.yml` and an invalid `DOCKS_KIT_SYNC_LOCK_WAIT_MS` still

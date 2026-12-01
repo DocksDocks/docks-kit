@@ -12,12 +12,13 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
@@ -341,6 +342,7 @@ const FOLDER_LOCK = ".docks-kit-sync-lock.db";
  */
 async function runRoot(
   argv: ReadonlyArray<string>,
+  read?: (text: string) => unknown,
 ): Promise<{ readonly exitCode: number; readonly output: string }> {
   const lines: Array<string> = [];
   const record = (...values: Array<unknown>) => void lines.push(values.map(String).join(" "));
@@ -356,7 +358,7 @@ async function runRoot(
 
   const exit = await Effect.runPromiseExit(
     Command.runWith(rootCommand, { version: "x" })(argv).pipe(
-      Effect.provide(Layer.mergeAll(BunServices.layer, readerLayer())),
+      Effect.provide(Layer.mergeAll(BunServices.layer, readerLayer(read))),
     ),
   );
   vi.restoreAllMocks();
@@ -580,6 +582,58 @@ describe("--fast failures at the CLI boundary", () => {
 
     expect(run.exitCode).toBe(1);
     expect(run.output.replaceAll("\\", "/")).toContain(configPath.replaceAll("\\", "/"));
+    // The native cause names the error; its text is stable on Linux.
+    if (process.platform === "linux") expect(run.output).toContain("EISDIR");
+  });
+
+  it("exits 2 and leaves config.yml unchanged when another writer changes it during the check", async () => {
+    const { agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    const configPath = join(agentDir, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    const changed = CONFIG.replace("enabled: true", "enabled: false");
+    // The reader stands in for omp, which saves another setting while the
+    // toggle reads the file.
+    const read = (text: string) => {
+      if (text === CONFIG) writeFileSync(configPath, changed);
+      return parse(text);
+    };
+
+    const run = await runRoot(["--fast"], read);
+
+    expect(run.exitCode).toBe(2);
+    expect(run.output).toContain("changed while the toggle checked it; run the toggle again");
+    expect(readFileSync(configPath, "utf8")).toBe(changed);
+  });
+
+  it("exits 2 with ConfigMissing when config.yml goes away during the check", async () => {
+    const { agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    const configPath = join(agentDir, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    const read = (text: string) => {
+      if (text === CONFIG && existsSync(configPath)) renameSync(configPath, `${configPath}.moved`);
+      return parse(text);
+    };
+
+    const run = await runRoot(["--fast"], read);
+
+    expect(run.exitCode).toBe(2);
+    expect(run.output).toContain("does not exist; run 'docks-kit sync' first");
+    expect(existsSync(configPath)).toBe(false);
+  });
+
+  it("shows terminal controls from invalid YAML as escapes", async () => {
+    const { agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "config.yml"), "tier: [\u001b[2J\n");
+
+    const run = await runRoot(["--fast"]);
+
+    expect(run.exitCode).toBe(2);
+    expect(run.output).toContain("Invalid omp config.yml YAML: ");
+    expect(run.output).not.toContain("\u001b");
+    expect(run.output).toContain("\\u001b");
   });
 
   it("shows a previous tier that omp does not document as another value", async () => {
@@ -595,11 +649,9 @@ describe("--fast failures at the CLI boundary", () => {
   });
 
   it("refuses a missing config.yml with the ConfigMissing reason", async () => {
-    const path = join(
-      realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-missing-"))),
-      "x.yml",
-    );
-    roots.push(dirname(path));
+    const root = mkdtempSync(join(tmpdir(), "omp-fast-missing-"));
+    roots.push(root);
+    const path = join(realpathSync.native(root), "x.yml");
 
     const error = await Effect.runPromise(
       Effect.flip(requireDeployedConfig(path).pipe(Effect.provide(BunServices.layer))),
@@ -780,7 +832,7 @@ describe("spawned docks-kit --fast", () => {
     [
       "an alias without an anchor, which Bun rejects",
       "tier: null\nother: *missing\n",
-      "Invalid omp config.yml YAML: ",
+      "Unresolved alias",
     ],
     [
       "serviceTier: openai-only beside tier: null",
