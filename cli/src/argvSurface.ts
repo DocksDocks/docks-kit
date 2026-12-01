@@ -1,9 +1,8 @@
 /**
  * Flag grammar and parsing for the Effect CLI layer: flag surfaces derived
- * from caller-supplied command values, argv scanning/normalization,
- * subcommand detection, and the omp passthrough boundary. Pure: surfaces are
- * built from structural command values, so this module never touches Effect
- * CLI globals or process state.
+ * from caller-supplied command values, argv scanning/normalization, and
+ * subcommand detection. Pure: surfaces are built from structural command
+ * values, so this module never touches Effect CLI globals or process state.
  */
 
 export interface FlagSurface {
@@ -22,6 +21,8 @@ export interface CommandValue {
 }
 
 export interface ArgvSurfaces {
+  /** The flags of the root command, which apply only when no subcommand is given. */
+  readonly rootSurface: FlagSurface;
   readonly commandSurfaces: ReadonlyMap<string, FlagSurface>;
   readonly globalSurface: GlobalFlagSurface;
 }
@@ -141,6 +142,7 @@ const globalSurface = (builtIns: unknown): GlobalFlagSurface => {
 };
 
 export const buildSurfaces = (
+  root: CommandValue,
   commands: ReadonlyArray<CommandValue>,
   builtIns: unknown,
 ): ArgvSurfaces => {
@@ -150,7 +152,11 @@ export const buildSurfaces = (
   const commandSurfaces: ReadonlyMap<string, FlagSurface> = new Map(
     commands.map((command) => [command.name, buildCommandSurface(command)]),
   );
-  return { commandSurfaces, globalSurface: globalSurface(builtIns) };
+  return {
+    rootSurface: buildCommandSurface(root),
+    commandSurfaces,
+    globalSurface: globalSurface(builtIns),
+  };
 };
 
 const flagNameOf = (token: string): string => {
@@ -174,19 +180,24 @@ const declaredFlagName = (
 
 const declaredInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean => {
   if (canonicalFlagName(name, surfaces.globalSurface) !== undefined) return true;
+  if (canonicalFlagName(name, surfaces.rootSurface) !== undefined) return true;
   for (const surface of surfaces.commandSurfaces.values()) {
     if (canonicalFlagName(name, surface) !== undefined) return true;
   }
   return false;
 };
 
+const takesValueIn = (name: string, surface: FlagSurface): boolean => {
+  const canonicalName = canonicalFlagName(name, surface);
+  return canonicalName !== undefined && surface.valueFlags.includes(canonicalName);
+};
+
 const takesValueInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean => {
-  const globalName = canonicalFlagName(name, surfaces.globalSurface);
-  if (globalName !== undefined && surfaces.globalSurface.valueFlags.includes(globalName))
+  if (takesValueIn(name, surfaces.globalSurface) || takesValueIn(name, surfaces.rootSurface)) {
     return true;
+  }
   for (const surface of surfaces.commandSurfaces.values()) {
-    const canonicalName = canonicalFlagName(name, surface);
-    if (canonicalName !== undefined && surface.valueFlags.includes(canonicalName)) return true;
+    if (takesValueIn(name, surface)) return true;
   }
   return false;
 };
@@ -200,8 +211,8 @@ export const subcommandName = (
     const token = args[index];
     if (token === "--") return undefined;
     const name = flagNameOf(token);
+    const next = args[index + 1];
     if (token === name && takesValueInAnySurface(name, surfaces)) {
-      const next = args[index + 1];
       if (next === "--") return undefined;
       if (
         next !== undefined &&
@@ -210,6 +221,17 @@ export const subcommandName = (
         index++;
         continue;
       }
+    }
+    // A separate Boolean literal after a root flag (`--fast false`) is the
+    // flag's refused value, not a subcommand, so validation names the flag.
+    if (
+      token === name &&
+      canonicalFlagName(name, surfaces.rootSurface) !== undefined &&
+      next !== undefined &&
+      Object.hasOwn(EFFECT_BOOLEAN_LITERALS, next)
+    ) {
+      index++;
+      continue;
     }
     if (!token.startsWith("-")) return token;
   }
@@ -342,69 +364,4 @@ export const normalizeArgv = (
     normalized.push(args[index]);
   }
   return normalized;
-};
-
-// Without the injected `--`, Effect 4 rejects a forwarded flag such as `-p` or
-// `--mode` as unrecognized. The omp launcher therefore owns a passthrough
-// boundary: the first token after the `omp` word that is neither a flag
-// declared on the omp or global surface nor a value consumed by such a flag
-// starts the verbatim tail forwarded to omp. An undeclared long flag joins the
-// tail too, because most omp flags are long (`--mode`, `--continue`,
-// `--models`), and omp itself reports an unrecognized one accurately. Use
-// `docks-kit omp -- --model x` to reach omp's own same-named flag.
-export const spliceOmpBoundary = (
-  args: ReadonlyArray<string>,
-  surfaces: ArgvSurfaces,
-): ReadonlyArray<string> => {
-  const surface = surfaces.commandSurfaces.get("omp");
-  let ompIndex = -1;
-  for (let index = 0; index < args.length; index++) {
-    const token = args[index] as string;
-    if (token === "--") return args;
-    const name = flagNameOf(token);
-    if (token === name && takesValueInAnySurface(name, surfaces)) {
-      const next = args[index + 1];
-      if (next === "--") return args;
-      if (
-        next !== undefined &&
-        !(next.startsWith("-") && declaredInAnySurface(flagNameOf(next), surfaces))
-      ) {
-        index++;
-        continue;
-      }
-    }
-    if (!token.startsWith("-")) {
-      ompIndex = index;
-      break;
-    }
-  }
-  if (ompIndex === -1 || args[ompIndex] !== "omp") return args;
-  for (let index = ompIndex + 1; index < args.length; index++) {
-    const token = args[index] as string;
-    // An explicit delimiter already marks the tail; a second one would be
-    // forwarded to omp as a literal argument.
-    if (token === "--") return args;
-    if (!token.startsWith("-")) {
-      return [...args.slice(0, index), "--", ...args.slice(index)];
-    }
-    const name = flagNameOf(token);
-    const canonical = declaredFlagName(name, surface, surfaces);
-    if (canonical === undefined) return [...args.slice(0, index), "--", ...args.slice(index)];
-    const takesValue =
-      surface?.valueFlags.includes(canonical) === true ||
-      surfaces.globalSurface.valueFlags.includes(canonical);
-    if (takesValue && !token.includes("=")) {
-      const next = args[index + 1];
-      if (
-        next !== undefined &&
-        !(
-          next.startsWith("-") &&
-          declaredFlagName(flagNameOf(next), surface, surfaces) !== undefined
-        )
-      ) {
-        index++;
-      }
-    }
-  }
-  return args;
 };

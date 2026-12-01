@@ -3,17 +3,16 @@ import { docsCommand } from "./commands/docs";
 import { syncCommand } from "./commands/sync";
 import { toolchainCommand } from "./commands/toolchain";
 import { updateCommand } from "./commands/update";
-import { ompCommand } from "./commands/omp";
 import { scratchCommand } from "./commands/scratch";
 import { tidyCommand } from "./commands/tidy";
 import { planCommand } from "./commands/plan";
 import { agentDocsCommand } from "./commands/agentDocs";
 import { skillCommand } from "./commands/skill";
+import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
 import {
   buildSurfaces,
   normalizeArgv,
   scanArgv,
-  spliceOmpBoundary,
   subcommandName as scanSubcommandName,
   type ArgvSurfaces,
 } from "./argvSurface";
@@ -32,7 +31,6 @@ export const COMMANDS = [
   updateCommand,
   toolchainCommand,
   docsCommand,
-  ompCommand,
   scratchCommand,
   tidyCommand,
   planCommand,
@@ -40,7 +38,7 @@ export const COMMANDS = [
   skillCommand,
 ] as const;
 
-const SURFACES: ArgvSurfaces = buildSurfaces(COMMANDS, GlobalFlag.BuiltIns);
+const SURFACES: ArgvSurfaces = buildSurfaces(rootCommand, COMMANDS, GlobalFlag.BuiltIns);
 
 const reject = (message: string): ArgvOutcome => ({
   kind: "reject",
@@ -66,8 +64,19 @@ const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyA
 
 const passthroughBoundary = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
   const word = subcommandName(args);
-  if (word === "omp") return spliceOmpBoundary(args, SURFACES);
   return word !== undefined && RAW_PASSTHROUGH.has(word) ? spliceRawBoundary(args, word) : args;
+};
+
+/**
+ * The root tier toggles act only through the root handler, but Effect runs a
+ * global action such as `--help`, `--version`, or `--wizard` before it. So
+ * the refusals that hold whatever action follows run here, before Effect parses.
+ */
+const rootTierRefusal = (names: ReadonlyArray<string | undefined>): string | undefined => {
+  const tiers = TIER_FLAGS.filter((flag) => names.includes(flag));
+  if (tiers.length > 1) return TIER_CONFLICT;
+  if (tiers.length === 1 && names.includes("--wizard")) return TIER_WITH_WIZARD;
+  return undefined;
 };
 
 /** Validate the argument list, then hand back the arguments Effect 4 should parse. */
@@ -75,9 +84,13 @@ export const prepareArgv = (args: ReadonlyArray<string>): ArgvOutcome => {
   const boundaryArgs = passthroughBoundary(args);
   const subcommand = subcommandName(boundaryArgs);
   const commandSurface =
-    subcommand === undefined ? undefined : SURFACES.commandSurfaces.get(subcommand);
+    subcommand === undefined ? SURFACES.rootSurface : SURFACES.commandSurfaces.get(subcommand);
   const { flags, normalizations } = scanArgv(boundaryArgs, commandSurface, SURFACES);
-  const message = validateScannedArgv(subcommand, commandSurface, SURFACES, flags);
+  const message =
+    validateScannedArgv(subcommand, commandSurface, SURFACES, flags) ??
+    (subcommand === undefined
+      ? rootTierRefusal(flags.map((flag) => flag.canonicalName))
+      : undefined);
   if (message !== undefined) return reject(message);
   return { kind: "accept", args: normalizeArgv(boundaryArgs, normalizations) };
 };

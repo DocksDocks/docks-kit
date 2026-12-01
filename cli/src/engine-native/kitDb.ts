@@ -1,9 +1,9 @@
 /**
  * Per-machine kit store at ~/.docks-kit/kit.db. This module is the only code
- * that opens the database: it applies the schema migrations, imports the
- * legacy ~/.docks-kit/state.json once, and serves the network lookup cache.
+ * that opens the database: it applies the schema migrations and serves the
+ * network lookup cache.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
@@ -11,14 +11,13 @@ import { p } from "./exec";
 
 /**
  * Append-only. Never edit or reorder a shipped entry. A release that changes the
- * schema appends one SQL string. The state table omp_session gets
- * data-preserving migrations; cache_entry may be dropped and recreated
+ * schema appends one SQL string. cache_entry may be dropped and recreated
  * because every row can be refetched.
  */
 const MIGRATIONS: ReadonlyArray<string> = [
-  // omp_session.advisor_thinking has had no use since 0.22.22, and
-  // harness_selection has had no use since 0.24.0. They stay only to keep
-  // schema 1, which older kits still open; nothing reads or writes them.
+  // harness_selection has had no use since 0.24.0, and omp_session has had
+  // no use since 0.32.0, which removed the free-model launcher. They stay only
+  // to keep schema 1, which older kits still open; nothing reads or writes them.
   `CREATE TABLE harness_selection (
   harness TEXT PRIMARY KEY CHECK (harness IN ('claude','codex','agents','omp'))
 ) STRICT, WITHOUT ROWID;
@@ -89,68 +88,9 @@ function migrate(db: DatabaseSync): boolean {
   });
 }
 
-interface LegacySession {
-  readonly selector: string;
-  readonly thinking: string | null;
-}
-
-export function isNonBlankString(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
-}
-
-/** A blank or non-string value is stored as NULL. */
-export function nonBlankOrNull(value: unknown): string | null {
-  return isNonBlankString(value) ? value : null;
-}
-
-// Same validation the JSON store applied: root object, version 1, non-blank
-// selector and levels. The legacy harness selection is not imported: sync
-// has one harness and reads no selection.
-function parseLegacySession(file: string): LegacySession | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-  if (!("version" in parsed) || parsed.version !== 1) return undefined;
-
-  const entry = "ompSession" in parsed ? parsed.ompSession : undefined;
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
-  const selector = nonBlankOrNull("selector" in entry ? entry.selector : undefined);
-  if (selector === null) return undefined;
-  return {
-    selector,
-    thinking: nonBlankOrNull("thinking" in entry ? entry.thinking : undefined),
-  };
-}
-
-function importLegacyState(db: DatabaseSync, legacy: string): void {
-  inTransaction(db, () => {
-    const rows = db.prepare("SELECT count(*) AS n FROM omp_session").get()?.["n"];
-    if (rows !== 0) return;
-    const session = parseLegacySession(legacy);
-    if (session === undefined) return;
-    db.prepare("INSERT INTO omp_session (id, selector, thinking) VALUES (1, ?, ?)").run(
-      session.selector,
-      session.thinking,
-    );
-  });
-  // An invalid file is renamed too, so no later run parses it again.
-  try {
-    renameSync(legacy, `${legacy}.migrated`);
-  } catch (error) {
-    // A parallel process renamed it first.
-    const code = typeof error === "object" && error !== null && "code" in error ? error.code : "";
-    if (code !== "ENOENT") throw error;
-  }
-}
-
 /**
- * Open kit.db, migrate it, import the legacy state file once, and run fn.
- * A read with neither kit.db nor state.json present creates nothing and
- * returns undefined.
+ * Open kit.db, migrate it, and run fn. A read without kit.db creates nothing
+ * and returns undefined.
  */
 export function withKitDb<T>(
   home: string,
@@ -158,12 +98,12 @@ export function withKitDb<T>(
   fn: (db: DatabaseSync) => T,
 ): T | undefined {
   const file = kitDbFile(home);
-  const legacy = p(home, ".docks-kit", "state.json");
-  if (access === "read" && !existsSync(file) && !existsSync(legacy)) return undefined;
+  if (access === "read" && !existsSync(file)) return undefined;
 
   const directory = p(home, ".docks-kit");
-  // A read of an existing kit.db changes no permissions, so it works on a
-  // home that cannot be written.
+  // A read of an existing kit.db changes no permissions. SQLite still opens
+  // it read-write in WAL mode, so a read can need write access; the cache
+  // readers treat a failed read as a miss.
   const secure = access === "write" || !existsSync(file);
   if (secure) {
     // `mode` applies only when mkdir creates the path, so an existing permissive
@@ -181,12 +121,10 @@ export function withKitDb<T>(
       "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
     );
     const migrated = migrate(db);
-    const importing = existsSync(legacy);
-    if (importing) importLegacyState(db, legacy);
     const result = fn(db);
     // Fold the WAL into kit.db so a copy of kit.db alone holds every row.
-    // Reads can migrate or import too, so they checkpoint after writing.
-    if (access === "write" || migrated || importing) {
+    // A read can migrate too, so it checkpoints after a migration.
+    if (access === "write" || migrated) {
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     }
     return result;

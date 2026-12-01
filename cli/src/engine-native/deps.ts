@@ -10,7 +10,7 @@
 import { isAbsolute } from "node:path";
 
 import { capture, captureWithin, commandExists, p, which, type CaptureOutcome } from "./exec";
-import { engineHome } from "./ompSession";
+import { engineHome } from "./home";
 import { hostOs, platformName, rawPlatform } from "./os";
 import type { HostOs, Invocation } from "./os/types";
 import { field } from "./toolchain";

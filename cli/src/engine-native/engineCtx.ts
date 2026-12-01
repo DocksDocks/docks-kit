@@ -3,7 +3,7 @@
  * the environment. Split from index.ts, which re-exports the public surface
  * so existing import paths keep working.
  */
-import { engineHome } from "./ompSession";
+import { engineHome } from "./home";
 import type { TerminalLease } from "./logger";
 import type { BunRuntimeState } from "./bun";
 import { kitHome } from "../kitHome";
