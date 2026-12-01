@@ -202,6 +202,7 @@ describe("ScriptedSession", () => {
         AUXILIARY,
         // A copy of the conversation: an earlier result, then a new instruction.
         request([...listing, toolResult("sender-1", "the listing"), user("Summarize.")], []),
+        request([...sending, toolResult("sender-2", "Copied"), user("Summarize.")], []),
         // A copy of the conversation in which the result of the pending call is no longer current.
         request([...sending, toolResult("sender-2", "Delivered"), ANSWER, user("Summarize.")], []),
         // A handover side turn whose template spans two text parts.
@@ -220,7 +221,13 @@ describe("ScriptedSession", () => {
       for (const other of others) expect(await answered(sender.respond(other))).toEqual([]);
       expect(await settles(sent)).toBe(false);
 
-      const afterSend = sender.respond(request([...sending, toolResult("sender-2", "Delivered")]));
+      const afterSend = sender.respond(
+        request([
+          ...sending,
+          toolResult("sender-2", "Delivered"),
+          { role: "user", content: [REMINDER] },
+        ]),
+      );
       expect(await settles(sent)).toBe(true);
       expect(await sent).toBe("Delivered");
       sender.finish();
@@ -234,12 +241,14 @@ describe("PeerModel", () => {
     await withPeer(async (peer) => {
       const copied = request([SYSTEM, user(PEER_PROMPT), ANSWER, user("Name this session.")], []);
       const quoted = request([user(`Title for: ${PEER_PROMPT}`)], []);
-      for (const other of [AUXILIARY, copied, quoted])
+      const unanswered = request([SYSTEM, user(PEER_PROMPT), user("Name this session.")], []);
+      for (const other of [AUXILIARY, copied, quoted, unanswered])
         expect(await answered(peer.respond(other))).toEqual([]);
       expect(await settles(peer.firstRequest)).toBe(false);
 
       const first = request([SYSTEM, reminded(PEER_PROMPT)]);
       expect(await answered(peer.respond(first))).toEqual([]);
+      expect(await settles(peer.firstRequest)).toBe(true);
       expect(await peer.firstRequest).toBe(first);
     });
   });
@@ -265,13 +274,24 @@ describe("PeerModel", () => {
     await withPeer(async (peer) => {
       const copied = request([SYSTEM, user(ASK_TEXT), ANSWER, user("Summarize.")], []);
       const untrusted = request([SYSTEM, user(`talk smoke: ${replyHint(ASK_ID)}`)]);
-      for (const other of [copied, untrusted])
+      const unfinished = request([SYSTEM, user(ASK_TEXT), user("Summarize.")], []);
+      for (const other of [copied, untrusted, unfinished])
         expect(await answered(peer.respond(other))).toEqual([]);
 
       // In the fixture session, and in a session that the ask opened after a session change.
       const inFixture = request([SYSTEM, user(PEER_PROMPT), ANSWER, user(ASK_TEXT)]);
       expect(await answered(peer.respond(inFixture))).toEqual([PEER_REPLY]);
       expect(await answered(peer.respond(request([SYSTEM, user(ASK_TEXT)])))).toEqual([PEER_REPLY]);
+      const hint = ASK_TEXT.indexOf(replyHint(ASK_ID));
+      const multipart = {
+        role: "user",
+        content: [
+          REMINDER,
+          { type: "text", text: ASK_TEXT.slice(0, hint) },
+          { type: "text", text: ASK_TEXT.slice(hint) },
+        ],
+      };
+      expect(await answered(peer.respond(request([SYSTEM, multipart])))).toEqual([PEER_REPLY]);
     });
   });
 });

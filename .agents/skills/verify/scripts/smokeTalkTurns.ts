@@ -108,23 +108,49 @@ export function newUserText(request: JsonObject): string | undefined {
     : fresh.map((message) => textOf(message["content"])).join("\n");
 }
 
-/**
- * The texts of the user messages of the current turn, one for each string content and each text part: the host
- * can put its reminder and the actual prompt in separate parts of one user message.
- */
-function currentUserTexts(request: JsonObject): string[] {
-  const texts: string[] = [];
-  for (const message of currentMessages(request)) {
-    if (message["role"] !== "user") continue;
-    const content = message["content"];
-    if (typeof content === "string") texts.push(content);
-    else if (Array.isArray(content))
-      for (const part of content) {
-        const partText = isObject(part) ? part["text"] : part;
-        if (typeof partText === "string") texts.push(partText);
-      }
+type FixtureEvent =
+  | { readonly role: "user"; readonly text: string }
+  | { readonly role: "tool"; readonly id: string; readonly text: string };
+
+function isHostReminder(text: string): boolean {
+  if (!text.startsWith("<system-reminder>")) return false;
+  const close = "</system-reminder>";
+  const end = text.indexOf(close);
+  return end !== -1 && text.slice(end + close.length).trim() === "";
+}
+
+/** Ignore a host reminder only when it occupies a whole text part. Join the remaining parts of one message. */
+function fixtureText(content: Json | undefined): string | undefined {
+  if (!Array.isArray(content)) {
+    return typeof content === "string" && isHostReminder(content) ? undefined : textOf(content);
   }
-  return texts;
+  if (content.length === 0) return "";
+  let visible: string | undefined;
+  for (const part of content) {
+    const text = isObject(part) ? part["text"] : part;
+    if (typeof text !== "string") return "";
+    if (!isHostReminder(text)) visible = visible === undefined ? text : visible + text;
+  }
+  return visible;
+}
+
+/** Only the last user instruction or tool reply owns the next turn. A copied earlier event cannot claim it. */
+function latestEvent(request: JsonObject): FixtureEvent | undefined {
+  const messages = request["messages"];
+  if (!Array.isArray(messages)) return undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!isObject(message)) return undefined;
+    if (message["role"] === "user") {
+      const text = fixtureText(message["content"]);
+      if (text === undefined) continue;
+      return { role: "user", text };
+    }
+    if (message["role"] === "tool" && typeof message["tool_call_id"] === "string")
+      return { role: "tool", id: message["tool_call_id"], text: textOf(message["content"]) };
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -184,19 +210,16 @@ export class ScriptedSession {
 
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
     if (holdsHandoverPrompt(request)) return [];
+    const event = latestEvent(request);
     const pending = this.#pending;
     if (pending === null) {
-      if (this.#started || !currentUserTexts(request).some((text) => text.trim() === this.#prompt))
-        return [];
+      if (this.#started || event?.role !== "user" || event.text.trim() !== this.#prompt) return [];
       this.#started = true;
       this.#first.resolve(request);
     } else {
-      const result = currentMessages(request).find(
-        (message) => message["role"] === "tool" && message["tool_call_id"] === pending.id,
-      );
-      if (result === undefined) return [];
+      if (event?.role !== "tool" || event.id !== pending.id) return [];
       this.#pending = null;
-      pending.result.resolve(textOf(result["content"]));
+      pending.result.resolve(event.text);
     }
     const call = await this.#next.promise;
     this.#next = Promise.withResolvers();
@@ -271,20 +294,21 @@ export class PeerModel {
 
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
     if (holdsHandoverPrompt(request)) return [];
-    const texts = currentUserTexts(request);
-    if (!this.#started && texts.some((text) => text.trim() === this.#prompt)) {
+    const event = latestEvent(request);
+    if (event?.role !== "user") return [];
+    if (!this.#started && event.text.trim() === this.#prompt) {
       this.#started = true;
       this.#first.resolve(request);
       return [];
     }
-    if (texts.some((text) => text.trim() === SLOW_PROMPT)) {
+    if (event.text.trim() === SLOW_PROMPT) {
       this.#slowStarted.resolve();
       await withTimeout(this.#release.promise, STEP_TIMEOUT_MS, "the slow turn").catch(
         () => undefined,
       );
       return [];
     }
-    const askId = texts.map(askIdOf).find((id) => id !== undefined);
+    const askId = askIdOf(event.text);
     return askId === undefined
       ? []
       : [
