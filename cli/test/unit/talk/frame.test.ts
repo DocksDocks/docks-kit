@@ -154,9 +154,12 @@ describe("makeFrameDecoder", () => {
     expect(error.reason).toBe("utf8");
   });
 
-  it("stays failed after an error", () => {
+  it("returns the original error on every later push", () => {
     const decoder = makeFrameDecoder();
-    failure(Effect.runSyncExit(decoder.push(rawFrame(new TextEncoder().encode("{bad")))));
-    expect(failure(Effect.runSyncExit(decoder.push(encode(1)))).reason).toBe("json");
+    const first = failure(
+      Effect.runSyncExit(decoder.push(rawFrame(new TextEncoder().encode("{bad")))),
+    );
+    expect(failure(Effect.runSyncExit(decoder.push(new Uint8Array())))).toBe(first);
+    expect(failure(Effect.runSyncExit(decoder.push(encode(1))))).toBe(first);
   });
 });

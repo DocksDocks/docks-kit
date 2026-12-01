@@ -215,7 +215,8 @@ interface ServedIdentity {
  * publication (replaced, or its endpoint changed), and a failed one keeps that
  * descriptor. Withdrawing: admission has stopped; the descriptor and its stale
  * mark stay while the withdrawal answers the held requests. Ended: the
- * descriptor is released.
+ * registration no longer holds the descriptor; the withdrawal then closes it
+ * and removes the entry.
  */
 type Publication =
   | { readonly _tag: "Live"; readonly entry: PublishedEntry; readonly stale: boolean }
@@ -455,16 +456,26 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     endpoint: Endpoint,
     metadata: RegistrationUpdate = served,
   ) {
+    // One reading of the name and folder: the entry and the served registration get the same ones.
+    const { name, cwd } = metadata;
     markStale(served);
-    const entry = yield* registry.publish(entryOf(served, endpoint, metadata));
+    const entry = yield* registry.publish(entryOf(served, endpoint, { name, cwd }));
     const previous = served.publication.entry;
     served.publication = { _tag: "Live", entry, stale: false };
-    served.name = metadata.name;
-    served.cwd = metadata.cwd;
+    served.name = name;
+    served.cwd = cwd;
     // A replacement of that name is published: a pending removal of the name must not remove it.
     pendingRemovals.delete(served.fileName);
     yield* registry.release(previous);
   });
+
+  /** A random instance id that no served registration holds; it is drawn under the lock. */
+  const unusedInstanceId = (): string => {
+    for (;;) {
+      const instanceId = randomNameHex();
+      if (!servedIds.has(instanceId)) return instanceId;
+    }
+  };
 
   const register = Effect.fn("TalkListener.register")(function* (input: RegistrationInput) {
     const sessionId = yield* decodeSessionId(input.sessionId).pipe(
@@ -494,20 +505,23 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
           return yield* new TalkRegisterError({ sessionId, reason: "the instance id is in use" });
         yield* registry.prepare;
         if (bound === undefined) bound = yield* bind;
-        const instanceId = chosen ?? randomNameHex();
+        // A generated id is never a reserved one, so no pending removal names its entry.
+        const instanceId = chosen ?? unusedInstanceId();
         const identity: ServedIdentity = {
           instanceId,
           sessionId,
           startTime: yield* Clock.currentTimeMillis,
           secret: randomBytes(SECRET_BYTES),
         };
-        // A failed first publication leaves no registration and no descriptor.
-        const entry = yield* registry.publish(entryOf(identity, bound.endpoint, input));
+        // One reading of the name and folder: the entry and the registration get the same ones.
+        const { name, cwd } = input;
+        // A failed first publication leaves no registration, no descriptor and no reserved id.
+        const entry = yield* registry.publish(entryOf(identity, bound.endpoint, { name, cwd }));
         const fileName = entryFileName(instanceId, sessionId);
         registrations.set(targetKey(instanceId, sessionId), {
           ...identity,
-          name: input.name,
-          cwd: input.cwd,
+          name,
+          cwd,
           fileName,
           publication: { _tag: "Live", entry, stale: false },
           connections: new Set(),
@@ -556,6 +570,10 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
    * E8 Withdrawal of a live registration: stop admission and take the held
    * requests, answer them with not-live, finish the connections, then release
    * the descriptor and remove the entry. An ended registration is left alone.
+   * Once admission stops, the withdrawal runs to its end even when its caller
+   * is interrupted: no later withdrawal or shutdown ends a registration that is
+   * no longer live, so an interrupted one would keep its descriptor and entry.
+   * Only the wait for the lock before it stays interruptible.
    */
   const endServed = Effect.fnUntraced(function* (served: Served) {
     const live = served.publication;
@@ -572,6 +590,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       yield* link.connection.finish;
     }
     served.connections.clear();
+    // The registration drops the descriptor and its stale mark; the release then closes it.
     served.publication = { _tag: "Ended" };
     yield* registry.release(live.entry);
     const removed = yield* Effect.result(registry.remove(served.fileName));
@@ -581,7 +600,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         `talk: removal of ${served.fileName} failed and is retried: ${describeFailure(removed.failure)}`,
       );
     }
-  });
+  }, Effect.uninterruptible);
 
   const withdraw = Effect.fn("TalkListener.withdraw")(function* (registration: Target) {
     yield* locked(
@@ -728,7 +747,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
           sessionId,
           fileName,
           live: publication._tag === "Live",
-          // Withdrawal keeps the stale mark of the descriptor that it holds until it releases it.
+          // Withdrawal keeps the stale mark while it drains; `Ended` clears it before the close.
           stale: publication._tag !== "Ended" && publication.stale,
         }),
       ),

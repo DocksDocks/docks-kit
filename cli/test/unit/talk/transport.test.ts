@@ -811,11 +811,24 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
     }
   });
 
-  it("drains a stale registration before releasing its descriptor and removing its entry", async () => {
+  it("drains a stale registration before releasing its descriptor and removing its entry, also when its withdrawal is interrupted", async () => {
     fresh();
+    const chosen = "0123456789abcdef";
     let failPublish = false;
     const ready = Promise.withResolvers<Listener>();
+    // The blockers: the held handler, and the release until the withdrawal is interrupted.
+    const late = Promise.withResolvers<void>();
+    const releasing = Promise.withResolvers<void>();
+    const releaseGate = Promise.withResolvers<void>();
     let published: PublishedEntry | undefined;
+    /** What the release of a descriptor saw when it started. */
+    interface ReleaseStart {
+      readonly status: ListenerStatus;
+      readonly path: string;
+      readonly fd: number | undefined;
+      readonly present: boolean;
+    }
+    let releaseStart: ReleaseStart | undefined;
     const order: Array<"release" | "remove"> = [];
     try {
       await withListener(
@@ -833,13 +846,19 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           release: (entry) =>
             Effect.gen(function* () {
               const listener = yield* Effect.promise(() => ready.promise);
-              const status = yield* listener.status;
-              expect(status.registrations).toMatchObject([{ live: false, stale: false }]);
-              expect(status.heldRequests).toBe(0);
-              expect(entry).toBe(published);
-              expect(existsSync(entry.path)).toBe(true);
+              releaseStart = {
+                status: yield* listener.status,
+                path: entry.path,
+                fd: entry.fd,
+                present: existsSync(entry.path),
+              };
               order.push("release");
-              yield* real.release(entry);
+              releasing.resolve();
+              // The real release runs even when the wait ends by an interruption.
+              yield* Effect.ensuring(
+                Effect.promise(() => releaseGate.promise),
+                real.release(entry),
+              );
             }),
           remove: (fileName) =>
             Effect.andThen(
@@ -850,14 +869,22 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
         (listener, registry) =>
           Effect.gen(function* () {
             ready.resolve(listener);
-            const late = Promise.withResolvers<void>();
             let started = false;
             yield* listener.handle("hold", () =>
               Effect.sync(() => {
                 started = true;
               }).pipe(Effect.andThen(Effect.promise(() => late.promise)), Effect.as("late")),
             );
-            const registration = yield* register(listener, "drain");
+            const input = { sessionId: "drain", instanceId: chosen, name: "drain", cwd: base };
+            failPublish = true;
+            const failed = yield* Effect.flip(listener.register(input));
+            expect(failed.reason).toContain("the disk is full");
+            // A failed first publication keeps no registration, no descriptor and no id.
+            expect((yield* listener.status).registrations).toEqual([]);
+            failPublish = false;
+            const registration = yield* listener.register(input);
+            expect(registration.instanceId).toBe(chosen);
+            const kept = published!;
             failPublish = true;
             const refused = yield* Effect.flip(
               listener.update(registration, { name: "renamed", cwd: base }),
@@ -867,8 +894,8 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               { live: true, stale: true },
             ]);
             // The failed replacement keeps the published entry and its name.
-            const kept = yield* registry.read(registration.fileName);
-            expect(Option.getOrUndefined(kept)?.name).toBe("drain");
+            const entry = yield* registry.read(registration.fileName);
+            expect(Option.getOrUndefined(entry)?.name).toBe("drain");
             const reply = withClient(folder, (client) =>
               Effect.flip(client.request(registration, "hold", null)),
             );
@@ -877,15 +904,90 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               (status) => started && status.heldRequests === 1,
               "the held request",
             );
-            yield* listener.withdraw(registration);
+            const withdrawal = yield* Effect.forkChild(listener.withdraw(registration));
+            yield* Effect.promise(() => releasing.promise);
+            // The interruption arrives after admission stopped: the withdrawal still ends.
+            const interrupting = yield* Effect.forkChild(Fiber.interrupt(withdrawal), {
+              startImmediately: true,
+            });
+            releaseGate.resolve();
+            yield* Fiber.join(interrupting);
+            expect(Exit.hasInterrupts(yield* Fiber.await(withdrawal))).toBe(true);
             // The held set ended before the release, and the file goes only after the descriptor.
             expect(order).toEqual(["release", "remove"]);
+            expect(releaseStart).toMatchObject({
+              status: { heldRequests: 0, registrations: [{ live: false, stale: false }] },
+              path: kept.path,
+              fd: kept.fd,
+              present: true,
+            });
             expect((yield* promised(() => reply)).outcome).toBe("not-live");
-            late.resolve();
             expect(existsSync(join(folder, registration.fileName))).toBe(false);
-            expect((yield* listener.status).registrations).toMatchObject([
-              { live: false, stale: false },
-            ]);
+            expect(yield* listener.status).toMatchObject({
+              registrations: [{ live: false, stale: false }],
+              pendingRemovals: [],
+            });
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                late.resolve();
+                releaseGate.resolve();
+              }),
+            ),
+          ),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("keeps the name and folder that register and update read before their publication", async () => {
+    fresh();
+    // Runs once after the next publication, while its caller still waits for it.
+    let afterPublish: (() => void) | undefined;
+    try {
+      await withListener(
+        folder,
+        (real) => ({
+          ...real,
+          publish: (entry) =>
+            Effect.tap(real.publish(entry), () =>
+              Effect.sync(() => {
+                const run = afterPublish;
+                afterPublish = undefined;
+                run?.();
+              }),
+            ),
+        }),
+        (listener, registry) =>
+          Effect.gen(function* () {
+            /** Deletes the entry and gives the name and folder that the repair pass publishes. */
+            const republished = (fileName: string) =>
+              Effect.gen(function* () {
+                const before = (yield* listener.status).repairPasses;
+                unlinkSync(join(folder, fileName));
+                yield* TestClock.adjust(REPAIR_MS);
+                yield* statusUntil(listener, (s) => s.repairPasses > before, "the repair pass");
+                const entry = Option.getOrUndefined(yield* registry.read(fileName));
+                return { name: entry?.name, cwd: entry?.cwd };
+              });
+            const input = { sessionId: "snapshot", name: "first", cwd: base };
+            afterPublish = () => {
+              input.name = "unpublished";
+              input.cwd = folder;
+            };
+            const registration = yield* listener.register(input);
+            expect(yield* republished(registration.fileName)).toEqual({ name: "first", cwd: base });
+            const change = { name: "second", cwd: base };
+            afterPublish = () => {
+              change.name = "unpublished";
+              change.cwd = folder;
+            };
+            yield* listener.update(registration, change);
+            expect(yield* republished(registration.fileName)).toEqual({
+              name: "second",
+              cwd: base,
+            });
           }),
       );
     } finally {
