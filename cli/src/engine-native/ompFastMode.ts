@@ -295,27 +295,28 @@ export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function
   if (!(yield* fs.exists(configPath))) return yield* missingConfig(configPath);
 });
 
-/** What the toggle read: the resolved file, its type, identity, and time, and its raw bytes. */
-interface ConfigSnapshot {
+/** The file that config.yml names, with its type, identity, and time. */
+interface ConfigIdentity {
   readonly target: string;
   readonly type: string;
   readonly dev: bigint;
   readonly ino: bigint | undefined;
   readonly mtimeMs: number | undefined;
-  readonly bytes: Uint8Array;
 }
 
-/** True when the file, its type, identity, and time, and its raw bytes are the same. */
-function sameSnapshot(a: ConfigSnapshot, b: ConfigSnapshot): boolean {
+/** True when `now` names the same regular file, unchanged in identity and time. */
+function sameIdentity(before: ConfigIdentity, now: ConfigIdentity): boolean {
   return (
-    a.target === b.target &&
-    b.type === "File" &&
-    a.dev === b.dev &&
-    a.ino === b.ino &&
-    a.mtimeMs === b.mtimeMs &&
-    a.bytes.length === b.bytes.length &&
-    a.bytes.every((byte, index) => byte === b.bytes[index])
+    before.target === now.target &&
+    now.type === "File" &&
+    before.dev === now.dev &&
+    before.ino === now.ino &&
+    before.mtimeMs === now.mtimeMs
   );
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
 /**
@@ -362,24 +363,27 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
     }),
   );
 
-  const identity = yield* identityOf;
-  const before: ConfigSnapshot = {
-    ...identity,
-    bytes: yield* missingAsRefusal(fs.readFile(identity.target)),
-  };
+  const identity: ConfigIdentity = yield* identityOf;
+  const bytes = yield* missingAsRefusal(fs.readFile(identity.target));
   // Decoding drops a UTF-8 byte order mark, as omp's reader does; the change
   // check compares the raw bytes, so an added or removed mark still counts.
-  const toggle = yield* toggleOpenAiTier(new TextDecoder().decode(before.bytes), onTier);
+  const toggle = yield* toggleOpenAiTier(new TextDecoder().decode(bytes), onTier);
   // Refuse a changed identity before reading again, read, then check the
   // identity once more, so a replace or a retarget during that read counts.
-  const same = (now: Omit<ConfigSnapshot, "bytes">) =>
-    sameSnapshot(before, { ...now, bytes: before.bytes });
-  if (!same(yield* identityOf)) return yield* changed;
-  const bytesNow = yield* missingAsRefusal(fs.readFile(before.target));
-  if (!same(yield* identityOf)) return yield* changed;
-  if (!sameSnapshot(before, { ...before, bytes: bytesNow })) return yield* changed;
+  // A failed second read checks the identity too: a file that became a
+  // folder is a change, not a read error.
+  const unchanged = Effect.map(identityOf, (now) => sameIdentity(identity, now));
+  if (!(yield* unchanged)) return yield* changed;
+  const bytesNow = yield* missingAsRefusal(fs.readFile(identity.target)).pipe(
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.flatMap(unchanged, (same): Effect.Effect<never, PlatformError | TierToggleError> =>
+        same ? Effect.fail(error) : Effect.fail(changed),
+      ),
+    ),
+  );
+  if (!(yield* unchanged) || !sameBytes(bytes, bytesNow)) return yield* changed;
   yield* Effect.try({
-    try: () => replaceFile(before.target, toggle.text, { mode: 0o600 }),
+    try: () => replaceFile(identity.target, toggle.text, { mode: 0o600 }),
     catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),
   });
   return toggle;

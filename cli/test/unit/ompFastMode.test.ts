@@ -14,7 +14,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -334,7 +333,10 @@ describe("toggleDeployedOpenAiTier", () => {
   });
 
   it.each([
-    ["another setting", (text: string) => text.replace("enabled: true", "enabled: false")],
+    [
+      "another setting of the same length",
+      (text: string) => text.replace("anthropic: none", "anthropic: nono"),
+    ],
     ["a UTF-8 byte order mark", (text: string) => `\uFEFF${text}`],
   ])(
     "refuses with ConfigChanged when another writer adds %s during the check",
@@ -342,16 +344,19 @@ describe("toggleDeployedOpenAiTier", () => {
       const root = mkdtempSync(join(tmpdir(), "omp-fast-changed-"));
       roots.push(root);
       const configPath = join(root, "config.yml");
+      // A whole second, so the time that the guard reads and the time that
+      // the save restores are the same on every file system.
+      const time = new Date("2026-01-01T00:00:00Z");
       writeFileSync(configPath, CONFIG);
+      utimesSync(configPath, time, time);
       const changed = edit(CONFIG);
       // The reader stands in for omp, which saves while the toggle reads. The
       // save keeps the inode and the modification time, so only the bytes
       // tell the change.
       const read = (text: string) => {
         if (text === CONFIG) {
-          const { atime, mtime } = statSync(configPath);
           writeFileSync(configPath, changed);
-          utimesSync(configPath, atime, mtime);
+          utimesSync(configPath, time, time);
         }
         return parse(text);
       };
