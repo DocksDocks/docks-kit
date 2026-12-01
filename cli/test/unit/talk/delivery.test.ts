@@ -13,6 +13,7 @@ import {
   MAX_QUEUED_MESSAGES,
   QUEUE_RETRY_MS,
   SEND_WAIT_MS,
+  WATCH_INTERVAL_MS,
   WATCH_LIMIT_MS,
   type TalkDelivery,
   makeDelivery,
@@ -471,6 +472,64 @@ describe("confirmation and wake (E4)", () => {
     fake.state = stateFor(SESSION_A);
     await collectGarbage();
     expect(watched.deref()).toBeUndefined();
+  });
+
+  it("ends every active watch unknown on one failed read, and a later delivery still confirms", async () => {
+    const { fake, host } = makeFakeHost();
+    const failure = new Error("getEntries failed");
+    let failReads = false;
+    let failedReads = 0;
+    const delivery = makeDelivery({
+      host: {
+        ...host,
+        entries: () => {
+          if (!failReads) return host.entries();
+          failedReads += 1;
+          throw failure;
+        },
+      },
+      clock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    fake.holdAppends = true;
+    const first = sendBody();
+    const second = sendBody();
+    const firstState = peek(delivery.deliver(REG_A, first));
+    const secondState = peek(delivery.deliver(REG_A, second));
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
+    expect(firstState.value?.outcome).toBe("submitted");
+    expect(secondState.value?.outcome).toBe("submitted");
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    expect(cancelOf(delivery, second.messageId)).toBe("submitted");
+    // The transcript read fails in the next check, long before the 10 minute limit.
+    failReads = true;
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
+    expect(failedReads).toBe(1);
+    expect(cancelOf(delivery, first.messageId)).toBe("unknown");
+    expect(cancelOf(delivery, second.messageId)).toBe("unknown");
+    // No watch is left to read again, and a late append does not change a finished outcome.
+    fake.releaseHeld();
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS * 3);
+    expect(failedReads).toBe(1);
+    expect(cancelOf(delivery, first.messageId)).toBe("unknown");
+    expect(cancelOf(delivery, second.messageId)).toBe("unknown");
+    // Reads work again: a fresh delivery confirms from its own append.
+    failReads = false;
+    fake.holdAppends = false;
+    const fresh = sendBody();
+    expect(await delivery.deliver(REG_A, fresh)).toEqual({
+      outcome: "delivered",
+      messageId: fresh.messageId,
+      instanceId: REG_A.instanceId,
+    });
+    expect(fake.state.entries.map(talkMessageId)).toEqual([
+      first.messageId,
+      second.messageId,
+      fresh.messageId,
+    ]);
+    expect(cancelOf(delivery, fresh.messageId)).toBe("delivered");
   });
 });
 

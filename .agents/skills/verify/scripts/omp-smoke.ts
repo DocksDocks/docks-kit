@@ -3710,15 +3710,24 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     // its answer must continue the answer before the step, and it must be the only new talk entry.
     step = "ui-tool-handover-cancel";
     const kept = checkedEntries(await rpc.send({ type: "get_entries" }));
+    // A plain cancellation closes the review synchronously. A settled review keeps focus through this input batch.
+    const focusKey = "z";
     const cancellations = [
-      { keys: ESC, draft: TOOL_CANCEL_DRAFT, label: "Escape" },
+      { keys: ESC, draft: TOOL_CANCEL_DRAFT, label: "Escape", composerPrefix: undefined },
       {
-        keys: CTRL_S_KEY + ENCODED_ESCAPE_KEY,
+        keys: ENCODED_ESCAPE_KEY + focusKey,
+        draft: "talk-ui smoke draft cancelled from an open review.",
+        label: "encoded Escape in the open review",
+        composerPrefix: focusKey,
+      },
+      {
+        keys: CTRL_S_KEY + ENCODED_ESCAPE_KEY + focusKey,
         draft: "talk-ui smoke draft cancelled during the focus change.",
         label: "buffered Ctrl+S and Escape",
+        composerPrefix: "",
       },
     ];
-    for (const { keys, draft, label } of cancellations) {
+    for (const { keys, draft, label, composerPrefix } of cancellations) {
       const cancelled = await startAgentHandover(
         { action: "handover", to: sessionId },
         draft,
@@ -3732,6 +3741,32 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
           `the handover result after ${label} is not ${JSON.stringify(HANDOVER_CANCELLED_TEXT)}: ${JSON.stringify(cancelResult)}`,
         );
       await expectNoLateNotice(escaped);
+      if (composerPrefix !== undefined) {
+        // Ask the fixture provider what the restored composer actually submitted, not what a redraw echoed.
+        const focusProbe = `Smoke focus check after ${label}.`;
+        const typed = screen.mark();
+        screen.write(focusProbe);
+        await screen.waitFor(focusProbe, typed, "typed focus probe");
+        const from = run.requests.length;
+        const submitted = screen.mark();
+        screen.write(ENTER_KEY);
+        let actual: string | undefined;
+        await waitFor(`submitted focus probe after ${label}`, async () => {
+          for (let i = from; i < run.requests.length; i++) {
+            const request = run.requests[i];
+            if (request?.["model"] !== UI_MODEL_ID) continue;
+            const line = newUserText(request)?.split("\n").find((part) => part.endsWith(focusProbe));
+            if (line !== undefined) {
+              actual = line;
+              return true;
+            }
+          }
+          return false;
+        });
+        await screen.waitFor(/\bok\b/, submitted, "answer to the focus probe");
+        if (actual !== composerPrefix + focusProbe)
+          failStep(`the composer did not submit the expected focus probe after ${label}`);
+      }
     }
     await composeToPeer(peerInstance, CANCEL_SENTINEL_TEXT);
     await peerTalkEntry(
