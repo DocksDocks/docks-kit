@@ -1,21 +1,25 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
 import { acquireKitLock, releaseKitLock } from "../../src/engine-native/kitLock";
-import { kitCacheDir } from "../../src/engine-native/scratch";
+import { kitCacheDir, tidyApplyLockPath } from "../../src/engine-native/scratch";
 import {
   applyTidy,
   defaultTidyHost,
@@ -33,7 +37,10 @@ import {
   type TidyPlan,
   type TidyProcess,
 } from "../../src/engine-native/tidy";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
+import { childEnv } from "../lib/goldenResources";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -663,4 +670,48 @@ describe("applyTidy", () => {
     expect(log).toContain(`removed worktree ${sandbox.worktrees.merged} with 1 container`);
     expect(log).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ stopped process /m);
   });
+});
+
+describe("spawned docks-kit tidy --apply", () => {
+  it(
+    "prints the held line, exits 0, and changes nothing while another tidy run holds its lock",
+    async () => {
+      const created = mkdtempSync(join(tmpdir(), "tidy-held-"));
+      try {
+        const home = realpathSync.native(created);
+        // An old scratch entry that an unlocked tidy --apply would remove.
+        const scratch = join(kitCacheDir(home), "scratch", "old-entry");
+        mkdirSync(scratch, { recursive: true });
+        setAge(scratch, 8 * DAY_MS);
+        const lockPath = tidyApplyLockPath(home);
+        const held = await acquireKitLock(lockPath, { waitMs: 0 });
+        if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lockPath}`);
+        try {
+          const listing = () => readdirSync(home, { recursive: true }).map(String).sort();
+          const before = listing();
+
+          const run = spawnSync(BUN_RUNTIME, [cliEntry(), "tidy", "--apply"], {
+            cwd: home,
+            encoding: "utf8",
+            env: childEnv({
+              HOME: home,
+              USERPROFILE: home,
+              XDG_DATA_HOME: "",
+              DOCKS_KIT_ENGINE: "",
+            }),
+            timeout: SPAWN_TIMEOUT_MS,
+          });
+
+          expect(run.status).toBe(0);
+          expect(run.stdout.trim()).toBe(`another docks-kit tidy run holds ${lockPath}`);
+          expect(listing()).toEqual(before);
+        } finally {
+          releaseKitLock(held.lock);
+        }
+      } finally {
+        rmSync(created, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

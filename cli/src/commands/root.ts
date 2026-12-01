@@ -9,18 +9,18 @@ import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
 import { p } from "../engine-native/exec";
+import { errorMessage, printable } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
 import {
+  displayTier,
   FAST_ON_TIER,
   requireDeployedConfig,
   toggleDeployedOpenAiTier,
   ULTRAFAST_ON_TIER,
-  type FastToggle,
   type OpenAiOnTier,
 } from "../engine-native/ompFastMode";
 import { ompPaths } from "../engine-native/ompPaths";
-import { ExitError } from "../engine-native/parseArgs";
-import { withHomeAndFolderLocks } from "../engine-native/syncDispatch";
+import { homeAndFolderLocks } from "../engine-native/syncDispatch";
 
 /** The names of the two root tier flags; parse, early validation, help, and messages use them. */
 const FAST = "fast";
@@ -81,50 +81,33 @@ const SUMMARY: ReadonlyArray<string> = [
 /**
  * Toggle `tier.openai` to or from `onTier` under the sync lock of `home` and
  * the folder lock of the omp agent folder, with the wait and the held line of
- * a sync. A sync also merges `config.yml` there. Return 0 after the toggle, 1
- * for a held lock, and 2 for a failed toggle or an invalid wait bound.
+ * a sync. A sync also merges `config.yml` there.
  */
-async function toggleTierUnderLocks(
+const toggleTierUnderLocks = Effect.fn("toggleTierUnderLocks")(function* (
   home: string,
   agentDir: string,
   onTier: OpenAiOnTier,
-): Promise<number> {
+) {
   const configPath = p(agentDir, "config.yml");
-  const err = (line: string) => console.error(line);
   // Check config.yml before any lock. A missing file ends the run before the
   // lock step can create the agent folder, and a folder that a sync creates
   // during the home lock wait is never toggled without its folder lock.
-  try {
-    requireDeployedConfig(configPath);
-  } catch (error) {
-    err(error instanceof Error ? error.message : String(error));
-    return 2;
-  }
-  try {
-    return await withHomeAndFolderLocks(home, [agentDir], err, async () => {
-      let toggle: FastToggle;
-      try {
-        toggle = toggleDeployedOpenAiTier(configPath, onTier);
-      } catch (error) {
-        err(error instanceof Error ? error.message : String(error));
-        return 2;
-      }
-      const mode = TIER_MODES[onTier];
-      const state = toggle.next === onTier ? "ON" : "OFF";
-      console.log(
-        `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${toggle.previous} -> ${toggle.next} in ${configPath}`,
-      );
-      console.log(
-        `New omp sessions use it; in a running session, use ${mode.slash} or restart omp.`,
-      );
-      return 0;
-    });
-  } catch (error) {
-    // An invalid DOCKS_KIT_SYNC_LOCK_WAIT_MS prints its error line, then throws ExitError(2).
-    if (error instanceof ExitError) return error.code;
-    throw error;
-  }
-}
+  yield* requireDeployedConfig(configPath);
+  const toggle = yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* homeAndFolderLocks(home, [agentDir]);
+      return yield* toggleDeployedOpenAiTier(configPath, onTier);
+    }),
+  );
+  const mode = TIER_MODES[onTier];
+  const state = toggle.next === onTier ? "ON" : "OFF";
+  yield* Console.log(
+    `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${displayTier(toggle.previous)} -> ${toggle.next} in ${printable(configPath)}`,
+  );
+  yield* Console.log(
+    `New omp sessions use it; in a running session, use ${mode.slash} or restart omp.`,
+  );
+});
 
 export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (config) =>
   Effect.gen(function* () {
@@ -138,11 +121,26 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
     const home = engineHome(process.env);
     const agentDir = ompPaths({ home, env: process.env, platform: process.platform }).agentDir;
-    const code = yield* Effect.tryPromise({
-      try: () => toggleTierUnderLocks(home, agentDir, onTier),
-      catch: (error) => (error instanceof Error ? error.message : String(error)),
-    }).pipe(Effect.catch((message) => bail(message)));
-    if (code !== 0) return yield* Effect.sync(() => process.exit(code));
+    // A refusal leaves config.yml unchanged and exits 2; a held lock, a lock
+    // that cannot be opened, or a failed read or write exits 1, as a sync does.
+    // Each line passes through `printable`: it can quote config.yml or a path.
+    const fail = (message: string, code: number) => bail(printable(message), code);
+    yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
+      Effect.catchTags({
+        TierToggleError: (error) => fail(error.reason.message, 2),
+        LockWaitInvalid: (error) => fail(error.message, 2),
+        KitLockHeld: (error) => fail(error.message, 1),
+        LockAcquireError: (error) => fail(error.message, 1),
+        ConfigWriteError: (error) => fail(error.message, 1),
+        PlatformError: (error) =>
+          fail(
+            error.cause === undefined
+              ? error.message
+              : `${error.message}: ${errorMessage(error.cause)}`,
+            1,
+          ),
+      }),
+    );
   }),
 ).pipe(
   Command.withDescription(
