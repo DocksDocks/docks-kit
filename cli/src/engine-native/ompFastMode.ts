@@ -368,14 +368,15 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * Each identity check resolves the link with `realPath`, reads the type,
  * identity, and time of its target with `lstat`, reads them again through
  * config.yml with `stat`, which follows the link as omp does, and resolves the
- * link once more. A retarget or a replace during the check gives another file,
- * time, or path and refuses with `ConfigChanged`, also in the first check,
- * before the toggle parses anything; the second `realPath` also sees a move to
- * a hard link of the same file. The toggle runs one check before it reads the
- * bytes, one before it reads them again, and one after, and refuses any
- * change. A path that names no file (missing, or a folder of it that is not a
- * folder) at the first `realPath` of a check is `ConfigMissing`; a file that
- * goes away later in the same check is `ConfigChanged`.
+ * link once more. A retarget or a replace that a check sees gives another
+ * file, time, or path and refuses with `ConfigChanged`, also in the first
+ * check, before the toggle parses anything; the second `realPath` also sees a
+ * move to a hard link of the same file. The toggle runs one check before it
+ * reads the bytes, one before it reads them again, and one after, and refuses
+ * each change that these checks detect. A path that names no file (missing, or
+ * a folder of it that is not a folder) at the first `realPath` of a check is
+ * `ConfigMissing`; a file that goes away later in the same check is
+ * `ConfigChanged`.
  *
  * The last check leaves two windows before the rename: a save of the file
  * after its `stat` is overwritten, and after its last `realPath` a retarget of

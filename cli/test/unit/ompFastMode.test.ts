@@ -550,11 +550,13 @@ describe("toggleDeployedOpenAiTier", () => {
     return { configPath, moved, replaceFolder };
   };
 
-  // Each check runs realPath twice and lstat once, so the second check starts
-  // with realPath call 3 and runs lstat call 2.
+  // Each check runs realPath, lstat, stat, and realPath again, so the second
+  // check runs realPath calls 3 and 4, lstat call 2, and stat call 2.
   it.each([
     ["before the first realPath of the second check", "realPath" as const, 3, "ConfigMissing"],
-    ["after the first realPath of the second check", "lstat" as const, 2, "ConfigChanged"],
+    ["before the lstat of the second check", "lstat" as const, 2, "ConfigChanged"],
+    ["before the stat of the second check", "stat" as const, 2, "ConfigChanged"],
+    ["before the last realPath of the second check", "realPath" as const, 4, "ConfigChanged"],
   ])("refuses when a folder of the path becomes a file %s", async (_name, step, at, reason) => {
     const nested = nestedConfig();
     const error = await deployedOutcome(nested.configPath, {
