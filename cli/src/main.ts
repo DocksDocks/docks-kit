@@ -1,58 +1,31 @@
 #!/usr/bin/env bun
 import { Command, CliOutput } from "effect/cli";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Console, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
+import { rootCommand, TIER_USAGE } from "./commands/root";
 import { runEngineNative } from "./engine-native";
 
-const root = Command.make("docks-kit", {}, () =>
-  Effect.gen(function* () {
-    yield* Console.log("docks-kit — portable AI coding agent config kit");
-    yield* Console.log("");
-    yield* Console.log(
-      "  docks-kit sync [--dry-run]                deploy the SoT to this machine",
-    );
-    yield* Console.log(
-      "  docks-kit update [--no-sync]              self-update the kit, then sync",
-    );
-    yield* Console.log("  docks-kit toolchain [check|ensure|outdated] verified-version floors");
-    yield* Console.log("  docks-kit docs [topic]                     self-documentation");
-    yield* Console.log("  docks-kit omp [--model|--pick] [...]       free-model omp session");
-    yield* Console.log(
-      "  docks-kit scratch new|remove              agent temporary files and directories",
-    );
-    yield* Console.log(
-      "  docks-kit tidy [--apply] [--repo <path>] [--report] remove safe agent leftovers",
-    );
-    yield* Console.log(
-      "  docks-kit plan <command> [...]            GitHub-issue plan records (plan-manager helper)",
-    );
-    yield* Console.log(
-      "  docks-kit agent-docs <helper> <command> [...] agent-doc checks (agent-first-setup helpers)",
-    );
-    yield* Console.log(
-      "  docks-kit skill guard|score [...]          SKILL.md validator and rubric score (write-skill helpers)",
-    );
-    yield* Console.log("");
-    yield* Console.log(
-      "Run 'docks-kit --help' for full option listings (also: --wizard, --completions).",
-    );
-  }),
-).pipe(
-  Command.withDescription(
-    "Portable AI coding agent config kit — SoT sync engine + helpers for Oh My Pi.",
-  ),
-  Command.withSubcommands(COMMANDS),
-);
+const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
+
+/** The usage line that Effect renders for the root command, which has subcommands. */
+const ROOT_USAGE = "docks-kit <subcommand> [flags]";
+
+const defaultFormatter = CliOutput.defaultFormatter();
 
 // v4's default formatter renders `name vversion`, but the `docks-kit` launcher
 // compares `--version` against the bare `package.json` version. The CLI output
 // presenter prints the result with `Console.log`, which adds the one newline.
-const bareVersionFormatter: CliOutput.Formatter = {
-  ...CliOutput.defaultFormatter(),
+// The root help also shows the root-only tier toggles, which take no subcommand.
+const kitFormatter: CliOutput.Formatter = {
+  ...defaultFormatter,
   formatVersion: (_name, version) => version,
+  formatHelpDoc: (doc) =>
+    defaultFormatter.formatHelpDoc(
+      doc.usage === ROOT_USAGE ? { ...doc, usage: `${TIER_USAGE}\n  ${ROOT_USAGE}` } : doc,
+    ),
 };
 
 // Harness-private raw channel:
@@ -60,7 +33,7 @@ const bareVersionFormatter: CliOutput.Formatter = {
 // argv to EngineNative so golden tests drive the internal vocabulary directly.
 // Only this channel honors the unprefixed env globals DRY_RUN and DOCKS_KIT_VERBOSE.
 // PUBLIC engine execution lives at the engine.ts seam after the CLI has
-// parsed/normalized pickers, --flag value forms, and non-engine commands.
+// parsed and normalized flag spellings, --flag value forms, and non-engine commands.
 if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   const rawArgs = process.argv.slice(2);
   const rawOperation = rawArgs.join(" ") || "default";
@@ -91,7 +64,7 @@ if (prepared.kind === "reject") {
 
 Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pipe(
   Effect.provide(
-    Layer.mergeAll(BunServices.layer, EngineServicesLive, CliOutput.layer(bareVersionFormatter)),
+    Layer.mergeAll(BunServices.layer, EngineServicesLive, CliOutput.layer(kitFormatter)),
   ),
   BunRuntime.runMain,
 );

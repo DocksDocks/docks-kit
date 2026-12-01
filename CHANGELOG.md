@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-12-01 - docks-kit 0.32.0: root fast tier flags replace the free-model launcher
+
+The kit no longer starts omp sessions (DocksDocks/docks-kit#283). Run `omp`
+directly for every session. The two OpenAI and Codex tier toggles are now
+flags of `docks-kit` itself.
+
+### Changed
+
+- `docks-kit --fast` toggles `tier.openai` between `priority` and `none` in
+  the deployed omp `config.yml`, and `docks-kit --ultrafast` toggles it
+  between `ultrafast` and `none`. They replace `docks-kit omp --fast` and
+  `docks-kit omp --ultrafast`, with the same output, locks, and exit codes.
+- Both flags together exit 2 with `Pass either --fast or --ultrafast, not
+  both`, before any lock or write, also with `--help` or `--version`. A root
+  tier flag with `--wizard` exits 2 instead of opening the picker.
+
+### Removed
+
+- `docks-kit omp`, with `--model`, `--pick`, and its forwarded arguments.
+  The command is now an unknown subcommand. For an interactive session, run
+  `omp`. To pass the session arguments that the launcher forwarded, run
+  `omp launch [args]`: like the launcher, `launch` reads each positional word
+  as message text instead of a subcommand and still parses its options (such
+  as `--continue`), so `omp launch commit` sends `commit` as a prompt, while
+  `omp commit` runs omp's own `commit` command. Neither replacement checks
+  that a model is free or sets the roles to one model: omp uses the deployed
+  configuration, which can select paid models; choose a model with omp's own
+  `--model` or `/model`. Replace `docks-kit omp --fast` with
+  `docks-kit --fast`, and `docks-kit omp --ultrafast` with
+  `docks-kit --ultrafast`.
+- The remembered free model in `~/.docks-kit/kit.db` and the one-time import
+  of a legacy `~/.docks-kit/state.json`. The store keeps its schema, so an
+  older kit still opens it; no code reads the old table now. The cached run
+  overlays under `~/.cache/docks-kit` stay until you remove them.
+
 ## 2026-12-01 - docks-kit 0.31.3: cleanup reminders during overlapping stops
 
 Overlapping stop checks no longer repeat a cleanup reminder for the same resource.

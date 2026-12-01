@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
-import { ompCommand } from "../../src/commands/omp";
+import { rootCommand } from "../../src/commands/root";
 import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import {
   FAST_ON_TIER,
@@ -46,7 +46,7 @@ advisor:
   enabled: true
 `;
 
-/** The toggle of `docks-kit omp --fast`. */
+/** The toggle of `docks-kit --fast`. */
 const toggleFast = (text: string) => toggleOpenAiTier(text, FAST_ON_TIER);
 
 describe("toggleOpenAiTier with priority (--fast)", () => {
@@ -145,11 +145,11 @@ describe("toggleDeployedOpenAiTier", () => {
 const FOLDER_LOCK = ".docks-kit-sync-lock.db";
 
 /**
- * Run `docks-kit omp <argv>` in this process. Record what it prints and its
- * exit code: the code of a `process.exit` call, else 1 for a failure and 0
- * for a success, as `BunRuntime.runMain` does.
+ * Run the `docks-kit` root command with `argv` in this process. Record what
+ * it prints and its exit code: the code of a `process.exit` call, else 1 for
+ * a failure and 0 for a success, as `BunRuntime.runMain` does.
  */
-async function runOmp(
+async function runRoot(
   argv: ReadonlyArray<string>,
 ): Promise<{ readonly exitCode: number; readonly output: string }> {
   const lines: Array<string> = [];
@@ -165,7 +165,7 @@ async function runOmp(
   });
 
   const exit = await Effect.runPromiseExit(
-    Command.runWith(ompCommand, { version: "x" })(argv).pipe(Effect.provide(BunServices.layer)),
+    Command.runWith(rootCommand, { version: "x" })(argv).pipe(Effect.provide(BunServices.layer)),
   );
   vi.restoreAllMocks();
 
@@ -173,7 +173,7 @@ async function runOmp(
   return { exitCode, output: lines.join("\n") };
 }
 
-/** A temporary HOME for `omp --fast` and `omp --ultrafast`, set in-process, with the lock wait bound `waitMs`. */
+/** A temporary HOME for `--fast` and `--ultrafast`, set in-process, with the lock wait bound `waitMs`. */
 function fastHome(waitMs: string): { readonly home: string; readonly agentDir: string } {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-lock-")));
   roots.push(home);
@@ -198,7 +198,7 @@ function heldLine(lock: string): string {
   return `another docks-kit sync holds ${lock}; run sync again after it ends`;
 }
 
-describe("omp --fast under the folder lock", () => {
+describe("--fast under the folder lock", () => {
   it("exits 1 with the held line and leaves config.yml unchanged while a sync holds the omp agent folder", async () => {
     // A short wait, so that the held lock ends the run quickly.
     const { agentDir } = fastHome("100");
@@ -209,7 +209,7 @@ describe("omp --fast under the folder lock", () => {
     const held = await takeLock(lock, false);
 
     try {
-      const run = await runOmp(["--fast"]);
+      const run = await runRoot(["--fast"]);
 
       expect(run.exitCode).toBe(1);
       expect(run.output).toContain(heldLine(lock));
@@ -228,7 +228,7 @@ describe("omp --fast under the folder lock", () => {
     const held = await takeLock(lock, true);
 
     try {
-      const run = await runOmp(["--fast"]);
+      const run = await runRoot(["--fast"]);
 
       expect(run.exitCode).toBe(1);
       expect(run.output).toContain(heldLine(lock));
@@ -246,7 +246,7 @@ describe("omp --fast under the folder lock", () => {
     let folderLock: KitLock | undefined;
 
     try {
-      const pending = runOmp(["--fast"]);
+      const pending = runRoot(["--fast"]);
       // The check before the locks ends the run at once; a run that waits is still pending.
       await Promise.race([pending, sleepMs(3000)]);
       expect(existsSync(join(home, ".omp"))).toBe(false);
@@ -281,7 +281,7 @@ describe("omp --fast under the folder lock", () => {
     let folderLock: KitLock | undefined;
 
     try {
-      const pending = runOmp(["--fast"]);
+      const pending = runRoot(["--fast"]);
       await sleepMs(200);
       folderLock = await takeLock(lock, false);
       releaseKitLock(homeLock);
@@ -297,7 +297,7 @@ describe("omp --fast under the folder lock", () => {
   });
 });
 
-describe("omp --ultrafast", () => {
+describe("--ultrafast", () => {
   it("toggles tier.openai to ultrafast and back to none, and keeps tier.anthropic", async () => {
     const { agentDir } = fastHome("100");
     mkdirSync(agentDir, { recursive: true });
@@ -305,7 +305,7 @@ describe("omp --ultrafast", () => {
     writeFileSync(configPath, CONFIG.replace("anthropic: none", "anthropic: priority"));
     const shownPath = configPath.replaceAll("\\", "/");
 
-    const on = await runOmp(["--ultrafast"]);
+    const on = await runRoot(["--ultrafast"]);
     expect(on.exitCode).toBe(0);
     expect(on.output.replaceAll("\\", "/")).toContain(
       `omp ultrafast mode ON for OpenAI/Codex models: tier.openai none -> ultrafast in ${shownPath}`,
@@ -318,7 +318,7 @@ describe("omp --ultrafast", () => {
       anthropic: "priority",
     });
 
-    const off = await runOmp(["--ultrafast"]);
+    const off = await runRoot(["--ultrafast"]);
     expect(off.exitCode).toBe(0);
     expect(off.output.replaceAll("\\", "/")).toContain(
       `omp ultrafast mode OFF for OpenAI/Codex models: tier.openai ultrafast -> none in ${shownPath}`,
@@ -327,23 +327,5 @@ describe("omp --ultrafast", () => {
       openai: "none",
       anthropic: "priority",
     });
-  });
-
-  it.each([
-    [["--ultrafast", "--fast"]],
-    [["--ultrafast", "--model", "free/model"]],
-    [["--ultrafast", "--pick"]],
-    [["--ultrafast", "hello"]],
-  ])("refuses %j and leaves config.yml unchanged", async (argv) => {
-    const { agentDir } = fastHome("100");
-    mkdirSync(agentDir, { recursive: true });
-    const configPath = join(agentDir, "config.yml");
-    writeFileSync(configPath, CONFIG);
-
-    const run = await runOmp(argv);
-
-    expect(run.exitCode).not.toBe(0);
-    expect(run.output).toContain("--ultrafast toggles ultrafast mode and exits; pass it alone");
-    expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
   });
 });

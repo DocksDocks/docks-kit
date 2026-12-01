@@ -7,7 +7,7 @@ import fs from "node:fs";
 
 import { Context, Duration, Effect, Layer, Predicate } from "effect";
 
-import { engineHome } from "../engine-native/ompSession";
+import { engineHome } from "../engine-native/home";
 import { createScratchDir, scratchRoot } from "../engine-native/scratch";
 import { FileError, SpawnError, type RepositoryInfo } from "./types";
 

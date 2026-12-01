@@ -8,13 +8,15 @@ metadata:
     - path: docks-kit
       lines: "1-100"
     - path: cli/src/main.ts
-      lines: "1-88"
+      lines: "1-60"
+    - path: cli/src/commands/root.ts
+      lines: "1-133"
     - path: cli/src/argv.ts
       lines: "1-59"
     - path: cli/src/argvValidate.ts
       lines: "1-57"
     - path: cli/src/argvSurface.ts
-      lines: "1-410"
+      lines: "1-351"
     - path: cli/src/engine.ts
       lines: "1-53"
     - path: cli/src/kitHome.ts
@@ -131,7 +133,7 @@ For the doctor report and Bun managed install, use
 | Invocation | Path | Notes |
 |-----------|------|-------|
 | `./docks-kit <args>` | Host check, then Bun-from-source | The launcher rejects a host outside the support matrix, finds or installs Bun, runs `bun install --frozen-lockfile` when `node_modules/effect` is absent, and then runs `cli/src/main.ts`. It never runs a file in `cli/dist/`, so a leftover binary cannot mask newer source. |
-| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` skips `prepareArgv` and Effect and calls `runEngineNative` directly with `{ envGlobals: true }`. Otherwise mutating commands run through `engine(args)`. The root command registers `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use. A new subcommand needs an entry there and a `Console.log` line in the hand-written root overview in `main.ts`. A new engine mode also needs a `case` arm in `index.ts runEngineNative`. |
+| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` skips `prepareArgv` and Effect and calls `runEngineNative` directly with `{ envGlobals: true }`. Otherwise `sync` and `toolchain` run through `engine(args)`. Some other commands call engine-native modules directly, for example: the root tier toggles in `commands/root.ts` call `syncDispatch.ts withHomeAndFolderLocks` and `ompFastMode.ts toggleDeployedOpenAiTier`, and `tidy` and `scratch` call their own modules. `main.ts` adds `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use, to `commands/root.ts rootCommand` through `Command.withSubcommands`. A new subcommand needs an entry there and a line in the hand-written root overview `root.ts SUMMARY`. A new engine mode also needs a `case` arm in `index.ts runEngineNative`. |
 | `cli/src/argv.ts` | `prepareArgv` | Validates and normalizes argv before Effect parses it. See § Public Argv Layer. |
 | `cli/src/engine.ts` | `engine` | Exits 2 on an unsupported host or `DOCKS_KIT_ENGINE=bash`, then runs EngineNative in-process with `{ envGlobals: false }`. `native-raw` is the harness-private golden channel. |
 | `cli/src/engine-native/index.ts` | `runEngineNative(argv, services?, options?)` | Builds `ctx` through `engineCtx.ts makeCtx`, then dispatches `toolchain` and `sync`. Any other first word also runs sync. `options.envGlobals` defaults to false; only the `main.ts` `native-raw` branch passes `{ envGlobals: true }`. |
@@ -144,8 +146,10 @@ Do not add a new fallback behind `DOCKS_KIT_ENGINE`.
 
 `cli/src/argv.ts prepareArgv` runs before Effect parses anything. It scans argv
 against the surfaces that `argvSurface.ts buildSurfaces` derives from the
-command definitions. `argvValidate.ts validateScannedArgv` then rejects with
-exit 2. It checks in this order:
+command definitions: one surface for each subcommand, and `rootSurface` for
+the flags of the root command. `rootSurface` applies only when argv names no
+subcommand. `argvValidate.ts validateScannedArgv` then rejects with exit 2. It
+checks in this order:
 
 1. An unknown command that also carries a flag that the scan cannot resolve. A
    bare unknown command passes this layer, and Effect rejects it with exit 1.
@@ -159,8 +163,10 @@ exit 2. It checks in this order:
 - A removed flag such as `--prune`, `--agents`, `--omp`, or `--remove-plugins`
   gets the plain `unknown flag <flag> for 'sync'` refusal. The kit keeps no
   rename-hint table.
+- The root flags `--fast` and `--ultrafast` are local to the root command, so
+  `docks-kit sync --fast` gets `unknown flag --fast for 'sync'` and exit 2.
 
-(verify: `bunx vitest run cli/test/unit/removedNames.test.ts -t "refuses the removed sync flags as unknown flags"`, `bunx vitest run cli/test/unit/argv.test.ts -t "rejects --prune as unknown now that universal skills are gone"`, and `bunx vitest run cli/test/unit/argv.test.ts -t "rejects a separate boolean literal after the sync dry-run boolean"`)
+(verify: `bunx vitest run cli/test/unit/removedNames.test.ts -t "refuses the removed sync flags as unknown flags"`, `bunx vitest run cli/test/unit/argv.test.ts -t "rejects --prune as unknown now that universal skills are gone"`, `bunx vitest run cli/test/unit/argv.test.ts -t "rejects a separate boolean literal after the sync dry-run boolean"`, and `bunx vitest run cli/test/unit/rootFlags.test.ts -t "stays a root flag: sync refuses it as its own unknown flag"`)
 
 ## Core Patterns
 
@@ -252,8 +258,9 @@ each writer of such a folder also takes `<folder>/.docks-kit-sync-lock.db`
   chmod, and the lock keeps the folder mode (`privateDirectory: false`). The
   omp pipeline then runs `ensureDirectory` (mode 0700) under the locks.
 - `withHomeAndFolderLocks(home, folders, err, body)` takes the home lock and
-  the folder locks outside a sync run. `docks-kit omp --fast` uses it for the
-  omp agent folder (see `omp-sync-context`).
+  the folder locks outside a sync run. `docks-kit --fast` and
+  `docks-kit --ultrafast` use it for the omp agent folder (see
+  `omp-sync-context`).
 - A dry run (`ctx.dryRun`) takes no folder lock and creates no folder. The
   held line and the wait bound are those of the home lock.
 

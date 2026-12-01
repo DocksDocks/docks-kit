@@ -334,6 +334,66 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
   }
 }
 
+const TIER_CONFIG = "# smoke\ntier:\n  openai: none\n";
+
+/**
+ * The packaged root flags toggle `tier.openai` in a temporary home. The four
+ * agent-folder variables are empty, so the toggle can write only the seeded
+ * config.yml of that home, never a real omp profile.
+ */
+function assertTierToggles(workDir: string, binaryPath: string): void {
+  const home = join(workDir, "tier-home");
+  const configPath = join(home, ".omp", "agent", "config.yml");
+  mkdirSync(join(home, ".omp", "agent"), { recursive: true });
+  writeFileSync(configPath, TIER_CONFIG);
+  // A valid lock wait keeps an ambient DOCKS_KIT_SYNC_LOCK_WAIT_MS from failing a healthy toggle.
+  const env: NodeJS.ProcessEnv = {
+    ...CHILD_ENV,
+    HOME: home,
+    USERPROFILE: home,
+    PI_CODING_AGENT_DIR: "",
+    OMP_PROFILE: "",
+    PI_PROFILE: "",
+    PI_CONFIG_DIR: "",
+    DOCKS_KIT_SYNC_LOCK_WAIT_MS: "10000",
+  };
+  const runToggle = (args: ReadonlyArray<string>) =>
+    spawnSync(binaryPath, args, { cwd: home, encoding: "utf8", env });
+
+  for (const [next, state] of [
+    ["priority", "ON"],
+    ["none", "OFF"],
+  ] as const) {
+    const run = runToggle(["--fast"]);
+    requireSuccess("installed docks-kit --fast", run);
+    const config = readFileSync(configPath, "utf8");
+    if (!run.stdout.includes(`fast mode ${state}`) || !config.includes(`openai: ${next}`)) {
+      fail(
+        `assertion "installed --fast toggles tier.openai to ${next}" failed: observed ` +
+          `${JSON.stringify(run.stdout.trim())} and config ${JSON.stringify(config)}. Repair: check the root ` +
+          `--fast flag in cli/src/commands/root.ts and the bundle build.`,
+      );
+    }
+    console.log(`[package-smoke] docks-kit --fast: ${run.stdout.trim().split("\n")[0]}`);
+  }
+
+  const before = readFileSync(configPath, "utf8");
+  const both = runToggle(["--fast", "--ultrafast"]);
+  const unchanged = readFileSync(configPath, "utf8") === before;
+  if (
+    both.status !== 2 ||
+    !both.stderr.includes("Pass either --fast or --ultrafast, not both") ||
+    !unchanged
+  ) {
+    fail(
+      `assertion "installed --fast --ultrafast exits 2 and leaves config.yml unchanged" failed: observed exit ` +
+        `${both.status ?? "unknown"}, stderr ${JSON.stringify(both.stderr.trim())}, config unchanged ${unchanged}. ` +
+        `Repair: refuse both root flags in cli/src/argv.ts prepareArgv before Effect runs.`,
+    );
+  }
+  console.log("[package-smoke] docks-kit --fast --ultrafast: exit 2, config.yml unchanged");
+}
+
 function median(samples: ReadonlyArray<number>): number {
   const sorted = [...samples].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -404,6 +464,7 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   const binaryPath = assertBinTarget(consumerDir);
   assertTarballContents(tarball);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
+  assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);
 }
 

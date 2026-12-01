@@ -12,7 +12,7 @@ AI-assisted dev environment on every machine.
 | `SoT/.omp/` | omp config deployed to `~/.omp/agent/` (AGENTS.md, config.yml, models.yml, mcp.json), plus the `plugin/` tree (skills, agents, rules, and extensions, `talk` among them), deployed to `~/.docks-kit/omp-plugin` and linked as the `docks-kit-omp` omp plugin |
 | `SoT/toolchain.json` | Verified-version floors for external tools (see `docks-kit docs toolchain`) |
 | `cli/src/generated/sotPayload.ts` | Deterministic generated payload embedded in the npm bundle |
-| `cli/src/engine-native/` | EngineNative mutation logic for sync/toolchain and the `docks-kit omp` session overlay |
+| `cli/src/engine-native/` | EngineNative mutation logic for sync/toolchain and the `docks-kit --fast`/`--ultrafast` tier toggles |
 | `cli/` | This CLI (Effect 4 on Bun) plus bundled docs |
 | `docks-kit` / `docks-kit.ps1` | POSIX and Windows launchers: host check → Bun-from-source, with Bun auto-install |
 
