@@ -203,6 +203,7 @@ describe("ScriptedSession", () => {
         // A copy of the conversation: an earlier result, then a new instruction.
         request([...listing, toolResult("sender-1", "the listing"), user("Summarize.")], []),
         request([...sending, toolResult("sender-2", "Copied"), user("Summarize.")], []),
+        request([...sending, toolResult("different-call", "unrelated")]),
         // A copy of the conversation in which the result of the pending call is no longer current.
         request([...sending, toolResult("sender-2", "Delivered"), ANSWER, user("Summarize.")], []),
         // A handover side turn whose template spans two text parts.

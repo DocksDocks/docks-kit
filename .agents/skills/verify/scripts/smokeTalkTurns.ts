@@ -40,7 +40,7 @@ export interface Deferred<T> {
 export const TALK_TOOL = "talk";
 /** The longest wait of one step: a tool call, an RPC command, or a peer state. */
 export const STEP_TIMEOUT_MS = 30_000;
-/** This RPC prompt makes the fake model hold the peer turn until the cancel check ends. */
+/** The peer holds this RPC prompt until the driver releases it or the step timeout expires. */
 export const SLOW_PROMPT = "SLOW-TURN: wait for the driver.";
 /** The reply hint of an ask (`replyHint` in `cli/talk/tool/format.ts`). */
 const ASK_HINT = /action "reply", replyTo "([0-9a-f]{16})"/;
