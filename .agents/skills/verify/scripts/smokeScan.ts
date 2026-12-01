@@ -54,7 +54,7 @@ export interface SessionRegistryChecks {
    * can have written an entry since.
    */
   readonly timeout: () => Promise<string>;
-  /** The problems of the attribution and of each scan, without exact duplicates, or an empty text. */
+  /** The distinct problems from attribution, the original final scan, and the latest timeout scan. */
   readonly problem: () => Promise<string>;
 }
 
@@ -97,7 +97,9 @@ export function sessionRegistryChecks(options: {
     problem: async () => {
       const problems = [
         await options.attribution,
-        await (final.phase === "idle" ? "" : final.scan),
+        await (final.phase === "idle"
+          ? "the session ended without its final registry scan"
+          : final.scan),
         await (timeoutScan ?? ""),
       ];
       return [...new Set(problems.filter(Boolean))].join("; ");

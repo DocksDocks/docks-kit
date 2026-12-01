@@ -95,6 +95,13 @@ describe("sessionRegistryChecks", () => {
     expect(await checks.problem()).toBe("leak");
   });
 
+  it("does not report a clean registry if the session ended without its final scan", async () => {
+    const scanFinal = fakeScan();
+    const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });
+    expect(await checks.problem()).toBe("the session ended without its final registry scan");
+    expect(scanFinal).not.toHaveBeenCalled();
+  });
+
   it("starts the final scan at the timeout when no final answer came", async () => {
     const scanFinal = fakeScan("leak");
     const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });

@@ -178,13 +178,31 @@ describe("loadVerdict", () => {
     ownAgents: new Set(REVIEWERS),
     requiredAgents: REVIEWERS,
   };
-  const taskTool = (agents: readonly string[]): JsonObject => ({
+  /**
+   * A task tool description in the shape of `prompts/tools/task.md` of omp 19.2.1: bullets of its inputs,
+   * then `sections`, such as its `# Available Agents` section.
+   */
+  const taskDescription = (sections: string): string =>
+    [
+      "Run one agent synchronously.",
+      "",
+      "# Inputs",
+      "- `agent`: most specific.",
+      "- `task`: self-contained.",
+      "- `name`: CamelCase ≤32, auto-generated if omitted; address agent by name.",
+      "",
+      "Shared edits need one integration owner; give each task its files and interfaces.",
+      "",
+      sections,
+    ].join("\n");
+  const describedTask = (description: string): JsonObject => ({
     type: "function",
-    function: {
-      name: "task",
-      description: `Launch a subagent.\n\nAvailable Agents\n${agents.map((agent) => `- \`${agent}\`: does work`).join("\n")}`,
-    },
+    function: { name: "task", description },
   });
+  const agentBullets = (agents: readonly string[]): string =>
+    agents.map((agent) => `- \`${agent}\`: does work\n`).join("");
+  const taskTool = (agents: readonly string[]): JsonObject =>
+    describedTask(taskDescription(`# Available Agents\n${agentBullets(agents)}`));
   /** A task tool with both review agents and a built-in agent that the plugin does not ship. */
   const REVIEW_TASK = taskTool(["code-reviewer", "explore", "plan-reviewer"]);
   const BOTH = [...TALK_TOOLS, REVIEW_TASK];
@@ -270,6 +288,60 @@ describe("loadVerdict", () => {
     expect(loadVerdict([opening([]), opening(BOTH)], FIXTURE)).toEqual(NOTHING_OFFERED);
   });
 
+  it("reads the agent bullets of the real section, with markers and the model mention line", () => {
+    const section = [
+      "# Available Agents",
+      '`m<N>` = user-tagged model (`<model agent="m<N>" name="…"/>`), not specialist; spawn only when user names it.',
+      "- `code-reviewer` (read-only, no edits): Reviews a diff.",
+      "- `explore` (read-only, no edits) (STRUCTURED; schema result): Explores the code.",
+      "- `plan-reviewer` (read-only, no edits) (BLOCKING; inline result): Reviews a plan.",
+      "",
+    ].join("\n");
+    const tools = [...TALK_TOOLS, describedTask(taskDescription(section))];
+    expect(loadVerdict([opening(tools)], FIXTURE)).toEqual(PASSED);
+  });
+
+  it("names the agents that a partial or empty agent section leaves out", () => {
+    const partial = [...TALK_TOOLS, taskTool(["code-reviewer", "explore"])];
+    expect(loadVerdict([opening(partial)], FIXTURE)).toEqual({
+      agents: ["code-reviewer"],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: plan-reviewer"],
+    });
+    const disabled = describedTask(
+      taskDescription("# Available Agents\nAgent spawning is currently disabled.\n"),
+    );
+    expect(loadVerdict([opening([...TALK_TOOLS, disabled])], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
+    });
+  });
+
+  it("reports no agent list for a task description without the agent section", () => {
+    const prose = describedTask("Launch a subagent.");
+    const otherList = describedTask(taskDescription(`# Reviewers\n${agentBullets(REVIEWERS)}`));
+    for (const task of [prose, otherList])
+      expect(loadVerdict([opening([...TALK_TOOLS, task])], FIXTURE)).toEqual({
+        agents: [],
+        talkOffered: true,
+        failures: [NO_TASK],
+      });
+  });
+
+  it("ignores reviewer bullets of a section after the agent section", () => {
+    const later = describedTask(
+      taskDescription(
+        `# Available Agents\n${agentBullets(["explore"])}\n# Reviewers\n${agentBullets(REVIEWERS)}`,
+      ),
+    );
+    expect(loadVerdict([opening([...TALK_TOOLS, later])], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
+    });
+  });
+
   it("leaves the talk responders tolerant of a whitespace-padded prompt", async () => {
     await withPeer(async (peer) => {
       expect(await answered(peer.respond(request([SYSTEM, user(` ${PEER_PROMPT}\n`)])))).toEqual(
@@ -313,7 +385,9 @@ describe("stopContinued", () => {
   const CONTINUED = hooks([...CREATED, ANSWER, STOP]);
 
   it("passes a new stop message after the plain answer to the tool reply", () => {
-    expect(stopContinued([AUXILIARY, hooks(CREATED), CONTINUED], FIXTURE)).toBe(true);
+    expect(stopContinued(AUXILIARY, FIXTURE)).toBe(false);
+    expect(stopContinued(hooks(CREATED), FIXTURE)).toBe(false);
+    expect(stopContinued(CONTINUED, FIXTURE)).toBe(true);
   });
 
   it("does not count a stop text that reaches the model before the plain answer", () => {
@@ -323,7 +397,7 @@ describe("stopContinued", () => {
       hooks([...REPLIED, STOP, ANSWER]),
       hooks([...REPLIED, STOP, ANSWER, user("Summarize.")]),
     ];
-    expect(stopContinued(early, FIXTURE)).toBe(false);
+    for (const turn of early) expect(stopContinued(turn, FIXTURE)).toBe(false);
   });
 
   it("does not count a stale or copied stop message that a later message follows", () => {
@@ -331,21 +405,22 @@ describe("stopContinued", () => {
       hooks([...CREATED, ANSWER, STOP, ANSWER, user("Summarize.")]),
       hooks([...CREATED, ANSWER, STOP, user("Summarize.")]),
     ];
-    expect(stopContinued(stale, FIXTURE)).toBe(false);
+    for (const turn of stale) expect(stopContinued(turn, FIXTURE)).toBe(false);
   });
 
   it("requires a plain answer, the fixture model, the fixture call and the exact directory", () => {
     const called = hooks([
       ...CREATED,
-      assistantCall("hygiene-next"),
-      toolResult("hygiene-next", "done"),
+      { ...assistantCall("hygiene-next"), content: PLAIN_ANSWER },
       STOP,
     ]);
     const otherText = hooks([...CREATED, { role: "assistant", content: "done" }, STOP]);
     const otherModel = hooks([...CREATED, ANSWER, STOP], "talk-peer");
-    expect(stopContinued([called, otherText, otherModel], FIXTURE)).toBe(false);
-    expect(stopContinued([CONTINUED], { ...FIXTURE, callId: "nudge-url" })).toBe(false);
-    expect(stopContinued([CONTINUED], { ...FIXTURE, directory: "/tmp/tmp.fixture0" })).toBe(false);
+    for (const turn of [called, otherText, otherModel]) {
+      expect(stopContinued(turn, FIXTURE)).toBe(false);
+    }
+    expect(stopContinued(CONTINUED, { ...FIXTURE, callId: "nudge-url" })).toBe(false);
+    expect(stopContinued(CONTINUED, { ...FIXTURE, directory: "/tmp/tmp.fixture0" })).toBe(false);
   });
 });
 

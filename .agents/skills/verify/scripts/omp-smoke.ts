@@ -417,6 +417,11 @@ interface Script {
   respond?: (request: JsonObject) => Promise<Answer>;
   /** Keep the print session live through attribution and the scan before its final answer. */
   registry?: SessionRegistryChecks;
+  /**
+   * Set with `turns` when a session answers more than once without a tool call: only a plain or text answer to a
+   * request that it accepts gets the final scan. Without it, every plain or text answer does.
+   */
+  final?: ((request: JsonObject) => boolean) | undefined;
 }
 
 function sseChunk(model: Json, choice: JsonObject, extra: JsonObject = {}): string {
@@ -438,7 +443,8 @@ async function scriptedAnswer(script: Script, request: JsonObject): Promise<Answ
     const turn = script.turns[index];
     answer = typeof turn === "function" ? turn(request) : turn;
   }
-  const finalAnswer = answer === undefined || answer.length === 0 || typeof answer === "string";
+  const plain = answer === undefined || answer.length === 0 || typeof answer === "string";
+  const finalAnswer = plain && (script.final?.(request) ?? true);
   if (finalAnswer && script.registry !== undefined) await script.registry.finalAnswer();
   return answer === undefined || answer.length === 0 ? PLAIN_ANSWER : answer;
 }
@@ -1659,6 +1665,8 @@ function logLines(file: string): string[] {
 
 interface SessionOptions {
   readonly turns: readonly Turn[];
+  /** The request whose answer ends the session (`Script.final`), when it is not the first plain answer. */
+  readonly final?: (request: JsonObject) => boolean;
   readonly mode?: string;
   readonly extraArgv?: readonly string[];
 }
@@ -1719,11 +1727,12 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   const stateRoot = run.isolation.stateHome;
   const session = async (
     name: string,
-    { turns, mode, extraArgv = [] }: SessionOptions,
+    { turns, final, mode, extraArgv = [] }: SessionOptions,
   ): Promise<SessionResult> => {
     const env: Record<string, string> = { ...gitEnv, XDG_STATE_HOME: join(stateRoot, name) };
     if (mode !== undefined) env["DOCKS_VERIFY_GATE"] = mode;
     run.script.turns = turns;
+    run.script.final = final;
     const registry = printSessionRegistry(run, name, repoDir);
     const result = await run.omp(
       [
@@ -1744,6 +1753,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       },
     );
     run.script.turns = [];
+    run.script.final = undefined;
     const registryProblem = await registry.problem();
     if (registryProblem) registryProblems.push(registryProblem);
     if (result.code !== 0)
@@ -1922,8 +1932,22 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   quiet("nudge-url-write-none", "nudge-url", false);
 
   // Hygiene: the request lists `scratch_new` as preferred over /tmp, and a `mktemp -d` result gets the reminder.
+  // The session answers twice without a tool call: `ok` after the directory, and `ok` again after the stop
+  // reminder. Its final scan runs before the second answer, at the request that continues after the stop hook.
+  const hygieneStop = { model: MODEL_ID, callId: "hygiene-mktemp" } as const;
+  const stopsHygiene = (request: JsonObject): boolean => {
+    const directory = toolResultText(request, hygieneStop.callId)?.trim();
+    return (
+      directory !== undefined &&
+      isAbsolute(directory) &&
+      stopContinued(request, { ...hygieneStop, directory })
+    );
+  };
   const requestsBefore = run.requests.length;
-  const hygiene = await session("hygiene", { turns: [bash("hygiene-mktemp", "mktemp -d")] });
+  const hygiene = await session("hygiene", {
+    turns: [bash(hygieneStop.callId, "mktemp -d")],
+    final: stopsHygiene,
+  });
   // omp lists an extension tool such as `scratch_new` in the system prompt as "- `<name>` — <description>".
   const scratchLine = run.requests
     .slice(requestsBefore)
@@ -1939,7 +1963,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         ? null
         : `the scratch_new line lacks '${SCRATCH_TOOL_TEXT}': ${short(scratchLine)}`,
   );
-  const temp = callOutcome(hygiene.messages, "hygiene-mktemp");
+  const temp = callOutcome(hygiene.messages, hygieneStop.callId);
   if (!temp) check("hygiene-temp-reminder", "no tool result in the event stream");
   else
     check(
@@ -1953,11 +1977,9 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     "hygiene-stop-reminder",
     directory !== undefined &&
       isAbsolute(directory) &&
-      stopContinued(run.requests.slice(requestsBefore), {
-        model: MODEL_ID,
-        callId: "hygiene-mktemp",
-        directory,
-      })
+      run.requests.some((request, index) =>
+        index >= requestsBefore && stopContinued(request, { ...hygieneStop, directory }),
+      )
       ? null
       : "no request continued the hygiene session after its plain answer with a new stop reminder that names the fixture directory",
   );
@@ -2055,37 +2077,59 @@ interface RpcPeer {
   readonly pid: number | undefined;
   /** Sends a command; gives the `data` of a response with `success: true`, and fails on any other response. */
   readonly send: (command: JsonObject) => Promise<Json>;
-  /** Ends stdin and waits for the exit; SIGTERM, then SIGKILL, when omp does not exit in time. */
+  /**
+   * Ends stdin and waits for the exit; SIGTERM, then SIGKILL, when omp does not exit in time. A process that
+   * already exited, or never started, gives its result at once. Repeated calls share the first result.
+   */
   readonly close: () => Promise<OmpResult>;
 }
 
+/** A spawned RPC omp: its handle, and its ready line, which fails when the process ends first or takes too long. */
+interface RpcStart {
+  readonly peer: RpcPeer;
+  readonly ready: Promise<void>;
+}
+
 /**
- * Starts omp in RPC mode and waits for its ready line. `onSpawn` gets the process id at spawn, before the ready
- * line, so a mode can scan the registry for the process also when it never becomes ready.
+ * Starts omp in RPC mode. The handle comes at spawn, apart from the ready line, so a mode records the process
+ * before it waits: a peer that exits or stalls before its ready line still gets its final scan, its close, and
+ * its exit result.
  */
-async function startRpcOmp(
+function startRpcOmp(
   argv: readonly string[],
   cwd: string,
   env: Record<string, string>,
-  onSpawn: (pid: number | undefined) => void,
-): Promise<RpcPeer> {
+): RpcStart {
   const child = spawn(ompBinary, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
   children.add(child);
-  onSpawn(child.pid);
   let stderr = "";
   let next = 0;
+  let ended = false;
   const waiting = new Map<string, Deferred<Json>>();
   const ready = Promise.withResolvers<void>();
-  ready.promise.catch(() => undefined);
   const exited = Promise.withResolvers<number | null>();
+  const output = createInterface({ input: child.stdout });
+  /** Ends the process state once: at its close, or at a spawn error, after which no process runs. */
+  const end = (code: number | null, problem: string): void => {
+    if (ended) return;
+    ended = true;
+    children.delete(child);
+    output.close();
+    const gone = new Error(`${problem}: ${short(stderr)}`);
+    for (const reply of waiting.values()) reply.reject(gone);
+    waiting.clear();
+    ready.reject(gone);
+    exited.resolve(code);
+  };
   child.stdin.on("error", () => undefined);
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
   child.on("error", (error) => {
     stderr += String(error);
+    if (child.pid === undefined) end(null, "the peer omp did not start");
   });
-  createInterface({ input: child.stdout }).on("line", (line) => {
+  output.on("line", (line) => {
     const message = parseJsonText(line);
     if (!isObject(message)) return;
     if (message["type"] === "ready") ready.resolve();
@@ -2103,14 +2147,8 @@ async function startRpcOmp(
     else reply.resolve(message["data"] ?? null);
   });
   child.on("close", (code) => {
-    children.delete(child);
-    const gone = new Error(`the peer omp exited ${code}: ${short(stderr)}`);
-    for (const reply of waiting.values()) reply.reject(gone);
-    waiting.clear();
-    ready.reject(gone);
-    exited.resolve(code);
+    end(code, `the peer omp exited ${code}`);
   });
-  await withTimeout(ready.promise, STEP_TIMEOUT_MS, "the ready line of the peer omp");
 
   const send = (rpcCommand: JsonObject): Promise<Json> => {
     next += 1;
@@ -2122,8 +2160,8 @@ async function startRpcOmp(
   };
   const exitWithin = (ms: number): Promise<number | null | undefined> =>
     withTimeout(exited.promise, ms, "the exit").catch(() => undefined);
-  const close = async (): Promise<OmpResult> => {
-    child.stdin.end();
+  const stop = async (): Promise<OmpResult> => {
+    if (!ended) child.stdin.end();
     let code = await exitWithin(PEER_CLOSE_MS);
     if (code === undefined) {
       child.kill("SIGTERM");
@@ -2135,7 +2173,12 @@ async function startRpcOmp(
     }
     return { argv, code, stdout: "", stderr };
   };
-  return { pid: child.pid, send, close };
+  let closing: Promise<OmpResult> | undefined;
+  const close = (): Promise<OmpResult> => (closing ??= stop());
+  return {
+    peer: { pid: child.pid, send, close },
+    ready: withTimeout(ready.promise, STEP_TIMEOUT_MS, "the ready line of the peer omp"),
+  };
 }
 
 /**
@@ -2371,17 +2414,18 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     reportRegistry();
   };
   try {
-    // The peer: omp in RPC mode. Its first provider turn answers the driver's prompt.
-    const rpc = await startRpcOmp(
+    // The peer: omp in RPC mode. Its first provider turn answers the driver's prompt. The mode holds its handle
+    // before the ready line, so a peer that ends or stalls first still gets its final scan and its exit result.
+    const started = startRpcOmp(
       ["--mode", "rpc", "--model", `${MODEL_PROVIDER}/${PEER_MODEL_ID}`, "--no-title"],
       run.workDir,
       run.env,
-      (pid) => {
-        if (pid !== undefined)
-          peerAttributed.push({ label: "peer", registration: { processId: pid, cwd: run.workDir } });
-      },
     );
+    const rpc = started.peer;
     peer = { kind: "open", handle: rpc };
+    if (rpc.pid !== undefined)
+      peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+    await started.ready;
     const peerRegistry = sessionAttribution(run, "peer", rpc.pid, run.workDir);
     const peerState = async (): Promise<JsonObject> => {
       const data = await rpc.send({ type: "get_state" });
@@ -2715,8 +2759,8 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   }
 
   // The sender ends after its next turn, and a slow peer turn that still waits ends; a sender that still
-  // waits in a tool call is stopped. After a failed step, the peer ends here too; a peer that never became
-  // ready stays live until the cleanup, so it gets its final scan here as well.
+  // waits in a tool call is stopped. After a failed step, the peer ends here too; a peer that exited or stalled
+  // before its ready line is still open here, so it gets its final scan and its exit result as well.
   await finalScan(senderAttributed);
   sender.finish();
   peerModel.release();
@@ -3317,7 +3361,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     results.set(step, "");
   };
   let terminal: FixtureProcess<TerminalOmp> = { kind: "absent" };
-  let peer: RpcPeer | null = null;
+  let peer: FixtureProcess<RpcPeer> = { kind: "absent" };
 
   /**
    * omp before 19.2.0: one capability notice, no load error, no `/talk` command, and no `talk` tool. The first
@@ -3820,24 +3864,27 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     await screen.waitFor(UI_READY_TEXT, 0, "footer with the model name");
     if (checks === OLD_OMP_CHECKS) await oldOmpFlow(screen);
     else {
-      peer = await startRpcOmp(
+      // The mode holds the peer handle before the ready line, so a peer that ends or stalls first still gets its
+      // final scan and its exit result.
+      const started = startRpcOmp(
         ["--mode", "rpc", "--model", `${MODEL_PROVIDER}/${PEER_MODEL_ID}`, "--no-title"],
         run.workDir,
         env,
-        (pid) => {
-          if (pid !== undefined)
-            peerAttributed.push({ label: "peer", registration: { processId: pid, cwd: run.workDir } });
-        },
       );
+      const rpc = started.peer;
+      peer = { kind: "open", handle: rpc };
+      if (rpc.pid !== undefined)
+        peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+      await started.ready;
       // Both omp processes are live: the TUI omp shows its footer, and the peer waits for RPC commands.
       results.set(
         REGISTRY_CHECK,
         await attributionProblem([
           sessionAttribution(run, "TUI", screen.pid, run.workDir),
-          sessionAttribution(run, "peer", peer.pid, run.workDir),
+          sessionAttribution(run, "peer", rpc.pid, run.workDir),
         ]),
       );
-      await currentFlow(screen, peer);
+      await currentFlow(screen, rpc);
     }
     await finalScan(terminalAttributed);
     terminal = { kind: "closed", result: await screen.close() };
@@ -3850,10 +3897,11 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     terminal = { kind: "closed", result: await terminal.handle.close() };
   }
   const terminalResult = terminal.kind === "closed" ? terminal.result : null;
-  // The peer stays live while the TUI omp closes, so its final scan comes after that; a peer that never became
-  // ready stays live until the cleanup.
+  // The peer stays live while the TUI omp closes, so its final scan comes after that; a peer that exited or
+  // stalled before its ready line is still open here as well.
   await finalScan(peerAttributed);
-  const peerResult = peer === null ? null : await peer.close();
+  if (peer.kind === "open") peer = { kind: "closed", result: await peer.handle.close() };
+  const peerResult = peer.kind === "closed" ? peer.result : null;
   const sessionFailures: string[] = [];
   const sessions: Array<readonly [string, OmpResult | null]> = [["TUI", terminalResult]];
   if (checks === UI_CHECKS) sessions.push(["peer", peerResult]);

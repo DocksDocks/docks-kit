@@ -175,14 +175,44 @@ export function holdsHandoverPrompt(request: JsonObject): boolean {
   );
 }
 
-/** The agent names of the task tool of a request, or null when no task tool has a description. */
+/**
+ * The heading line of the agent list in the task tool description, as omp renders `prompts/tools/task.md`
+ * (`# Available Agents`, the last section of that template).
+ */
+const AGENTS_HEADING = /^# Available Agents$/m;
+/** A markdown heading line, which ends the agent list. */
+const NEXT_HEADING = /^#{1,6}[ \t]/m;
+/**
+ * One agent of the list: "- `<name>`", the optional markers of the template such as " (read-only, no edits)",
+ * then ":" and the agent description, which may be empty.
+ */
+const AGENT_BULLET = /^- `([^`\s]+)`(?: \([^()\n]*\))*:(?: |$)/gm;
+
+/**
+ * The agent names of a task tool description, or null when it has no agent list. Only the agent bullets of
+ * the `# Available Agents` section count, up to the next heading. Other lines of that section, such as the
+ * notice of disabled spawning, and bullets of other sections are not agents. A section without agent
+ * bullets is an empty list.
+ */
+function advertisedAgents(description: string): string[] | null {
+  const heading = AGENTS_HEADING.exec(description);
+  if (heading === null) return null;
+  const rest = description.slice(heading.index + heading[0].length);
+  const next = NEXT_HEADING.exec(rest);
+  const section = next === null ? rest : rest.slice(0, next.index);
+  return [...section.matchAll(AGENT_BULLET)].map((match) => match[1] ?? "");
+}
+
+/**
+ * The agent names of the task tool of a request, or null when the first task tool with a description has
+ * no agent list, or no task tool has a description.
+ */
 function taskToolAgents(request: JsonObject): string[] | null {
   for (const tool of objects(request["tools"])) {
     const fn = isObject(tool["function"]) ? tool["function"] : tool;
     if (fn["name"] !== "task") continue;
     const description = fn["description"];
-    if (typeof description === "string")
-      return [...description.matchAll(/^- `([^`]+)`/gm)].map((match) => match[1] ?? "");
+    if (typeof description === "string") return advertisedAgents(description);
   }
   return null;
 }
@@ -223,8 +253,8 @@ export interface LoadVerdict {
 
 /**
  * The tool checks of the load mode. Both advertisements come from the same opening request (`loadOpening`). The
- * missing agents are named only when that request has a task tool with an agent list, so a missing request or
- * task tool is not reported as missing agents.
+ * missing agents are named only when that request has a task tool whose description holds the
+ * `# Available Agents` section, so a missing request, task tool or section is not reported as missing agents.
  */
 export function loadVerdict(requests: readonly JsonObject[], fixture: LoadFixture): LoadVerdict {
   if (requests.length === 0)
@@ -256,7 +286,7 @@ export function loadVerdict(requests: readonly JsonObject[], fixture: LoadFixtur
 }
 
 /** The heading of the resources that still exist in the stop reminder (`stopReminder` in `hygiene.ts`). */
-export const STOP_HEADING = "These resources from this session still exist:";
+const STOP_HEADING = "These resources from this session still exist:";
 
 /** The temporary directory of the hooks fixture: its creating call and its path. */
 export interface StopFixture {
@@ -271,7 +301,7 @@ export interface StopFixture {
  * last message is a new user message after it, with the stop heading and then the line of the directory. A
  * reminder before that answer, or one that a later message follows, does not count.
  */
-function continuesAfterStop(request: JsonObject, fixture: StopFixture): boolean {
+export function stopContinued(request: JsonObject, fixture: StopFixture): boolean {
   if (request["model"] !== fixture.model) return false;
   const messages = objects(request["messages"]);
   const result = messages.findIndex(
@@ -301,11 +331,6 @@ function continuesAfterStop(request: JsonObject, fixture: StopFixture): boolean 
     heading !== -1 &&
     context.includes(`\n- the temporary directory ${fixture.directory}: `, heading)
   );
-}
-
-/** Whether a request of the hooks fixture continues its session with the stop reminder for the directory. */
-export function stopContinued(requests: readonly JsonObject[], fixture: StopFixture): boolean {
-  return requests.some((request) => continuesAfterStop(request, fixture));
 }
 
 /**
