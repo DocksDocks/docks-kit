@@ -13,6 +13,7 @@ import {
   MAX_QUEUED_MESSAGES,
   QUEUE_RETRY_MS,
   SEND_WAIT_MS,
+  WATCH_INTERVAL_MS,
   WATCH_LIMIT_MS,
   type TalkDelivery,
   makeDelivery,
@@ -472,6 +473,64 @@ describe("confirmation and wake (E4)", () => {
     await collectGarbage();
     expect(watched.deref()).toBeUndefined();
   });
+
+  it("ends every active watch unknown on one failed read, and a later delivery still confirms", async () => {
+    const { fake, host } = makeFakeHost();
+    const failure = new Error("getEntries failed");
+    let failReads = false;
+    let failedReads = 0;
+    const delivery = makeDelivery({
+      host: {
+        ...host,
+        entries: () => {
+          if (!failReads) return host.entries();
+          failedReads += 1;
+          throw failure;
+        },
+      },
+      clock,
+      retain: async () => true,
+    });
+    delivery.attach(REG_A);
+    fake.holdAppends = true;
+    const first = sendBody();
+    const second = sendBody();
+    const firstState = peek(delivery.deliver(REG_A, first));
+    const secondState = peek(delivery.deliver(REG_A, second));
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
+    expect(firstState.value?.outcome).toBe("submitted");
+    expect(secondState.value?.outcome).toBe("submitted");
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    expect(cancelOf(delivery, second.messageId)).toBe("submitted");
+    // The transcript read fails in the next check, long before the 10 minute limit.
+    failReads = true;
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
+    expect(failedReads).toBe(1);
+    expect(cancelOf(delivery, first.messageId)).toBe("unknown");
+    expect(cancelOf(delivery, second.messageId)).toBe("unknown");
+    // No watch is left to read again, and a late append does not change a finished outcome.
+    fake.releaseHeld();
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS * 3);
+    expect(failedReads).toBe(1);
+    expect(cancelOf(delivery, first.messageId)).toBe("unknown");
+    expect(cancelOf(delivery, second.messageId)).toBe("unknown");
+    // Reads work again: a fresh delivery confirms from its own append.
+    failReads = false;
+    fake.holdAppends = false;
+    const fresh = sendBody();
+    expect(await delivery.deliver(REG_A, fresh)).toEqual({
+      outcome: "delivered",
+      messageId: fresh.messageId,
+      instanceId: REG_A.instanceId,
+    });
+    expect(fake.state.entries.map(talkMessageId)).toEqual([
+      first.messageId,
+      second.messageId,
+      fresh.messageId,
+    ]);
+    expect(cancelOf(delivery, fresh.messageId)).toBe("delivered");
+  });
 });
 
 describe("guard (E3)", () => {
@@ -823,6 +882,69 @@ describe("results, queue, and busy rules (E5)", () => {
     fake.idle = true;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(fake.sent).toEqual([]);
+  });
+
+  it.each<[string, (delivery: TalkDelivery) => void]>([
+    [
+      "a detach and a new attach",
+      (delivery) => {
+        delivery.detach();
+        delivery.attach(REG_A2);
+      },
+    ],
+    [
+      "an attach of another registration",
+      (delivery) => {
+        delivery.attach(REG_A2);
+      },
+    ],
+  ])(
+    "drops the planned try of the old queue at %s, so a new queue waits for its own",
+    async (_name, reattach) => {
+      const { fake, delivery } = setup();
+      fake.idle = false;
+      const old = sendBody();
+      expect((await delivery.deliver(REG_A, old)).outcome).toBe("queued");
+      await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS / 2);
+      reattach(delivery);
+      const next = sendBody();
+      expect((await delivery.deliver(REG_A2, next)).outcome).toBe("queued");
+      fake.idle = true;
+      // The try of the old queue was due 100 ms after its message; the new queue plans its own.
+      await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 1);
+      expect(fake.sent).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.sentIds()).toEqual([next.messageId]);
+      await flushMicrotasks();
+      expect(cancelOf(delivery, next.messageId, REG_A2)).toBe("delivered");
+    },
+  );
+
+  it("moves a planned try earlier when a hold ends, and a later plan does not postpone it", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    const first = sendBody();
+    // A busy session queues the message and plans a try in 100 ms.
+    expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS / 2);
+    fake.idle = true;
+    await delivery.beforeTransition({ kind: "switch", reason: "resume" });
+    // The ended hold plans a try from a fresh task, before the one that the busy session planned.
+    delivery.afterTransition({
+      kind: "switch",
+      reason: "resume",
+      previousSessionFile: fake.state.file,
+    });
+    // A message behind the queue plans a try in 100 ms, which is later.
+    const second = sendBody();
+    expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
+    await freshTask();
+    expect(fake.sentIds()).toEqual([first.messageId]);
+    // The replaced try, due 100 ms after the first message, does not run: the second waits for the next retry.
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 2);
+    expect(fake.sentIds()).toEqual([first.messageId]);
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS);
+    expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
   });
 
   it("answers busy beyond 64 queued messages, before it keeps a record or a pending ask (C8)", async () => {

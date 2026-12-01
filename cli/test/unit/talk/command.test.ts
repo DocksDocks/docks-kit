@@ -27,7 +27,12 @@ import {
 } from "../../lib/talkFlowHost";
 import { literal } from "../../../talk/tool/attachments";
 import type { FlowEnd } from "../../../talk/tool/tool";
-import { type ListingAnswer, parseTalkArgs, talkCompletions } from "../../../talk/ui/command";
+import {
+  type FlowUi,
+  type ListingAnswer,
+  parseTalkArgs,
+  talkCompletions,
+} from "../../../talk/ui/command";
 import {
   CONFIRM_TOO_SMALL,
   INSTANCE_ID_LENGTH,
@@ -1030,6 +1035,49 @@ describe("flow slot (G3)", () => {
       expect(h.tui.notices).toEqual([]);
     },
   );
+
+  it("closes a view whose factory omp runs after a second flow replaced its flow, and leaves the new list open, focused, and observed", async () => {
+    const h = await harness();
+    // omp runs the factory of the first flow's list only when the test lets it.
+    const factories: Array<() => void> = [];
+    const lateUi: FlowUi = {
+      custom: (factory, options) => {
+        const ran = Promise.withResolvers<void>();
+        factories.push(ran.resolve);
+        return ran.promise.then(() => h.tui.ui.custom(factory, options));
+      },
+      notify: h.tui.ui.notify,
+    };
+    const first = h.slot.run(lateUi, h.services, { _tag: "List" });
+    await flush();
+    expect(factories).toHaveLength(1);
+    expect(h.tui.views).toEqual([]);
+    const second = h.run();
+    await flush();
+    const list = h.tui.top;
+    expect(list.node.kind).toBe("picker");
+    expect(h.tui.focused).toBe(list);
+    factories[0]?.();
+    expect(await first).toEqual({ _tag: "Cancelled" });
+    // The late view closed inside its factory, so omp mounted nothing of it and moved no focus.
+    const late = h.tui.views.at(-1);
+    expect(late).not.toBe(list);
+    expect(late?.closed).toBe(true);
+    expect(late?.result).toEqual({ _tag: "Close" });
+    expect(list.shown).toBe(true);
+    expect(h.tui.focused).toBe(list);
+    expect(h.slot.isOpen()).toBe(true);
+    // The second flow still observes its own list: a close by omp without done cancels it at the next check.
+    h.slot.check();
+    expect(list.shown).toBe(true);
+    list.hostClose();
+    h.slot.check();
+    expect(list.result).toEqual({ _tag: "Close" });
+    expect(await second).toEqual({ _tag: "Cancelled" });
+    expect(h.slot.isOpen()).toBe(false);
+    expect(h.services.sends).toEqual([]);
+    expect(h.tui.notices).toEqual([]);
+  });
 });
 
 describe("a buffered escape right after a view-changing key (round 8)", () => {
@@ -1126,6 +1174,83 @@ describe("a buffered escape right after a view-changing key (round 8)", () => {
       expect(h.tui.notices).toHaveLength(notices);
     },
   );
+
+  it("holds the handover review focused while omp delays the confirm factory: escape ends the flow there, the review completes with its draft, and the late factory closes (round 1)", async () => {
+    const h = await harness();
+    h.services.target = { _tag: "Resolved", destination: GAMMA };
+    // After `hold`, omp runs each factory only when the test opens `gate`.
+    const requested = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let hold = false;
+    const gatedUi: FlowUi = {
+      custom: (factory, options) => {
+        if (!hold) return h.tui.ui.custom(factory, options);
+        requested.resolve();
+        return gate.promise.then(() => h.tui.ui.custom(factory, options));
+      },
+      notify: h.tui.ui.notify,
+    };
+    const flow = h.slot.run(gatedUi, h.services, { _tag: "Handover", target: "gamma" });
+    await flush();
+    await flush();
+    const review = h.tui.top;
+    expect(review.node.kind).toBe("editor");
+    appendText(review.node, "\nEdited.");
+    const draft = prop(review.node, "text");
+    const signal = h.services.lives[0]?.signal;
+    const mounted = h.tui.views.length;
+    const notices = h.tui.notices.length;
+    hold = true;
+    expect(h.tui.key("ctrl+s")).toBe(true);
+    await requested.promise;
+    await flush();
+    // The confirm mount is pending: the review is still shown and focused.
+    expect(h.tui.views).toHaveLength(mounted);
+    expect(review.shown).toBe(true);
+    expect(h.tui.focused).toBe(review);
+    expect(h.tui.key("escape")).toBe(true);
+    expect(h.tui.composerInput).toEqual([]);
+    expect(signal?.aborted).toBe(true);
+    gate.resolve();
+    expect(await flow).toEqual({ _tag: "Cancelled" });
+    await flush();
+    // The late confirm factory ran after the end: its view closed at once with its end choice.
+    expect(h.tui.views).toHaveLength(mounted + 1);
+    const late = h.tui.views.at(-1);
+    expect(late).not.toBe(review);
+    expect(late?.closed).toBe(true);
+    expect(late?.result).toEqual({ _tag: "Close" });
+    // omp saw the review complete with the draft that ctrl+s took, not with a cancel.
+    expect(review.closed).toBe(true);
+    expect(review.result).toEqual({ _tag: "Confirm", text: draft });
+    expect(h.tui.focused).toBeUndefined();
+    expect(h.tui.composerInput).toEqual([]);
+    expect(h.services.sends).toEqual([]);
+    expect(h.tui.notices).toHaveLength(notices);
+  });
+
+  it("completes the open handover review with Cancel at escape without ctrl+s, and requests no next view (round 1)", async () => {
+    const h = await harness();
+    h.services.target = { _tag: "Resolved", destination: GAMMA };
+    const flow = h.run({ _tag: "Handover", target: "gamma" });
+    await flush();
+    const review = h.tui.top;
+    expect(review.node.kind).toBe("editor");
+    const signal = h.services.lives[0]?.signal;
+    const custom = h.tui.calls.filter((call) => call === "custom").length;
+    const notices = h.tui.notices.length;
+    expect(h.tui.key("escape")).toBe(true);
+    expect(signal?.aborted).toBe(true);
+    expect(await flow).toEqual({ _tag: "Cancelled" });
+    await flush();
+    expect(review.closed).toBe(true);
+    expect(review.result).toEqual({ _tag: "Cancel" });
+    expect(h.tui.calls.filter((call) => call === "custom")).toHaveLength(custom);
+    expect(h.tui.focused).toBeUndefined();
+    expect(h.tui.composerInput).toEqual([]);
+    expect(h.services.sends).toEqual([]);
+    expect(h.tui.notices).toHaveLength(notices);
+  });
 
   it("keeps the text at enter in compose: a paste and an edit after the key change neither the held view nor the send (round 9)", async () => {
     const h = await harness();

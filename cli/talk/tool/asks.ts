@@ -176,10 +176,8 @@ const waited = (ended: WaitResult, result: DeliverResult | undefined): AskOutcom
 /** One row of the agent map: an agent session that has a parent. */
 interface AncestryRow {
   readonly parentId: string;
-  /** The sweeps since the last beat or note of the agent's binding. */
-  missedSweeps: number;
-  /** The binding of the agent ended; the row stays while another row names it as parent. */
-  ended: boolean;
+  /** Missed sweeps while the binding lives; an ended row only connects its descendants to their parent. */
+  missedSweeps: number | "ended";
 }
 
 export const makeAskStore = (clock: TalkClock): AskStore => {
@@ -223,7 +221,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     let next: string | undefined = agentId;
     while (next !== undefined) {
       const row = rows.get(next);
-      if (row === undefined || !row.ended || childCounts.has(next)) return;
+      if (row === undefined || row.missedSweeps !== "ended" || childCounts.has(next)) return;
       rows.delete(next);
       countChild(row.parentId, -1);
       next = row.parentId;
@@ -233,7 +231,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
   const forgetAgent = (agentId: string): void => {
     const row = rows.get(agentId);
     if (row === undefined) return;
-    row.ended = true;
+    row.missedSweeps = "ended";
     release(agentId);
   };
 
@@ -320,7 +318,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
         release(previous.parentId);
         return;
       }
-      rows.set(agent.id, { parentId: agent.parentId, missedSweeps: 0, ended: false });
+      rows.set(agent.id, { parentId: agent.parentId, missedSweeps: 0 });
       if (previous?.parentId === agent.parentId) return;
       countChild(agent.parentId, 1);
       if (previous === undefined) return;
@@ -329,13 +327,13 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     },
     beat: (agentId) => {
       const row = rows.get(agentId);
-      if (row !== undefined && !row.ended) row.missedSweeps = 0;
+      if (row !== undefined && row.missedSweeps !== "ended") row.missedSweeps = 0;
     },
     forgetAgent,
     sweepAgents: () => {
       // A delete during the walk is safe: the walk skips a deleted row that it has not reached.
       for (const [agentId, row] of rows) {
-        if (row.ended) continue;
+        if (row.missedSweeps === "ended") continue;
         row.missedSweeps += 1;
         if (row.missedSweeps >= CLOSED_AFTER_SWEEPS) forgetAgent(agentId);
       }
