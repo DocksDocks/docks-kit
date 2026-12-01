@@ -6,10 +6,10 @@
  * declare `tier.openai`, so the additive sync merge keeps the toggled value.
  */
 import { Context, Effect, FileSystem, Layer, Predicate, Schema } from "effect";
-import { isMap, isScalar, parseDocument, type Document } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
-import { errorMessage } from "./tidy";
+import { errorMessage } from "./errorText";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
@@ -43,7 +43,7 @@ export class ConfigRootNotMapping extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ConfigRootNotMapping", { message: Schema.String }) {}
 
-/** omp reads `tier` as a string, a number, or a list. */
+/** omp reads `tier` as a string, a number, a boolean, or a list. */
 export class TierNotMapping extends Schema.TaggedError<
   TierNotMapping,
   { readonly brand: unique symbol }
@@ -118,6 +118,26 @@ const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   flex: true,
   scale: true,
 };
+
+/**
+ * The `tier.openai` values that omp documents. A diagnostic shows another
+ * previous value as `another value`, so text from config.yml cannot drive
+ * the terminal.
+ */
+const KNOWN_OPENAI_TIERS: Readonly<Record<string, true>> = {
+  none: true,
+  priority: true,
+  ultrafast: true,
+  auto: true,
+  default: true,
+  flex: true,
+  scale: true,
+};
+
+/** The previous tier as a diagnostic shows it. */
+export function displayTier(tier: string): string {
+  return Object.hasOwn(KNOWN_OPENAI_TIERS, tier) ? tier : "another value";
+}
 
 const refuse = (reason: TierToggleError["reason"]) => new TierToggleError({ reason });
 
@@ -201,12 +221,12 @@ export const toggleOpenAiTier = Effect.fnUntraced(function* (
 
 /**
  * omp reads this `tier` as null, which it treats as no tier setting, so
- * replace the node with a map that keeps the comments of a scalar.
+ * replace the node with a map that keeps the comments of a scalar or alias.
  */
 function replaceNullTier(doc: Document): void {
   const node = doc.get("tier", true);
   const map = doc.createNode({});
-  if (isScalar(node)) {
+  if (isScalar(node) || isAlias(node)) {
     map.commentBefore = node.commentBefore;
     map.comment = node.comment;
   }

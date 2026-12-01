@@ -10,13 +10,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
@@ -25,11 +26,13 @@ import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-n
 import {
   FAST_ON_TIER,
   OmpYamlReader,
+  requireDeployedConfig,
   toggleDeployedOpenAiTier,
   toggleOpenAiTier,
   YamlReadFailure,
   type OpenAiOnTier,
 } from "../../src/engine-native/ompFastMode";
+import { errorMessage } from "../../src/engine-native/errorText";
 import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
@@ -57,7 +60,7 @@ const readerLayer = (read: (text: string) => unknown = parse) =>
       read: (text) =>
         Effect.try({
           try: () => read(text),
-          catch: (cause) => new YamlReadFailure({ message: String(cause) }),
+          catch: (cause) => new YamlReadFailure({ message: errorMessage(cause) }),
         }),
     }),
   );
@@ -128,7 +131,7 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     ["an empty tier", "tier: # set by hand\n"],
     ["tier: null", "tier: null # set by hand\n"],
     ["tier: ~", "tier: ~ # set by hand\n"],
-    ["tier: !!null", "tier: !!null null # set by hand\n"],
+    ["tier: !!null", "tier: !!null # set by hand\n"],
   ])(
     "treats %s as off, turns fast on, then off again, and keeps the rest and its comment",
     (_name, tier) => {
@@ -244,7 +247,7 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     };
     expect(refusalOf("tier: null\n", reader)).toMatchObject({
       _tag: "InvalidConfigYaml",
-      message: "Invalid omp config.yml YAML: Error: Unresolved alias",
+      message: "Invalid omp config.yml YAML: Unresolved alias",
     });
   });
 
@@ -538,6 +541,77 @@ describe("--fast refusals", () => {
   });
 });
 
+describe("--fast failures at the CLI boundary", () => {
+  it("exits 2 with the wait-bound diagnostic for an invalid DOCKS_KIT_SYNC_LOCK_WAIT_MS and creates no lock", async () => {
+    const { home, agentDir } = fastHome("-1");
+    mkdirSync(agentDir, { recursive: true });
+    const configPath = join(agentDir, "config.yml");
+    writeFileSync(configPath, CONFIG);
+
+    const run = await runRoot(["--fast"]);
+
+    expect(run.exitCode).toBe(2);
+    expect(run.output).toContain("DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer");
+    expect(existsSync(syncLockPath(home))).toBe(false);
+    expect(existsSync(join(agentDir, FOLDER_LOCK))).toBe(false);
+    expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
+  });
+
+  it("exits 1 and names the lock when a folder takes the place of the home lock file", async () => {
+    const { home, agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    const configPath = join(agentDir, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    mkdirSync(syncLockPath(home), { recursive: true });
+
+    const run = await runRoot(["--fast"]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.output).toContain(`cannot take the lock ${syncLockPath(home)}: `);
+    expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
+  });
+
+  it("exits 1 with the read error when config.yml is a folder", async () => {
+    const { agentDir } = fastHome("100");
+    const configPath = join(agentDir, "config.yml");
+    mkdirSync(configPath, { recursive: true });
+
+    const run = await runRoot(["--fast"]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.output.replaceAll("\\", "/")).toContain(configPath.replaceAll("\\", "/"));
+  });
+
+  it("shows a previous tier that omp does not document as another value", async () => {
+    const { agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "config.yml"), 'tier:\n  openai: "\\e[2Jx"\n');
+
+    const run = await runRoot(["--fast"]);
+
+    expect(run.exitCode).toBe(0);
+    expect(run.output).toContain("tier.openai another value -> priority");
+    expect(run.output).not.toContain("\u001b");
+  });
+
+  it("refuses a missing config.yml with the ConfigMissing reason", async () => {
+    const path = join(
+      realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-missing-"))),
+      "x.yml",
+    );
+    roots.push(dirname(path));
+
+    const error = await Effect.runPromise(
+      Effect.flip(requireDeployedConfig(path).pipe(Effect.provide(BunServices.layer))),
+    );
+
+    expect(error.reason).toMatchObject({
+      _tag: "ConfigMissing",
+      message: `${path} does not exist; run 'docks-kit sync' first`,
+    });
+  });
+});
+
 describe("--fast write failures", () => {
   // Root ignores the folder mode, and Windows ignores a read-only folder.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -560,6 +634,10 @@ describe("--fast write failures", () => {
         expect(run.exitCode).toBe(1);
         expect(run.output).toContain("EACCES");
         expect(readFileSync(linkTarget, "utf8")).toBe(CONFIG);
+        const deployed = join(agentDir, "config.yml");
+        expect(lstatSync(deployed).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(deployed)).toBe(linkTarget);
+        expect(readFileSync(deployed, "utf8")).toBe(CONFIG);
       } finally {
         chmodSync(target, 0o700);
       }
@@ -617,7 +695,7 @@ describe("spawned docks-kit --fast", () => {
     ],
     [
       "tier: !!null",
-      "tier: !!null null\nadvisor:\n  enabled: true\n",
+      "tier: !!null\nadvisor:\n  enabled: true\n",
       { tier: { openai: "priority" }, advisor: { enabled: true } },
     ],
     [
@@ -626,8 +704,8 @@ describe("spawned docks-kit --fast", () => {
       { tier: { openai: "priority" }, advisor: { enabled: true } },
     ],
     [
-      "a tier alias of an anchored null",
-      "unset: &a null\ntier: *a\n",
+      "a tier alias of an anchored null, with a comment on the alias",
+      "unset: &a null\ntier: *a # keep me\n",
       { unset: null, tier: { openai: "priority" } },
     ],
     [
@@ -649,6 +727,7 @@ describe("spawned docks-kit --fast", () => {
       expect(run.status).toBe(0);
       expect(run.stdout).toContain("tier.openai none -> priority");
       expect(parse(run.after)).toEqual(expected);
+      for (const comment of config.match(/#.*$/gm) ?? []) expect(run.after).toContain(comment);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -697,6 +776,11 @@ describe("spawned docks-kit --fast", () => {
       "a repeated anchor name that the rewrite rebinds from null to .inf",
       "session:\n  warnCost: &a .inf\ntier: &a null\nother: &a\n  warn: *a\n",
       REWRITE_REFUSAL("priority"),
+    ],
+    [
+      "an alias without an anchor, which Bun rejects",
+      "tier: null\nother: *missing\n",
+      "Invalid omp config.yml YAML: ",
     ],
     [
       "serviceTier: openai-only beside tier: null",

@@ -677,32 +677,37 @@ describe("spawned docks-kit tidy --apply", () => {
     "prints the held line, exits 0, and changes nothing while another tidy run holds its lock",
     async () => {
       const home = realpathSync.native(mkdtempSync(join(tmpdir(), "tidy-held-")));
-      const scratch = join(kitCacheDir(home), "scratch", "old-entry");
-      mkdirSync(scratch, { recursive: true });
-      const lockPath = tidyApplyLockPath(home);
-      const held = await acquireKitLock(lockPath, { waitMs: 0 });
-      if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lockPath}`);
-      const listing = () => readdirSync(home, { recursive: true }).map(String).sort();
-      const before = listing();
-
       try {
-        const run = spawnSync(BUN_RUNTIME, [cliEntry(), "tidy", "--apply"], {
-          cwd: home,
-          encoding: "utf8",
-          env: childEnv({
-            HOME: home,
-            USERPROFILE: home,
-            XDG_DATA_HOME: "",
-            DOCKS_KIT_ENGINE: "",
-          }),
-          timeout: SPAWN_TIMEOUT_MS,
-        });
+        // An old scratch entry that an unlocked tidy --apply would remove.
+        const scratch = join(kitCacheDir(home), "scratch", "old-entry");
+        mkdirSync(scratch, { recursive: true });
+        setAge(scratch, 8 * DAY_MS);
+        const lockPath = tidyApplyLockPath(home);
+        const held = await acquireKitLock(lockPath, { waitMs: 0 });
+        if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lockPath}`);
+        try {
+          const listing = () => readdirSync(home, { recursive: true }).map(String).sort();
+          const before = listing();
 
-        expect(run.status).toBe(0);
-        expect(run.stdout).toContain(`another docks-kit tidy run holds ${lockPath}`);
-        expect(listing()).toEqual(before);
+          const run = spawnSync(BUN_RUNTIME, [cliEntry(), "tidy", "--apply"], {
+            cwd: home,
+            encoding: "utf8",
+            env: childEnv({
+              HOME: home,
+              USERPROFILE: home,
+              XDG_DATA_HOME: "",
+              DOCKS_KIT_ENGINE: "",
+            }),
+            timeout: SPAWN_TIMEOUT_MS,
+          });
+
+          expect(run.status).toBe(0);
+          expect(run.stdout.trim()).toBe(`another docks-kit tidy run holds ${lockPath}`);
+          expect(listing()).toEqual(before);
+        } finally {
+          releaseKitLock(held.lock);
+        }
       } finally {
-        releaseKitLock(held.lock);
         rmSync(home, { recursive: true, force: true });
       }
     },

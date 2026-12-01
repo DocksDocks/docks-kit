@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1279"
+      lines: "1-1276"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-509"
     - path: cli/src/engine-native/kitLock.ts

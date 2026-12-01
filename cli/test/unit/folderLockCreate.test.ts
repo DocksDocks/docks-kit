@@ -6,10 +6,18 @@
  * locks of `homeAndFolderLocks`: a held, failed, or interrupted run releases
  * each lock that it took.
  */
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
@@ -89,14 +97,23 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const held = await takeLock(folderSyncLockPath(folder), false);
 
     try {
-      // The timeout interrupts the run while it holds the home lock and
-      // sleeps between two tries of the folder lock. The lock poll runs on the
-      // real clock against SQLite, so a test clock cannot drive it.
-      const result = await Effect.runPromise(
-        Effect.scoped(homeAndFolderLocks(root, [folder])).pipe(Effect.timeoutOption(500)),
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(Effect.scoped(homeAndFolderLocks(root, [folder])));
+          // Wait until the run holds the home lock and polls the folder lock. A
+          // probe that gets the home lock first gives it back at once.
+          for (;;) {
+            const probe = yield* Effect.promise(() =>
+              acquireKitLock(syncLockPath(root), { waitMs: 0, privateDirectory: true }),
+            );
+            if (probe.kind === "held") break;
+            releaseKitLock(probe.lock);
+            yield* Effect.sleep(10);
+          }
+          yield* Fiber.interrupt(fiber);
+        }),
       );
 
-      expect(result._tag).toBe("None");
       releaseKitLock(await takeLock(syncLockPath(root), true));
     } finally {
       releaseKitLock(held);
@@ -106,15 +123,17 @@ describe("homeAndFolderLocks lock lifetime", () => {
   it("fails with the wait-bound diagnostic for an invalid DOCKS_KIT_SYNC_LOCK_WAIT_MS and takes no lock", async () => {
     vi.stubEnv("DOCKS_KIT_SYNC_LOCK_WAIT_MS", "-1");
     const root = tempRoot();
+    const folder = join(root, "agent");
 
     const error = await Effect.runPromise(
-      Effect.flip(Effect.scoped(homeAndFolderLocks(root, [join(root, "agent")]))),
+      Effect.flip(Effect.scoped(homeAndFolderLocks(root, [folder]))),
     );
 
     expect(error).toMatchObject({
       _tag: "LockWaitInvalid",
       message: "DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer",
     });
-    releaseKitLock(await takeLock(syncLockPath(root), true));
+    expect(existsSync(syncLockPath(root))).toBe(false);
+    expect(existsSync(folder)).toBe(false);
   });
 });

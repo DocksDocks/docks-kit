@@ -7,13 +7,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isSameOrInside } from "./scratch";
+import { errorMessage } from "./errorText";
 import { runBounded } from "./syncConcurrency";
 import {
   agentRoots,
   commandName,
   DAY_MS,
   defaultBranchRef,
-  errorMessage,
   firstLine,
   HOUR_MS,
   listWorktreeCandidates,

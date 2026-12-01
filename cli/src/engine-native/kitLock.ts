@@ -70,17 +70,20 @@ function tryBegin(connection: DatabaseSync): boolean {
   }
 }
 
+/** Make the directory of the lock at `path` with mode 0700, and set its mode to 0700. */
+export function preparePrivateLockDirectory(path: string): void {
+  const directory = dirname(path);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+}
+
 /**
  * Open the lock database at `path`, with `busy_timeout` 0 so that a busy lock
  * fails at once. Make its directory with mode 0700 first, unless
  * `privateDirectory` is false.
  */
 function openLockConnection(path: string, privateDirectory: boolean | undefined): DatabaseSync {
-  if (privateDirectory !== false) {
-    const directory = dirname(path);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    chmodSync(directory, 0o700);
-  }
+  if (privateDirectory !== false) preparePrivateLockDirectory(path);
   const connection = new DatabaseSync(path);
   try {
     connection.exec("PRAGMA busy_timeout = 0");

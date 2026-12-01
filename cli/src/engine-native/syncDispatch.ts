@@ -7,11 +7,13 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
+import { errorMessage } from "./errorText";
 import type { Ctx } from "./index";
 import { compareCodepoints } from "./jq";
 import {
   acquireKitLock,
   KIT_LOCK_POLL_MS,
+  preparePrivateLockDirectory,
   releaseKitLock,
   tryAcquireKitLock,
   type KitLock,
@@ -26,7 +28,6 @@ import {
 } from "./ompSync";
 import { ExitError, parseArgs } from "./parseArgs";
 import { folderSyncLockPath, syncLockPath } from "./scratch";
-import { errorMessage } from "./tidy";
 
 /** The default time that a sync waits for another sync to release the sync lock. */
 export const SYNC_LOCK_WAIT_MS = 120_000;
@@ -183,6 +184,7 @@ export class LockAcquireError extends Schema.TaggedError<
 >()("LockAcquireError", {
   path: Schema.String,
   message: Schema.String,
+  cause: Schema.Defect(),
 }) {}
 
 const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => {
@@ -193,11 +195,19 @@ const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => 
 });
 
 const lockFailure = (path: string) => (cause: unknown) =>
-  new LockAcquireError({ path, message: errorMessage(cause) });
+  new LockAcquireError({
+    path,
+    message: `cannot take the lock ${path}: ${errorMessage(cause)}`,
+    cause,
+  });
+
+const NANOS_PER_MS = 1_000_000n;
 
 /**
  * Take the lock at `path` for the rest of the scope, polling until the wait
- * bound ends. Each try and the release that the scope registers for it run
+ * bound ends. The lock folder is prepared once. The bound runs on the
+ * monotonic clock, so a wall-clock change cannot extend it, and no try starts
+ * after it. Each try and the release that the scope registers for it run
  * without interruption; only the sleep between two tries can be interrupted,
  * when no lock of a try is held.
  */
@@ -208,19 +218,26 @@ const scopedKitLock = (
 ): Effect.Effect<KitLock, KitLockHeld | LockAcquireError, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.gen(function* () {
-      if (!privateDirectory) {
-        yield* Effect.try({ try: () => makeLockFolder(path), catch: lockFailure(path) });
-      }
-      const deadline = (yield* Clock.currentTimeMillis) + waitMs;
+      yield* Effect.try({
+        try: () => (privateDirectory ? preparePrivateLockDirectory(path) : makeLockFolder(path)),
+        catch: lockFailure(path),
+      });
+      const clock = yield* Clock.Clock;
+      const start = yield* clock.monotonicTimeNanos;
+      const elapsedMs = Effect.map(clock.monotonicTimeNanos, (now) =>
+        Number((now - start) / NANOS_PER_MS),
+      );
+      const held = new KitLockHeld({ path, message: heldLine(path) });
       for (;;) {
         const lock = yield* Effect.try({
-          try: () => tryAcquireKitLock(path, { privateDirectory }),
+          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
           catch: lockFailure(path),
         });
         if (lock !== undefined) return lock;
-        const remaining = deadline - (yield* Clock.currentTimeMillis);
-        if (remaining <= 0) return yield* new KitLockHeld({ path, message: heldLine(path) });
+        const remaining = waitMs - (yield* elapsedMs);
+        if (remaining <= 0) return yield* held;
         yield* Effect.interruptible(Effect.sleep(Math.min(KIT_LOCK_POLL_MS, remaining)));
+        if ((yield* elapsedMs) > waitMs) return yield* held;
       }
     }),
     (lock) => Effect.sync(() => releaseKitLock(lock)),

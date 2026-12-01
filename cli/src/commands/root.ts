@@ -9,8 +9,10 @@ import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
 import { p } from "../engine-native/exec";
+import { errorMessage } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
 import {
+  displayTier,
   FAST_ON_TIER,
   requireDeployedConfig,
   toggleDeployedOpenAiTier,
@@ -100,7 +102,7 @@ const toggleTierUnderLocks = Effect.fn("toggleTierUnderLocks")(function* (
   const mode = TIER_MODES[onTier];
   const state = toggle.next === onTier ? "ON" : "OFF";
   yield* Console.log(
-    `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${toggle.previous} -> ${toggle.next} in ${configPath}`,
+    `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${displayTier(toggle.previous)} -> ${toggle.next} in ${configPath}`,
   );
   yield* Console.log(
     `New omp sessions use it; in a running session, use ${mode.slash} or restart omp.`,
@@ -119,8 +121,8 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
     const home = engineHome(process.env);
     const agentDir = ompPaths({ home, env: process.env, platform: process.platform }).agentDir;
-    // A refusal exits 2 with no write; a held lock or a failed read or write
-    // exits 1, as a sync does.
+    // A refusal leaves config.yml unchanged and exits 2; a held lock, a lock
+    // that cannot be opened, or a failed read or write exits 1, as a sync does.
     yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
       Effect.catchTags({
         TierToggleError: (error) => bail(error.reason.message, 2),
@@ -128,7 +130,13 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
         KitLockHeld: (error) => bail(error.message, 1),
         LockAcquireError: (error) => bail(error.message, 1),
         ConfigWriteError: (error) => bail(error.message, 1),
-        PlatformError: (error) => bail(error.message, 1),
+        PlatformError: (error) =>
+          bail(
+            error.cause === undefined
+              ? error.message
+              : `${error.message}: ${errorMessage(error.cause)}`,
+            1,
+          ),
       }),
     );
   }),
