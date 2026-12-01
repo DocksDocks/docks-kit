@@ -1173,19 +1173,17 @@ function printSessionRegistry(
   let checks: SessionRegistryChecks | undefined;
   return {
     onSpawn: (pid) => {
+      if (pid === undefined) return;
       checks = sessionRegistryChecks({
         attribution: sessionAttribution(run, label, pid, cwd),
-        scanFinal: () =>
-          pid === undefined
-            ? Promise.resolve("")
-            : finalLeakProblem(run, [{ label, registration: { processId: pid, cwd } }]),
+        scanFinal: () => finalLeakProblem(run, [{ label, registration: { processId: pid, cwd } }]),
       });
       run.script.registry = checks;
     },
     beforeTimeoutKill: () => checks?.timeout() ?? Promise.resolve(""),
     problem: async () => {
       run.script.registry = undefined;
-      return checks === undefined ? `${label}: the omp session did not start` : checks.problem();
+      return checks === undefined ? `${label}: the omp session did not start` : checks.problem(label);
     },
   };
 }
@@ -2033,6 +2031,8 @@ const LIST_RETRY_MS = 250;
 /** The wait before a check that expects no entry, so that a late append would show. */
 const SETTLE_MS = 500;
 const PEER_CLOSE_MS = 10_000;
+/** Allow buffered RPC output to drain after exit, but not an inherited pipe to keep the fixture open. */
+const RPC_OUTPUT_DRAIN_MS = 250;
 /** The number of session id characters that a `list` line shows. */
 const SHORT_ID_LENGTH = 8;
 
@@ -2107,14 +2107,19 @@ function startRpcOmp(
   let ended = false;
   const waiting = new Map<string, Deferred<Json>>();
   const ready = Promise.withResolvers<void>();
+  let drainTimer: NodeJS.Timeout | undefined;
   const exited = Promise.withResolvers<number | null>();
   const output = createInterface({ input: child.stdout });
-  /** Ends the process state once: at its close, or at a spawn error, after which no process runs. */
+  /** Settle once, after the peer exits and its output drains or the drain deadline expires. */
   const end = (code: number | null, problem: string): void => {
     if (ended) return;
     ended = true;
+    clearTimeout(drainTimer);
     children.delete(child);
     output.close();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
     const gone = new Error(`${problem}: ${short(stderr)}`);
     for (const reply of waiting.values()) reply.reject(gone);
     waiting.clear();
@@ -2146,11 +2151,17 @@ function startRpcOmp(
       );
     else reply.resolve(message["data"] ?? null);
   });
+  child.once("exit", (code) => {
+    // A descendant can hold stdout or stderr after the peer exits. Keep its
+    // buffered replies until `close`, but never wait indefinitely for EOF.
+    drainTimer = setTimeout(() => end(code, `the peer omp exited ${code}`), RPC_OUTPUT_DRAIN_MS);
+  });
   child.on("close", (code) => {
     end(code, `the peer omp exited ${code}`);
   });
 
   const send = (rpcCommand: JsonObject): Promise<Json> => {
+    if (ended) return Promise.reject(new Error("the peer omp has ended"));
     next += 1;
     const id = `smoke-${next}`;
     const reply = Promise.withResolvers<Json>();
@@ -2169,7 +2180,12 @@ function startRpcOmp(
     }
     if (code === undefined) {
       child.kill("SIGKILL");
-      code = await exited.promise;
+      code = await exitWithin(PEER_CLOSE_MS);
+      if (code === undefined) {
+        child.unref();
+        end(null, "the peer omp did not exit after SIGKILL");
+        return { argv, code: "timeout", stdout: "", stderr };
+      }
     }
     return { argv, code, stdout: "", stderr };
   };
@@ -2422,9 +2438,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       run.env,
     );
     const rpc = started.peer;
-    peer = { kind: "open", handle: rpc };
-    if (rpc.pid !== undefined)
+    if (rpc.pid !== undefined) {
+      peer = { kind: "open", handle: rpc };
       peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+    }
     await started.ready;
     const peerRegistry = sessionAttribution(run, "peer", rpc.pid, run.workDir);
     const peerState = async (): Promise<JsonObject> => {
@@ -3872,9 +3889,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
         env,
       );
       const rpc = started.peer;
-      peer = { kind: "open", handle: rpc };
-      if (rpc.pid !== undefined)
+      if (rpc.pid !== undefined) {
+        peer = { kind: "open", handle: rpc };
         peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+      }
       await started.ready;
       // Both omp processes are live: the TUI omp shows its footer, and the peer waits for RPC commands.
       results.set(
