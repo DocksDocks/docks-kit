@@ -11,9 +11,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface TerminalLease {
   /** Replace the coordinator-owned transient line. */
   readonly update: (message: string) => void;
-  /** Serialize terminal input owners and suspend transient redraw while held. */
+  /** Serialize actions admitted by this lease. After release, new actions bypass its queue. */
   readonly withExclusive: <T>(action: () => T | Promise<T>) => Promise<T>;
-  /** Clear coordinator progress and return ownership to ordinary progress calls. */
+  /** Restore ordinary progress without waiting for actions already admitted by this lease. */
   readonly release: () => void;
 }
 
@@ -103,15 +103,16 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   };
   const flushDurable = (writes: Array<() => void>): void => {
     let firstError: unknown;
-    // The sink can enqueue another write. Array iteration visits appended items in order.
-    for (const write of writes) {
-      try {
-        write();
-      } catch (error) {
-        firstError ??= error;
+    // Drain in batches: sinks can append more writes while the current batch runs.
+    while (writes.length > 0) {
+      for (const write of writes.splice(0)) {
+        try {
+          write();
+        } catch (error) {
+          firstError ??= error;
+        }
       }
     }
-    writes.length = 0;
     if (firstError !== undefined) throw firstError;
   };
   const ok = (msg: string): void => {

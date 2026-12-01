@@ -204,19 +204,24 @@ describe("logger terminal lease", () => {
     second.release();
   });
 
-  it("flushes writes made by a sink after previously buffered writes", async () => {
+  it("flushes pending and reentrant writes even when a sink throws", async () => {
     const lines: Array<string> = [];
+    const failure = new Error("output failed");
     const logger = makeLogger({
       stdout: (line) => {
         lines.push(line);
-        if (line === "first\n") logger.echo("last");
+        if (line === "first\n") {
+          logger.echo("last");
+          throw failure;
+        }
       },
     });
     const lease = logger.acquireTerminal("sync");
-    await lease.withExclusive(() => {
+    const action = lease.withExclusive(() => {
       logger.echo("first");
       logger.echo("second");
     });
+    await expect(action).rejects.toBe(failure);
     lease.release();
     expect(lines).toEqual(["first\n", "second\n", "last\n"]);
   });

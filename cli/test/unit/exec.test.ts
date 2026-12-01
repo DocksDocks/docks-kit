@@ -96,6 +96,15 @@ describe("spawnProcess host resolution", () => {
     expect(result.error).toBeUndefined();
   });
 
+  it("retains the spawn error when a missing executable closes before its deadline", async () => {
+    const result = await spawnProcess(join(tmpdir(), crypto.randomUUID()), [], {
+      host: hostOs("linux"),
+      timeoutMs: 30_000,
+    });
+    expect(result.error).toMatchObject({ code: "ENOENT" });
+    expect(result).not.toHaveProperty("timedOut");
+  });
+
   it("returns the child's exit status and both captured streams on failure", async () => {
     const result = await spawnProcess(
       process.execPath,
@@ -106,7 +115,7 @@ describe("spawnProcess host resolution", () => {
       { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"], timeoutMs: 30_000 },
     );
 
-    expect(result).toEqual({
+    expect(result).toStrictEqual({
       exitCode: 4,
       stdout: "before",
       stderr: "failure",
@@ -120,22 +129,23 @@ describe("spawnProcess time limit", () => {
   // pid, then runs until a signal ends it.
   const neverCloses = [
     "-e",
-    "process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)",
+    "process.stdout.write(String(process.pid)); process.stderr.write('waiting'); setInterval(() => {}, 1000)",
   ];
 
   it("kills a child that does not close within the limit and reports the timeout", async () => {
     const started = Date.now();
     const result = await spawnProcess(process.execPath, neverCloses, {
       host: hostOs("linux"),
+      stdio: ["ignore", "pipe", "pipe"],
       timeoutMs: 1000,
     });
 
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(result).toEqual({
+    expect(result).toStrictEqual({
       exitCode: null,
       timedOut: true,
       stdout: expect.stringMatching(/^\d+$/),
-      stderr: "",
+      stderr: "waiting",
     });
     const pid = Number(result.stdout);
     expect(pid).toBeGreaterThan(0);
