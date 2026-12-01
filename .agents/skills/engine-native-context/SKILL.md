@@ -8,7 +8,7 @@ metadata:
     - path: cli/src/engine-native/index.ts
       lines: "1-82"
     - path: cli/src/engine.ts
-      lines: "1-72"
+      lines: "1-97"
     - path: cli/src/main.ts
       lines: "1-78"
     - path: cli/src/engine-native/exec.ts
@@ -16,11 +16,11 @@ metadata:
     - path: cli/src/engine-native/jq.ts
       lines: "1-38"
     - path: cli/src/engine-native/parseHelp.ts
-      lines: "1-33"
+      lines: "1-31"
     - path: cli/src/engine-native/os/targets.ts
       lines: "1-64"
     - path: cli/test/unit/engine.test.ts
-      lines: "1-133"
+      lines: "1-176"
     - path: cli/test/golden-dryrun.ts
       lines: "1-199"
     - path: cli/test/golden-mutation.ts

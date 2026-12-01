@@ -83,7 +83,8 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 |               |-- ompSync(omp)                  ompSync.ts; on a failure, the Effect.onError
 |               |                                 handler of runPipeline prints the
 |               |                                 "--- Failures ---" ledger, and the failure
-|               |                                 ends the run
+|               |                                 ends the run; an interrupt-only cause
+|               |                                 prints no ledger
 |               |-- "--- Sync complete ---" summary
 |               |-- omp next steps
 |               `-- "--- Failures ---" ledger when recordFailure ran; returns 1
@@ -94,7 +95,7 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 
 Each call from this Effect code into a module that a later child of plan
 #290 moves (`bun.ts`, `ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
-`ompRemovals.ts`, `ompPaths.ts`, `toolchain.ts`, `home.ts`) goes through
+`ompRemovals.ts`, `ompPaths.ts`, `toolchain.ts`, `home.ts`, `../kitHome.ts`) goes through
 `bridge.ts bridgeSync` or `bridgePromise`. A bridged step runs without
 interruption, so an interrupt of a sync waits until the pass settles, and
 the scope keeps the sync lock and the folder locks until then; a throw or a

@@ -1,6 +1,7 @@
 import { CliError } from "effect/cli";
-import { Cause, Console, Effect, Option } from "effect";
+import { Cause, Console, Effect } from "effect";
 import { runEngineNative, type EngineFailure } from "./engine-native";
+import { failureText } from "./engine-native/bridge";
 import { targetForHost } from "./engine-native/os/targets";
 
 /**
@@ -33,16 +34,38 @@ const originalFailure = (error: EngineFailure): unknown => {
 };
 
 /**
- * The detail of a failed run: the message of the original failure, or of a
- * defect such as a stream write error, else `unknown error`. The public seam
- * and the raw channel of main.ts print it.
+ * The detail of a failed run: the message of the last failure or defect of
+ * the run, else `unknown error`. A cleanup step that throws after a failed
+ * pass, such as the terminal release, the ledger write, or a buffered flush,
+ * comes after the pass failure, so its error wins, as it did with `finally`.
+ * The public seam and the raw channel of main.ts print it.
  */
 export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string => {
-  const failure = Cause.findErrorOption(cause);
-  const error = Option.isSome(failure) ? originalFailure(failure.value) : Cause.squash(cause);
-  if (error instanceof Error && error.message !== "") return error.message;
-  return typeof error === "string" && error !== "" ? error : "unknown error";
+  const last = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason)).at(-1);
+  if (last === undefined) return failureText(undefined);
+  return failureText(Cause.isFailReason(last) ? originalFailure(last.error) : last.defect);
 };
+
+/**
+ * While the engine runs, a SIGINT or SIGTERM ends the process at once with
+ * 130, as the Promise seam did: an `omp` or installer child of a bridged pass
+ * cannot be stopped from Effect code until #297, so an interrupt would wait
+ * for it. The OS releases the SQLite locks with the process. Other commands
+ * keep the interrupt of `BunRuntime.runMain`.
+ */
+const exitOnSignal = Effect.acquireRelease(
+  Effect.sync(() => {
+    const exit = (): never => process.exit(130);
+    process.on("SIGINT", exit);
+    process.on("SIGTERM", exit);
+    return exit;
+  }),
+  (exit) =>
+    Effect.sync(() => {
+      process.off("SIGINT", exit);
+      process.off("SIGTERM", exit);
+    }),
+);
 
 export const engine = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -50,7 +73,9 @@ export const engine = (args: ReadonlyArray<string>) =>
     if (bashEngineRequested()) {
       return yield* bail(bashRemovedMessage, 2);
     }
-    const code = yield* runEngineNative(args, { envGlobals: false }).pipe(
+    const code = yield* Effect.scoped(
+      Effect.andThen(exitOnSignal, runEngineNative(args, { envGlobals: false })),
+    ).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt

@@ -9,7 +9,6 @@ import { Context, Effect, Schema } from "effect";
 import { kitHome } from "../kitHome";
 import { bridgeSync } from "./bridge";
 import type { BunRuntimeState } from "./bun";
-import { errorMessage } from "./errorText";
 import { engineHome } from "./home";
 import type { TerminalLease } from "./logger";
 import type { EngineServices } from "./services";
@@ -66,10 +65,12 @@ export const makeCtx = Effect.fn("makeCtx")(function* (
   const env = process.env;
   const home = yield* bridgeSync("engineHome", () => engineHome(env));
   const globals: NodeJS.ProcessEnv = options.envGlobals ? env : {};
-  const repoDir = yield* Effect.try({
-    try: () => kitHome(),
-    catch: (cause) => new KitHomeInvalid({ message: errorMessage(cause), cause }),
-  });
+  // kitHome() moves with #297; until then it is bridged, and its refusal is KitHomeInvalid.
+  const repoDir = yield* bridgeSync("kitHome", () => kitHome()).pipe(
+    Effect.mapError(
+      (failed) => new KitHomeInvalid({ message: failed.message, cause: failed.cause }),
+    ),
+  );
   const ctx: Ctx = {
     repoDir,
     home,

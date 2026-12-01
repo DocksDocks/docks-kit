@@ -36,7 +36,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { BunServices } from "@effect/platform-bun";
 import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
 import type * as ExecModule from "../../src/engine-native/exec";
 
@@ -56,7 +58,7 @@ vi.mock("../../src/engine-native/exec", async () => {
 
 import { runEngineNative } from "../../src/engine-native";
 import { p } from "../../src/engine-native/exec";
-import { acquireKitLock, releaseKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { ompPaths } from "../../src/engine-native/ompPaths";
 import { kitCacheDir } from "../../src/engine-native/scratch";
 import {
@@ -65,7 +67,7 @@ import {
   type EngineServices,
   type Logger,
 } from "../../src/engine-native/services";
-import { folderLockPaths } from "../../src/engine-native/syncDispatch";
+import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
 import { engineLayer, runEngine } from "../lib/engineRun";
 
 const WAIT_MS = "100";
@@ -173,27 +175,28 @@ function snapshot(home: string): Record<string, string> {
   return entries;
 }
 
-/** Hold the sync lock of `home` while `body` runs. */
+/** Hold the sync lock of `home` while `body` runs, as another sync does. */
 async function holdingLock(home: string, body: () => Promise<void>): Promise<void> {
-  const held = await acquireKitLock(syncLock(home), { waitMs: 0 });
-  if (held.kind !== "acquired") throw new Error(`expected a free lock at ${syncLock(home)}`);
+  const held = tryAcquireKitLock(syncLock(home), { privateDirectory: true });
+  if (held === undefined) throw new Error(`expected a free lock at ${syncLock(home)}`);
   try {
     await body();
   } finally {
-    releaseKitLock(held.lock);
+    releaseKitLock(held);
   }
 }
 
 /** Try the sync lock of `home` once, release it when the try took it, and return the result kind. */
-async function probe(home: string): Promise<string> {
-  return await probeLock(syncLock(home), true);
+function probe(home: string): string {
+  return probeLock(syncLock(home), true);
 }
 
 /** Try the lock at `path` once, release it when the try took it, and return the result kind. */
-async function probeLock(path: string, privateDirectory: boolean): Promise<string> {
-  const result = await acquireKitLock(path, { waitMs: 0, privateDirectory });
-  if (result.kind === "acquired") releaseKitLock(result.lock);
-  return result.kind;
+function probeLock(path: string, privateDirectory: boolean): string {
+  const lock = tryAcquireKitLock(path, { privateDirectory });
+  if (lock === undefined) return "held";
+  releaseKitLock(lock);
+  return "acquired";
 }
 
 /** The lock file that a writing sync takes inside an omp folder. */
@@ -222,12 +225,12 @@ async function holdingFolderLock(
   body: (lock: string) => Promise<void>,
 ): Promise<void> {
   const lock = join(folder, FOLDER_LOCK);
-  const held = await acquireKitLock(lock, { waitMs: 0, privateDirectory: false });
-  if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lock}`);
+  const held = tryAcquireKitLock(lock, { privateDirectory: false });
+  if (held === undefined) throw new Error(`expected a free lock at ${lock}`);
   try {
     await body(lock);
   } finally {
-    releaseKitLock(held.lock);
+    releaseKitLock(held);
   }
 }
 
@@ -382,7 +385,7 @@ describe("folder locks of a shared omp folder", () => {
           expect(records).toContain(heldLineFor(lock));
           expect(snapshot(shared)).toEqual(before);
         });
-        expect(await probe(home)).toBe("acquired");
+        expect(probe(home)).toBe("acquired");
       });
     });
   });
@@ -456,7 +459,7 @@ describe("folder locks of a shared omp folder", () => {
             expect(records).toContain(heldLineFor(lock));
             expect(snapshot(shared)).toEqual(before);
           });
-          expect(await probe(home)).toBe("acquired");
+          expect(probe(home)).toBe("acquired");
         });
       });
     },
@@ -485,9 +488,9 @@ describe("folder locks of a shared omp folder", () => {
 
             expect(records).toContain(heldLineFor(lock));
           });
-          expect(await probe(secondHome)).toBe("acquired");
+          expect(probe(secondHome)).toBe("acquired");
         });
-        expect(await probe(firstHome)).toBe("acquired");
+        expect(probe(firstHome)).toBe("acquired");
       });
     });
   });
@@ -573,7 +576,6 @@ describe("interrupt of a sync", () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
         process.env["PI_CODING_AGENT_DIR"] = shared;
-        const folderLock = join(shared, FOLDER_LOCK);
         const entered = Promise.withResolvers<void>();
         const bunPath = Promise.withResolvers<string>();
         const base = recordingServices([]);
@@ -592,21 +594,86 @@ describe("interrupt of a sync", () => {
         const fiber = Effect.runFork(
           runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
         );
-        await entered.promise;
+        try {
+          await entered.promise;
+          // The folder locks of the omp agent folder and the omp data root.
+          const { agentDir, dataRoot } = ompPaths({
+            home,
+            env: process.env,
+            platform: process.platform,
+          });
+          const folderLocks = Effect.runSync(folderLockPaths([agentDir, dataRoot]));
+          expect(folderLocks).toHaveLength(2);
 
-        let interruptReturned = false;
-        const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
-          interruptReturned = true;
-        });
-        for (let turn = 0; turn < 5; turn += 1) await nextTurn();
-        expect(interruptReturned).toBe(false);
-        expect(await probe(home)).toBe("held");
-        expect(await probeLock(folderLock, false)).toBe("held");
+          let interruptReturned = false;
+          const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+            interruptReturned = true;
+          });
+          for (let turn = 0; turn < 5; turn += 1) await nextTurn();
+          expect(interruptReturned).toBe(false);
+          expect(probe(home)).toBe("held");
+          for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("held");
 
-        bunPath.resolve("/opt/stub/bin/bun");
-        await interrupted;
-        expect(await probe(home)).toBe("acquired");
-        expect(await probeLock(folderLock, false)).toBe("acquired");
+          bunPath.resolve("/opt/stub/bin/bun");
+          await interrupted;
+          expect(probe(home)).toBe("acquired");
+          for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("acquired");
+          // The interrupt ended the run before the first pass after the bootstrap.
+          expect(existsSync(join(agentDir, "AGENTS.md"))).toBe(false);
+        } finally {
+          // A failed assertion must not leave the sync holding its locks during cleanup.
+          bunPath.resolve("/opt/stub/bin/bun");
+          await Effect.runPromise(Fiber.interrupt(fiber));
+        }
+      });
+    });
+  });
+});
+
+describe("lock wait deadline", () => {
+  /**
+   * Run `attempt` while the test holds the sync lock of `home`, on the test
+   * clock with the 100 ms wait of `withHome`: the lock is still held at the
+   * try at 50 ms and is released just before the clock reaches the deadline.
+   */
+  const releasedAtDeadline = <A, E, R>(home: string, attempt: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const held = tryAcquireKitLock(syncLock(home), { privateDirectory: true });
+      if (held === undefined) throw new Error(`expected a free lock at ${syncLock(home)}`);
+      const fiber = yield* Effect.forkChild(attempt, { startImmediately: true });
+      yield* TestClock.adjust(50);
+      for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+      releaseKitLock(held);
+      yield* TestClock.adjust(50);
+      return yield* Fiber.await(fiber);
+    }).pipe(Effect.provide(TestClock.layer()));
+
+  it("takes a sync lock that its holder releases at the deadline, with one last try", async () => {
+    await withHome(async (home) => {
+      const records: Array<string> = [];
+      const exit = await Effect.runPromise(
+        releasedAtDeadline(home, runEngineNative(["sync"])).pipe(
+          Effect.provide(engineLayer(recordingServices(records))),
+        ),
+      );
+
+      expect(exit).toMatchObject({ _tag: "Success", value: 0 });
+      expect(records).not.toContain(heldLine(home));
+    });
+  });
+
+  it("reports a lock that its holder releases at the deadline as held on the tier toggle poll", async () => {
+    await withHome(async (home) => {
+      const exit = await Effect.runPromise(
+        releasedAtDeadline(
+          home,
+          Effect.flip(Effect.scoped(homeAndFolderLocks(home, [join(home, "agent")]))),
+        ).pipe(Effect.provide(BunServices.layer)),
+      );
+
+      expect(exit).toMatchObject({
+        _tag: "Success",
+        value: { _tag: "KitLockHeld", message: heldLine(home) },
       });
     });
   });

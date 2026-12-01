@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as EngineNativeModule from "../../src/engine-native";
 
 const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 
@@ -8,7 +12,12 @@ vi.mock("../../src/engine-native", () => ({ runEngineNative: mocks.runEngineNati
 
 import { engine } from "../../src/engine";
 import { LegacyStepFailed } from "../../src/engine-native/bridge";
-import { EngineServicesLive } from "../../src/services";
+import {
+  makeDependencyManager,
+  makeEngineServices,
+  makePlatform,
+} from "../../src/engine-native/services";
+import { engineServicesLayer, EngineServicesLive } from "../../src/services";
 
 beforeEach(() => {
   mocks.runEngineNative.mockReset();
@@ -123,11 +132,45 @@ describe("EngineNative Effect seam", () => {
   });
 
   it("runs the public engine with env globals disabled", async () => {
-    mocks.runEngineNative.mockReturnValue(Effect.succeed(0));
+    const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine-native");
+    mocks.runEngineNative.mockImplementation(actual.runEngineNative);
+    const home = mkdtempSync(join(tmpdir(), "engine-public-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", "");
+    vi.stubEnv("XDG_DATA_HOME", "");
+    // The raw channel reads DOCKS_KIT_VERBOSE; the public seam must ignore it.
+    vi.stubEnv("DOCKS_KIT_VERBOSE", "1");
+    const advice = "Restart omp to load any refreshed plugins, skills, or tools.\n";
+    const platform = makePlatform("linux");
+    const dryRun = async (args: ReadonlyArray<string>): Promise<Array<string>> => {
+      const stdout: Array<string> = [];
+      const services = {
+        ...makeEngineServices({
+          sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
+        }),
+        platform,
+        deps: makeDependencyManager(platform, {
+          commandExists: (name) => name === "bun",
+          capture: async () => "",
+          which: (name) => (name === "bun" ? "/opt/stub/bin/bun" : ""),
+        }),
+      };
+      await Effect.runPromise(
+        Effect.provide(
+          engine(args),
+          Layer.mergeAll(BunServices.layer, engineServicesLayer(services)),
+        ),
+      );
+      return stdout;
+    };
 
-    await runEngine(["sync", "--dry-run"]);
-    expect(mocks.runEngineNative).toHaveBeenCalledWith(["sync", "--dry-run"], {
-      envGlobals: false,
-    });
+    try {
+      expect(await dryRun(["sync", "--dry-run"])).not.toContain(advice);
+      // The same line is the verbose-only output that the flag selects.
+      expect(await dryRun(["sync", "--dry-run", "--verbose"])).toContain(advice);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

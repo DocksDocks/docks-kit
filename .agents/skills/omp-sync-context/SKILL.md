@@ -35,7 +35,7 @@ metadata:
       lines: "1-63"
     - path: cli/src/engine-native/ompChild.ts
       lines: "1-26"
-  updated: "2026-11-27"
+  updated: "2026-12-01"
 ---
 
 # omp Sync Context
@@ -210,10 +210,11 @@ So a writing sync also takes `<folder>/.docks-kit-sync-lock.db` in each
 folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
 `ompPaths` `dataRoot`.
 
-- `syncDispatch.ts runSync` calls `ompWriteFolders` once, before the locks,
-  and passes the result into `ompSync`. `ompSync` writes only into these
-  locked folders. A second resolution could pick a `$XDG_DATA_HOME/omp`
-  folder that another sync created after the locks.
+- `syncDispatch.ts lockedSync` calls `ompWriteFolders` once, after the sync
+  lock and before the folder locks, and passes the result into `ompSync`; a
+  dry run (`engineSync`) resolves them the same way and takes no lock.
+  `ompSync` writes only into these locked folders. A second resolution could
+  pick a `$XDG_DATA_HOME/omp` folder that another sync created after the locks.
 - Every `omp` command of the plugin pass starts through
   `ompChild.ts spawnOmp`. When the locked data root is the config root, the
   child gets no `XDG_DATA_HOME`, so the omp resolver keeps the locked root.

@@ -21,7 +21,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Fiber, type FileSystem } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
 
@@ -44,10 +44,10 @@ const runWithPlatform = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem
   Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
 
 /** Take the lock at `path` as another run does, or throw when it is held. */
-async function takeLock(path: string, privateDirectory: boolean): Promise<KitLock> {
-  const held = await acquireKitLock(path, { waitMs: 0, privateDirectory });
-  if (held.kind !== "acquired") throw new Error(`expected a free lock at ${path}`);
-  return held.lock;
+function takeLock(path: string, privateDirectory: boolean): KitLock {
+  const held = tryAcquireKitLock(path, { privateDirectory });
+  if (held === undefined) throw new Error(`expected a free lock at ${path}`);
+  return held;
 }
 
 describe("folders under the folder locks", () => {
@@ -76,7 +76,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const folder = join(root, "agent");
     mkdirSync(folder);
     const folderLock = folderSyncLockPath(folder);
-    const held = await takeLock(folderLock, false);
+    const held = takeLock(folderLock, false);
 
     try {
       const error = await runWithPlatform(
@@ -87,7 +87,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
         _tag: "KitLockHeld",
         message: `another docks-kit sync holds ${folderLock}; run sync again after it ends`,
       });
-      releaseKitLock(await takeLock(syncLockPath(root), true));
+      releaseKitLock(takeLock(syncLockPath(root), true));
     } finally {
       releaseKitLock(held);
     }
@@ -98,7 +98,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const root = tempRoot();
     const folder = join(root, "agent");
     mkdirSync(folder);
-    const held = await takeLock(folderSyncLockPath(folder), false);
+    const held = takeLock(folderSyncLockPath(folder), false);
 
     try {
       await runWithPlatform(
@@ -109,12 +109,10 @@ describe("homeAndFolderLocks lock lifetime", () => {
           // probe stops long before the 10-second lock wait could end.
           let running = false;
           for (let probe = 0; probe < 200 && !running; probe += 1) {
-            const result = yield* Effect.promise(() =>
-              acquireKitLock(syncLockPath(root), { waitMs: 0, privateDirectory: true }),
-            );
-            if (result.kind === "held") running = true;
+            const lock = tryAcquireKitLock(syncLockPath(root), { privateDirectory: true });
+            if (lock === undefined) running = true;
             else {
-              releaseKitLock(result.lock);
+              releaseKitLock(lock);
               yield* Effect.sleep(10);
             }
           }
@@ -125,7 +123,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
         }),
       );
 
-      releaseKitLock(await takeLock(syncLockPath(root), true));
+      releaseKitLock(takeLock(syncLockPath(root), true));
     } finally {
       releaseKitLock(held);
     }

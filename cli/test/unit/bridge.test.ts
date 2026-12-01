@@ -23,18 +23,38 @@ describe("bridgePromise", () => {
         });
       }),
     );
-    await started.promise;
+    try {
+      await started.promise;
 
-    const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
-      events.push("interrupt returned");
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+        events.push("interrupt returned");
+      });
+      for (let turn = 0; turn < 5; turn += 1) await nextTurn();
+      expect(events).toEqual([]);
+
+      gate.resolve("late");
+      await interrupted;
+      expect(events).toEqual(["settled late", "interrupt returned"]);
+      expect(Exit.hasInterrupts(await Effect.runPromise(Fiber.await(fiber)))).toBe(true);
+    } finally {
+      // A failed assertion must not leave the fiber waiting on the gate.
+      gate.resolve("cleanup");
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
+  it("keeps a rejection value without a string form as the cause, with the text unknown error", async () => {
+    const cause: unknown = Object.create(null);
+    const error = await Effect.runPromise(
+      Effect.flip(bridgePromise("plugin pass", () => Promise.reject(cause))),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "LegacyStepFailed",
+      step: "plugin pass",
+      message: "unknown error",
     });
-    for (let turn = 0; turn < 5; turn += 1) await nextTurn();
-    expect(events).toEqual([]);
-
-    gate.resolve("late");
-    await interrupted;
-    expect(events).toEqual(["settled late", "interrupt returned"]);
-    expect(Exit.hasInterrupts(await Effect.runPromise(Fiber.await(fiber)))).toBe(true);
+    expect(error.cause).toBe(cause);
   });
 
   it("fails with the step and the message of a rejection", async () => {

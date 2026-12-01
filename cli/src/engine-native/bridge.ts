@@ -6,9 +6,7 @@
  * `LegacyStepFailed` with the original value as its cause. The last child of
  * #290 removes this module with its last caller.
  */
-import { Effect, Schema } from "effect";
-
-import { errorMessage } from "./errorText";
+import { Effect, Predicate, Schema } from "effect";
 
 /** A bridged step threw or rejected; `cause` is the original value. */
 export class LegacyStepFailed extends Schema.TaggedError<
@@ -20,10 +18,21 @@ export class LegacyStepFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
+/**
+ * The text of a thrown or rejected value, as the engine seam printed it: the
+ * message of an `Error`, a non-empty string, else `unknown error`. It never
+ * coerces the value, so a value without a string form, such as
+ * `Object.create(null)`, cannot throw here.
+ */
+export const failureText = (cause: unknown): string => {
+  if (Predicate.isError(cause) && cause.message !== "") return cause.message;
+  return typeof cause === "string" && cause !== "" ? cause : "unknown error";
+};
+
 const stepFailure =
   (step: string) =>
   (cause: unknown): LegacyStepFailed =>
-    new LegacyStepFailed({ step, message: errorMessage(cause), cause });
+    new LegacyStepFailed({ step, message: failureText(cause), cause });
 
 /** Run the synchronous legacy step `run` as the step `step`. */
 export const bridgeSync = <A>(step: string, run: () => A): Effect.Effect<A, LegacyStepFailed> =>

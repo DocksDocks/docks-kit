@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
-import { Cause, Deferred, Effect, Exit, Fiber, type Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Result, type Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { engineFailureDetail } from "../../src/engine";
+import { bridgeSync } from "../../src/engine-native/bridge";
 import { makeLogger, writeIgnoringEpipe } from "../../src/engine-native/logger";
 
 describe("logger progress channel", () => {
@@ -321,6 +323,124 @@ describe("logger terminal lease", () => {
 
     await scoped(logger.acquireTerminal("Next sync"));
     expect(chunks.at(-1)).toBe("\r\x1b[2K");
+  });
+
+  it("leaves no lease behind when its first draw throws", async () => {
+    const drawFailure = new Error("progress closed");
+    let failDraw = true;
+    const logger = makeLogger({
+      progress: () => {
+        if (failDraw) throw drawFailure;
+      },
+    });
+
+    const exit = await Effect.runPromiseExit(Effect.scoped(logger.acquireTerminal("Syncing...")));
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(drawFailure);
+
+    failDraw = false;
+    const next = await Effect.runPromiseExit(Effect.scoped(logger.acquireTerminal("Next sync")));
+    expect(Exit.isSuccess(next)).toBe(true);
+  });
+
+  it("grants one of two concurrent acquires and refuses the other with LeaseHeld", async () => {
+    const logger = makeLogger({});
+
+    const results = await scoped(
+      Effect.all(
+        [
+          Effect.result(logger.acquireTerminal("first")),
+          Effect.result(logger.acquireTerminal("second")),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    );
+
+    expect(results.filter(Result.isSuccess)).toHaveLength(1);
+    expect(results.filter(Result.isFailure).map((result) => result.failure._tag)).toEqual([
+      "LeaseHeld",
+    ]);
+  });
+
+  it("fails a section of a logger nested through a section of another logger", async () => {
+    const first = makeLogger({});
+    const second = makeLogger({});
+
+    const nested = await scoped(
+      Effect.gen(function* () {
+        const a = yield* first.acquireTerminal("first");
+        const b = yield* second.acquireTerminal("second");
+        return yield* Effect.flip(a.withExclusive(b.withExclusive(a.withExclusive(Effect.void))));
+      }),
+    );
+
+    expect(nested).toMatchObject({ _tag: "LeaseReentered" });
+  });
+
+  it("admits a section of a fiber that a section forked and that outlives it", async () => {
+    const logger = makeLogger({});
+
+    const later = await scoped(
+      Effect.gen(function* () {
+        const lease = yield* logger.acquireTerminal("Syncing...");
+        const go = yield* Deferred.make<void>();
+        const child = yield* lease.withExclusive(
+          Effect.forkDetach(
+            Deferred.await(go).pipe(
+              Effect.andThen(lease.withExclusive(Effect.succeed("after the section"))),
+            ),
+          ),
+        );
+        yield* Deferred.succeed(go, undefined);
+        return yield* Fiber.join(child);
+      }),
+    );
+
+    expect(later).toBe("after the section");
+  });
+
+  it("keeps an undefined throw of a buffered write as a failure of the section", async () => {
+    const logger = makeLogger({
+      stdout: () => {
+        // A sink can throw any value; `undefined` must still fail the section.
+        throw undefined;
+      },
+    });
+
+    const exit = await scoped(
+      Effect.gen(function* () {
+        const lease = yield* logger.acquireTerminal("sync");
+        return yield* Effect.exit(lease.withExclusive(Effect.sync(() => logger.echo("summary"))));
+      }),
+    );
+
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+
+  it("reports the flush error at the seam when the section failed before its flush", async () => {
+    const flushFailure = new Error("flush failed");
+    const logger = makeLogger({
+      stdout: () => {
+        throw flushFailure;
+      },
+    });
+
+    const exit = await scoped(
+      Effect.gen(function* () {
+        const lease = yield* logger.acquireTerminal("sync");
+        return yield* Effect.exit(
+          lease
+            .withExclusive(
+              bridgeSync("install", () => {
+                logger.echo("installing");
+                throw new Error("install failed");
+              }),
+            )
+            .pipe(Effect.catchTag("LeaseReentered", (error) => Effect.die(error))),
+        );
+      }),
+    );
+
+    expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("flush failed");
   });
 });
 

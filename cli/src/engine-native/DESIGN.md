@@ -116,8 +116,9 @@ the deliverable (the report table for `toolchain check`), so nothing prints
 after it. The schema below applies to `sync` only.
 
 The `--- Sync complete ---` block (stdout, `echo`) prints after the omp
-pipeline settles, also on dry-run. When the pipeline rejects, `syncDispatch.ts`
-`engineSync` skips the block and prints only the `--- Failures ---` ledger.
+pipeline settles, also on dry-run. When the pipeline fails, `syncDispatch.ts`
+`runPipeline` skips the block and prints only the `--- Failures ---` ledger; an
+interrupt-only cause prints no ledger.
 The block starts with a `Repo:` line and adds the `omp:` and `omp plugins:`
 inventory lines. Dry-run leaves out the `omp plugins:` line. Next-step advice
 lines print only when their trigger changed this run (an omp plugin operation,
@@ -173,7 +174,7 @@ active logger binding.
 
 | Module               | Owns                                                                                                                                                                                                                                                                                                                         |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parseArgs.ts`       | the argv dispatch loop as an Effect; help and an unknown argument fail with the `parseHelp.ts` aborts `HelpShown` and `UsageRefused`, which hold the help text and the refusal                                                                                                                                               |
+| `parseArgs.ts`       | the argv dispatch loop as an Effect; `-h` and `--help` print the help and fail with `parseHelp.ts HelpShown`, the signal that the help was printed; an unknown argument fails with `UsageRefused`, which holds the refusal                                                                                                   |
 | `index.ts`           | entry routing (`toolchain`/`sync`) as the Effect `runEngineNative`, which turns the intended aborts into exit codes, and the run-scoped verbosity gate                                                                                                                                                                       |
 | `engineCtx.ts`       | `Ctx` shape, the `EngineContext` service that carries it, and `makeCtx`; the unprefixed env globals apply only on the native-raw channel                                                                                                                                                                                     |
 | `syncDispatch.ts`    | sync and folder locks, the omp pipeline call, run summary, next-step blocks, and the `--- Failures ---` ledger                                                                                                                                                                                                               |

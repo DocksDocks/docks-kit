@@ -1,8 +1,6 @@
 /**
- * Help text and the intended aborts of the EngineNative flag layer. Kept
- * dependency-free (besides injected ctx) so the dispatch loop and its callers
- * can share it without import cycles. `index.ts runEngineNative` turns each
- * abort into its exit code.
+ * Help text and the intended aborts of the EngineNative flag layer.
+ * `index.ts runEngineNative` turns each abort into its exit code.
  */
 import { Schema } from "effect";
 
