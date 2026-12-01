@@ -141,8 +141,14 @@ describe("public sync of a fresh home", () => {
       const config: unknown = parse(
         readFileSync(join(run.home, ".omp", "agent", "config.yml"), "utf8"),
       );
+      // A shipped setting first, so an empty or scalar file cannot pass.
+      expect(valueAt(config, "astGrep.enabled")).toBe(true);
       expect(valueAt(config, "commands")).toBeUndefined();
       expect(keyNames(config).filter((key) => /opencode/i.test(key))).toEqual([]);
+      // A provider opt-in would import the user OpenCode commands.
+      const providers = valueAt(config, "enabledProviders");
+      const optIns = Array.isArray(providers) ? providers.map(String) : [];
+      expect(optIns.filter((name) => ["opencode", "*", "all"].includes(name))).toEqual([]);
       expect(`${run.stdout}${run.stderr}`).not.toMatch(/opencode/i);
     },
     SPAWN_TIMEOUT_MS,
