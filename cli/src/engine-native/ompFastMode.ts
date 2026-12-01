@@ -5,7 +5,7 @@
  * what `/fast ultra` selects, and `none` omits `service_tier`. The SoT does not
  * declare `tier.openai`, so the additive sync merge keeps the toggled value.
  */
-import { Context, Effect, FileSystem, Layer, Predicate, Schema } from "effect";
+import { Context, Effect, FileSystem, Layer, Option, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
@@ -272,7 +272,11 @@ function sameValue(left: unknown, right: unknown): boolean {
     if (keys.length !== otherKeys.length) return false;
     for (const [index, key] of keys.entries()) {
       if (otherKeys[index] !== key) return false;
-      pending.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+      const x = (a as Record<string, unknown>)[key];
+      const y = (b as Record<string, unknown>)[key];
+      if (Object.is(x, y)) continue;
+      if (!Predicate.isObjectOrArray(x) || !Predicate.isObjectOrArray(y)) return false;
+      pending.push([x, y]);
     }
   }
   return true;
@@ -291,20 +295,44 @@ export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function
   if (!(yield* fs.exists(configPath))) return yield* missingConfig(configPath);
 });
 
+/** What the toggle read: the resolved file, its type, identity, and time, and its raw bytes. */
+interface ConfigSnapshot {
+  readonly target: string;
+  readonly type: string;
+  readonly dev: bigint;
+  readonly ino: bigint | undefined;
+  readonly mtimeMs: number | undefined;
+  readonly bytes: Uint8Array;
+}
+
+/** True when the file, its type, identity, and time, and its raw bytes are the same. */
+function sameSnapshot(a: ConfigSnapshot, b: ConfigSnapshot): boolean {
+  return (
+    a.target === b.target &&
+    b.type === "File" &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.mtimeMs === b.mtimeMs &&
+    a.bytes.length === b.bytes.length &&
+    a.bytes.every((byte, index) => byte === b.bytes[index])
+  );
+}
+
 /**
  * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
  * atomic 0600 write, checked against omp's reader. The toggle resolves a
  * symlinked config.yml once and writes its target, so the link stays. Right
- * before the write it reads the link and the file again, and refuses when
- * another writer changed either; a missing file is `ConfigMissing` at each
- * read. A writer that changes the file after that last read and before the
- * rename still loses its change: omp shares no lock with the kit.
+ * before the write it resolves the link again, refuses at once when it names
+ * another file, and else compares the file's type, identity, time, and raw
+ * bytes with what it read; any change refuses. A missing file is
+ * `ConfigMissing` at each step. A writer that changes the file after that
+ * last check and before the rename still loses its change: omp shares no
+ * lock with the kit.
  */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
   onTier: OpenAiOnTier,
 ) {
-  yield* requireDeployedConfig(configPath);
   const fs = yield* FileSystem.FileSystem;
   const missingAsRefusal = <A>(read: Effect.Effect<A, PlatformError>) =>
     read.pipe(
@@ -316,20 +344,35 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
             : Effect.fail(error),
       ),
     );
-  const target = yield* missingAsRefusal(fs.realPath(configPath));
-  const text = yield* missingAsRefusal(fs.readFileString(target));
-  const toggle = yield* toggleOpenAiTier(text, onTier);
+  const snapshotOf = (target: string) =>
+    Effect.gen(function* () {
+      const info = yield* missingAsRefusal(fs.lstat(target));
+      const bytes = yield* missingAsRefusal(fs.readFile(target));
+      const snapshot: ConfigSnapshot = {
+        target,
+        type: info.type,
+        dev: info.dev,
+        ino: Option.getOrUndefined(info.ino),
+        mtimeMs: Option.getOrUndefined(info.mtime)?.getTime(),
+        bytes,
+      };
+      return snapshot;
+    });
+  const changed = refuse(
+    new ConfigChanged({
+      message: `${configPath} changed while the toggle checked it; run the toggle again`,
+    }),
+  );
+
+  const before = yield* snapshotOf(yield* missingAsRefusal(fs.realPath(configPath)));
+  // Decoding drops a UTF-8 byte order mark, as omp's reader does; the change
+  // check compares the raw bytes, so an added or removed mark still counts.
+  const toggle = yield* toggleOpenAiTier(new TextDecoder().decode(before.bytes), onTier);
   const targetNow = yield* missingAsRefusal(fs.realPath(configPath));
-  const textNow = yield* missingAsRefusal(fs.readFileString(target));
-  if (targetNow !== target || textNow !== text) {
-    return yield* refuse(
-      new ConfigChanged({
-        message: `${configPath} changed while the toggle checked it; run the toggle again`,
-      }),
-    );
-  }
+  if (targetNow !== before.target) return yield* changed;
+  if (!sameSnapshot(before, yield* snapshotOf(targetNow))) return yield* changed;
   yield* Effect.try({
-    try: () => replaceFile(target, toggle.text, { mode: 0o600 }),
+    try: () => replaceFile(before.target, toggle.text, { mode: 0o600 }),
     catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),
   });
   return toggle;

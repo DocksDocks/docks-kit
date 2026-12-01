@@ -330,6 +330,36 @@ describe("toggleDeployedOpenAiTier", () => {
     expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
     expect(parse(readFileSync(linkTarget, "utf8")).tier.openai).toBe("priority");
   });
+
+  it.each([
+    ["another setting", (text: string) => text.replace("enabled: true", "enabled: false")],
+    ["a UTF-8 byte order mark", (text: string) => `\uFEFF${text}`],
+  ])(
+    "refuses with ConfigChanged when another writer adds %s during the check",
+    async (_name, edit) => {
+      const root = mkdtempSync(join(tmpdir(), "omp-fast-changed-"));
+      roots.push(root);
+      const configPath = join(root, "config.yml");
+      writeFileSync(configPath, CONFIG);
+      const changed = edit(CONFIG);
+      // The reader stands in for omp, which saves while the toggle reads.
+      const read = (text: string) => {
+        if (text === CONFIG) writeFileSync(configPath, changed);
+        return parse(text);
+      };
+
+      const error = await Effect.runPromise(
+        Effect.flip(
+          toggleDeployedOpenAiTier(configPath, "priority").pipe(
+            Effect.provide(Layer.mergeAll(BunServices.layer, readerLayer(read))),
+          ),
+        ),
+      );
+
+      expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+      expect(readFileSync(configPath, "utf8")).toBe(changed);
+    },
+  );
 });
 
 /** The lock file that a writing sync takes inside the omp agent folder. */
@@ -369,8 +399,9 @@ async function runRoot(
 
 /** A temporary HOME for `--fast` and `--ultrafast`, set in-process, with the lock wait bound `waitMs`. */
 function fastHome(waitMs: string): { readonly home: string; readonly agentDir: string } {
-  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-lock-")));
-  roots.push(home);
+  const created = mkdtempSync(join(tmpdir(), "omp-fast-lock-"));
+  roots.push(created);
+  const home = realpathSync.native(created);
   // engineHome reads USERPROFILE on win32, so both keys point at the temp home.
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
@@ -569,7 +600,10 @@ describe("--fast failures at the CLI boundary", () => {
     const run = await runRoot(["--fast"]);
 
     expect(run.exitCode).toBe(1);
-    expect(run.output).toContain(`cannot take the lock ${syncLockPath(home)}: `);
+    // The native cause follows the path, so the line is more than the prefix.
+    const prefix = `cannot take the lock ${syncLockPath(home)}: `;
+    const line = run.output.split("\n").find((text) => text.includes(prefix)) ?? "";
+    expect(line.slice(line.indexOf(prefix) + prefix.length).trim()).not.toBe("");
     expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
   });
 
@@ -709,8 +743,9 @@ function spawnFast(config: string): {
   readonly stderr: string;
   readonly after: string;
 } {
-  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "omp-fast-spawn-")));
-  roots.push(home);
+  const created = mkdtempSync(join(tmpdir(), "omp-fast-spawn-"));
+  roots.push(created);
+  const home = realpathSync.native(created);
   const agentDir = join(home, ".omp", "agent");
   mkdirSync(agentDir, { recursive: true });
   const configPath = join(agentDir, "config.yml");

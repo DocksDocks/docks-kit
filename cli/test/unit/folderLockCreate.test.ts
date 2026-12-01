@@ -33,9 +33,9 @@ afterEach(() => {
 });
 
 function tempRoot(): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "folder-lock-create-")));
-  roots.push(root);
-  return root;
+  const created = mkdtempSync(join(tmpdir(), "folder-lock-create-"));
+  roots.push(created);
+  return realpathSync.native(created);
 }
 
 /** Take the lock at `path` as another run does, or throw when it is held. */
@@ -47,8 +47,7 @@ async function takeLock(path: string, privateDirectory: boolean): Promise<KitLoc
 
 describe("folders under the folder locks", () => {
   it("creates a missing folder and its parents with mode 0700 and keeps the mode of an existing parent", async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "folder-lock-create-")));
-    roots.push(root);
+    const root = tempRoot();
     const parent = join(root, "shared");
     mkdirSync(parent);
     chmodSync(parent, 0o755);
