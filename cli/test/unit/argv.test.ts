@@ -171,6 +171,13 @@ describe("argument validation", () => {
     });
   });
 
+  it.each([[["--fast"]], [["--ultrafast"]]] as const)(
+    "accepts the root tier flag %j without a subcommand",
+    (input) => {
+      expect(prepareArgv(input)).toEqual({ kind: "accept", args: input });
+    },
+  );
+
   it.each([
     [
       "rejects an unknown subcommand before blaming one of its flags",

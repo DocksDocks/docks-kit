@@ -22,6 +22,8 @@ export interface CommandValue {
 }
 
 export interface ArgvSurfaces {
+  /** The flags of the root command, which apply only when no subcommand is given. */
+  readonly rootSurface: FlagSurface;
   readonly commandSurfaces: ReadonlyMap<string, FlagSurface>;
   readonly globalSurface: GlobalFlagSurface;
 }
@@ -141,6 +143,7 @@ const globalSurface = (builtIns: unknown): GlobalFlagSurface => {
 };
 
 export const buildSurfaces = (
+  root: CommandValue,
   commands: ReadonlyArray<CommandValue>,
   builtIns: unknown,
 ): ArgvSurfaces => {
@@ -150,7 +153,11 @@ export const buildSurfaces = (
   const commandSurfaces: ReadonlyMap<string, FlagSurface> = new Map(
     commands.map((command) => [command.name, buildCommandSurface(command)]),
   );
-  return { commandSurfaces, globalSurface: globalSurface(builtIns) };
+  return {
+    rootSurface: buildCommandSurface(root),
+    commandSurfaces,
+    globalSurface: globalSurface(builtIns),
+  };
 };
 
 const flagNameOf = (token: string): string => {
@@ -174,7 +181,7 @@ const declaredFlagName = (
 
 const declaredInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean => {
   if (canonicalFlagName(name, surfaces.globalSurface) !== undefined) return true;
-  for (const surface of surfaces.commandSurfaces.values()) {
+  for (const surface of [surfaces.rootSurface, ...surfaces.commandSurfaces.values()]) {
     if (canonicalFlagName(name, surface) !== undefined) return true;
   }
   return false;
@@ -184,7 +191,7 @@ const takesValueInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean =
   const globalName = canonicalFlagName(name, surfaces.globalSurface);
   if (globalName !== undefined && surfaces.globalSurface.valueFlags.includes(globalName))
     return true;
-  for (const surface of surfaces.commandSurfaces.values()) {
+  for (const surface of [surfaces.rootSurface, ...surfaces.commandSurfaces.values()]) {
     const canonicalName = canonicalFlagName(name, surface);
     if (canonicalName !== undefined && surface.valueFlags.includes(canonicalName)) return true;
   }

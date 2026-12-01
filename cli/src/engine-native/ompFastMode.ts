@@ -1,5 +1,5 @@
 /**
- * `docks-kit omp --fast` and `docks-kit omp --ultrafast` toggle omp's OpenAI
+ * `docks-kit --fast` and `docks-kit --ultrafast` toggle omp's OpenAI
  * service tier in the deployed config.yml. `tier.openai: priority` is what
  * omp's `/fast on` selects for OpenAI and OpenAI-Codex models, `ultrafast` is
  * what `/fast ultra` selects, and `none` omits `service_tier`. The SoT does not

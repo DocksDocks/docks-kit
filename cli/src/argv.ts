@@ -9,6 +9,7 @@ import { tidyCommand } from "./commands/tidy";
 import { planCommand } from "./commands/plan";
 import { agentDocsCommand } from "./commands/agentDocs";
 import { skillCommand } from "./commands/skill";
+import { rootCommand } from "./commands/root";
 import {
   buildSurfaces,
   normalizeArgv,
@@ -40,7 +41,7 @@ export const COMMANDS = [
   skillCommand,
 ] as const;
 
-const SURFACES: ArgvSurfaces = buildSurfaces(COMMANDS, GlobalFlag.BuiltIns);
+const SURFACES: ArgvSurfaces = buildSurfaces(rootCommand, COMMANDS, GlobalFlag.BuiltIns);
 
 const reject = (message: string): ArgvOutcome => ({
   kind: "reject",
@@ -75,7 +76,7 @@ export const prepareArgv = (args: ReadonlyArray<string>): ArgvOutcome => {
   const boundaryArgs = passthroughBoundary(args);
   const subcommand = subcommandName(boundaryArgs);
   const commandSurface =
-    subcommand === undefined ? undefined : SURFACES.commandSurfaces.get(subcommand);
+    subcommand === undefined ? SURFACES.rootSurface : SURFACES.commandSurfaces.get(subcommand);
   const { flags, normalizations } = scanArgv(boundaryArgs, commandSurface, SURFACES);
   const message = validateScannedArgv(subcommand, commandSurface, SURFACES, flags);
   if (message !== undefined) return reject(message);

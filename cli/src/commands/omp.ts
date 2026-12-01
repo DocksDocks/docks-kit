@@ -21,17 +21,6 @@ import {
   renderFreeOverlay,
   type CatalogModel,
 } from "../engine-native/ompOverlay";
-import {
-  FAST_ON_TIER,
-  requireDeployedConfig,
-  toggleDeployedOpenAiTier,
-  ULTRAFAST_ON_TIER,
-  type FastToggle,
-  type OpenAiOnTier,
-} from "../engine-native/ompFastMode";
-import { ompPaths } from "../engine-native/ompPaths";
-import { ExitError } from "../engine-native/parseArgs";
-import { withHomeAndFolderLocks } from "../engine-native/syncDispatch";
 
 const model = Flag.String("model").pipe(
   Flag.withDescription("Free model selector to use and remember for omp sessions"),
@@ -41,27 +30,6 @@ const pick = Flag.Boolean("pick").pipe(
   Flag.withDescription("Choose the free model interactively"),
   Flag.withDefault(false),
 );
-const fast = Flag.Boolean("fast").pipe(
-  Flag.withDescription(
-    "Toggle fast mode (tier.openai priority/none) for OpenAI and Codex models in the deployed omp config, then exit",
-  ),
-  Flag.withDefault(false),
-);
-const ultrafast = Flag.Boolean("ultrafast").pipe(
-  Flag.withDescription(
-    "Toggle ultrafast mode (tier.openai ultrafast/none) for OpenAI and Codex models in the deployed omp config, then exit",
-  ),
-  Flag.withDefault(false),
-);
-
-/** The flag name and the omp slash command of each tier that a toggle turns on. */
-const TIER_MODES: Readonly<
-  Record<OpenAiOnTier, { readonly name: string; readonly slash: string }>
-> = {
-  [FAST_ON_TIER]: { name: "fast", slash: "/fast on|off" },
-  [ULTRAFAST_ON_TIER]: { name: "ultrafast", slash: "/fast ultra|off" },
-};
-
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription("Arguments forwarded verbatim to omp"),
   Argument.variadic(),
@@ -241,55 +209,7 @@ const pickLevel = (catalogModel: CatalogModel) =>
     });
   });
 
-/**
- * Toggle `tier.openai` to or from `onTier` under the sync lock of `home` and
- * the folder lock of the omp agent folder, with the wait and the held line of
- * a sync. A sync also merges `config.yml` there. Return 0 after the toggle, 1
- * for a held lock, and 2 for a failed toggle or an invalid wait bound.
- */
-async function toggleTierUnderLocks(
-  home: string,
-  agentDir: string,
-  onTier: OpenAiOnTier,
-): Promise<number> {
-  const configPath = p(agentDir, "config.yml");
-  const err = (line: string) => console.error(line);
-  // Check config.yml before any lock. A missing file ends the run before the
-  // lock step can create the agent folder, and a folder that a sync creates
-  // during the home lock wait is never toggled without its folder lock.
-  try {
-    requireDeployedConfig(configPath);
-  } catch (error) {
-    err(error instanceof Error ? error.message : String(error));
-    return 2;
-  }
-  try {
-    return await withHomeAndFolderLocks(home, [agentDir], err, async () => {
-      let toggle: FastToggle;
-      try {
-        toggle = toggleDeployedOpenAiTier(configPath, onTier);
-      } catch (error) {
-        err(error instanceof Error ? error.message : String(error));
-        return 2;
-      }
-      const mode = TIER_MODES[onTier];
-      const state = toggle.next === onTier ? "ON" : "OFF";
-      console.log(
-        `omp ${mode.name} mode ${state} for OpenAI/Codex models: tier.openai ${toggle.previous} -> ${toggle.next} in ${configPath}`,
-      );
-      console.log(
-        `New omp sessions use it; in a running session, use ${mode.slash} or restart omp.`,
-      );
-      return 0;
-    });
-  } catch (error) {
-    // An invalid DOCKS_KIT_SYNC_LOCK_WAIT_MS prints its error line, then throws ExitError(2).
-    if (error instanceof ExitError) return error.code;
-    throw error;
-  }
-}
-
-export const ompCommand = Command.make("omp", { model, pick, fast, ultrafast, args }, (config) =>
+export const ompCommand = Command.make("omp", { model, pick, args }, (config) =>
   Effect.gen(function* () {
     // Check the forwarded arguments before omp, the catalog, or kit.db, so a
     // rejected launch starts no process and writes nothing.
@@ -298,27 +218,6 @@ export const ompCommand = Command.make("omp", { model, pick, fast, ultrafast, ar
 
     if (Option.isSome(config.model) && config.pick) {
       return yield* bail("Pass either --model <selector> or --pick, not both");
-    }
-
-    if (config.fast || config.ultrafast) {
-      const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
-      const name = TIER_MODES[onTier].name;
-      const others =
-        Option.isSome(config.model) ||
-        config.pick ||
-        config.args.length > 0 ||
-        (config.fast && config.ultrafast);
-      if (others) {
-        return yield* bail(`--${name} toggles ${name} mode and exits; pass it alone`);
-      }
-      const home = engineHome(process.env);
-      const agentDir = ompPaths({ home, env: process.env, platform: process.platform }).agentDir;
-      const code = yield* Effect.tryPromise({
-        try: () => toggleTierUnderLocks(home, agentDir, onTier),
-        catch: (error) => (error instanceof Error ? error.message : String(error)),
-      }).pipe(Effect.catch((message) => bail(message)));
-      if (code !== 0) return yield* Effect.sync(() => process.exit(code));
-      return;
     }
 
     const omp = yield* Effect.sync(() => which("omp"));
