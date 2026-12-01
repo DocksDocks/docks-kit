@@ -1,9 +1,18 @@
+import * as childProcess from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureWithin, processFailureSummary, spawnProcess } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
+import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof childProcess>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
 
 /**
  * Whether `pid` still runs. A killed orphan can stay a zombie until an init
@@ -21,6 +30,15 @@ function isRunning(pid: number): boolean {
     return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
   } catch {
     return false;
+  }
+}
+
+function stopFixtureProcess(pid: number): void {
+  if (pid <= 0 || !isRunning(pid)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "ESRCH")) throw cause;
   }
 }
 
@@ -96,6 +114,15 @@ describe("spawnProcess host resolution", () => {
     expect(result.error).toBeUndefined();
   });
 
+  it("retains the spawn error when a missing executable closes before its deadline", async () => {
+    const result = await spawnProcess(join(tmpdir(), crypto.randomUUID()), [], {
+      host: hostOs("linux"),
+      timeoutMs: 30_000,
+    });
+    expect(result.error).toMatchObject({ code: "ENOENT" });
+    expect(result).not.toHaveProperty("timedOut");
+  });
+
   it("returns the child's exit status and both captured streams on failure", async () => {
     const result = await spawnProcess(
       process.execPath,
@@ -103,10 +130,10 @@ describe("spawnProcess host resolution", () => {
         "-e",
         "process.stdout.write('before'); process.stderr.write('failure'); process.exitCode = 4",
       ],
-      { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"] },
+      { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"], timeoutMs: 30_000 },
     );
 
-    expect(result).toEqual({
+    expect(result).toStrictEqual({
       exitCode: 4,
       stdout: "before",
       stderr: "failure",
@@ -115,55 +142,68 @@ describe("spawnProcess host resolution", () => {
 });
 
 describe("spawnProcess time limit", () => {
-  // These cases spawn a real child, so the limit runs on the real clock: a fake
-  // timer cannot make a child process start or print. The child prints its
-  // pid, then runs until a signal ends it.
-  const neverCloses = [
-    "-e",
-    "process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)",
-  ];
+  // captureWithin below uses the real clock; the tree test advances the deadline after both reads.
+  const neverCloses = ["-e", "setInterval(() => {}, 1000)"];
 
-  it("kills a child that does not close within the limit and reports the timeout", async () => {
-    const started = Date.now();
-    const result = await spawnProcess(process.execPath, neverCloses, {
-      host: hostOs("linux"),
-      timeoutMs: 1000,
-    });
-
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(result).toMatchObject({ exitCode: null, timedOut: true });
-    const pid = Number(result.stdout);
-    expect(pid).toBeGreaterThan(0);
-    // The kill is asynchronous; the pid disappears after the parent reaps it.
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
-  });
-
-  it("also ends a process that the timed-out child started", async () => {
-    // The child starts a grandchild, prints the grandchild's pid, and waits,
-    // like a version proxy that runs the real tool. Both end by themselves
-    // after 30 s, so a regression cannot leave them running for long.
+  it("returns both partial streams on timeout and ends the child and its grandchild", async () => {
+    // Both fixture processes also exit on their own if a broken implementation fails to reap them.
+    const lifetime = TEST_TIMEOUT_MS * 2;
     const startsGrandchild = [
       "-e",
       [
         "const { spawn } = require('node:child_process');",
-        "const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });",
-        "process.stdout.write(String(grandchild.pid));",
-        "setTimeout(() => {}, 30000);",
+        `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: 'ignore' });`,
+        "process.stdout.write(String(grandchild.pid) + '\\n'); process.stderr.write('waiting\\n');",
+        `setTimeout(() => {}, ${lifetime});`,
       ].join(" "),
     ];
     let grandchild = 0;
+    const fixtureBudget = TEST_TIMEOUT_MS - 1000;
+    const deadline = performance.now() + fixtureBudget;
+    const options = { signal: AbortSignal.timeout(fixtureBudget) };
+    vi.mocked(childProcess.spawn).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const result = await spawnProcess(process.execPath, startsGrandchild, {
+      const result = spawnProcess(process.execPath, startsGrandchild, {
         host: hostOs("linux"),
+        stdio: ["ignore", "pipe", "pipe"],
         timeoutMs: 1000,
       });
-
-      expect(result).toMatchObject({ timedOut: true });
-      grandchild = Number(result.stdout);
-      expect(grandchild).toBeGreaterThan(0);
-      await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), { timeout: 5000 });
+      const call = vi.mocked(childProcess.spawn).mock.results[0];
+      if (call?.type !== "return") throw new Error("test child did not start");
+      const child = call.value;
+      try {
+        if (!child.stdout || !child.stderr || !child.pid) {
+          throw new Error("missing child pipes or PID");
+        }
+        await Promise.all([
+          once(createInterface({ input: child.stdout }), "line", options).then(([line]) => {
+            const pid = Number(line);
+            if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid fixture PID");
+            grandchild = pid;
+          }),
+          once(createInterface({ input: child.stderr }), "line", options),
+        ]);
+        const completion = Promise.all([result, once(child, "close", options)]);
+        vi.advanceTimersByTime(1000);
+        const [outcome] = await completion;
+        expect(outcome).toStrictEqual({
+          exitCode: null,
+          timedOut: true,
+          stdout: `${grandchild}\n`,
+          stderr: "waiting\n",
+        });
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
+          timeout: Math.max(0, deadline - performance.now()),
+        });
+        grandchild = 0;
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }
     } finally {
-      if (grandchild > 0 && isRunning(grandchild)) process.kill(grandchild, "SIGKILL");
+      vi.useRealTimers();
+      stopFixtureProcess(grandchild);
     }
   });
 

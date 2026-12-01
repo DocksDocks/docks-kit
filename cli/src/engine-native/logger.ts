@@ -11,9 +11,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface TerminalLease {
   /** Replace the coordinator-owned transient line. */
   readonly update: (message: string) => void;
-  /** Serialize terminal input owners and suspend transient redraw while held. */
+  /** Serialize actions admitted by this lease. After release, new actions bypass its queue. */
   readonly withExclusive: <T>(action: () => T | Promise<T>) => Promise<T>;
-  /** Clear coordinator progress and return ownership to ordinary progress calls. */
+  /** Restore ordinary progress without waiting for actions already admitted by this lease. */
   readonly release: () => void;
 }
 
@@ -76,9 +76,8 @@ export function makeLogger(sinks: LoggerSinks): Logger {
       : undefined);
   let progressPending = false;
   let activeLease: TerminalLease | undefined;
-  let exclusiveActive = false;
+  let bufferedWrites: Array<() => void> | undefined;
   const exclusiveContext = new AsyncLocalStorage<{ active: boolean }>();
-  const durableBuffer: Array<() => void> = [];
 
   const eraseProgress = (): void => {
     if (!progressPending || progressWrite === undefined) return;
@@ -95,17 +94,18 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     eraseProgress();
   };
   const writeDurable = (write: () => void): void => {
-    if (exclusiveActive) {
-      durableBuffer.push(write);
+    if (bufferedWrites !== undefined) {
+      bufferedWrites.push(write);
       return;
     }
     eraseProgress();
     write();
   };
-  const flushDurable = (): void => {
+  const flushDurable = (writes: Array<() => void>): void => {
     let firstError: unknown;
-    while (durableBuffer.length > 0) {
-      for (const write of durableBuffer.splice(0)) {
+    // Drain in batches: sinks can append more writes while the current batch runs.
+    while (writes.length > 0) {
+      for (const write of writes.splice(0)) {
         try {
           write();
         } catch (error) {
@@ -122,13 +122,12 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   const acquireTerminal = (message: string): TerminalLease => {
     if (activeLease !== undefined) throw new Error("terminal lease already acquired");
 
-    let released = false;
     let coordinatorMessage = message;
     let exclusiveTail = Promise.resolve();
     let exclusivePending = 0;
     const lease: TerminalLease = {
       update: (nextMessage) => {
-        if (released) return;
+        if (activeLease !== lease) return;
         coordinatorMessage = nextMessage;
         if (exclusivePending === 0) drawProgress(coordinatorMessage);
       },
@@ -136,35 +135,32 @@ export function makeLogger(sinks: LoggerSinks): Logger {
         if (exclusiveContext.getStore()?.active === true) {
           throw new Error("terminal lease withExclusive cannot be re-entered");
         }
-        if (released) return await action();
+        if (activeLease !== lease) return await action();
         exclusivePending += 1;
         const previous = exclusiveTail;
-        let unlock!: () => void;
-        exclusiveTail = new Promise<void>((resolve) => {
-          unlock = resolve;
-        });
+        const { promise, resolve: unlock } = Promise.withResolvers<void>();
+        exclusiveTail = promise;
         await previous;
         eraseProgress();
-        exclusiveActive = true;
+        bufferedWrites ??= [];
         const owner = { active: true };
         try {
           return await exclusiveContext.run(owner, action);
         } finally {
           owner.active = false;
           try {
-            flushDurable();
+            if (bufferedWrites !== undefined) flushDurable(bufferedWrites);
           } finally {
-            exclusiveActive = false;
+            bufferedWrites = undefined;
             exclusivePending -= 1;
             unlock();
-            if (!released && exclusivePending === 0) drawProgress(coordinatorMessage);
+            if (activeLease === lease && exclusivePending === 0) drawProgress(coordinatorMessage);
           }
         }
       },
       release: () => {
-        if (released) return;
-        released = true;
-        if (activeLease === lease) activeLease = undefined;
+        if (activeLease !== lease) return;
+        activeLease = undefined;
         eraseProgress();
       },
     };

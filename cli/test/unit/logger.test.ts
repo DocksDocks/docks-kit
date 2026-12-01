@@ -182,6 +182,50 @@ describe("logger terminal lease", () => {
     lease.release();
   });
 
+  it("finishes admitted work without restoring a released lease over its successor", async () => {
+    const progress: Array<string> = [];
+    const logger = makeLogger({ progress: (chunk) => void progress.push(chunk) });
+    const first = logger.acquireTerminal("first");
+    const admitted = first.withExclusive(() => "admitted");
+    first.release();
+    const second = logger.acquireTerminal("second");
+    first.update("stale");
+    first.release();
+    expect(progress).toEqual([
+      "\r\x1b[2K\x1b[2mfirst\x1b[0m",
+      "\r\x1b[2K",
+      "\r\x1b[2K\x1b[2msecond\x1b[0m",
+    ]);
+    await expect(admitted).resolves.toBe("admitted");
+    expect(progress.at(-1)).toBe("\r\x1b[2K");
+    second.update("current");
+    await expect(first.withExclusive(() => "direct")).resolves.toBe("direct");
+    expect(progress.at(-1)).toBe("\r\x1b[2K\x1b[2mcurrent\x1b[0m");
+    second.release();
+  });
+
+  it("flushes pending and reentrant writes even when a sink throws", async () => {
+    const lines: Array<string> = [];
+    const failure = new Error("output failed");
+    const logger = makeLogger({
+      stdout: (line) => {
+        lines.push(line);
+        if (line === "first\n") {
+          logger.echo("last");
+          throw failure;
+        }
+      },
+    });
+    const lease = logger.acquireTerminal("sync");
+    const action = lease.withExclusive(() => {
+      logger.echo("first");
+      logger.echo("second");
+    });
+    await expect(action).rejects.toBe(failure);
+    lease.release();
+    expect(lines).toEqual(["first\n", "second\n", "last\n"]);
+  });
+
   it("returns transient progress control after the terminal lease is released", () => {
     const chunks: Array<string> = [];
     const logger = makeLogger({ progress: (chunk) => void chunks.push(chunk) });
