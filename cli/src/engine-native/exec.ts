@@ -65,14 +65,17 @@ export function p(...parts: Array<string>): string {
   return parts.join("/");
 }
 
-export interface AsyncProcessResult {
-  readonly exitCode: number | null;
+interface CapturedStreams {
   readonly stdout: string;
   readonly stderr: string;
-  readonly error?: Error;
-  /** Set when `timeoutMs` expired before the child closed; the output is partial. */
-  readonly timedOut?: true;
 }
+
+/** A timeout returns partial output without an exit code or a process error. */
+export type AsyncProcessResult = CapturedStreams &
+  (
+    | { readonly timedOut: true; readonly exitCode: null; readonly error?: never }
+    | { readonly timedOut?: never; readonly exitCode: number | null; readonly error?: Error }
+  );
 
 /**
  * One-line failure text for a warning. A harness CLI that wraps git puts its own
@@ -172,10 +175,16 @@ export function spawnProcess(
     error ??= cause;
   });
   if (options.timeoutMs !== undefined) trackBoundedChild(child);
+  function onClose(exitCode: number | null): void {
+    clearTimeout(timer);
+    boundedChildren.delete(child);
+    resolve({ exitCode, stdout, stderr, ...(error !== undefined ? { error } : {}) });
+  }
   const timer =
     options.timeoutMs === undefined
       ? undefined
       : setTimeout(() => {
+          child.off("close", onClose);
           // A version proxy, such as rustup, runs the real tool as its own
           // child, so end the whole process tree, not only the direct child.
           // A process that holds the pipes could still keep them open, and
@@ -188,11 +197,7 @@ export function spawnProcess(
           child.unref();
           resolve({ exitCode: null, stdout, stderr, timedOut: true });
         }, options.timeoutMs);
-  child.once("close", (exitCode) => {
-    clearTimeout(timer);
-    boundedChildren.delete(child);
-    resolve({ exitCode, stdout, stderr, ...(error !== undefined ? { error } : {}) });
-  });
+  child.once("close", onClose);
   return promise;
 }
 

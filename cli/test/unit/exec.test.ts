@@ -103,7 +103,7 @@ describe("spawnProcess host resolution", () => {
         "-e",
         "process.stdout.write('before'); process.stderr.write('failure'); process.exitCode = 4",
       ],
-      { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"] },
+      { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"], timeoutMs: 30_000 },
     );
 
     expect(result).toEqual({
@@ -131,7 +131,12 @@ describe("spawnProcess time limit", () => {
     });
 
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(result).toMatchObject({ exitCode: null, timedOut: true });
+    expect(result).toEqual({
+      exitCode: null,
+      timedOut: true,
+      stdout: expect.stringMatching(/^\d+$/),
+      stderr: "",
+    });
     const pid = Number(result.stdout);
     expect(pid).toBeGreaterThan(0);
     // The kill is asynchronous; the pid disappears after the parent reaps it.
