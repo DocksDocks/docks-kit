@@ -21,8 +21,9 @@ flags of `docks-kit` itself.
 - `docks-kit omp`, with `--model`, `--pick`, and its forwarded arguments.
   The command is now an unknown subcommand. For an interactive session, run
   `omp`. To pass the session arguments that the launcher forwarded, run
-  `omp launch [args]`: like the launcher, `launch` reads each forwarded word
-  as message text, so `omp launch commit` sends `commit` as a prompt, while
+  `omp launch [args]`: like the launcher, `launch` reads each positional word
+  as message text instead of a subcommand and still parses its options (such
+  as `--continue`), so `omp launch commit` sends `commit` as a prompt, while
   `omp commit` runs omp's own `commit` command. Neither replacement checks
   that a model is free or sets the roles to one model: omp uses the deployed
   configuration, which can select paid models; choose a model with omp's own

@@ -2,9 +2,9 @@
 
 EngineNative is the only supported sync engine. It lives in
 `cli/src/engine-native/`. The `sync` and `toolchain` commands invoke it
-through `cli/src/engine.ts` and pass normalized argv to that seam. Other
-commands, such as `omp`, `update`, `scratch`, and
-`tidy`, import engine-native modules directly. The former
+through `cli/src/engine.ts` and pass normalized argv to that seam. Some other
+commands, such as the root `--fast` and `--ultrafast` toggles, `update`,
+`scratch`, and `tidy`, import engine-native modules directly. The former
 shell engine was removed after the `bash-engine-final` tag.
 `DOCKS_KIT_ENGINE=bash` is now an explicit removed-engine diagnostic and exits
 2 with the recovery tag message.
@@ -17,7 +17,7 @@ shell engine was removed after the `bash-engine-final` tag.
   their spellings. `sync` takes no positional argument, so `effect/cli`
   refuses a word such as `omp` with `Unexpected positional argument` and
   exit 1.
-- Other public commands call engine-native modules directly, for example
+- Some other public commands call engine-native modules directly, for example
   `tidy.ts` `planTidy` and `applyTidy`, `scratch.ts` `createScratchDir`, and
   `ompFastMode.ts` `toggleDeployedOpenAiTier`.
 - `DOCKS_KIT_ENGINE=native-raw` is harness-private: it bypasses `effect/cli`

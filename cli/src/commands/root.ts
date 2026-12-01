@@ -22,14 +22,18 @@ import { ompPaths } from "../engine-native/ompPaths";
 import { ExitError } from "../engine-native/parseArgs";
 import { withHomeAndFolderLocks } from "../engine-native/syncDispatch";
 
-const fast = Flag.Boolean("fast").pipe(
+/** The names of the two root tier flags; parse, early validation, help, and messages use them. */
+const FAST = "fast";
+const ULTRAFAST = "ultrafast";
+
+const fast = Flag.Boolean(FAST).pipe(
   Flag.withDescription(
     "Toggle fast mode (tier.openai priority/none) for OpenAI and Codex models in the deployed omp config, then exit",
   ),
   Flag.withoutNegation,
   Flag.withDefault(false),
 );
-const ultrafast = Flag.Boolean("ultrafast").pipe(
+const ultrafast = Flag.Boolean(ULTRAFAST).pipe(
   Flag.withDescription(
     "Toggle ultrafast mode (tier.openai ultrafast/none) for OpenAI and Codex models in the deployed omp config, then exit",
   ),
@@ -38,21 +42,23 @@ const ultrafast = Flag.Boolean("ultrafast").pipe(
 );
 
 /** The two root tier flags, which `argv.ts` checks before Effect runs a global action. */
-export const TIER_FLAGS: ReadonlyArray<string> = ["--fast", "--ultrafast"];
+export const TIER_FLAGS: ReadonlyArray<string> = [`--${FAST}`, `--${ULTRAFAST}`];
+
+/** The root help usage form of the tier toggles. */
+export const TIER_USAGE = `docks-kit [--${FAST} | --${ULTRAFAST}]`;
 
 /** The refusal of both root tier flags in one run. */
-export const TIER_CONFLICT = "Pass either --fast or --ultrafast, not both";
+export const TIER_CONFLICT = `Pass either --${FAST} or --${ULTRAFAST}, not both`;
 
 /** The refusal of a root tier flag with `--wizard`, which would drop the toggle and open a picker. */
-export const TIER_WITH_WIZARD =
-  "--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly";
+export const TIER_WITH_WIZARD = `--wizard cannot run a root tier toggle; run docks-kit --${FAST} or docks-kit --${ULTRAFAST} directly`;
 
 /** The flag name and the omp slash command of each tier that a toggle turns on. */
 const TIER_MODES: Readonly<
   Record<OpenAiOnTier, { readonly name: string; readonly slash: string }>
 > = {
-  [FAST_ON_TIER]: { name: "fast", slash: "/fast on|off" },
-  [ULTRAFAST_ON_TIER]: { name: "ultrafast", slash: "/fast ultra|off" },
+  [FAST_ON_TIER]: { name: FAST, slash: "/fast on|off" },
+  [ULTRAFAST_ON_TIER]: { name: ULTRAFAST, slash: "/fast ultra|off" },
 };
 
 const SUMMARY: ReadonlyArray<string> = [

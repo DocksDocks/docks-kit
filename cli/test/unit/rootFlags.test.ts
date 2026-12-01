@@ -206,3 +206,20 @@ describe("docks-kit --fast --ultrafast", () => {
     SPAWN_TIMEOUT_MS,
   );
 });
+
+describe("docks-kit --completions", () => {
+  it(
+    "offers --fast and --ultrafast without negated spellings",
+    () => {
+      const { home } = tempHome(false);
+
+      const result = run(home, ["--completions", "bash"]);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("--fast");
+      expect(result.stdout).toContain("--ultrafast");
+      expect(result.stdout).not.toMatch(/--no-(?:ultra)?fast/);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});

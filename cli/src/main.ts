@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect";
 import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
-import { rootCommand } from "./commands/root";
+import { rootCommand, TIER_USAGE } from "./commands/root";
 import { runEngineNative } from "./engine-native";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
@@ -24,9 +24,7 @@ const kitFormatter: CliOutput.Formatter = {
   formatVersion: (_name, version) => version,
   formatHelpDoc: (doc) =>
     defaultFormatter.formatHelpDoc(
-      doc.usage === ROOT_USAGE
-        ? { ...doc, usage: `docks-kit [--fast | --ultrafast]\n  ${ROOT_USAGE}` }
-        : doc,
+      doc.usage === ROOT_USAGE ? { ...doc, usage: `${TIER_USAGE}\n  ${ROOT_USAGE}` } : doc,
     ),
 };
 
