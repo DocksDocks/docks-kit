@@ -1,6 +1,6 @@
 ---
 name: omp-sync-context
-description: "Use when changing the docks-kit omp harness: the omp sync pipeline (ompSync.ts, syncDispatch.ts engineSync), omp paths (ompPaths.ts), deploy, YAML merge, and retired-key prune of config.yml and models.yml (ompFileDeploy.ts, ompYaml.ts, ompRemovals.ts), the plugin pass and the docks marketplace retirement (ompPlugins.ts, ompKitPlugin.ts, ompChild.ts), the session model in kit.db (ompSession.ts, kitDb.ts), or the docks-kit omp free-session launcher (commands/omp.ts, ompOverlay.ts). Covers the dry-run boundary, the pi-intercom notice, the omp folder locks and the omp child environment (ompWriteFolders, spawnOmp, omp --fast), and private file modes. Not for cross-cutting sync flags (use sync-orchestration-context) or tool pins (use toolchain-context)."
+description: "Use when changing the omp harness of docks-kit: the omp sync pipeline (ompSync.ts, syncDispatch.ts engineSync), omp paths (ompPaths.ts), deploy, YAML merge, and retired-key prune of config.yml and models.yml (ompFileDeploy.ts, ompYaml.ts, ompRemovals.ts), the plugin pass and the docks marketplace retirement (ompPlugins.ts, ompKitPlugin.ts, ompChild.ts), the kit store kit.db (kitDb.ts), or the root tier toggles docks-kit --fast and --ultrafast (commands/root.ts, ompFastMode.ts). Covers the dry-run boundary, the pi-intercom notice, the omp folder locks and the omp child environment (ompWriteFolders, spawnOmp, toggleTierUnderLocks), and private file modes. Not for cross-cutting sync flags (use sync-orchestration-context) or tool pins (use toolchain-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
@@ -21,14 +21,12 @@ metadata:
       lines: "1-123"
     - path: cli/src/engine-native/ompYaml.ts
       lines: "1-213"
-    - path: cli/src/engine-native/ompSession.ts
-      lines: "1-67"
+    - path: cli/src/engine-native/home.ts
+      lines: "1-15"
     - path: cli/src/engine-native/kitDb.ts
-      lines: "1-240"
-    - path: cli/src/engine-native/ompOverlay.ts
-      lines: "1-264"
-    - path: cli/src/commands/omp.ts
-      lines: "1-426"
+      lines: "1-177"
+    - path: cli/src/commands/root.ts
+      lines: "1-133"
     - path: cli/src/engine-native/syncDispatch.ts
       lines: "1-215"
     - path: cli/src/engine-native/atomicWrite.ts
@@ -42,7 +40,7 @@ metadata:
 
 # omp Sync Context
 
-EngineNative owns omp configuration deployment, plugin reconciliation, and the omp session model.
+EngineNative owns omp configuration deployment, plugin reconciliation, the kit store, and the root tier toggles.
 Use this context for omp-specific behavior only.
 
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
@@ -95,8 +93,8 @@ and `bunx vitest run cli/test/unit/ompPaths.test.ts -t "prefers OMP_PROFILE even
 - Change omp deployment file modes, backups, or restart triggers.
 - Change the retired-entry prune in `ompRemovals.ts` — `syncOmpRemovals` or `syncOmpModelRemovals`.
 - Change omp plugin reconciliation or the retirement of the former `docks` marketplace plugins.
-- Change `readOmpSessionModel` or `writeOmpSessionModel` in `ompSession.ts`.
-- Change the free-session run overlay in `ompOverlay.ts` or the launcher in `cli/src/commands/omp.ts`.
+- Change the kit store in `kitDb.ts` — `withKitDb`, `MIGRATIONS`, `readCache`, or `writeCache`.
+- Change the root tier toggles in `cli/src/commands/root.ts` — `toggleTierUnderLocks` — or in `ompFastMode.ts`.
 - Change the omp pipeline call in `syncDispatch.ts` — `engineSync`.
 
 Use `sync-orchestration-context` for a sync flag.
@@ -232,11 +230,10 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
   `agentDir`, an empty `<home>/<PI_CONFIG_DIR|.omp>` folder can appear.
 - `~/.docks-kit/omp-plugin` and the retired upgrade-log folder that each sync
   removes stay under the home, so the home lock covers them.
-- `commands/omp.ts toggleFastUnderLocks` checks `<agentDir>/config.yml` before
+- `commands/root.ts toggleTierUnderLocks` checks `<agentDir>/config.yml` before
   any lock (`ompFastMode.ts requireDeployedConfig`). A missing file exits 2,
-  and the run creates no omp folder. Otherwise it runs `docks-kit omp --fast`
-  or `--ultrafast`
-  under the home sync lock and always the `agentDir` lock
+  and the run creates no omp folder. Otherwise it runs `docks-kit --fast` or
+  `--ultrafast` under the home sync lock and always the `agentDir` lock
   (`syncDispatch.ts withHomeAndFolderLocks`), with the wait and the held line
   of a sync.
 - The locks cover the folder that the kit deploys into, not the target of a
@@ -250,7 +247,7 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
 Verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "shared omp agent folder"`,
 `bunx vitest run cli/test/unit/syncLock.test.ts -t "shared omp data root"`,
 `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps each omp child on the locked config root"`,
-and `bunx vitest run cli/test/unit/ompFastMode.test.ts -t "omp --fast under the folder lock"`.
+and `bunx vitest run cli/test/unit/ompFastMode.test.ts -t "--fast under the folder lock"`.
 
 ### Private Mode Pattern
 
@@ -274,7 +271,7 @@ and `bunx vitest run cli/test/unit/ompKitPlugin.test.ts -t "removes stale files 
 
 - `references/yaml-merge.md` - YAML merge contract and the retired-entry prune.
 - `references/plugins-and-marketplace.md` - plugin constraints, the retirement of the former marketplace plugins, inventory contract, dry-run rules, and the pi-intercom notice.
-- `references/state-and-launcher.md` - kit.db state store, session model, and the free-session launcher.
+- `references/state-and-launcher.md` - kit.db store (schema, migrations, unused tables, too-new refusal, cache) and the root tier toggles.
 
 ## Change Checklist
 

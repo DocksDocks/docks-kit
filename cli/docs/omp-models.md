@@ -108,8 +108,7 @@ On 2026-11-19, omp 19.0.0 became the toolchain floor and verified pin. Its
 `omp models --json` catalog listed each of the 12 model selectors of
 `modelRoles` and `retry.fallbackChains` (the `web/` entries left out) as an
 exact `provider/id` row, so no role depends on a fuzzy match. This check read
-the catalog only; it ran no model request. The rows also carry the fields that
-the free launcher reads (`ompOverlay.ts parseFreeModels`): a string
+the catalog only; it ran no model request. Each row also carried a string
 `selector`, a `cost` object with numeric `input` and `output`, a numeric
 `contextWindow`, and a `thinking` ladder array or `null`.
 
@@ -703,10 +702,8 @@ keeps a block that the user edited.
   `code-reviewer` and `plan-reviewer` resolve `@code_reviewer` and
   `@plan_reviewer` and run GPT-6.2 Sol `high`. The bundled `reviewer` and
   `security-reviewer` resolve `@reviewer` and run GPT-6.1 Terra `high`. All
-  four run on the live tier of the main session. A `docks-kit omp`
-  free session replaces these roles with its free model (see Free session
-  launcher). A retry can fall back to the role's fallback chain, for the
-  reviewers Opus 5.5 `high`.
+  four run on the live tier of the main session. A retry can fall back to the
+  role's fallback chain, for the reviewers Opus 5.5 `high`.
 
 The runtime per-agent measurement from fresh `omp -p` runs on 2026-09-09
 predates this change. It applies to the retired Astra-low `task` configuration,
@@ -719,192 +716,15 @@ input tokens. For GPT-6 Astra, `/extended-context on` used the 922k input
 window. The kit has not checked the window that `/extended-context on` gives
 for GPT-6.2 Astra.
 
-## Free session launcher (`docks-kit omp`)
+## OpenAI fast mode (`docks-kit --fast` and `--ultrafast`)
 
-`docks-kit omp [--model <selector>|--pick] [args...]` starts one interactive
-omp session with a configuration overlay that selects a free model. The
-overlay sets the 16 chat-model roles in `ompOverlay.ts ROLE_ORDER` to that
-model and empties the 12 retry fallback chains in `ompOverlay.ts
-FALLBACK_ORDER`. These roles include `memory`, `judge`, and `advisor`. The SoT
-does not set them, but omp otherwise uses its built-in priority chain for
-`memory` and `judge`, and that chain can name a paid model. omp resolves the
-`/advisor on` model from `modelRoles.advisor` before the `slow` role. A
-deployed, user, or project `advisor` role could otherwise send it to a paid
-model. The overlay also empties the retry
-chains keyed by the free model: the bare selector, `<selector>:off`, and
-`<selector>:<level>` for every level in `ompOverlay.ts THINKING_LADDER`. omp
-uses a chain keyed by the model before a role chain, so a project or
-`PI_CONFIG_FILES` chain for the free model could otherwise reach a paid model.
-The overlay does not set the `web` role or its retry chain. The deployed
-web-search provider order therefore applies, and that order includes the paid
-`openai-codex/gpt-6-luna` entry. omp merges the overlay key by key. Each other
-deployed retry chain, such as a `plan`, `slow`, or `designer` chain, therefore
-stays in the merged config. A retry of the free model does not reach such a
-chain, because omp uses the empty chain keyed by the free model first.
-The overlay also sets `defaultThinkingLevel` and `task.maxEffort` to the
-session level. For a model that publishes no thinking ladder, the overlay
-omits both keys. A value in the deployed config then applies, or else the omp
-default, which is `max` for `task.maxEffort`.
-
-The launcher renders a run overlay to
-`~/.cache/docks-kit/omp-free-<model>-<digest>.yml` at mode 0600 and passes it
-through omp's repeatable `--config` flag. Each distinct model-and-level
-combination gets its own file, because omp re-reads a changed overlay during
-a live session, and a second launcher must not change the level of that
-session. The name sanitizes the selector for the file system and appends a
-digest of the rendered overlay. The digest covers the selector and the
-level, so two selectors that differ only in separator characters stay
-apart. A session launch never reads or writes `~/.omp/agent/config.yml` or
-`models.yml`; only `--fast` and `--ultrafast`, below, edit `config.yml`. It
-never touches the SoT. The next plain `omp` run uses the paid configuration
-again.
-
-The launcher starts omp as
-`omp launch --config <overlay> --model <selector>[:<level>] [args...]`, where
-`[args...]` are the arguments after the launcher flags, in the same order.
-`docks-kit omp -p "..."` runs one prompt. `docks-kit omp --continue` resumes
-the previous session. A bare `docks-kit omp` opens an interactive session.
-
-`launch` makes omp read every forwarded word as message text. So `docks-kit
-omp commit` sends `commit` to the free model as a prompt, and no omp
-subcommand runs through the launcher. To run an omp subcommand such as
-`commit`, `bench`, or `search`, run `omp` directly. The explicit `--model`
-outranks the model that omp restores from a stored session. So `--continue`,
-`--resume`, and `autoResume` keep the free model and its level.
-
-### Model selection that the launcher controls
-
-The overlay ranks above the deployed global and project configuration, and
-below runtime overrides and later overlay files. The launcher handles each
-known input that can select a model above the overlay:
-
-- Forwarded model flags. The launcher rejects `--config`, `--model`,
-  `--smol`, `--slow`, `--plan`, `--models`, `--provider`, `--prewalk-into`,
-  and `--plan-yolo-into`, in the `--flag value` and the `--flag=value` form.
-  It exits with code 2 and starts no omp process. It checks every forwarded
-  argument, also after a `--`, because omp can read that `--` as the value of
-  a flag such as `--api-key` and then read the next flag. The error names the
-  flag and the recoveries. For a free model, put `--model <selector>` before
-  the other arguments or use `--pick`. For a paid model, run `omp` directly.
-  For another config file, list it in `PI_CONFIG_FILES`.
-- A restored session model. The explicit `--model` keeps the free model.
-- An omp subcommand. `launch` makes it message text.
-- The model environment variables `PI_SMOL_MODEL`, `PI_SLOW_MODEL`, and
-  `PI_PLAN_MODEL`. The launcher sets each one to the overlay value of its
-  role in the omp environment, and prints one warning for each exported value
-  that it replaces. omp fills an unset or empty variable from its `.env`
-  files, so the launcher sets the variables instead of removing them.
-- `PI_CONFIG_FILES`. The launcher appends the overlay path to the exported
-  entries, so an `omp` that the bash tool of the session starts loads the
-  overlay too. omp loads these files below `--config` overlays, so an exported
-  entry still applies below the overlay. A `PI_CONFIG_FILES` value in an omp
-  `.env` file does not apply in a launcher session, because the launcher
-  always sets the variable.
-- The omp profile. The catalog check below covers every profile that the
-  launch can select.
-
-### Model selection outside the launcher
-
-These paths act after omp starts or outside the chat roles. The launcher does
-not control them:
-
-- In-session selection. `Alt+M` (model hub), `Alt+P` (session-only picker),
-  `/switch <selector>`, `/model`, and `/modelpreset` can select any catalog
-  model. `/resume` and a session switch restore the model of the target
-  session. A seance subagent runs on the models of its source session. An
-  `Alt+M` assignment of the `default` role writes `modelRoles.default` to the
-  deployed `~/.omp/agent/config.yml`, so later plain `omp` runs use it too.
-- The `web` role and its retry chain. By owner decision they keep the
-  deployed web-search provider order, which can reach the paid
-  `openai-codex/gpt-6-luna` entry.
-- The model-kind roles `image`, `speech`, and `dictation`. A chat model
-  cannot serve them, so the overlay does not set them.
-- Extensions and hooks. `-e`, `--hook`, and `--plugin-dir` run arbitrary
-  code, and that code can select any model.
-
-These lists name the known paths. They are not a closed set.
-
-The default model is `opencode-zen/muse-spark-1.3-contributor-free` ("Muse
-Spark 1.3 Free", 1,048,576-token context) at `xhigh`. `xhigh` is the ceiling
-of that model ladder: `minimal, low, medium, high, xhigh`. The paid
-`muse-spark-1.3` sibling also offers `max`. The free variant does not.
-
-The level comes from the ladder of the chosen model, never from a fixed list.
-Every role, `advisor` included, runs the same level. Under `--model`, that
-level is the ceiling of the ladder.
-
-Free ladders are not uniform. On 2026-09-11 the 26 free models published six
-distinct ladders: 21 include `medium`, 3 stop at `low, high, max` or
-`high, max`, and 2 publish no ladder at all. A model without a ladder gets
-bare selectors with no `:level` suffix, because an invented level makes omp
-fail when the session starts.
-
-The choice persists per machine in `~/.docks-kit/kit.db` (table
-`omp_session`). It survives across sessions. It is never
-committed. `--model <selector>` records one selector and derives the level
-from the catalog row. `--pick` opens an interactive wizard.
-
-The picker lists only models the live `omp models --json` catalog reports at
-zero input and output cost with `pricingStatus` `free` or `unknown` (26
-entries on 2026-09-11). A zero-cost row with another status, such as
-`variable` or `included`, is billed outside the token price, so the picker
-leaves it out. The resulting overlay sets the 16 `ROLE_ORDER` roles to the
-chosen free model and empties the 12 `FALLBACK_ORDER` chains and the chains
-keyed by that model. The `web` role, its chain, and each other deployed chain
-keep the deployed values. The
-catalog can advertise a free model that the account cannot call; omp reports
-that provider error unchanged.
-
-After the model, the wizard asks about the thinking level. `ompOverlay.ts
-planEffortChoice` decides whether the question applies, because omp accepts a
-`:level` suffix only for a level the chosen model publishes:
-
-- No ladder: the wizard asks nothing and the overlay omits every level.
-- One level: the wizard states that level and asks nothing.
-- Two or more levels: the wizard asks one question, the thinking level for
-  every role. It lists the levels of the model from the highest down, so
-  `Enter` keeps the highest level.
-
-The launch line names the selector and the level, or the model default level
-for a model without a ladder. It reports no separate advisor level.
-
-An omp login is required. The kit owns no login flow. Every launch reads the
-live free catalog of each candidate profile. A plain launch checks the
-remembered model, or the default model, against those catalogs. When the
-model is not there, the launcher stops before omp starts. The model can be
-renamed, repriced, or on a provider that is not logged in. Without this
-check, omp silently starts the default model of the first logged-in
-provider, which can be paid.
-
-Each omp profile has its own login and `models.yml`, so a selector can be
-free in one profile and missing or paid in another. The candidate profiles
-are the profile of the environment (`OMP_PROFILE`, `PI_PROFILE`, or the
-default) and each forwarded `--profile <name>` or `--profile=<name>` value.
-The launcher reads every forwarded argument, also after a `--`, because omp
-can read that `--` as a flag value and then select a later profile. It runs
-`omp models --json` for the profile of the environment and
-`omp --profile <name> models --json` for each forwarded name. The session
-model must be free in every one of these catalogs. `--model` and `--pick`
-choose from the catalog of the last forwarded profile, or of the profile of
-the environment when the arguments name none. A `--profile` without a name
-stops the launcher before omp starts.
-
-When the catalog renames the free variant, change only the default selector
-constant. Until then, a plain launch on that default stops with an error. A
-ladder change needs no code change. Under `--model` the level is derived
-from the catalog row of the chosen model, and under `--pick` the user chooses
-it from the ladder that same row publishes. Refresh the recorded default
-and the ladder counts in these docs in the same commit.
-
-## OpenAI fast mode (`docks-kit omp --fast` and `--ultrafast`)
-
-`docks-kit omp --fast` toggles `tier.openai` in the deployed
+`docks-kit --fast` toggles `tier.openai` in the deployed
 `~/.omp/agent/config.yml` between `priority` and `none`, prints the old and new
 values, and exits without starting a session. `priority` is the tier omp's
 `/fast on` selects for OpenAI and OpenAI-Codex models. `--fast` over
 `ultrafast` selects `priority`.
 
-`docks-kit omp --ultrafast` toggles `tier.openai` between `ultrafast` and
+`docks-kit --ultrafast` toggles `tier.openai` between `ultrafast` and
 `none` in the same way. `ultrafast` is the tier omp's `/fast ultra` selects.
 `--ultrafast` over `priority` selects `ultrafast`. omp 19.1.1 sends
 `ultrafast` to the OpenAI API. For a Codex model, it sends `ultrafast` only
@@ -919,14 +739,14 @@ assistant message of its transcripts recorded the served tier `ultrafast`
 (`.agents/skills/review-benchmark/results.md`). A review there took about one
 third of the time of tier `default`, at about 5.7 times the cost.
 
-Each flag runs alone and exits 2 with `--model`, `--pick`, the other flag, or
-a forwarded argument. The SoT does not declare `tier.openai`, so the additive
-sync merge keeps the toggled value. New sessions read it; a running session
-changes through `/fast`.
+With both flags, the run prints `Pass either --fast or --ultrafast, not both`
+and exits 2 before it takes a lock or writes a file. The SoT does not declare
+`tier.openai`, so the additive sync merge keeps the toggled value. New
+sessions read it; a running session changes through `/fast`.
 
 The four review agents inherit the live tier of the main session
 (`task.agentServiceTierOverrides: inherit`). In a new session after
-`docks-kit omp --fast` or `--ultrafast`, they run on the tier in
+`docks-kit --fast` or `--ultrafast`, they run on the tier in
 `tier.openai`, and on standard processing when it is `none`. A running
 session keeps the tier it started with, so its reviewers do not follow a
 later toggle.
@@ -937,7 +757,7 @@ omp 18.16.0, `/fast on` in a session whose current model is Anthropic sets
 `anthropic: priority` for that session. The reviewers then inherit it, so
 their Opus 5.5 fallback also runs fast. omp has no override value that
 inherits only the OpenAI tier. To keep Anthropic models on normal processing,
-use `docks-kit omp --fast` or `--ultrafast` and a new session, not `/fast` in
+use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in
 an Opus session.
 
 ## Maintenance

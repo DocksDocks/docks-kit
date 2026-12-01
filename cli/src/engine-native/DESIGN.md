@@ -17,7 +17,7 @@ shell engine was removed after the `bash-engine-final` tag.
   word such as `omp` with `Unexpected positional argument` and exit 1.
 - Other public commands call engine-native modules directly, for example
   `tidy.ts` `planTidy` and `applyTidy`, `scratch.ts` `createScratchDir`, and
-  `ompSession.ts` `readOmpSessionModel`.
+  `ompFastMode.ts` `toggleDeployedOpenAiTier`.
 - `DOCKS_KIT_ENGINE=native-raw` is harness-private: it bypasses `effect/cli`
   and hands argv directly to EngineNative so tests can exercise the internal
   engine vocabulary.
@@ -129,7 +129,7 @@ holds the engine's host-detection `process.platform` read and keeps platform
 normalization injectable for tests. These direct reads remain:
 
 - the POSIX-only `chmod` guard in `kitDb.ts`;
-- the default `platform` argument of `ompSession.ts` `engineHome`;
+- the default `platform` argument of `home.ts` `engineHome`;
 - `exec.ts` `WINDOWS_PROCESS`;
 - `tidy.ts` `listProcesses`;
 - `tidyReport.ts` `memorySection`, `processSection`, `trashSection`,
