@@ -195,6 +195,20 @@ describe("agent map release (C13)", () => {
     expect(store.replyAddress(probeOf(CHILD.id))).toEqual({ origin: "sub", replyTo: MAIN_REG });
   });
 
+  it("routes a descendant through a revived parent to its new registration", () => {
+    const store = storeWithMain();
+    const moved = { instanceId: "123456789abcdef0", sessionId: "second-main" };
+    store.setRegistration(moved.sessionId, { registration: moved, isCurrent: () => true });
+    store.forgetAgent(CHILD.id);
+    store.beat(CHILD.id);
+    expect(store.replyAddress(GRANDCHILD)).toEqual({ origin: "sub", replyTo: MAIN_REG });
+    store.noteAgent({ ...CHILD, parentId: moved.sessionId });
+    store.forgetAgent(GRANDCHILD.id);
+    expect(store.replyAddress(probeOf(CHILD.id))).toEqual({ origin: "sub", replyTo: moved });
+    for (let sweep = 0; sweep < CLOSED_AFTER_SWEEPS; sweep += 1) store.sweepAgents();
+    expect(store.replyAddress(probeOf(CHILD.id))).toBeUndefined();
+  });
+
   it("keeps no row for an agent without a parent, such as a main session", () => {
     const store = makeAskStore(clock);
     store.noteAgent(MAIN);

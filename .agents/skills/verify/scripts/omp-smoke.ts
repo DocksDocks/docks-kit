@@ -2940,6 +2940,8 @@ const OLD_OMP_CHECKS = [
 type UiCheck = (typeof UI_CHECKS)[number] | (typeof OLD_OMP_CHECKS)[number];
 
 const ESC = "\u001b";
+/** A complete Escape press. A trailing bare ESC waits for the terminal decoder's timeout. */
+const ENCODED_ESCAPE_KEY = `${ESC}[27u`;
 /** The final characters of the cursor moves CUP, HVP, CUD, CNL, CPL, CHA, and VPA. */
 const CURSOR_MOVE_FINALS = "HfBEFGd";
 /** The second characters of the ESC sequences that run to a string terminator: DCS, SOS, PM, APC, and OSC. */
@@ -3708,19 +3710,29 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     // its answer must continue the answer before the step, and it must be the only new talk entry.
     step = "ui-tool-handover-cancel";
     const kept = checkedEntries(await rpc.send({ type: "get_entries" }));
-    const cancelled = await startAgentHandover(
-      { action: "handover", to: sessionId },
-      TOOL_CANCEL_DRAFT,
-      peerInstance,
-    );
-    const escaped = screen.mark();
-    screen.write(ESC);
-    const cancelResult = await cancelled.result;
-    if (cancelResult.trim() !== HANDOVER_CANCELLED_TEXT)
-      failStep(
-        `the handover result after escape is not ${JSON.stringify(HANDOVER_CANCELLED_TEXT)}: ${JSON.stringify(cancelResult)}`,
+    const cancellations = [
+      { keys: ESC, draft: TOOL_CANCEL_DRAFT, label: "Escape" },
+      {
+        keys: CTRL_S_KEY + ENCODED_ESCAPE_KEY,
+        draft: "talk-ui smoke draft cancelled during the focus change.",
+        label: "buffered Ctrl+S and Escape",
+      },
+    ];
+    for (const { keys, draft, label } of cancellations) {
+      const cancelled = await startAgentHandover(
+        { action: "handover", to: sessionId },
+        draft,
+        peerInstance,
       );
-    await expectNoLateNotice(escaped);
+      const escaped = screen.mark();
+      screen.write(keys);
+      const cancelResult = await cancelled.result;
+      if (cancelResult.trim() !== HANDOVER_CANCELLED_TEXT)
+        failStep(
+          `the handover result after ${label} is not ${JSON.stringify(HANDOVER_CANCELLED_TEXT)}: ${JSON.stringify(cancelResult)}`,
+        );
+      await expectNoLateNotice(escaped);
+    }
     await composeToPeer(peerInstance, CANCEL_SENTINEL_TEXT);
     await peerTalkEntry(
       "talk entry with the sentinel",
@@ -3738,9 +3750,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
         `the peer session holds the new talk entries ${added.map((entry) => String(entry["id"])).join(", ")}, expected only the sentinel`,
       );
     expectContinues(kept, later, talkMessageId(sentinel) ?? "");
-    for (const line of TOOL_CANCEL_DRAFT.split("\n"))
-      if (mentionsMessage(later.entries, undefined, line))
-        failStep(`the peer session holds the draft line ${JSON.stringify(line)}`);
+    for (const { draft } of cancellations)
+      for (const line of draft.split("\n"))
+        if (mentionsMessage(later.entries, undefined, line))
+          failStep(`the peer session holds the draft line ${JSON.stringify(line)}`);
     pass();
   };
 

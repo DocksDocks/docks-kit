@@ -127,6 +127,21 @@ interface Hold {
   readonly sessionFile: string | undefined;
 }
 
+/**
+ * The entry list that the confirmation read last, and the length that it had
+ * then: the next read of the same list starts there.
+ */
+interface EntryCursor {
+  readonly entries: ReadonlyArray<unknown>;
+  offset: number;
+}
+
+/** A planned try of the queue: when it runs, and how to cancel it. */
+interface PlannedFlush {
+  readonly at: number;
+  readonly cancel: CancelTimer;
+}
+
 /** One message on its way into the session. */
 interface Incoming {
   readonly content: string;
@@ -207,20 +222,17 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   let queue: Array<QueuedMessage> = [];
   let queuedBytes = 0;
   /**
-   * The confirmation reads only the entries appended since its last read:
-   * `scanned` is the entry list that it read last, `scannedTo` its length
-   * then. Another list, or a shorter one, is a reset and is read again from
-   * the start. On a live list, a new watch batch starts the cursor at the
-   * end of the list before its first send, because no watch waits for an
-   * older entry. The cursor exists only while a watch runs, so it keeps no
-   * list that omp replaced after the last watch.
+   * The confirmation reads only the entries appended since its last read.
+   * Another list, or a shorter one, is a reset and is read again from the
+   * start. On a live list, a new watch batch starts the cursor at the end of
+   * the list before its first send, because no watch waits for an older
+   * entry. The cursor exists only while a watch runs, so it keeps no list
+   * that omp replaced after the last watch.
    */
-  let scanned: ReadonlyArray<unknown> | undefined;
-  let scannedTo = 0;
+  let cursor: EntryCursor | undefined;
   let handlersRunning = 0;
   let registration: Target | undefined;
-  let cancelFlush: CancelTimer | undefined;
-  let flushAt = Number.POSITIVE_INFINITY;
+  let plannedFlush: PlannedFlush | undefined;
   let cancelTick: CancelTimer | undefined;
 
   const gateOpen = (): boolean => handlersRunning === 0 && holds.size === 0;
@@ -264,8 +276,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (watches.size > 0) return;
     cancelTick?.();
     cancelTick = undefined;
-    scanned = undefined;
-    scannedTo = 0;
+    cursor = undefined;
     for (const drained of [...drainWaiters]) drained();
   };
 
@@ -277,17 +288,18 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     try {
       const sessionId = host.sessionId();
       const entries = host.entries();
-      if (entries !== scanned || entries.length < scannedTo) {
-        scanned = entries;
-        scannedTo = 0;
-      }
+      const read: EntryCursor =
+        cursor !== undefined && cursor.entries === entries && entries.length >= cursor.offset
+          ? cursor
+          : { entries, offset: 0 };
+      cursor = read;
       const found = new Set<Watch>();
-      for (let index = scannedTo; index < entries.length; index += 1) {
+      for (let index = read.offset; index < entries.length; index += 1) {
         const messageId = talkMessageId(entries[index]);
         const watch = messageId === undefined ? undefined : watches.get(messageId);
         if (watch !== undefined) found.add(watch);
       }
-      scannedTo = entries.length;
+      read.offset = entries.length;
       const now = clock.elapsed();
       for (const watch of [...watches.values()]) {
         if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
@@ -295,7 +307,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         else if (now >= watch.deadline) endWatch(watch, "unknown");
       }
     } catch {
-      scanned = undefined;
+      cursor = undefined;
       for (const watch of [...watches.values()]) endWatch(watch, "unknown");
     }
   };
@@ -326,11 +338,9 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     try {
       if (!host.liveEntries()) return;
       const entries = host.entries();
-      scanned = entries;
-      scannedTo = entries.length;
+      cursor = { entries, offset: entries.length };
     } catch {
-      scanned = undefined;
-      scannedTo = 0;
+      cursor = undefined;
     }
   };
 
@@ -351,10 +361,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     } catch (error) {
       settle(record, "unknown");
       // A batch that never started keeps no list.
-      if (watches.size === 0) {
-        scanned = undefined;
-        scannedTo = 0;
-      }
+      if (watches.size === 0) cursor = undefined;
       throw error;
     }
     settle(record, "submitted");
@@ -392,16 +399,16 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const scheduleFlush = (delayMs: number): void => {
     if (queue.length === 0) return;
     const at = clock.elapsed() + delayMs;
-    if (cancelFlush !== undefined && flushAt <= at) return;
-    cancelFlush?.();
-    flushAt = at;
-    cancelFlush = clock.schedule(delayMs, flush);
+    if (plannedFlush !== undefined) {
+      if (plannedFlush.at <= at) return;
+      plannedFlush.cancel();
+    }
+    plannedFlush = { at, cancel: clock.schedule(delayMs, flush) };
   };
 
   /** Sends the first queued message when the guard passes; the gate opening plans the next try. */
   const flush = (): void => {
-    cancelFlush = undefined;
-    flushAt = Number.POSITIVE_INFINITY;
+    plannedFlush = undefined;
     const next = queue[0];
     if (next === undefined || registration === undefined || !gateOpen()) return;
     // Planned first, so a host call that throws below does not stop the queue.
@@ -526,9 +533,8 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     queue = [];
     queuedBytes = 0;
     pending.clear();
-    cancelFlush?.();
-    cancelFlush = undefined;
-    flushAt = Number.POSITIVE_INFINITY;
+    plannedFlush?.cancel();
+    plannedFlush = undefined;
   };
 
   return {

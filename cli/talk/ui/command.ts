@@ -255,18 +255,48 @@ export interface FlowSlot {
   readonly check: () => void;
 }
 
-/** The open view of a flow: the overlay handle that omp gave, and the cancel of the view. */
-interface OpenView {
+/**
+ * What a close of the observed view by omp without `done` does (C2, #260 H2),
+ * by the stage of that view. `Pending`: omp has not run the factory yet, and
+ * it gives the handle only after the factory, so nothing of the view is
+ * shown. `Accepting`: the view takes input, and the close cancels it with its
+ * `ended` choice. `Tracked`: the view has its choice, but omp can still show
+ * it until its tracked promise settles, so the close ends the flow.
+ */
+type OnHostClose =
+  | { readonly _tag: "Pending" }
+  | { readonly _tag: "Accepting"; readonly cancel: () => void }
+  | { readonly _tag: "Tracked" };
+
+const PENDING: OnHostClose = { _tag: "Pending" };
+const TRACKED: OnHostClose = { _tag: "Tracked" };
+
+/**
+ * The view of a flow that `check` observes, from the call of `ctx.ui.custom`
+ * until its choice, or until its tracked promise settles after it. `handle`
+ * is the overlay handle that omp gave through `onHandle`, whatever the stage.
+ */
+interface ObservedView {
   handle: unknown;
-  cancel: () => void;
+  onClose: OnHostClose;
 }
+
+/**
+ * The input phase of one mounted view. `Building`: its factory runs, and a
+ * choice closes it at once, because omp mounts no view whose `done` ran in
+ * its factory. `Accepting`: omp shows it, and a choice holds it shown until
+ * the next view of the flow mounts. `Settled`: it has its choice and takes no
+ * more input.
+ */
+type ViewPhase = "Building" | "Accepting" | "Settled";
 
 interface Flow {
   readonly controller: AbortController;
   readonly sessionId: string;
   readonly services: FlowServices;
   readonly life: FlowLife;
-  view: OpenView | undefined;
+  /** The incoming view that `check` observes; a mount clears it only while no newer mount replaced it. */
+  view: ObservedView | undefined;
   /**
    * Closes the outgoing view: a view that settled while the flow goes on
    * stays shown and focused until the next talk view mounts (round 8).
@@ -439,6 +469,11 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
     close?.();
   };
 
+  /** Stops observing `view`, unless a newer mount of the flow already observes its own view. */
+  const unobserve = (flow: Flow, view: ObservedView): void => {
+    if (flow.view === view) flow.view = undefined;
+  };
+
   /**
    * Mounts one view as an overlay and resolves with its choice (G3).
    *
@@ -454,7 +489,8 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
    * node. A choice equal to `ended` ends the flow at once, before any later
    * key runs. The view closes through its own `done` with `ended` when the
    * flow ends, and `check` cancels it with `ended` when omp closed its
-   * overlay without `done`.
+   * overlay without `done`. With `tracked`, the settled view stays observed
+   * until `tracked` settles, so such a close still ends the flow (#260 H2).
    */
   const mount = <T>(
     flow: Flow,
@@ -473,36 +509,30 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
     const { controller } = flow;
     const { signal } = controller;
     const settled = Promise.withResolvers<T>();
-    const view: OpenView = { handle: undefined, cancel: () => undefined };
+    const view: ObservedView = { handle: undefined, onClose: PENDING };
     flow.view = view;
     flowUi
       .custom(
         (host, theme, _keybindings, done) => {
           // The outgoing view closes now, before omp opens this overlay.
           release(flow);
-          let open = true;
-          let building = true;
+          let phase: ViewPhase = "Building";
           const finish = (value: T): void => {
-            if (!open) return;
-            open = false;
+            if (phase === "Settled") return;
+            const building = phase === "Building";
+            phase = "Settled";
             signal.removeEventListener("abort", onAbort);
-            if (flow.view === view) {
-              if (tracked === undefined) flow.view = undefined;
-              else {
-                // #260 H2: the view stays the tracked view after its choice until `tracked` settles,
-                // so a close by omp without `done` still ends the flow.
-                view.cancel = () => {
-                  controller.abort();
-                };
-                void tracked.finally(() => {
-                  if (flow.view === view) flow.view = undefined;
-                });
-              }
+            if (tracked === undefined) unobserve(flow, view);
+            else {
+              view.onClose = TRACKED;
+              void tracked.finally(() => {
+                unobserve(flow, view);
+              });
             }
             if (tagOf(value) === tagOf(ended)) controller.abort();
             // omp mounts no view whose `done` ran while its factory ran, and an ended flow mounts
             // no next view: both close at once. Otherwise the view waits for the next one.
-            if (signal.aborted || building) done(value);
+            if (building || signal.aborted) done(value);
             else {
               release(flow);
               flow.held = () => {
@@ -514,14 +544,14 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
           const onAbort = (): void => {
             finish(ended);
           };
-          view.cancel = onAbort;
+          view.onClose = { _tag: "Accepting", cancel: onAbort };
           signal.addEventListener("abort", onAbort, { once: true });
           // omp can run the factory after the flow ended; the view then closes at once.
           if (!live(flow)) finish(ended);
           const node = build(
             settledInput(
               ui,
-              () => open,
+              () => phase !== "Settled",
               () => {
                 controller.abort();
               },
@@ -530,7 +560,7 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
             finish,
             symbolPreset(theme),
           );
-          building = false;
+          if (phase === "Building") phase = "Accepting";
           return node;
         },
         {
@@ -873,9 +903,24 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
     },
     check: () => {
       if (current === undefined || !live(current)) return;
-      const handle = current.view?.handle;
-      // omp closed the overlay without `done`: the view reads as cancelled (C2).
-      if (Predicate.hasProperty(handle, "closed") && handle.closed === true) current.view?.cancel();
+      const observed = current.view;
+      if (observed === undefined) return;
+      const { handle, onClose } = observed;
+      // omp closed the overlay without `done` (C2).
+      if (!Predicate.hasProperty(handle, "closed") || handle.closed !== true) return;
+      switch (onClose._tag) {
+        case "Pending":
+          // omp gives the handle only after it ran the factory, so no view of this mount is shown yet.
+          return;
+        case "Accepting":
+          // The view reads as cancelled.
+          onClose.cancel();
+          return;
+        case "Tracked":
+          // #260 H2: the settled view was still shown, so the flow ends.
+          current.controller.abort();
+          return;
+      }
     },
   };
 };
