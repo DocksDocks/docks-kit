@@ -827,7 +827,6 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
   /** S6: the managed timer whose beats show the sweep that this subagent binding is not closed. */
   let beatTimer: { readonly context: SessionContext; readonly timer: unknown } | undefined;
   let closed = false;
-  let registering = false;
   /** The pair that this binding publishes and has not attached yet (#260 H3). */
   let publishing: Target | undefined;
   let updating = false;
@@ -967,7 +966,8 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
    */
   const ensureRegistered = async (): Promise<void> => {
     const context = session;
-    if (closed || registering || identity?.kind !== "main" || context === undefined) return;
+    if (closed || publishing !== undefined || identity?.kind !== "main" || context === undefined)
+      return;
     if (delivery.registration !== undefined) return;
     readMarkerPath();
     if (!active() || !delivery.gateOpen) return;
@@ -980,7 +980,6 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
       name: currentName(sessionId),
       cwd: context.cwd(),
     };
-    registering = true;
     publishing = pair;
     const done = talk.registrations.starting({ registration: pair, isActive: active });
     let answer: RegisterAnswer;
@@ -988,7 +987,6 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
       answer = await talk.transport.register(input);
     } finally {
       done();
-      registering = false;
       publishing = undefined;
     }
     if (answer._tag === "RegisterFailed") {

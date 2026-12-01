@@ -1,0 +1,298 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  expectTalkOffered,
+  HANDOVER_PROMPT_TEXT,
+  holdsHandoverPrompt,
+  type JsonObject,
+  PeerModel,
+  PONG,
+  ScriptedSession,
+  SLOW_PROMPT,
+  TALK_TOOL,
+  type ToolCall,
+} from "../../../.agents/skills/verify/scripts/smokeTalkTurns.ts";
+import { replyHint, TRUST_LINE } from "../../talk/tool/format";
+
+/** The fixture prompts of the sender and of the peer (`SCRIPTED_PROMPT` and `SESSION_PROMPT` in `omp-smoke.ts`). */
+const SENDER_PROMPT = "Do the scripted steps.";
+const PEER_PROMPT = "Reply with ok.";
+const ASK_ID = "0123456789abcdef";
+const TALK_TOOLS: JsonObject[] = [{ type: "function", function: { name: TALK_TOOL } }];
+const SYSTEM: JsonObject = { role: "system", content: "You are omp." };
+const ANSWER: JsonObject = { role: "assistant", content: "ok" };
+const REMINDER = { type: "text", text: "<system-reminder>Fixture reminder</system-reminder>" };
+
+const user = (content: string): JsonObject => ({ role: "user", content });
+/** A user message whose host reminder and text are separate parts. */
+const reminded = (text: string): JsonObject => ({
+  role: "user",
+  content: [REMINDER, { type: "text", text }],
+});
+const assistantCall = (id: string): JsonObject => ({
+  role: "assistant",
+  content: "",
+  tool_calls: [{ id, type: "function", function: { name: TALK_TOOL, arguments: "{}" } }],
+});
+const toolResult = (id: string, content: string): JsonObject => ({
+  role: "tool",
+  tool_call_id: id,
+  content,
+});
+
+/** A provider request with the model id of a session. */
+const request = (messages: JsonObject[], tools: JsonObject[] = TALK_TOOLS): JsonObject => ({
+  model: "talk-sender",
+  messages,
+  tools,
+});
+
+/** An auxiliary request of omp with the model id of a session: no tools and no fixture prompt. */
+const AUXILIARY = request(
+  [{ role: "system", content: "Write a title." }, user("Name this session.")],
+  [],
+);
+
+/** An ask as the receiving session sees it (`formatDelivery` in `cli/talk/tool/format.ts`). */
+const ASK_TEXT = `**From \`sender\`** (\`/work\`)\n${TRUST_LINE}\n${replyHint(ASK_ID)}\ntalk smoke: ping`;
+const PEER_REPLY: ToolCall = {
+  id: `peer-reply-${ASK_ID}`,
+  name: TALK_TOOL,
+  arguments: { action: "reply", replyTo: ASK_ID, message: `${PONG} ${ASK_ID}` },
+};
+
+/** Whether `promise` has settled once the pending microtasks have run. */
+async function settles(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false;
+  const mark = (): void => {
+    settled = true;
+  };
+  void promise.then(mark, mark);
+  const drained = Promise.withResolvers<void>();
+  setImmediate(drained.resolve);
+  await drained.promise;
+  return settled;
+}
+
+/** The answer of a responder that must not wait for the driver; fails at once instead of waiting. */
+async function answered(answer: Promise<readonly ToolCall[]>): Promise<readonly ToolCall[]> {
+  if (!(await settles(answer))) throw new Error("the responder waits for the driver");
+  return answer;
+}
+
+/** A call result with a rejection handler from its creation on, so a regression fails the case and not the run. */
+function handled(result: Promise<string>): Promise<string> {
+  result.catch(() => undefined);
+  return result;
+}
+
+/** Runs `body` with a sender, then releases every responder and call that still waits. */
+async function withSender(body: (sender: ScriptedSession) => Promise<void>): Promise<void> {
+  const sender = new ScriptedSession("sender", SENDER_PROMPT);
+  try {
+    await body(sender);
+  } finally {
+    sender.finish();
+    sender.abort("the test ended");
+  }
+}
+
+/** Runs `body` with a peer model, then ends a slow turn that still waits. */
+async function withPeer(body: (peer: PeerModel) => Promise<void>): Promise<void> {
+  const peer = new PeerModel(PEER_PROMPT);
+  try {
+    await body(peer);
+  } finally {
+    peer.release();
+  }
+}
+
+describe("holdsHandoverPrompt", () => {
+  it("finds the template in one user message, also across its text parts", () => {
+    expect(holdsHandoverPrompt(request([SYSTEM, user(HANDOVER_PROMPT_TEXT)]))).toBe(true);
+    const split = HANDOVER_PROMPT_TEXT.indexOf("work");
+    const parts = [
+      { type: "text", text: HANDOVER_PROMPT_TEXT.slice(0, split) },
+      { type: "text", text: HANDOVER_PROMPT_TEXT.slice(split) },
+    ];
+    expect(holdsHandoverPrompt(request([SYSTEM, { role: "user", content: parts }]))).toBe(true);
+    expect(holdsHandoverPrompt(request([SYSTEM, user(SENDER_PROMPT)]))).toBe(false);
+  });
+});
+
+describe("expectTalkOffered", () => {
+  it("fails a sender fixture turn without the talk tool before any scripted call", async () => {
+    await withSender(async (sender) => {
+      const opening = sender.respond(request([SYSTEM, user(SENDER_PROMPT)], []));
+      expect(await settles(sender.firstRequest)).toBe(true);
+      await expect(expectTalkOffered(sender, "sender")).rejects.toThrow(
+        "the first fixture turn of the sender does not offer the talk tool",
+      );
+      expect(await settles(opening)).toBe(false);
+    });
+  });
+
+  it("fails a peer fixture turn without the talk tool", async () => {
+    await withPeer(async (peer) => {
+      expect(await answered(peer.respond(request([SYSTEM, user(PEER_PROMPT)], [])))).toEqual([]);
+      expect(await settles(peer.firstRequest)).toBe(true);
+      await expect(expectTalkOffered(peer, "peer")).rejects.toThrow(
+        "the first fixture turn of the peer does not offer the talk tool",
+      );
+    });
+  });
+
+  it("passes the fixture turns that offer the talk tool, past auxiliary requests", async () => {
+    await withSender(async (sender) => {
+      await withPeer(async (peer) => {
+        expect(await answered(sender.respond(AUXILIARY))).toEqual([]);
+        expect(await answered(peer.respond(AUXILIARY))).toEqual([]);
+        void sender.respond(request([SYSTEM, reminded(SENDER_PROMPT)]));
+        expect(await answered(peer.respond(request([SYSTEM, reminded(PEER_PROMPT)])))).toEqual([]);
+        expect(await settles(sender.firstRequest)).toBe(true);
+        expect(await settles(peer.firstRequest)).toBe(true);
+        await expectTalkOffered(sender, "sender");
+        await expectTalkOffered(peer, "peer");
+      });
+    });
+  });
+});
+
+describe("ScriptedSession", () => {
+  it("starts only on a request whose current turn is the fixture prompt", async () => {
+    await withSender(async (sender) => {
+      const copied = request([SYSTEM, user(SENDER_PROMPT), ANSWER, user("Name this session.")], []);
+      const quoted = request([user(`Title for: ${SENDER_PROMPT}`)], []);
+      for (const other of [AUXILIARY, copied, quoted])
+        expect(await answered(sender.respond(other))).toEqual([]);
+      expect(await settles(sender.firstRequest)).toBe(false);
+
+      const first = request([SYSTEM, user(SENDER_PROMPT)]);
+      const opening = sender.respond(first);
+      expect(await settles(sender.firstRequest)).toBe(true);
+      expect(await sender.firstRequest).toBe(first);
+      sender.finish();
+      expect(await answered(opening)).toEqual([]);
+    });
+  });
+
+  it("ends a pending call only on its result in the current turn", async () => {
+    await withSender(async (sender) => {
+      const opening = sender.respond(request([SYSTEM, user(SENDER_PROMPT)]));
+      const listed = handled(sender.call(TALK_TOOL, { action: "list" }));
+      expect(await answered(opening)).toMatchObject([
+        { id: "sender-1", name: TALK_TOOL, arguments: { action: "list" } },
+      ]);
+      const listing = [SYSTEM, user(SENDER_PROMPT), assistantCall("sender-1")];
+      const afterList = sender.respond(
+        request([...listing, toolResult("sender-1", "the listing")]),
+      );
+      expect(await settles(listed)).toBe(true);
+      expect(await listed).toBe("the listing");
+
+      const sent = handled(sender.call(TALK_TOOL, { action: "send" }));
+      expect(await answered(afterList)).toMatchObject([{ id: "sender-2" }]);
+      const sending = [
+        ...listing,
+        toolResult("sender-1", "the listing"),
+        assistantCall("sender-2"),
+      ];
+      const split = HANDOVER_PROMPT_TEXT.indexOf("work");
+      const others = [
+        AUXILIARY,
+        // A copy of the conversation: an earlier result, then a new instruction.
+        request([...listing, toolResult("sender-1", "the listing"), user("Summarize.")], []),
+        request([...sending, toolResult("sender-2", "Copied"), user("Summarize.")], []),
+        request([...sending, toolResult("different-call", "unrelated")]),
+        // A copy of the conversation in which the result of the pending call is no longer current.
+        request([...sending, toolResult("sender-2", "Delivered"), ANSWER, user("Summarize.")], []),
+        // A handover side turn whose template spans two text parts.
+        request([
+          ...sending,
+          toolResult("sender-2", "Delivered"),
+          {
+            role: "user",
+            content: [
+              { type: "text", text: HANDOVER_PROMPT_TEXT.slice(0, split) },
+              { type: "text", text: HANDOVER_PROMPT_TEXT.slice(split) },
+            ],
+          },
+        ]),
+      ];
+      for (const other of others) expect(await answered(sender.respond(other))).toEqual([]);
+      expect(await settles(sent)).toBe(false);
+
+      const afterSend = sender.respond(
+        request([
+          ...sending,
+          toolResult("sender-2", "Delivered"),
+          { role: "user", content: [REMINDER] },
+        ]),
+      );
+      expect(await settles(sent)).toBe(true);
+      expect(await sent).toBe("Delivered");
+      sender.finish();
+      expect(await answered(afterSend)).toEqual([]);
+    });
+  });
+});
+
+describe("PeerModel", () => {
+  it("starts only on a request whose current turn is the fixture prompt", async () => {
+    await withPeer(async (peer) => {
+      const copied = request([SYSTEM, user(PEER_PROMPT), ANSWER, user("Name this session.")], []);
+      const quoted = request([user(`Title for: ${PEER_PROMPT}`)], []);
+      const unanswered = request([SYSTEM, user(PEER_PROMPT), user("Name this session.")], []);
+      for (const other of [AUXILIARY, copied, quoted, unanswered])
+        expect(await answered(peer.respond(other))).toEqual([]);
+      expect(await settles(peer.firstRequest)).toBe(false);
+
+      const first = request([SYSTEM, reminded(PEER_PROMPT)]);
+      expect(await answered(peer.respond(first))).toEqual([]);
+      expect(await settles(peer.firstRequest)).toBe(true);
+      expect(await peer.firstRequest).toBe(first);
+    });
+  });
+
+  it("holds the turn of the slow RPC prompt until the release, and no earlier or quoted one", async () => {
+    await withPeer(async (peer) => {
+      const history = [SYSTEM, user(PEER_PROMPT), ANSWER];
+      const earlier = request([...history, user(SLOW_PROMPT), ANSWER, user("Summarize.")], []);
+      const quoted = request([user(`Title for: ${SLOW_PROMPT}`)], []);
+      for (const other of [earlier, quoted])
+        expect(await answered(peer.respond(other))).toEqual([]);
+      expect(await settles(peer.slowStarted)).toBe(false);
+
+      const slow = peer.respond(request([...history, reminded(SLOW_PROMPT)]));
+      expect(await settles(peer.slowStarted)).toBe(true);
+      expect(await settles(slow)).toBe(false);
+      peer.release();
+      expect(await answered(slow)).toEqual([]);
+    });
+  });
+
+  it("replies to a delivered ask in the current turn only", async () => {
+    await withPeer(async (peer) => {
+      const copied = request([SYSTEM, user(ASK_TEXT), ANSWER, user("Summarize.")], []);
+      const untrusted = request([SYSTEM, user(`talk smoke: ${replyHint(ASK_ID)}`)]);
+      const unfinished = request([SYSTEM, user(ASK_TEXT), user("Summarize.")], []);
+      for (const other of [copied, untrusted, unfinished])
+        expect(await answered(peer.respond(other))).toEqual([]);
+
+      // In the fixture session, and in a session that the ask opened after a session change.
+      const inFixture = request([SYSTEM, user(PEER_PROMPT), ANSWER, user(ASK_TEXT)]);
+      expect(await answered(peer.respond(inFixture))).toEqual([PEER_REPLY]);
+      expect(await answered(peer.respond(request([SYSTEM, user(ASK_TEXT)])))).toEqual([PEER_REPLY]);
+      const hint = ASK_TEXT.indexOf(replyHint(ASK_ID));
+      const multipart = {
+        role: "user",
+        content: [
+          REMINDER,
+          { type: "text", text: ASK_TEXT.slice(0, hint) },
+          { type: "text", text: ASK_TEXT.slice(hint) },
+        ],
+      };
+      expect(await answered(peer.respond(request([SYSTEM, multipart])))).toEqual([PEER_REPLY]);
+    });
+  });
+});

@@ -14,12 +14,22 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { type Server, type Socket, connect, createServer } from "node:net";
+import { type Server, Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { Effect, Exit, Fiber, Layer, Logger, Option, Predicate, type Scope } from "effect";
+import {
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Predicate,
+  Scheduler,
+  type Scope,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +46,7 @@ import {
   type Listener,
   type ListenerStatus,
   closeAfterDefect,
+  firstUnreserved,
   makeListener,
 } from "../../../talk/transport/listener";
 import {
@@ -406,6 +417,35 @@ describe("withdrawal fence of held requests", () => {
   });
 });
 
+describe("generated instance ids", () => {
+  /** A draw that gives `candidates` in order and counts the draws. */
+  const drawing = (candidates: ReadonlyArray<string>) => {
+    const drawn: Array<string> = [];
+    const draw = (): string => {
+      const next = candidates[drawn.length];
+      if (next === undefined) throw new Error("no candidate left");
+      drawn.push(next);
+      return next;
+    };
+    return { draw, drawn };
+  };
+
+  it("draws again past each reserved id and gives the first unreserved one", () => {
+    // The listener reserves the ids of live and withdrawn registrations; a withdrawn one can
+    // still have a pending removal of its entry.
+    const reserved = new Set(["live-id", "withdrawn-id"]);
+    const { draw, drawn } = drawing(["withdrawn-id", "live-id", "fresh-id", "later-id"]);
+    expect(firstUnreserved(reserved, draw)).toBe("fresh-id");
+    expect(drawn).toEqual(["withdrawn-id", "live-id", "fresh-id"]);
+  });
+
+  it("takes the first draw when no id is reserved by it", () => {
+    const { draw, drawn } = drawing(["fresh-id", "later-id"]);
+    expect(firstUnreserved(new Set(["live-id"]), draw)).toBe("fresh-id");
+    expect(drawn).toEqual(["fresh-id"]);
+  });
+});
+
 describe("processAlive (E6)", () => {
   const failing = (code: string) => () => {
     throw Object.assign(new Error(code), { code });
@@ -421,6 +461,28 @@ describe("processAlive (E6)", () => {
 });
 
 describe("bounded connection input", () => {
+  it("pauses only above the byte limit and resumes when the queue returns to the limit", async () => {
+    const socket = new Socket();
+    try {
+      const connection = await Effect.runPromise(makeConnection(socket));
+      const first = frame(1);
+      const remainder = frame(
+        "x".repeat(MAX_BUFFERED_BYTES - first.byteLength - frame("").byteLength),
+      );
+      socket.emit("data", first);
+      socket.emit("data", remainder);
+      expect(connection.bufferedBytes()).toBe(MAX_BUFFERED_BYTES);
+      expect(socket.isPaused()).toBe(false);
+      socket.emit("data", first);
+      expect(socket.isPaused()).toBe(true);
+      expect(await Effect.runPromise(connection.read)).toBe(1);
+      expect(connection.bufferedBytes()).toBe(MAX_BUFFERED_BYTES);
+      expect(socket.isPaused()).toBe(false);
+    } finally {
+      socket.destroy();
+    }
+  });
+
   it("pauses the socket above one maximum frame of unread input and resumes as reads drain it", async () => {
     const server: Server = createServer();
     const accepted = Promise.withResolvers<Socket>();
@@ -575,6 +637,57 @@ const statusUntil = (
       yield* TestClock.withLive(Effect.sleep(25));
     }
   });
+
+/** The phase of the one registration of a listener, as its status shows it. */
+interface Phase {
+  readonly live: boolean | undefined;
+  readonly stale: boolean | undefined;
+  readonly heldRequests: number;
+}
+
+/**
+ * A scheduler that records the phase of `listener` each time a fiber schedules
+ * a task, then dispatches the task with the default scheduler. A fiber that
+ * runs with it and a budget of one operation (`Scheduler.MaxOpsBeforeYield`)
+ * yields before each operation, so the record shows its state between any two
+ * of its operations. Consecutive equal phases are recorded once.
+ */
+const phaseRecorder = (listener: Listener) => {
+  const phases: Array<Phase> = [];
+  const record = (): void => {
+    const { heldRequests, registrations } = Effect.runSync(listener.status);
+    const phase: Phase = {
+      live: registrations[0]?.live,
+      stale: registrations[0]?.stale,
+      heldRequests,
+    };
+    const last = phases.at(-1);
+    if (
+      last === undefined ||
+      last.live !== phase.live ||
+      last.stale !== phase.stale ||
+      last.heldRequests !== phase.heldRequests
+    ) {
+      phases.push(phase);
+    }
+  };
+  const inner = new Scheduler.MixedScheduler();
+  const scheduler: Scheduler.Scheduler = {
+    executionMode: inner.executionMode,
+    shouldYield: (fiber) => inner.shouldYield(fiber),
+    makeDispatcher: () => {
+      const dispatcher = inner.makeDispatcher();
+      return {
+        scheduleTask: (task, priority) => {
+          record();
+          dispatcher.scheduleTask(task, priority);
+        },
+        flush: () => dispatcher.flush(),
+      };
+    },
+  };
+  return { phases, scheduler };
+};
 
 describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () => {
   let base = "";
@@ -793,6 +906,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             yield* listener.withdraw(registration);
             expect((yield* listener.status).pendingRemovals).toEqual([registration.fileName]);
             expect(existsSync(path)).toBe(true);
+            // A registration of the same session starts while the removal is pending: its
+            // generated id is another one, so the retried removal must leave its entry alone.
+            const replacement = yield* register(listener, "withdrawn");
+            expect(replacement.instanceId).not.toBe(registration.instanceId);
+            const replacementPath = join(folder, replacement.fileName);
+            expect(existsSync(replacementPath)).toBe(true);
             blockRemoval = false;
             yield* TestClock.adjust(REPAIR_MS);
             yield* promised(() => waitFor(() => !existsSync(path), SETTLE_MS, "the removal"));
@@ -801,9 +920,222 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               yield* promised(() => sleep(100));
             }
             expect(existsSync(path)).toBe(false);
+            expect(existsSync(replacementPath)).toBe(true);
             const status = yield* listener.status;
             expect(status.pendingRemovals).toEqual([]);
-            expect(status.registrations.map((item) => item.live)).toEqual([false]);
+            expect(status.registrations).toMatchObject([
+              { fileName: registration.fileName, live: false },
+              { fileName: replacement.fileName, live: true, stale: false },
+            ]);
+          }),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("drains a stale registration before releasing its descriptor and removing its entry, also when its withdrawal is interrupted", async () => {
+    fresh();
+    const chosen = "0123456789abcdef";
+    let failPublish = false;
+    const ready = Promise.withResolvers<Listener>();
+    // The blockers: the held handler, and the release until the withdrawal is interrupted.
+    const late = Promise.withResolvers<void>();
+    const releasing = Promise.withResolvers<void>();
+    const releaseGate = Promise.withResolvers<void>();
+    let published: PublishedEntry | undefined;
+    /** What the release of a descriptor saw when it started. */
+    interface ReleaseStart {
+      readonly status: ListenerStatus;
+      readonly path: string;
+      readonly fd: number | undefined;
+      readonly present: boolean;
+    }
+    let releaseStart: ReleaseStart | undefined;
+    const order: Array<"release" | "remove"> = [];
+    try {
+      await withListener(
+        folder,
+        (real) => ({
+          ...real,
+          publish: (entry) =>
+            failPublish
+              ? Effect.fail(new TalkFileError({ path: folder, reason: "the disk is full" }))
+              : Effect.tap(real.publish(entry), (done) =>
+                  Effect.sync(() => {
+                    published = done;
+                  }),
+                ),
+          release: (entry) =>
+            Effect.gen(function* () {
+              const listener = yield* Effect.promise(() => ready.promise);
+              releaseStart = {
+                status: yield* listener.status,
+                path: entry.path,
+                fd: entry.fd,
+                present: existsSync(entry.path),
+              };
+              order.push("release");
+              releasing.resolve();
+              // The real release runs even when the wait ends by an interruption.
+              yield* Effect.ensuring(
+                Effect.promise(() => releaseGate.promise),
+                real.release(entry),
+              );
+            }),
+          remove: (fileName) =>
+            Effect.andThen(
+              Effect.sync(() => order.push("remove")),
+              real.remove(fileName),
+            ),
+        }),
+        (listener, registry) =>
+          Effect.gen(function* () {
+            ready.resolve(listener);
+            let started = false;
+            yield* listener.handle("hold", () =>
+              Effect.sync(() => {
+                started = true;
+              }).pipe(Effect.andThen(Effect.promise(() => late.promise)), Effect.as("late")),
+            );
+            const input = { sessionId: "drain", instanceId: chosen, name: "drain", cwd: base };
+            failPublish = true;
+            const failed = yield* Effect.flip(listener.register(input));
+            expect(failed.reason).toContain("the disk is full");
+            // A failed first publication keeps no registration, no descriptor and no id.
+            expect((yield* listener.status).registrations).toEqual([]);
+            failPublish = false;
+            const registration = yield* listener.register(input);
+            expect(registration.instanceId).toBe(chosen);
+            const kept = published!;
+            failPublish = true;
+            const refused = yield* Effect.flip(
+              listener.update(registration, { name: "renamed", cwd: base }),
+            );
+            expect(refused.reason).toContain("the disk is full");
+            expect((yield* listener.status).registrations).toMatchObject([
+              { live: true, stale: true },
+            ]);
+            // The failed replacement keeps the published entry and its name.
+            const entry = yield* registry.read(registration.fileName);
+            expect(Option.getOrUndefined(entry)?.name).toBe("drain");
+            const reply = withClient(folder, (client) =>
+              Effect.flip(client.request(registration, "hold", null)),
+            );
+            yield* statusUntil(
+              listener,
+              (status) => started && status.heldRequests === 1,
+              "the held request",
+            );
+            // Each operation of the withdrawal yields, so the recorder sees every phase it passes.
+            const recorder = phaseRecorder(listener);
+            const withdrawal = yield* Effect.forkChild(
+              listener
+                .withdraw(registration)
+                .pipe(
+                  Effect.provideService(Scheduler.Scheduler, recorder.scheduler),
+                  Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+                ),
+            );
+            // The release entry, raced against the end of the withdrawal and bounded in live
+            // time: a withdrawal that never enters the release fails here, and the scope closes.
+            const entered = yield* Effect.raceFirst(
+              Effect.as(
+                Effect.promise(() => releasing.promise),
+                "release",
+              ),
+              Effect.as(Fiber.await(withdrawal), "withdrawal end"),
+            ).pipe(Effect.timeoutOption(SETTLE_MS), TestClock.withLive);
+            expect(Option.getOrElse(entered, () => "timeout")).toBe("release");
+            // The interruption arrives after admission stopped: the withdrawal still ends.
+            const interrupting = yield* Effect.forkChild(Fiber.interrupt(withdrawal), {
+              startImmediately: true,
+            });
+            releaseGate.resolve();
+            yield* Fiber.join(interrupting);
+            expect(Exit.hasInterrupts(yield* Fiber.await(withdrawal))).toBe(true);
+            // The withdrawal stopped admission and took the held request in one step, kept the
+            // stale mark while it drained, and dropped it with the descriptor before the release.
+            expect(recorder.phases).toEqual([
+              { live: true, stale: true, heldRequests: 1 },
+              { live: false, stale: true, heldRequests: 0 },
+              { live: false, stale: false, heldRequests: 0 },
+            ]);
+            // The held set ended before the release, and the file goes only after the descriptor.
+            expect(order).toEqual(["release", "remove"]);
+            expect(releaseStart).toMatchObject({
+              status: { heldRequests: 0, registrations: [{ live: false, stale: false }] },
+              path: kept.path,
+              fd: kept.fd,
+              present: true,
+            });
+            expect((yield* promised(() => reply)).outcome).toBe("not-live");
+            expect(existsSync(join(folder, registration.fileName))).toBe(false);
+            expect(yield* listener.status).toMatchObject({
+              registrations: [{ live: false, stale: false }],
+              pendingRemovals: [],
+            });
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                late.resolve();
+                releaseGate.resolve();
+              }),
+            ),
+          ),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("keeps the name and folder that register and update read before their publication", async () => {
+    fresh();
+    // Runs once after the next publication, while its caller still waits for it.
+    let afterPublish: (() => void) | undefined;
+    try {
+      await withListener(
+        folder,
+        (real) => ({
+          ...real,
+          publish: (entry) =>
+            Effect.tap(real.publish(entry), () =>
+              Effect.sync(() => {
+                const run = afterPublish;
+                afterPublish = undefined;
+                run?.();
+              }),
+            ),
+        }),
+        (listener, registry) =>
+          Effect.gen(function* () {
+            /** Deletes the entry and gives the name and folder that the repair pass publishes. */
+            const republished = (fileName: string) =>
+              Effect.gen(function* () {
+                const before = (yield* listener.status).repairPasses;
+                unlinkSync(join(folder, fileName));
+                yield* TestClock.adjust(REPAIR_MS);
+                yield* statusUntil(listener, (s) => s.repairPasses > before, "the repair pass");
+                const entry = Option.getOrUndefined(yield* registry.read(fileName));
+                return { name: entry?.name, cwd: entry?.cwd };
+              });
+            const input = { sessionId: "snapshot", name: "first", cwd: base };
+            afterPublish = () => {
+              input.name = "unpublished";
+              input.cwd = folder;
+            };
+            const registration = yield* listener.register(input);
+            expect(yield* republished(registration.fileName)).toEqual({ name: "first", cwd: base });
+            const change = { name: "second", cwd: base };
+            afterPublish = () => {
+              change.name = "unpublished";
+              change.cwd = folder;
+            };
+            yield* listener.update(registration, change);
+            expect(yield* republished(registration.fileName)).toEqual({
+              name: "second",
+              cwd: base,
+            });
           }),
       );
     } finally {

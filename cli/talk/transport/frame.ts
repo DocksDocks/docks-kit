@@ -73,40 +73,41 @@ export interface FrameDecoder {
   readonly push: (chunk: Uint8Array) => Effect.Effect<ReadonlyArray<unknown>, FrameError>;
 }
 
+type DecoderState =
+  | { readonly _tag: "Header"; fill: number }
+  | { readonly _tag: "Body"; readonly bytes: Uint8Array; fill: number }
+  | { readonly _tag: "Failed"; readonly error: FrameError };
+
 /** Make a frame reader with an empty buffer. */
 export const makeFrameDecoder = (): FrameDecoder => {
   const header = new Uint8Array(FRAME_HEADER_BYTES);
   const headerView = new DataView(header.buffer);
-  let headerFill = 0;
-  // The body of a frame that spans chunks; a body inside one chunk is read in place.
-  let pending: Uint8Array | undefined;
-  let pendingFill = 0;
-  let failure: FrameError | undefined;
+  const readingHeader = { _tag: "Header", fill: 0 } satisfies DecoderState;
+  let state: DecoderState = readingHeader;
 
   const read = Effect.fnUntraced(function* (chunk: Uint8Array) {
+    if (state._tag === "Failed") return yield* state.error;
     const values: Array<unknown> = [];
     const end = chunk.byteLength;
     let offset = 0;
-    for (;;) {
-      if (pending !== undefined) {
-        if (offset === end) break;
-        const count = Math.min(pending.byteLength - pendingFill, end - offset);
-        pending.set(chunk.subarray(offset, offset + count), pendingFill);
-        pendingFill += count;
+    while (offset < end) {
+      if (state._tag === "Body") {
+        const count = Math.min(state.bytes.byteLength - state.fill, end - offset);
+        state.bytes.set(chunk.subarray(offset, offset + count), state.fill);
+        state.fill += count;
         offset += count;
-        if (pendingFill < pending.byteLength) break;
-        const body = pending;
-        pending = undefined;
+        if (state.fill < state.bytes.byteLength) break;
+        const body = state.bytes;
+        state = readingHeader;
         values.push(yield* decodeBody(body));
         continue;
       }
-      if (offset === end) break;
-      const count = Math.min(FRAME_HEADER_BYTES - headerFill, end - offset);
-      header.set(chunk.subarray(offset, offset + count), headerFill);
-      headerFill += count;
+      const count = Math.min(FRAME_HEADER_BYTES - state.fill, end - offset);
+      header.set(chunk.subarray(offset, offset + count), state.fill);
+      state.fill += count;
       offset += count;
-      if (headerFill < FRAME_HEADER_BYTES) break;
-      headerFill = 0;
+      if (state.fill < FRAME_HEADER_BYTES) break;
+      state.fill = 0;
       const length = headerView.getUint32(0);
       if (length > MAX_FRAME_BYTES) return yield* oversize(length);
       if (end - offset >= length) {
@@ -114,24 +115,19 @@ export const makeFrameDecoder = (): FrameDecoder => {
         offset += length;
         continue;
       }
-      pending = new Uint8Array(length);
-      pendingFill = 0;
+      state = { _tag: "Body", bytes: new Uint8Array(length), fill: 0 };
     }
     return values;
   });
 
   return {
     push: (chunk) =>
-      Effect.suspend(() =>
-        failure === undefined
-          ? read(chunk).pipe(
-              Effect.tapError((error) =>
-                Effect.sync(() => {
-                  failure = error;
-                }),
-              ),
-            )
-          : Effect.fail(failure),
+      read(chunk).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (state._tag !== "Failed") state = { _tag: "Failed", error };
+          }),
+        ),
       ),
   };
 };
