@@ -1212,7 +1212,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   yield* attempt(() => refuseStuck({ number: issue.number, state, stateReason }));
   if (claims) {
     const owners = field(field(payload, "assignees"), "nodes");
-    if (!Array.isArray(owners) || !owners.some((owner) => field(owner, "id") === viewerId)) {
+    if (!Array.isArray(owners) || !owners.some((owner) => field(owner, "id") === issue.viewer.id)) {
       const now = (yield* readSnapshot(issue.number)).issue;
       return yield* refuse(
         `plan #${issue.number} reopened, but its claim did not land; no comment was posted; ${reopenRecovery(now, login, expectedPhase, command, comment)}`,
