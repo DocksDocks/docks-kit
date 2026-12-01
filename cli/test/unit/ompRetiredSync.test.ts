@@ -123,3 +123,28 @@ describe("public sync over a config.yml from an earlier kit", () => {
     SPAWN_TIMEOUT_MS,
   );
 });
+
+/** Every key name of a parsed YAML value, nested keys included. */
+function keyNames(node: unknown): Array<string> {
+  if (typeof node !== "object" || node === null) return [];
+  return Object.entries(node).flatMap(([key, value]) => [key, ...keyNames(value)]);
+}
+
+describe("public sync of a fresh home", () => {
+  it(
+    "writes no OpenCode setting and names no OpenCode setup",
+    () => {
+      const nativeHost = { nativeHost: true } as const;
+      const run = runPublicCli(["sync"], "home-fresh", makeStubDir({}, nativeHost), nativeHost);
+
+      expect(run.exitCode, run.stderr).toBe(0);
+      const config: unknown = parse(
+        readFileSync(join(run.home, ".omp", "agent", "config.yml"), "utf8"),
+      );
+      expect(valueAt(config, "commands")).toBeUndefined();
+      expect(keyNames(config).filter((key) => /opencode/i.test(key))).toEqual([]);
+      expect(`${run.stdout}${run.stderr}`).not.toMatch(/opencode/i);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});

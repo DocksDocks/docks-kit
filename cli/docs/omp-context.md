@@ -174,6 +174,17 @@ Sync cannot tell the old kit value from the same value that you set again.
 It prunes both on every sync. To keep an old kit value, set it in a project
 configuration or in a `PI_CONFIG_FILES` file, which sync does not write.
 
+The kit writes no OpenCode setting. Sync still prunes
+`commands.enableOpencodeProject: false` (the row above) and
+`commands.enableOpencodeUser: false`, which the kit dropped in the omp 18.19.0
+cleanup, while they hold that old kit value, also when you set that value
+yourself. omp's own defaults then apply. `commands.enableOpencodeProject:
+false` turns off the project OpenCode commands, so to keep that opt-out, set
+it in a project configuration or a `PI_CONFIG_FILES` file.
+`commands.enableOpencodeUser` only adds the user OpenCode commands: `false`
+is omp's default, and it does not turn them off when `enabledProviders` opts
+OpenCode in.
+
 The `github` tool is off by default. Its `pr_push` operation runs git
 directly, so the `bash.patterns` guards do not see it. The `issue://` and
 `pr://` read schemes do not need the tool. omp reads them through its GitHub

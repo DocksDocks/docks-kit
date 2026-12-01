@@ -169,6 +169,28 @@ describe("retired omp config keys", () => {
     });
   });
 
+  // An older kit wrote both OpenCode command switches as `false`. Sync prunes
+  // them at that value only; any other value stays, with the rest of the file.
+  it("prunes both OpenCode command switches at the old kit value false", () => {
+    const { file, root } = deployConfig(
+      "commands:\n  enableOpencodeUser: false\n  enableOpencodeProject: false\nuserOnly: 1\n",
+    );
+
+    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(2);
+    expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1 });
+  });
+
+  it.each([["enableOpencodeUser"], ["enableOpencodeProject"]])(
+    "keeps commands.%s: true and leaves the file unchanged",
+    (key) => {
+      const text = `commands:\n  ${key}: true\nuserOnly: 1\n`;
+      const { file, root } = deployConfig(text);
+
+      expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(text);
+    },
+  );
+
   // The owner returned these 18 overrides to the omp 19.0.0 defaults. Each one
   // holds its shipped value here, so sync prunes all 18 in one pass. The user
   // edited `compaction.thresholdTokens`, which an earlier kit retired at -1
