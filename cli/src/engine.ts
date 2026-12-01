@@ -50,14 +50,15 @@ export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string =
  * While the engine runs, a SIGINT or SIGTERM ends the process at once with
  * 130, as the Promise seam did: an `omp` or installer child of a bridged pass
  * cannot be stopped from Effect code until #297, so an interrupt would wait
- * for it. The OS releases the SQLite locks with the process. Other commands
- * keep the interrupt of `BunRuntime.runMain`.
+ * for it. The listeners go first, before the interrupt listeners of
+ * `BunRuntime.runMain`, and leave when the run ends, so other commands keep
+ * that interrupt. The OS releases the SQLite locks with the process.
  */
 const exitOnSignal = Effect.acquireRelease(
   Effect.sync(() => {
     const exit = (): never => process.exit(130);
-    process.on("SIGINT", exit);
-    process.on("SIGTERM", exit);
+    process.prependListener("SIGINT", exit);
+    process.prependListener("SIGTERM", exit);
     return exit;
   }),
   (exit) =>

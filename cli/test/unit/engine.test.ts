@@ -137,8 +137,15 @@ describe("EngineNative Effect seam", () => {
     const home = mkdtempSync(join(tmpdir(), "engine-public-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("PI_CODING_AGENT_DIR", "");
-    vi.stubEnv("XDG_DATA_HOME", "");
+    for (const key of [
+      "PI_CODING_AGENT_DIR",
+      "PI_CONFIG_DIR",
+      "OMP_PROFILE",
+      "PI_PROFILE",
+      "XDG_DATA_HOME",
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
     // The raw channel reads DOCKS_KIT_VERBOSE; the public seam must ignore it.
     vi.stubEnv("DOCKS_KIT_VERBOSE", "1");
     const advice = "Restart omp to load any refreshed plugins, skills, or tools.\n";

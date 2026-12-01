@@ -226,20 +226,29 @@ export function makeLogger(sinks: LoggerSinks): Logger {
         eraseProgress();
       },
     };
-    // Publish the lease only after its first draw, so a failed draw leaves no lease behind.
-    drawProgress(coordinatorMessage);
     activeLease = lease;
     return lease;
   };
 
   const acquireTerminal = (message: string): Effect.Effect<TerminalLease, LeaseHeld, Scope.Scope> =>
     Effect.acquireRelease(
-      // The check and the claim run in one synchronous step, so two acquires cannot both pass.
-      Effect.suspend(() =>
-        activeLease === undefined
-          ? Effect.succeed(openLease(message, Semaphore.makeUnsafe(1)))
-          : Effect.fail(new LeaseHeld({ message: "terminal lease already acquired" })),
-      ),
+      // The check and the reservation run in one synchronous step, so two
+      // acquires cannot both pass, and a sink that acquires again during the
+      // first draw gets LeaseHeld. A draw that throws gives the reservation back.
+      Effect.suspend(() => {
+        if (activeLease !== undefined) {
+          return Effect.fail(new LeaseHeld({ message: "terminal lease already acquired" }));
+        }
+        const lease = openLease(message, Semaphore.makeUnsafe(1));
+        return Effect.sync(() => drawProgress(message)).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (activeLease === lease) activeLease = undefined;
+            }),
+          ),
+          Effect.as(lease),
+        );
+      }),
       (lease) => Effect.sync(() => lease.release()),
     );
 

@@ -18,7 +18,7 @@ metadata:
     - path: cli/src/argvSurface.ts
       lines: "1-351"
     - path: cli/src/engine.ts
-      lines: "1-97"
+      lines: "1-98"
     - path: cli/src/kitHome.ts
       lines: "1-99"
     - path: cli/src/payload.ts
@@ -36,7 +36,7 @@ metadata:
     - path: cli/src/engine-native/syncDispatch.ts
       lines: "1-335"
     - path: cli/src/engine-native/bridge.ts
-      lines: "1-46"
+      lines: "1-54"
     - path: cli/src/engine-native/kitLock.ts
       lines: "1-121"
     - path: cli/src/engine-native/syncConcurrency.ts
@@ -205,10 +205,10 @@ writing sync runs `lockedSync` in one lock scope (see § Sync Lock):
    then takes their folder locks (see § Sync Lock), and `runPipeline` runs the
    remaining steps.
 3. `runPipeline` takes the terminal lease, a scoped resource of
-   `logger.ts acquireTerminal`, and runs `ompSync`. When the pipeline fails,
-   `runPipeline` prints no summary: its `Effect.onError` handler prints the
-   `--- Failures ---` ledger for the failures recorded before the failure, and
-   the failure ends the run. An interrupt-only cause prints no ledger. When a
+   `logger.ts acquireTerminal`, and runs `ompSync`. A failed pipeline skips
+   the summary; the `Effect.onError` handler of `runPipeline`
+   prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only,
+   and the failure ends the run. When a
    cleanup step (the terminal release or the ledger write) then throws, the
    seams print that later error (`engine.ts engineFailureDetail`), as
    `finally` did.

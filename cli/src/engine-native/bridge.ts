@@ -21,12 +21,20 @@ export class LegacyStepFailed extends Schema.TaggedError<
 /**
  * The text of a thrown or rejected value, as the engine seam printed it: the
  * message of an `Error`, a non-empty string, else `unknown error`. It never
- * coerces the value, so a value without a string form, such as
- * `Object.create(null)`, cannot throw here.
+ * coerces the value and reads `message` once, and a check or a `message`
+ * getter that throws also gives `unknown error`, so it cannot throw itself.
  */
 export const failureText = (cause: unknown): string => {
-  if (Predicate.isError(cause) && cause.message !== "") return cause.message;
-  return typeof cause === "string" && cause !== "" ? cause : "unknown error";
+  if (typeof cause === "string") return cause !== "" ? cause : "unknown error";
+  try {
+    if (Predicate.isError(cause)) {
+      const message: unknown = cause.message;
+      if (typeof message === "string" && message !== "") return message;
+    }
+  } catch {
+    // A value whose check or `message` getter throws has no readable text.
+  }
+  return "unknown error";
 };
 
 const stepFailure =

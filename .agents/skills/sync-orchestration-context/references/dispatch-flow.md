@@ -62,7 +62,7 @@ from the current directory.
 runEngineNative(argv, options?)                   index.ts; an Effect
 |-- makeCtx({ logger, deps, platform }, ...)     engineCtx.ts; env globals only when true;
 |                                                 kitHome() failure: KitHomeInvalid
-|-- switch (argv[0]), with EngineContext = ctx
+|-- mode selection in index.ts runEngineNative, with EngineContext = ctx
 |   |-- toolchain -> modeToolchain(args)          modes.ts; no lock
 |   `-- sync/default -> engineSync(args)          syncDispatch.ts
 |       |-- parseArgs(args)                       flags only, before any lock; any other
@@ -80,11 +80,10 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 |           |                                     under the locks of its ancestors in the
 |           |                                     set
 |           `-- runPipeline(omp)
-|               |-- ompSync(omp)                  ompSync.ts; on a failure, the Effect.onError
-|               |                                 handler of runPipeline prints the
-|               |                                 "--- Failures ---" ledger, and the failure
-|               |                                 ends the run; an interrupt-only cause
-|               |                                 prints no ledger
+|               |-- ompSync(omp)                  ompSync.ts; a failure skips the summary; the
+|               |                                 Effect.onError handler of runPipeline
+|               |                                 prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only;
+|               |                                 the failure ends the run
 |               |-- "--- Sync complete ---" summary
 |               |-- omp next steps
 |               `-- "--- Failures ---" ledger when recordFailure ran; returns 1

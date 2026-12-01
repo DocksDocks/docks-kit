@@ -71,6 +71,21 @@ describe("bridgePromise", () => {
     expect(error.cause).toBe(cause);
   });
 
+  it("keeps an Error whose message getter throws as the cause, with the text unknown error", async () => {
+    const cause = new Error("hidden");
+    Object.defineProperty(cause, "message", {
+      get: () => {
+        throw new Error("message getter failed");
+      },
+    });
+    const error = await Effect.runPromise(
+      Effect.flip(bridgePromise("plugin pass", () => Promise.reject(cause))),
+    );
+
+    expect(error.message).toBe("unknown error");
+    expect(error.cause).toBe(cause);
+  });
+
   it("fails with the step and the message of a throw before the Promise", async () => {
     const error = await Effect.runPromise(
       Effect.flip(

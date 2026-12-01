@@ -116,9 +116,10 @@ the deliverable (the report table for `toolchain check`), so nothing prints
 after it. The schema below applies to `sync` only.
 
 The `--- Sync complete ---` block (stdout, `echo`) prints after the omp
-pipeline settles, also on dry-run. When the pipeline fails, `syncDispatch.ts`
-`runPipeline` skips the block and prints only the `--- Failures ---` ledger; an
-interrupt-only cause prints no ledger.
+pipeline settles, also on dry-run. A failed pipeline skips that block;
+`syncDispatch.ts runPipeline`
+prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only.
+An interrupt-only cause prints no ledger.
 The block starts with a `Repo:` line and adds the `omp:` and `omp plugins:`
 inventory lines. Dry-run leaves out the `omp plugins:` line. Next-step advice
 lines print only when their trigger changed this run (an omp plugin operation,

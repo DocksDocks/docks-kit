@@ -28,7 +28,7 @@ metadata:
     - path: cli/src/engine-native/processes.ts
       lines: "1-16"
     - path: cli/src/engine-native/logger.ts
-      lines: "1-266"
+      lines: "1-275"
     - path: cli/src/engine-native/services.ts
       lines: "1-88"
     - path: cli/src/services.ts
