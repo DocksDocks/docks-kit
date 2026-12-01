@@ -152,12 +152,13 @@ export interface PlanIssue {
   readonly closedEventAt: string | undefined;
   readonly children: ReadonlyArray<IssueSummary>;
   readonly parent: ParentLink | null | undefined;
-  /** The viewer id that a write claims an unassigned plan for. */
-  claimantId: string | undefined;
-  /** The acting login of a write read, which a write accepts as an owner of the plan. */
-  actingLogin?: string;
-  /** The owner that a write of the command claimed and confirmed; a later write requires it. */
-  confirmedOwner?: string;
+}
+
+/** An issue prepared for mutation after the command checks its contract, labels and owners. */
+export interface WritablePlanIssue extends PlanIssue {
+  readonly viewer: { readonly id: string; readonly login: string };
+  /** A pending claim sends the viewer ID; confirmation requires the viewer login on later writes. */
+  claim: "assigned" | "pending" | "confirmed";
 }
 
 /** The fields that the status derivation reads; a plan issue and an issue summary both have them. */

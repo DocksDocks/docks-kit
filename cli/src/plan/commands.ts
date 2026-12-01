@@ -27,6 +27,7 @@ import {
   readPullRequest,
   readRepositorySnapshot,
   readSnapshot,
+  readWriteSnapshot,
   runGh,
   withBodyFile,
   writeIssueIfUnchanged,
@@ -103,6 +104,7 @@ import {
   type IssueSummary,
   type PlanFailure,
   type PlanIssue,
+  type WritablePlanIssue,
 } from "./types";
 
 export type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
@@ -156,14 +158,17 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
   String(issue.state).toUpperCase() === "CLOSED";
 
-/** A plan issue with its parsed body, its derived status, and the acting viewer of a write read. */
+/** A plan issue with its parsed body and its derived status. */
 interface PlanRead {
   readonly issue: PlanIssue;
   readonly parsed: ParsedPlan;
   readonly status: string;
+}
+
+/** A plan read for a write: the issue prepared for mutation and the plan label ids that the read looked up. */
+interface WritablePlanRead extends PlanRead {
+  readonly issue: WritablePlanIssue;
   readonly labelIds: ReadonlyMap<string, string | null> | undefined;
-  readonly login: string | undefined;
-  readonly viewerId: string | undefined;
 }
 
 const hasPlanLabel = (issue: Pick<PlanIssue, "labels">): boolean =>
@@ -174,35 +179,42 @@ const lacksPlanLabel = (number: number): string =>
 
 const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
   value: string | undefined,
-  forWrite = false,
   connections: SnapshotOptions = {},
 ) {
   const number = yield* attempt(() => parseIssueNumber(value));
-  const { issue, login, viewerId, labelIds } = yield* readSnapshot(number, {
-    acting: forWrite,
-    ...connections,
-  });
+  const { issue } = yield* readSnapshot(number, connections);
   if (!contractVersion(issue.body))
     return yield* refuse(`unreadable plan contract: #${issue.number}`);
-  if (forWrite) {
-    const owners = issue.assignees.map((owner) => owner.login);
-    const foreign = owners.find((owner) => owner !== login);
-    if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign}`);
-    // `list` finds plans by the base label, so a write keeps an open plan findable.
-    if (!isClosed(issue) && !hasPlanLabel(issue))
-      return yield* refuse(lacksPlanLabel(issue.number));
-    // The write claims an unassigned plan for the acting viewer.
-    if (!owners.length) issue.claimantId = viewerId;
-    issue.actingLogin = login;
-  }
-  const parsed = yield* attempt(() => parsePlan(issue.body));
   const read: PlanRead = {
     issue,
-    parsed,
+    parsed: yield* attempt(() => parsePlan(issue.body)),
     status: statusFromIssueOf(issue),
+  };
+  return read;
+});
+
+// The read of a plan for a write: it refuses a foreign owner and an open plan without the base label, and prepares the
+// issue for the acting viewer.
+const readWritablePlan = Effect.fn("plan.readWritablePlan")(function* (
+  value: string | undefined,
+  connections: SnapshotOptions = {},
+) {
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const { issue, viewer, labelIds } = yield* readWriteSnapshot(number, connections);
+  if (!contractVersion(issue.body))
+    return yield* refuse(`unreadable plan contract: #${issue.number}`);
+  const foreign = issue.assignees.find((owner) => owner.login !== viewer.login);
+  if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign.login}`);
+  // `list` finds plans by the base label, so a write keeps an open plan findable.
+  if (!isClosed(issue) && !hasPlanLabel(issue)) return yield* refuse(lacksPlanLabel(issue.number));
+  // The write claims an unassigned plan for the acting viewer.
+  const claim: WritablePlanIssue["claim"] = issue.assignees.length ? "assigned" : "pending";
+  const writable: WritablePlanIssue = Object.assign(issue, { viewer, claim });
+  const read: WritablePlanRead = {
+    issue: writable,
+    parsed: yield* attempt(() => parsePlan(writable.body)),
+    status: statusFromIssueOf(writable),
     labelIds,
-    login,
-    viewerId,
   };
   return read;
 });
@@ -375,7 +387,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   if (!value || flags.length > 1 || flags.some((flag) => flag !== "--body"))
     return yield* refuse("show requires an issue and optional --body");
   const connections = { comments: true, closure: true, children: true, parent: true };
-  const { issue, parsed, status } = yield* readPlanIssue(value, false, connections);
+  const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
   const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
   const metadata = [
@@ -496,7 +508,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     "latin1",
   );
   const originBytes = Buffer.concat([fileBytes, ORIGIN_SUFFIX]);
-  const { issue, parsed, status } = yield* readPlanIssue(value, true, {
+  const { issue, parsed, status } = yield* readWritablePlan(value, {
     history: true,
     comments: true,
   });
@@ -558,7 +570,7 @@ const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<st
   if (!PLAN_STATUSES.has(target)) return yield* refuse(`unknown plan status: ${target}`);
   if (target === "blocked" && (!reason?.trim() || /[\r\n]/.test(reason)))
     return yield* refuse("blocked status requires --reason as single-line text");
-  const { issue, parsed, status, labelIds } = yield* readPlanIssue(value, true, {
+  const { issue, parsed, status, labelIds } = yield* readWritablePlan(value, {
     history: true,
     labelLookup: true,
   });
@@ -594,7 +606,7 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
   if (args.length !== 3) return yield* refuse("step requires an issue, step id, and status");
   const [value, id, raw] = args;
   const target = token(raw);
-  const { issue, parsed, status } = yield* readPlanIssue(value, true);
+  const { issue, parsed, status } = yield* readWritablePlan(value);
   if (!STEP_STATUSES.has(target)) return yield* refuse(`unknown step status: ${target}`);
   if (status !== "ongoing" && status !== "finished")
     return yield* refuse(`plan status is ${status}; expected ongoing`);
@@ -750,7 +762,7 @@ const changedChild = Effect.fn("plan.changedChild")(function* (issue: PlanIssue)
 // statuses (a child that reopened or a new child is open work) and the snapshot body, state, labels, and owners. The
 // issue is read last, right before the close.
 const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(function* (
-  plan: PlanRead,
+  plan: WritablePlanRead,
 ) {
   if (yield* changedChild(plan.issue))
     return yield* refuse("plan issue changed remotely; re-read and retry");
@@ -803,7 +815,7 @@ const reopenForOpenWork = Effect.fn("plan.reopenForOpenWork")(function* (
   if (isClosed(observed.issue))
     yield* settleAndReopen({
       observed,
-      read: () => readPlanIssue(String(number), true, archiveConnections),
+      read: () => readWritablePlan(String(number), archiveConnections),
       command: "archive",
       stillReopenable: (plan) =>
         attempt(() => {
@@ -821,7 +833,7 @@ const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
   number: number,
   snapshot: ReadonlyArray<IssueSummary>,
 ) {
-  const after = yield* readPlanIssue(String(number), true, archiveConnections);
+  const after = yield* readWritablePlan(String(number), archiveConnections);
   const work = openWork(after, snapshot);
   if (work) return yield* reopenForOpenWork(after, work, snapshot);
   if (!isClosed(after.issue))
@@ -843,14 +855,15 @@ function isParentPlan({ issue, parsed }: PlanRead): boolean {
 
 // An unassigned plan is claimed before archive closes it, so that the record of the close is a trusted comment when the
 // read after the close needs it.
-const claimBeforeClose = Effect.fn("plan.claimBeforeClose")(function* (plan: PlanRead) {
-  if (plan.issue.claimantId === undefined) return;
-  yield* writeIssueIfUnchanged(plan.issue);
-  plan.issue.claimantId = undefined;
+const claimBeforeClose = Effect.fn("plan.claimBeforeClose")(function* (plan: WritablePlanRead) {
+  if (plan.issue.claim === "pending") yield* writeIssueIfUnchanged(plan.issue);
 });
 
 // Post the archive `record` on a plan that archive did not close itself, unless a rerun posted it already.
-const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (plan: PlanRead, record: string) {
+const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (
+  plan: WritablePlanRead,
+  record: string,
+) {
   if (recorded(plan.issue, record)) return;
   const current = yield* preWriteIssue(plan.issue.number);
   yield* refuseChangedIssue(plan.issue, current);
@@ -870,7 +883,7 @@ const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (plan: PlanRea
 // while its children show open work, such as after a failed read that followed the close, is reopened safely. The
 // close posts the parent archive record.
 const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number) {
-  const plan = yield* readPlanIssue(String(number), true, archiveConnections);
+  const plan = yield* readWritablePlan(String(number), archiveConnections);
   const work = plan.status === "finished" ? openWork(plan) : undefined;
   if (work) return yield* reopenForOpenWork(plan, work);
   const { children } = plan.issue;
@@ -939,7 +952,7 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
   // that reads closed as completed while a child shows open work, such as after a failed read that followed archive's
   // close, is reopened safely before the archive refusals.
   const read = Effect.fn("plan.archive.read")(function* () {
-    const plan = yield* readPlanIssue(String(number), true, {
+    const plan = yield* readWritablePlan(String(number), {
       comments: true,
       defaultBranch: true,
       children: true,
@@ -1010,13 +1023,12 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   );
   if (reason === undefined || !reason.trim() || /[\r\n]/.test(reason))
     return yield* refuse("retire requires a single-line --reason");
-  const { issue, status } = yield* readPlanIssue(value, true);
+  const { issue, status } = yield* readWritablePlan(value);
   if (isClosed(issue)) return yield* refuse(`cannot retire a ${status} plan`);
   // The pre-write read runs even when nothing is removed or claimed: a rerun cannot take the close back.
   const remove = labelsToRemove(issue.labels);
-  const wrote = remove.length > 0 || issue.claimantId !== undefined;
+  const wrote = remove.length > 0 || issue.claim === "pending";
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
-  issue.claimantId = undefined;
   // After its own write, retire reads the plan once more right before the close, which then holds no phase label.
   if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
   const { nameWithOwner } = yield* currentRepository();
@@ -1083,11 +1095,12 @@ interface MutationCall {
 // expected phase label, and the acting login as its single owner; a plan that reads closed again was closed by someone
 // after the write, and the refusal names `command`, whose rerun reads that close and decides again.
 const writeReopen = Effect.fn("plan.writeReopen")(function* (
-  plan: PlanRead,
+  plan: WritablePlanRead,
   comment: string,
   command: string,
 ) {
-  const { issue, login, viewerId, labelIds } = plan;
+  const { issue, labelIds } = plan;
+  const { login } = issue.viewer;
   const phases = issue.labels.map((label) => token(label.name)).filter(isPhaseLabel);
   const restoresPhase = phases.length === 0;
   // A plan that already lacks the base label gets its repair, not a retry that meets the same refusal.
@@ -1171,7 +1184,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     "-f",
     `issue=${id}`,
     ...(restoresPhase ? ["-f", `labels[]=${phaseLabelId}`] : []),
-    ...(claims ? ["-f", `assignees[]=${viewerId}`] : []),
+    ...(claims ? ["-f", `assignees[]=${issue.viewer.id}`] : []),
   ]).pipe(
     // GitHub answers the reopen of a stuck plan with "Could not reopen the issue." (#90); the request is not retried.
     // Any other failure is reported with what the plan reads now; no comment was posted.
@@ -1221,8 +1234,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     return yield* refuse(
       `plan #${issue.number} ${isClosed(current) ? "closed again after the reopen" : `reopened, but it reads phase labels ${phaseList(current.labels)} and owners ${current.assignees.map((owner) => owner.login).join(", ") || "none"}`}; no comment was posted; ${reopenRecovery(current, login, expectedPhase, command, comment)}`,
     );
-  issue.confirmedOwner = login;
-  yield* postReopenComment(issue, id, login, expectedPhase, comment, command);
+  yield* postReopenComment(issue, id, expectedPhase, comment, command);
   yield* printLine(`plan #${issue.number} reopened: ${statusFromIssueOf(current)}`);
 });
 
@@ -1232,7 +1244,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
 // sets the expected phase label; then the comment, which only the single owner can post as a trusted record.
 function reopenRecovery(
   now: PlanIssue,
-  login: string | undefined,
+  login: string,
   expectedPhase: string,
   command: string,
   comment: string,
@@ -1265,9 +1277,8 @@ const phaseList = (labels: ReadonlyArray<{ readonly name: string }>): string =>
 // The second write of a reopen. When it fails, the comments show whether it landed: a trusted comment with its text that
 // is newer than the close that this reopen observed belongs to this attempt.
 const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
-  issue: PlanIssue,
+  issue: WritablePlanIssue,
   id: string,
-  login: string | undefined,
   expectedPhase: string,
   comment: string,
   command: string,
@@ -1292,7 +1303,7 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
           );
           if (landed) return Effect.void;
           return refuse(
-            `plan #${issue.number} ${isClosed(now) ? "closed again after the reopen" : "is open again"}, but its reopen comment did not post (${error.message}); ${reopenRecovery(now, login, expectedPhase, command, comment)}`,
+            `plan #${issue.number} ${isClosed(now) ? "closed again after the reopen" : "is open again"}, but its reopen comment did not post (${error.message}); ${reopenRecovery(now, issue.viewer.login, expectedPhase, command, comment)}`,
           );
         }),
       ),
@@ -1302,7 +1313,7 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
 
 interface SettleOptions {
   readonly observed: PlanRead;
-  readonly read: () => Effect.Effect<PlanRead, PlanFailure, PlanServices>;
+  readonly read: () => Effect.Effect<WritablePlanRead, PlanFailure, PlanServices>;
   readonly command: string;
   readonly stillReopenable: (plan: PlanRead) => Effect.Effect<boolean, PlanFailure, PlanServices>;
   readonly comment: string;
@@ -1370,7 +1381,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     return;
   }
   // Each read is a snapshot for the write and checks ownership; writeReopen decides the claim from its pre-write read.
-  const read = () => readPlanIssue(String(number), true, { closure: true, labelLookup: true });
+  const read = () => readWritablePlan(String(number), { closure: true, labelLookup: true });
   const waits = yield* PlanWaits;
   let observed = yield* read();
   for (let reads = 1; !(yield* closedByPullRequest(observed.issue, pullRequest)); reads += 1) {
