@@ -182,10 +182,9 @@ export async function expectTalkOffered(
 }
 
 /**
- * A session whose model turns this program writes: each `call` becomes the next tool call of the session,
- * and gives the tool result that the following request of the session carries. The session starts on a request
- * whose current turn is the user prompt `prompt`, and a pending call ends on a request whose current turn holds
- * its result. A handover side turn and every other request get a plain answer.
+ * The sender starts when its opening prompt is the latest user instruction. Each call waits until
+ * its result is the latest event. A newer instruction supersedes a copied result. Handover side
+ * turns receive a plain answer without advancing the script.
  */
 export class ScriptedSession {
   readonly #label: string;
@@ -262,9 +261,8 @@ function askIdOf(text: string): string | undefined {
 }
 
 /**
- * The fake model of the peer. It starts on a request whose current turn is the user prompt `prompt`, holds the
- * turn of the RPC prompt `SLOW_PROMPT`, replies to a delivered ask, and else answers "ok". Only the current turn
- * counts, so a request that copies an earlier prompt or ask gets a plain answer.
+ * The peer acts only on its latest user instruction: start on `prompt`, hold `SLOW_PROMPT`, or
+ * reply to a delivered ask. A copied instruction does not count when a newer event follows.
  */
 export class PeerModel {
   readonly #prompt: string;
