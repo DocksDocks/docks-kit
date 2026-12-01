@@ -234,8 +234,10 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
   any lock (`ompFastMode.ts requireDeployedConfig`). A missing file exits 2,
   and the run creates no omp folder. Otherwise it runs `docks-kit --fast` or
   `--ultrafast` under the home sync lock and always the `agentDir` lock
-  (`syncDispatch.ts withHomeAndFolderLocks`), with the wait and the held line
-  of a sync.
+  (`syncDispatch.ts homeAndFolderLocks`, a scoped Effect), with the wait and
+  the held line of a sync. A `TierToggleError` (a refusal of `config.yml`)
+  or `LockWaitInvalid` exits 2 with no write; `KitLockHeld`,
+  `LockAcquireError`, `ConfigWriteError`, or a failed read exits 1.
 - The locks cover the folder that the kit deploys into, not the target of a
   symlinked file. A lock in the target folder would put a lock file into a
   folder that the user manages, such as a dotfiles repository. Residual: two

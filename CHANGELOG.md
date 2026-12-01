@@ -17,6 +17,11 @@ write when the legacy key `serviceTier` sets omp's OpenAI tier: replace that
 key with the `tier` values that omp derives from it, then run the toggle
 again.
 
+A refusal of `config.yml` and an invalid `DOCKS_KIT_SYNC_LOCK_WAIT_MS` still
+exit 2. A lock that cannot be opened and a failed read or write of
+`config.yml` now exit 1 with their error, as a held lock does; they exited 2
+before.
+
 ## 2026-12-01 - docks-kit 0.32.0: root fast tier flags replace the free-model launcher
 
 The kit no longer starts omp sessions (DocksDocks/docks-kit#283). Run `omp`

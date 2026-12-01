@@ -7,6 +7,7 @@ import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
 import { rootCommand, TIER_USAGE } from "./commands/root";
 import { runEngineNative } from "./engine-native";
+import { OmpYamlReader } from "./engine-native/ompFastMode";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
@@ -64,7 +65,12 @@ if (prepared.kind === "reject") {
 
 Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pipe(
   Effect.provide(
-    Layer.mergeAll(BunServices.layer, EngineServicesLive, CliOutput.layer(kitFormatter)),
+    Layer.mergeAll(
+      BunServices.layer,
+      EngineServicesLive,
+      OmpYamlReader.layer,
+      CliOutput.layer(kitFormatter),
+    ),
   ),
   BunRuntime.runMain,
 );

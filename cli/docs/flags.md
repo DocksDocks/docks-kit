@@ -106,6 +106,11 @@ over `ultrafast` selects `priority`. `--ultrafast` over `priority` selects
 lock or writes a file, also when `--help` or `--version` is given. With
 `--wizard`, a root tier flag exits 2 with
 `--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly`.
+A refusal of `config.yml` (a missing file, invalid YAML, a `tier` that is
+not a mapping, an active legacy `serviceTier`, or a rewrite that would change
+another setting as omp reads it) and an invalid `DOCKS_KIT_SYNC_LOCK_WAIT_MS`
+exit 2 with no write. A held lock, a lock that cannot be opened, or a failed
+read or write of `config.yml` exits 1.
 The flags take no value: `docks-kit --fast false` stops with
 `flag --fast does not take a value` and exit 2. The two flags belong to the
 `docks-kit` root command only. A subcommand does not accept them:

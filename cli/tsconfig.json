@@ -21,6 +21,7 @@
         "allowedUnstableApis": [
           "effect/cli",
           "effect/Terminal",
+          "effect/FileSystem#FileSystem",
           "effect/FileSystem#layerNoop",
           "effect/Path#layer",
           "@effect/platform-bun/BunRuntime#runMain",

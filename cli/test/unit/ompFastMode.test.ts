@@ -1,9 +1,10 @@
 import { BunServices } from "@effect/platform-bun";
 import { spawnSync } from "node:child_process";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { Command } from "effect/cli";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -23,8 +24,11 @@ import { rootCommand } from "../../src/commands/root";
 import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import {
   FAST_ON_TIER,
+  OmpYamlReader,
   toggleDeployedOpenAiTier,
   toggleOpenAiTier,
+  YamlReadFailure,
+  type OpenAiOnTier,
 } from "../../src/engine-native/ompFastMode";
 import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
 import { syncLockPath } from "../../src/engine-native/scratch";
@@ -37,19 +41,26 @@ const roots: Array<string> = [];
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 /**
- * Vitest runs on Node.js, where `Bun` is absent, so an in-process caller of
- * `toggleDeployedOpenAiTier` reads with YAML 2.9.1 instead of omp's Bun
- * reader. The spawned tests run the real Bun reader.
+ * The reader layer of a test. Vitest runs on Node.js, where `Bun` is absent,
+ * so the in-process tests read with YAML 2.9.1 `parse` instead of omp's Bun
+ * reader, or with a stub reader; the spawned tests run the real Bun reader.
  */
-function stubBunYaml(): void {
-  vi.stubGlobal("Bun", { YAML: { parse } });
-}
+const readerLayer = (read: (text: string) => unknown = parse) =>
+  Layer.succeed(
+    OmpYamlReader,
+    OmpYamlReader.of({
+      read: (text) =>
+        Effect.try({
+          try: () => read(text),
+          catch: (cause) => new YamlReadFailure({ message: String(cause) }),
+        }),
+    }),
+  );
 
 const CONFIG = `# user note
 tier:
@@ -60,8 +71,16 @@ advisor:
   enabled: true
 `;
 
+/** Run the pure toggle with `read` as omp's reader. */
+const runToggle = (text: string, onTier: OpenAiOnTier, read?: (text: string) => unknown) =>
+  toggleOpenAiTier(text, onTier).pipe(Effect.provide(readerLayer(read)));
+
 /** The toggle of `docks-kit --fast`, read with YAML 2.9.1. */
-const toggleFast = (text: string) => toggleOpenAiTier(text, FAST_ON_TIER, parse);
+const toggleFast = (text: string) => Effect.runSync(runToggle(text, FAST_ON_TIER));
+
+/** The refusal reason of a toggle that must refuse. */
+const refusalOf = (text: string, read?: (text: string) => unknown) =>
+  Effect.runSync(Effect.flip(runToggle(text, FAST_ON_TIER, read))).reason;
 
 /** The refusal of a rewrite that would change another setting as omp reads it. */
 const REWRITE_REFUSAL = (next: string) =>
@@ -99,7 +118,10 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
   });
 
   it("rejects a tier key that is not a mapping", () => {
-    expect(() => toggleFast("tier: fast\n")).toThrow("omp config.yml key 'tier' must be a mapping");
+    expect(refusalOf("tier: fast\n")).toMatchObject({
+      _tag: "TierNotMapping",
+      message: "omp config.yml key 'tier' must be a mapping",
+    });
   });
 
   it.each([
@@ -129,21 +151,22 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     // omp's parser reads a tag or an alias differently from the writer.
     const text = "advisor:\n  enabled: true\n";
     const reader = (yaml: string) => (yaml === text ? parse(yaml) : { ...parse(yaml), x: 1 });
-    expect(() => toggleOpenAiTier(text, FAST_ON_TIER, reader)).toThrow(REWRITE_REFUSAL("priority"));
+    expect(refusalOf(text, reader)._tag).toBe("RewriteChangesSettings");
   });
 
   it("refuses a rewrite that the writer cannot serialize", () => {
     // Replacing the anchored null leaves its alias without an anchor.
-    expect(() => toggleFast("tier: &unset null\nautoResume: *unset\n")).toThrow(
-      REWRITE_REFUSAL("priority"),
-    );
+    expect(refusalOf("tier: &unset null\nautoResume: *unset\n")).toMatchObject({
+      _tag: "RewriteChangesSettings",
+      message: REWRITE_REFUSAL("priority"),
+    });
   });
 
   it("compares infinity exactly, so a rewrite that reads .inf where null was is refused", () => {
     const text = "tier: null\nwarn: null\n";
     const reader = (yaml: string) =>
       yaml === text ? parse(yaml) : { ...parse(yaml), warn: Number.POSITIVE_INFINITY };
-    expect(() => toggleOpenAiTier(text, FAST_ON_TIER, reader)).toThrow(REWRITE_REFUSAL("priority"));
+    expect(refusalOf(text, reader)._tag).toBe("RewriteChangesSettings");
   });
 
   it("compares mapping keys in order, so a rewrite that reorders keys is refused", () => {
@@ -153,7 +176,7 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
       const value = parse(yaml);
       return yaml === text ? value : { ...value, chains: { b: ["y"], a: ["x"] } };
     };
-    expect(() => toggleOpenAiTier(text, FAST_ON_TIER, reader)).toThrow(REWRITE_REFUSAL("priority"));
+    expect(refusalOf(text, reader)._tag).toBe("RewriteChangesSettings");
   });
 
   it("compares object sharing, so a rewrite that splits a shared object is refused", () => {
@@ -162,7 +185,7 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     const text = "tier: null\ngrep: &s {}\nglob: *s\n";
     const reader = (yaml: string) =>
       yaml === text ? parse(yaml) : { ...parse(yaml), grep: {}, glob: {} };
-    expect(() => toggleOpenAiTier(text, FAST_ON_TIER, reader)).toThrow(REWRITE_REFUSAL("priority"));
+    expect(refusalOf(text, reader)._tag).toBe("RewriteChangesSettings");
     expect(toggleFast(text).text).toContain("glob: *s");
   });
 
@@ -177,7 +200,10 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     ["openai-only", ""],
     ["flex", "tier:\n  anthropic: priority\n"],
   ])("refuses serviceTier: %s while tier has no openai key", (legacy, tier) => {
-    expect(() => toggleFast(`serviceTier: ${legacy}\n${tier}`)).toThrow(LEGACY_REFUSAL);
+    expect(refusalOf(`serviceTier: ${legacy}\n${tier}`)).toMatchObject({
+      _tag: "LegacyServiceTier",
+      message: LEGACY_REFUSAL,
+    });
   });
 
   it.each([
@@ -203,7 +229,39 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     ["a quoted 'null' string", "tier: 'null'\n"],
     ["a sequence", "tier:\n  - openai\n"],
   ])("still rejects %s as tier", (_name, text) => {
-    expect(() => toggleFast(text)).toThrow("omp config.yml key 'tier' must be a mapping");
+    expect(refusalOf(text)._tag).toBe("TierNotMapping");
+  });
+
+  it("refuses YAML that the kit's parser rejects with InvalidConfigYaml", () => {
+    const reason = refusalOf("tier: [\n");
+    expect(reason._tag).toBe("InvalidConfigYaml");
+    expect(reason.message.startsWith("Invalid omp config.yml YAML: ")).toBe(true);
+  });
+
+  it("refuses YAML that omp's reader rejects with InvalidConfigYaml", () => {
+    const reader = () => {
+      throw new Error("Unresolved alias");
+    };
+    expect(refusalOf("tier: null\n", reader)).toMatchObject({
+      _tag: "InvalidConfigYaml",
+      message: "Invalid omp config.yml YAML: Error: Unresolved alias",
+    });
+  });
+
+  it("refuses a rewrite that omp's reader rejects with RewriteChangesSettings", () => {
+    const text = "tier: null\n";
+    const reader = (yaml: string) => {
+      if (yaml === text) return parse(yaml);
+      throw new Error("Unresolved alias");
+    };
+    expect(refusalOf(text, reader)._tag).toBe("RewriteChangesSettings");
+  });
+
+  it("refuses a root that is not a mapping with ConfigRootNotMapping", () => {
+    expect(refusalOf("- openai\n")).toMatchObject({
+      _tag: "ConfigRootNotMapping",
+      message: "omp config.yml root must be a mapping",
+    });
   });
 
   it("survives a sync merge with the shipped SoT config", () => {
@@ -214,7 +272,7 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
 });
 
 describe("toggleOpenAiTier with ultrafast", () => {
-  const toggleUltra = (text: string) => toggleOpenAiTier(text, "ultrafast", parse);
+  const toggleUltra = (text: string) => Effect.runSync(runToggle(text, "ultrafast"));
 
   it("turns ultrafast on from none and changes only tier.openai", () => {
     const toggle = toggleUltra(CONFIG);
@@ -248,7 +306,7 @@ describe("toggleOpenAiTier with ultrafast", () => {
 });
 
 describe("toggleDeployedOpenAiTier", () => {
-  it("keeps a symlinked config.yml a link", () => {
+  it("keeps a symlinked config.yml a link", async () => {
     const root = mkdtempSync(join(tmpdir(), "omp-fast-link-"));
     roots.push(root);
     const dotfiles = join(root, "dotfiles");
@@ -257,9 +315,12 @@ describe("toggleDeployedOpenAiTier", () => {
     writeFileSync(linkTarget, CONFIG);
     const configPath = join(root, "config.yml");
     symlinkSync(linkTarget, configPath);
-    stubBunYaml();
 
-    const toggle = toggleDeployedOpenAiTier(configPath, "priority");
+    const toggle = await Effect.runPromise(
+      toggleDeployedOpenAiTier(configPath, "priority").pipe(
+        Effect.provide(Layer.mergeAll(BunServices.layer, readerLayer())),
+      ),
+    );
 
     expect(toggle).toMatchObject({ previous: "none", next: "priority" });
     expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
@@ -291,7 +352,9 @@ async function runRoot(
   });
 
   const exit = await Effect.runPromiseExit(
-    Command.runWith(rootCommand, { version: "x" })(argv).pipe(Effect.provide(BunServices.layer)),
+    Command.runWith(rootCommand, { version: "x" })(argv).pipe(
+      Effect.provide(Layer.mergeAll(BunServices.layer, readerLayer())),
+    ),
   );
   vi.restoreAllMocks();
 
@@ -310,7 +373,6 @@ function fastHome(waitMs: string): { readonly home: string; readonly agentDir: s
     vi.stubEnv(key, undefined);
   }
   vi.stubEnv("DOCKS_KIT_SYNC_LOCK_WAIT_MS", waitMs);
-  stubBunYaml();
   return { home, agentDir: join(home, ".omp", "agent") };
 }
 
@@ -474,6 +536,35 @@ describe("--fast refusals", () => {
     expect(run.output).toContain(message);
     expect(readFileSync(configPath, "utf8")).toBe(text);
   });
+});
+
+describe("--fast write failures", () => {
+  // Root ignores the folder mode, and Windows ignores a read-only folder.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "exits 1 with the write error and leaves config.yml unchanged when the atomic replacement fails",
+    async () => {
+      const { home, agentDir } = fastHome("100");
+      mkdirSync(agentDir, { recursive: true });
+      // The agent folder and both lock folders stay writable; the link target's
+      // folder does not, so replaceFile fails at its temporary file.
+      const target = join(home, "dotfiles");
+      mkdirSync(target);
+      const linkTarget = join(target, "config.yml");
+      writeFileSync(linkTarget, CONFIG);
+      symlinkSync(linkTarget, join(agentDir, "config.yml"));
+      chmodSync(target, 0o500);
+
+      try {
+        const run = await runRoot(["--fast"]);
+
+        expect(run.exitCode).toBe(1);
+        expect(run.output).toContain("EACCES");
+        expect(readFileSync(linkTarget, "utf8")).toBe(CONFIG);
+      } finally {
+        chmodSync(target, 0o700);
+      }
+    },
+  );
 });
 
 /**

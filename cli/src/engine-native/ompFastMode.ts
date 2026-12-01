@@ -5,10 +5,11 @@
  * what `/fast ultra` selects, and `none` omits `service_tier`. The SoT does not
  * declare `tier.openai`, so the additive sync merge keeps the toggled value.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { Context, Effect, FileSystem, Layer, Predicate, Schema } from "effect";
 import { isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
+import { errorMessage } from "./tidy";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
@@ -24,8 +25,85 @@ export interface FastToggle {
   readonly text: string;
 }
 
-/** A YAML reader that returns the plain value of a document; omp reads config.yml with `Bun.YAML.parse`. */
-export type YamlReader = (text: string) => unknown;
+/** The deployed config.yml does not exist. */
+export class ConfigMissing extends Schema.TaggedError<
+  ConfigMissing,
+  { readonly brand: unique symbol }
+>()("ConfigMissing", { message: Schema.String }) {}
+
+/** The kit's YAML parser or omp's reader rejects config.yml. */
+export class InvalidConfigYaml extends Schema.TaggedError<
+  InvalidConfigYaml,
+  { readonly brand: unique symbol }
+>()("InvalidConfigYaml", { message: Schema.String }) {}
+
+/** omp reads the root of config.yml as something other than a mapping. */
+export class ConfigRootNotMapping extends Schema.TaggedError<
+  ConfigRootNotMapping,
+  { readonly brand: unique symbol }
+>()("ConfigRootNotMapping", { message: Schema.String }) {}
+
+/** omp reads `tier` as a string, a number, or a list. */
+export class TierNotMapping extends Schema.TaggedError<
+  TierNotMapping,
+  { readonly brand: unique symbol }
+>()("TierNotMapping", { message: Schema.String }) {}
+
+/** The legacy key `serviceTier` sets omp's OpenAI tier. */
+export class LegacyServiceTier extends Schema.TaggedError<
+  LegacyServiceTier,
+  { readonly brand: unique symbol }
+>()("LegacyServiceTier", { message: Schema.String }) {}
+
+/** The rewrite would change another setting as omp reads it, or cannot be made. */
+export class RewriteChangesSettings extends Schema.TaggedError<
+  RewriteChangesSettings,
+  { readonly brand: unique symbol }
+>()("RewriteChangesSettings", { message: Schema.String }) {}
+
+/** The toggle refuses config.yml and writes nothing; the run exits 2 with `reason.message`. */
+export class TierToggleError extends Schema.TaggedError<
+  TierToggleError,
+  { readonly brand: unique symbol }
+>()("TierToggleError", {
+  reason: Schema.Union([
+    ConfigMissing,
+    InvalidConfigYaml,
+    ConfigRootNotMapping,
+    TierNotMapping,
+    LegacyServiceTier,
+    RewriteChangesSettings,
+  ]),
+}) {}
+
+/** The atomic write of config.yml failed; the run exits 1. */
+export class ConfigWriteError extends Schema.TaggedError<
+  ConfigWriteError,
+  { readonly brand: unique symbol }
+>()("ConfigWriteError", { message: Schema.String }) {}
+
+/** A YAML reader could not read a document. */
+export class YamlReadFailure extends Schema.TaggedError<
+  YamlReadFailure,
+  { readonly brand: unique symbol }
+>()("YamlReadFailure", { message: Schema.String }) {}
+
+/** The YAML reader of omp: `Bun.YAML.parse`, which returns the plain value of a document. */
+export class OmpYamlReader extends Context.Service<
+  OmpYamlReader,
+  { readonly read: (text: string) => Effect.Effect<unknown, YamlReadFailure> }
+>()("docks-kit/engine-native/OmpYamlReader") {
+  static readonly layer = Layer.succeed(
+    OmpYamlReader,
+    OmpYamlReader.of({
+      read: (text) =>
+        Effect.try({
+          try: () => Bun.YAML.parse(text),
+          catch: (cause) => new YamlReadFailure({ message: errorMessage(cause) }),
+        }),
+    }),
+  );
+}
 
 /**
  * The legacy `serviceTier` values from which omp's settings migration
@@ -41,64 +119,85 @@ const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   scale: true,
 };
 
+const refuse = (reason: TierToggleError["reason"]) => new TierToggleError({ reason });
+
 /**
  * Pure toggle over config.yml text; edits only `tier.openai`. Only `onTier`
- * counts as on, so any other tier switches to `onTier`. `readYaml` is omp's
- * reader: it classifies `tier` and gives the previous tier, and its reading
- * of the rewrite must equal its old reading with only `tier.openai` changed,
- * because this YAML writer and omp's reader disagree on some anchors,
- * aliases, and tags.
+ * counts as on, so any other tier switches to `onTier`. omp's reader
+ * classifies `tier` and gives the previous tier, and its reading of the
+ * rewrite must equal its old reading with only `tier.openai` changed, because
+ * this YAML writer and omp's reader disagree on some anchors, aliases, and
+ * tags.
  */
-export function toggleOpenAiTier(
+export const toggleOpenAiTier = Effect.fnUntraced(function* (
   configText: string,
   onTier: OpenAiOnTier,
-  readYaml: YamlReader,
-): FastToggle {
+): Effect.fn.Return<FastToggle, TierToggleError, OmpYamlReader> {
+  const reader = yield* OmpYamlReader;
   const doc = parseDocument(configText);
   const parseError = doc.errors[0];
   if (parseError !== undefined) {
-    throw new Error(`Invalid omp config.yml YAML: ${parseError.message}`);
+    return yield* refuse(
+      new InvalidConfigYaml({ message: `Invalid omp config.yml YAML: ${parseError.message}` }),
+    );
   }
-  const before = readYaml(configText) ?? {};
-  if ((doc.contents !== null && !isMap(doc.contents)) || !isRecord(before)) {
-    throw new Error("omp config.yml root must be a mapping");
+  const read = yield* reader
+    .read(configText)
+    .pipe(
+      Effect.mapError((failure) =>
+        refuse(
+          new InvalidConfigYaml({ message: `Invalid omp config.yml YAML: ${failure.message}` }),
+        ),
+      ),
+    );
+  const before = read ?? {};
+  if ((doc.contents !== null && !isMap(doc.contents)) || !Predicate.isObject(before)) {
+    return yield* refuse(
+      new ConfigRootNotMapping({ message: "omp config.yml root must be a mapping" }),
+    );
   }
   const tier = before["tier"];
-  if (tier !== undefined && tier !== null && !isRecord(tier)) {
-    throw new Error("omp config.yml key 'tier' must be a mapping");
+  if (tier !== undefined && tier !== null && !Predicate.isObject(tier)) {
+    return yield* refuse(
+      new TierNotMapping({ message: "omp config.yml key 'tier' must be a mapping" }),
+    );
   }
   const legacy = before["serviceTier"];
   if (
-    typeof legacy === "string" &&
+    Predicate.isString(legacy) &&
     Object.hasOwn(LEGACY_OPENAI_SERVICE_TIERS, legacy) &&
-    !(isRecord(tier) && "openai" in tier)
+    !(Predicate.isObject(tier) && "openai" in tier)
   ) {
-    throw new Error(
-      "omp config.yml sets the OpenAI tier through the legacy key 'serviceTier'; replace it with the tier values that omp derives from it (for each provider it sets), replace each alias of serviceTier with its value, then retry",
+    return yield* refuse(
+      new LegacyServiceTier({
+        message:
+          "omp config.yml sets the OpenAI tier through the legacy key 'serviceTier'; replace it with the tier values that omp derives from it (for each provider it sets), replace each alias of serviceTier with its value, then retry",
+      }),
     );
   }
 
-  const current = isRecord(tier) ? tier["openai"] : undefined;
-  const previous = typeof current === "string" && current !== "" ? current : FAST_OFF_TIER;
+  const current = Predicate.isObject(tier) ? tier["openai"] : undefined;
+  const previous = Predicate.isString(current) && current !== "" ? current : FAST_OFF_TIER;
   const next = previous === onTier ? FAST_OFF_TIER : onTier;
-  const refusal = new Error(
-    `omp config.yml cannot be rewritten without changing other settings that omp reads (a YAML anchor, alias, or tag that the parsers read differently); first replace each alias of an anchor on tier with its value, then set tier.openai to ${next} by hand`,
+  const refusal = refuse(
+    new RewriteChangesSettings({
+      message: `omp config.yml cannot be rewritten without changing other settings that omp reads (a YAML anchor, alias, or tag that the parsers read differently); first replace each alias of an anchor on tier with its value, then set tier.openai to ${next} by hand`,
+    }),
   );
 
-  let text: string;
-  let after: unknown;
-  try {
-    if (tier === null) replaceNullTier(doc);
-    doc.setIn(["tier", "openai"], next);
-    text = doc.toString();
-    after = readYaml(text);
-  } catch {
-    throw refusal;
-  }
-  const expected = { ...before, tier: { ...(isRecord(tier) ? tier : {}), openai: next } };
-  if (!sameValue(after, expected)) throw refusal;
+  const text = yield* Effect.try({
+    try: () => {
+      if (tier === null) replaceNullTier(doc);
+      doc.setIn(["tier", "openai"], next);
+      return doc.toString();
+    },
+    catch: () => refusal,
+  });
+  const after = yield* reader.read(text).pipe(Effect.mapError(() => refusal));
+  const expected = { ...before, tier: { ...(Predicate.isObject(tier) ? tier : {}), openai: next } };
+  if (!sameValue(after, expected)) return yield* refusal;
   return { previous, next, text };
-}
+});
 
 /**
  * omp reads this `tier` as null, which it treats as no tier setting, so
@@ -112,10 +211,6 @@ function replaceNullTier(doc: Document): void {
     map.comment = node.comment;
   }
   doc.set("tier", map);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** The objects of two readings that a comparison has paired, in both directions. */
@@ -139,7 +234,7 @@ function sameValue(
   pairing: Pairing = { leftToRight: new Map(), rightToLeft: new Map() },
 ): boolean {
   if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (!Predicate.isObjectOrArray(a) || !Predicate.isObjectOrArray(b)) return false;
   const partner = pairing.leftToRight.get(a);
   if (partner !== undefined || pairing.rightToLeft.has(b)) {
     return partner === b && pairing.rightToLeft.get(b) === a;
@@ -154,34 +249,41 @@ function sameValue(
       a.every((item, index) => sameValue(item, b[index], pairing))
     );
   }
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  const keys = Object.keys(left);
-  const otherKeys = Object.keys(right);
+  const keys = Object.keys(a);
+  const otherKeys = Object.keys(b);
   return (
     keys.length === otherKeys.length &&
-    keys.every(
-      (key, index) => otherKeys[index] === key && sameValue(left[key], right[key], pairing),
-    )
+    keys.every((key, index) => otherKeys[index] === key && sameValue(a[key], b[key], pairing))
   );
 }
 
-/** Throw the error of the toggle when the deployed config.yml is missing. */
-export function requireDeployedConfig(configPath: string): void {
-  if (!existsSync(configPath)) {
-    throw new Error(`${configPath} does not exist; run 'docks-kit sync' first`);
+/** Refuse the toggle when the deployed config.yml is missing. */
+export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
+  configPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(configPath))) {
+    return yield* refuse(
+      new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
+    );
   }
-}
+});
 
 /**
  * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
- * atomic 0600 write, checked against `Bun.YAML.parse`, the reader of omp and
- * of the Bun runtime that runs the CLI. replaceFile writes through a
- * symlinked config.yml, so the link stays.
+ * atomic 0600 write, checked against omp's reader. replaceFile writes through
+ * a symlinked config.yml, so the link stays.
  */
-export function toggleDeployedOpenAiTier(configPath: string, onTier: OpenAiOnTier): FastToggle {
-  requireDeployedConfig(configPath);
-  const toggle = toggleOpenAiTier(readFileSync(configPath, "utf8"), onTier, Bun.YAML.parse);
-  replaceFile(configPath, toggle.text, { mode: 0o600 });
+export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
+  configPath: string,
+  onTier: OpenAiOnTier,
+) {
+  yield* requireDeployedConfig(configPath);
+  const fs = yield* FileSystem.FileSystem;
+  const toggle = yield* toggleOpenAiTier(yield* fs.readFileString(configPath), onTier);
+  yield* Effect.try({
+    try: () => replaceFile(configPath, toggle.text, { mode: 0o600 }),
+    catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),
+  });
   return toggle;
-}
+});

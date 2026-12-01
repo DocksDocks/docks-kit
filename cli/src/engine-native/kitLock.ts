@@ -20,7 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleepMs } from "node:timers/promises";
 
 /** The default time between two tries. */
-const POLL_MS = 50;
+export const KIT_LOCK_POLL_MS = 50;
 /** SQLite primary result code SQLITE_BUSY: another connection holds a conflicting lock. */
 const SQLITE_BUSY = 5;
 
@@ -71,6 +71,50 @@ function tryBegin(connection: DatabaseSync): boolean {
 }
 
 /**
+ * Open the lock database at `path`, with `busy_timeout` 0 so that a busy lock
+ * fails at once. Make its directory with mode 0700 first, unless
+ * `privateDirectory` is false.
+ */
+function openLockConnection(path: string, privateDirectory: boolean | undefined): DatabaseSync {
+  if (privateDirectory !== false) {
+    const directory = dirname(path);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    chmodSync(directory, 0o700);
+  }
+  const connection = new DatabaseSync(path);
+  try {
+    connection.exec("PRAGMA busy_timeout = 0");
+  } catch (cause) {
+    connection.close();
+    throw cause;
+  }
+  return connection;
+}
+
+/**
+ * Try once to take the lock at `path`, with no wait. Return the lock, or
+ * `undefined` when another connection holds it. Any other failure closes the
+ * connection and throws. A caller that waits polls this between its sleeps.
+ */
+export function tryAcquireKitLock(
+  path: string,
+  options: Pick<KitLockOptions, "privateDirectory">,
+): KitLock | undefined {
+  const connection = openLockConnection(path, options.privateDirectory);
+  try {
+    if (tryBegin(connection)) {
+      heldConnections.add(connection);
+      return { path, connection };
+    }
+  } catch (cause) {
+    connection.close();
+    throw cause;
+  }
+  connection.close();
+  return undefined;
+}
+
+/**
  * Take the lock at `path`. Make its directory with mode 0700 when necessary,
  * unless `privateDirectory` is false. Return `held` when another connection,
  * in this process or in another process, keeps the lock past the wait bound.
@@ -81,18 +125,12 @@ export async function acquireKitLock(
 ): Promise<KitLockResult> {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => sleepMs(ms));
-  const pollMs = options.pollMs ?? POLL_MS;
+  const pollMs = options.pollMs ?? KIT_LOCK_POLL_MS;
   const deadline = now() + options.waitMs;
 
-  if (options.privateDirectory !== false) {
-    const directory = dirname(path);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    chmodSync(directory, 0o700);
-  }
-  const connection = new DatabaseSync(path);
+  const connection = openLockConnection(path, options.privateDirectory);
   try {
     // A busy lock must fail at once; this loop does the wait.
-    connection.exec("PRAGMA busy_timeout = 0");
     for (;;) {
       if (tryBegin(connection)) {
         heldConnections.add(connection);
