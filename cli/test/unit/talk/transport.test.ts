@@ -19,7 +19,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { Effect, Exit, Fiber, Layer, Logger, Option, Predicate, type Scope } from "effect";
+import {
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Predicate,
+  Scheduler,
+  type Scope,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +46,7 @@ import {
   type Listener,
   type ListenerStatus,
   closeAfterDefect,
+  firstUnreserved,
   makeListener,
 } from "../../../talk/transport/listener";
 import {
@@ -406,6 +417,35 @@ describe("withdrawal fence of held requests", () => {
   });
 });
 
+describe("generated instance ids", () => {
+  /** A draw that gives `candidates` in order and counts the draws. */
+  const drawing = (candidates: ReadonlyArray<string>) => {
+    const drawn: Array<string> = [];
+    const draw = (): string => {
+      const next = candidates[drawn.length];
+      if (next === undefined) throw new Error("no candidate left");
+      drawn.push(next);
+      return next;
+    };
+    return { draw, drawn };
+  };
+
+  it("draws again past each reserved id and gives the first unreserved one", () => {
+    // The listener reserves the ids of live and withdrawn registrations; a withdrawn one can
+    // still have a pending removal of its entry.
+    const reserved = new Set(["live-id", "withdrawn-id"]);
+    const { draw, drawn } = drawing(["withdrawn-id", "live-id", "fresh-id", "later-id"]);
+    expect(firstUnreserved(reserved, draw)).toBe("fresh-id");
+    expect(drawn).toEqual(["withdrawn-id", "live-id", "fresh-id"]);
+  });
+
+  it("takes the first draw when no id is reserved by it", () => {
+    const { draw, drawn } = drawing(["fresh-id", "later-id"]);
+    expect(firstUnreserved(new Set(["live-id"]), draw)).toBe("fresh-id");
+    expect(drawn).toEqual(["fresh-id"]);
+  });
+});
+
 describe("processAlive (E6)", () => {
   const failing = (code: string) => () => {
     throw Object.assign(new Error(code), { code });
@@ -575,6 +615,57 @@ const statusUntil = (
       yield* TestClock.withLive(Effect.sleep(25));
     }
   });
+
+/** The phase of the one registration of a listener, as its status shows it. */
+interface Phase {
+  readonly live: boolean | undefined;
+  readonly stale: boolean | undefined;
+  readonly heldRequests: number;
+}
+
+/**
+ * A scheduler that records the phase of `listener` each time a fiber schedules
+ * a task, then dispatches the task with the default scheduler. A fiber that
+ * runs with it and a budget of one operation (`Scheduler.MaxOpsBeforeYield`)
+ * yields before each operation, so the record shows its state between any two
+ * of its operations. Consecutive equal phases are recorded once.
+ */
+const phaseRecorder = (listener: Listener) => {
+  const phases: Array<Phase> = [];
+  const record = (): void => {
+    const { heldRequests, registrations } = Effect.runSync(listener.status);
+    const phase: Phase = {
+      live: registrations[0]?.live,
+      stale: registrations[0]?.stale,
+      heldRequests,
+    };
+    const last = phases.at(-1);
+    if (
+      last === undefined ||
+      last.live !== phase.live ||
+      last.stale !== phase.stale ||
+      last.heldRequests !== phase.heldRequests
+    ) {
+      phases.push(phase);
+    }
+  };
+  const inner = new Scheduler.MixedScheduler();
+  const scheduler: Scheduler.Scheduler = {
+    executionMode: inner.executionMode,
+    shouldYield: (fiber) => inner.shouldYield(fiber),
+    makeDispatcher: () => {
+      const dispatcher = inner.makeDispatcher();
+      return {
+        scheduleTask: (task, priority) => {
+          record();
+          dispatcher.scheduleTask(task, priority);
+        },
+        flush: () => dispatcher.flush(),
+      };
+    },
+  };
+  return { phases, scheduler };
+};
 
 describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () => {
   let base = "";
@@ -793,6 +884,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             yield* listener.withdraw(registration);
             expect((yield* listener.status).pendingRemovals).toEqual([registration.fileName]);
             expect(existsSync(path)).toBe(true);
+            // A registration of the same session starts while the removal is pending: its
+            // generated id is another one, so the retried removal must leave its entry alone.
+            const replacement = yield* register(listener, "withdrawn");
+            expect(replacement.instanceId).not.toBe(registration.instanceId);
+            const replacementPath = join(folder, replacement.fileName);
+            expect(existsSync(replacementPath)).toBe(true);
             blockRemoval = false;
             yield* TestClock.adjust(REPAIR_MS);
             yield* promised(() => waitFor(() => !existsSync(path), SETTLE_MS, "the removal"));
@@ -801,9 +898,13 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               yield* promised(() => sleep(100));
             }
             expect(existsSync(path)).toBe(false);
+            expect(existsSync(replacementPath)).toBe(true);
             const status = yield* listener.status;
             expect(status.pendingRemovals).toEqual([]);
-            expect(status.registrations.map((item) => item.live)).toEqual([false]);
+            expect(status.registrations).toMatchObject([
+              { fileName: registration.fileName, live: false },
+              { fileName: replacement.fileName, live: true, stale: false },
+            ]);
           }),
       );
     } finally {
@@ -904,8 +1005,26 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               (status) => started && status.heldRequests === 1,
               "the held request",
             );
-            const withdrawal = yield* Effect.forkChild(listener.withdraw(registration));
-            yield* Effect.promise(() => releasing.promise);
+            // Each operation of the withdrawal yields, so the recorder sees every phase it passes.
+            const recorder = phaseRecorder(listener);
+            const withdrawal = yield* Effect.forkChild(
+              listener
+                .withdraw(registration)
+                .pipe(
+                  Effect.provideService(Scheduler.Scheduler, recorder.scheduler),
+                  Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+                ),
+            );
+            // The release entry, raced against the end of the withdrawal and bounded in live
+            // time: a withdrawal that never enters the release fails here, and the scope closes.
+            const entered = yield* Effect.raceFirst(
+              Effect.as(
+                Effect.promise(() => releasing.promise),
+                "release",
+              ),
+              Effect.as(Fiber.await(withdrawal), "withdrawal end"),
+            ).pipe(Effect.timeoutOption(SETTLE_MS), TestClock.withLive);
+            expect(Option.getOrElse(entered, () => "timeout")).toBe("release");
             // The interruption arrives after admission stopped: the withdrawal still ends.
             const interrupting = yield* Effect.forkChild(Fiber.interrupt(withdrawal), {
               startImmediately: true,
@@ -913,6 +1032,13 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             releaseGate.resolve();
             yield* Fiber.join(interrupting);
             expect(Exit.hasInterrupts(yield* Fiber.await(withdrawal))).toBe(true);
+            // The withdrawal stopped admission and took the held request in one step, kept the
+            // stale mark while it drained, and dropped it with the descriptor before the release.
+            expect(recorder.phases).toEqual([
+              { live: true, stale: true, heldRequests: 1 },
+              { live: false, stale: true, heldRequests: 0 },
+              { live: false, stale: false, heldRequests: 0 },
+            ]);
             // The held set ended before the release, and the file goes only after the descriptor.
             expect(order).toEqual(["release", "remove"]);
             expect(releaseStart).toMatchObject({

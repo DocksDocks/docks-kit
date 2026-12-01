@@ -251,6 +251,19 @@ type HandshakeEnd =
 const targetKey = (instanceId: string, sessionId: string): string =>
   `${instanceId}\u0000${sessionId}`;
 
+/**
+ * The first candidate of `draw` that `reserved` does not hold. The listener draws
+ * each generated instance id with it from the served ids under the registration
+ * lock, so a generated id never names a live or withdrawn registration, nor the
+ * entry of a pending removal.
+ */
+export const firstUnreserved = (reserved: ReadonlySet<string>, draw: () => string): string => {
+  for (;;) {
+    const candidate = draw();
+    if (!reserved.has(candidate)) return candidate;
+  }
+};
+
 export interface Listener {
   /** Registers a session; one listener can hold several live registrations of one session id. */
   readonly register: (input: RegistrationInput) => Effect.Effect<Registration, TalkRegisterError>;
@@ -469,14 +482,6 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     yield* registry.release(previous);
   });
 
-  /** A random instance id that no served registration holds; it is drawn under the lock. */
-  const unusedInstanceId = (): string => {
-    for (;;) {
-      const instanceId = randomNameHex();
-      if (!servedIds.has(instanceId)) return instanceId;
-    }
-  };
-
   const register = Effect.fn("TalkListener.register")(function* (input: RegistrationInput) {
     const sessionId = yield* decodeSessionId(input.sessionId).pipe(
       Effect.mapError(
@@ -506,7 +511,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         yield* registry.prepare;
         if (bound === undefined) bound = yield* bind;
         // A generated id is never a reserved one, so no pending removal names its entry.
-        const instanceId = chosen ?? unusedInstanceId();
+        const instanceId = chosen ?? firstUnreserved(servedIds, randomNameHex);
         const identity: ServedIdentity = {
           instanceId,
           sessionId,
