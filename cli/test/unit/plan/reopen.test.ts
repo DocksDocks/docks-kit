@@ -831,6 +831,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   );
 
   it(
+    "reopen refuses an assigned viewer without a login in its pre-write response",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("viewer login missing from guarded read", {
+        assignees: ["plan-agent"],
+      });
+      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      context.updateState((state) => {
+        state.issueViewOmitsViewerLoginOnce = plan.number;
+      });
+      refuse(reopen(context, plan), `plan #${plan.number} is owned by undefined`);
+      expect(context.issue(plan.number).state).toBe("CLOSED");
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "reopen refuses a plan that another login claims after the settle-wait read, right before the write",
     () => {
       const context = planCliContext();

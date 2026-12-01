@@ -966,8 +966,7 @@ const decodeClosingReferences = malformed(
   "closing issue references",
 );
 
-// An unmerged pull request returns only its number and merge status. A merged one includes its timestamp,
-// destination, description, closing references for this plan, and whether its own merge landed the change.
+// `closesPlan` means GitHub lists this repository's plan among the issues closed by the merged pull request.
 export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   number: number,
   planNumber: number,
