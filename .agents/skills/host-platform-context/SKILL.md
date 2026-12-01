@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/exec.ts
-      lines: "1-346"
+      lines: "1-351"
     - path: cli/src/engine-native/deps.ts
       lines: "1-224"
     - path: cli/src/engine-native/os/types.ts
@@ -28,7 +28,7 @@ metadata:
     - path: cli/src/engine-native/processes.ts
       lines: "1-16"
     - path: cli/src/engine-native/logger.ts
-      lines: "1-196"
+      lines: "1-192"
     - path: cli/src/engine-native/services.ts
       lines: "1-88"
     - path: cli/src/services.ts
