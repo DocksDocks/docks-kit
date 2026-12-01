@@ -177,8 +177,13 @@ export class HeldRequests {
   /** Ends the set: gives every held id and admits no more. */
   end(): ReadonlyArray<number> {
     const ids = this.#ids;
-    this.#ids = undefined;
+    this.discard();
     return ids === undefined ? [] : [...ids];
+  }
+
+  /** A closed connection cannot send replies. Drop its claims without copying request IDs. */
+  discard(): void {
+    this.#ids = undefined;
   }
 }
 
@@ -421,7 +426,10 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       Effect.ignore,
       Effect.ensuring(
         Effect.andThen(
-          Effect.sync(() => served.connections.delete(link)),
+          Effect.sync(() => {
+            link.held.discard();
+            served.connections.delete(link);
+          }),
           connection.finish,
         ),
       ),

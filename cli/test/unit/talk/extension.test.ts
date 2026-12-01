@@ -3575,6 +3575,9 @@ describe("handover action of the talk tool (#260)", () => {
       await vi.advanceTimersByTimeAsync(1);
       // The new pair is in the registry, and this binding has not taken it yet.
       const fresh = network.only("s-alpha-2");
+      // A further repair tick must not publish a second pair while the first registration waits.
+      await vi.advanceTimersByTimeAsync(REPAIR_INTERVAL_MS);
+      expect(network.only("s-alpha-2").instanceId).toBe(fresh.instanceId);
       const result = await startHandover(alpha, { instance: fresh.instanceId }).call;
       expect(result).toEqual(
         failed(HANDOVER_OWN_TARGET, { instanceId: fresh.instanceId, outcome: "failed" }),

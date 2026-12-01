@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { type Server, type Socket, connect, createServer } from "node:net";
+import { type Server, Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -461,6 +461,28 @@ describe("processAlive (E6)", () => {
 });
 
 describe("bounded connection input", () => {
+  it("pauses only above the byte limit and resumes when the queue returns to the limit", async () => {
+    const socket = new Socket();
+    try {
+      const connection = await Effect.runPromise(makeConnection(socket));
+      const first = frame(1);
+      const remainder = frame(
+        "x".repeat(MAX_BUFFERED_BYTES - first.byteLength - frame("").byteLength),
+      );
+      socket.emit("data", first);
+      socket.emit("data", remainder);
+      expect(connection.bufferedBytes()).toBe(MAX_BUFFERED_BYTES);
+      expect(socket.isPaused()).toBe(false);
+      socket.emit("data", first);
+      expect(socket.isPaused()).toBe(true);
+      expect(await Effect.runPromise(connection.read)).toBe(1);
+      expect(connection.bufferedBytes()).toBe(MAX_BUFFERED_BYTES);
+      expect(socket.isPaused()).toBe(false);
+    } finally {
+      socket.destroy();
+    }
+  });
+
   it("pauses the socket above one maximum frame of unread input and resumes as reads drain it", async () => {
     const server: Server = createServer();
     const accepted = Promise.withResolvers<Socket>();
