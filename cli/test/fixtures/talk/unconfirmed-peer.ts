@@ -21,7 +21,7 @@ mock.module(
           return {
             kind: "unconfirmed",
             reason: "fixture: peer exit was not confirmed after SIGKILL",
-            stderr: result.stderr || "fixture shutdown diagnostic",
+            stderr: `${result.stderr}\nfixture shutdown diagnostic`,
           };
         },
       };
