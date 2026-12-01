@@ -70,7 +70,12 @@ import {
   TalkPosixSystem,
   TalkTrustError,
 } from "../../../../cli/talk/transport/trustPosix.ts";
-import { PEER_CLOSE_MS, peerShutdown, type PeerResult } from "./smokePeerShutdown.ts";
+import {
+  PEER_CLOSE_MS,
+  peerSessionFailure,
+  peerShutdown,
+  type PeerResult,
+} from "./smokePeerShutdown.ts";
 import {
   type Attribution,
   decodeAttribution,
@@ -2092,9 +2097,7 @@ interface RpcStart {
 }
 
 /**
- * Starts omp in RPC mode. The handle comes at spawn, apart from the ready line, so a mode records the process
- * before it waits: a peer that exits or stalls before its ready line still gets its final scan, its close, and
- * its exit result.
+ * Returns the peer handle before readiness so both modes can scan and close it even if startup stalls.
  */
 function startRpcOmp(
   argv: readonly string[],
@@ -2109,7 +2112,7 @@ function startRpcOmp(
   const waiting = new Map<string, Deferred<Json>>();
   const ready = Promise.withResolvers<void>();
   const output = createInterface({ input: child.stdout });
-  const shutdown = peerShutdown({
+  const shutdown = peerShutdown(child, {
     endInput: () => child.stdin.end(),
     signal: (signal) => child.kill(signal),
     unref: () => child.unref(),
@@ -2152,8 +2155,6 @@ function startRpcOmp(
       );
     else reply.resolve(message["data"] ?? null);
   });
-  child.once("exit", shutdown.exited);
-  child.once("close", shutdown.pipesClosed);
 
   const send = (rpcCommand: JsonObject): Promise<Json> => {
     if (ended) return Promise.reject(new Error("the peer omp has ended"));
@@ -2168,12 +2169,6 @@ function startRpcOmp(
     peer: { pid: child.pid, send, close: shutdown.close },
     ready: withTimeout(ready.promise, STEP_TIMEOUT_MS, "the ready line of the peer omp"),
   };
-}
-
-function peerSessionFailure(result: PeerResult | null, excerpt: (stderr: string) => string): string {
-  if (result === null) return "the peer omp did not run";
-  if (result.kind === "unconfirmed") return result.reason;
-  return result.code === 0 ? "" : `the peer omp exited ${result.code}: ${excerpt(result.stderr)}`;
 }
 
 /**
@@ -2409,8 +2404,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     reportRegistry();
   };
   try {
-    // The peer: omp in RPC mode. Its first provider turn answers the driver's prompt. The mode holds its handle
-    // before the ready line, so a peer that ends or stalls first still gets its final scan and its exit result.
+    // The peer's first provider turn answers the driver's prompt.
     const started = startRpcOmp(
       ["--mode", "rpc", "--model", `${MODEL_PROVIDER}/${PEER_MODEL_ID}`, "--no-title"],
       run.workDir,
@@ -2755,9 +2749,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     results.set(step, error instanceof Error ? error.message : String(error));
   }
 
-  // The sender ends after its next turn, and a slow peer turn that still waits ends; a sender that still
-  // waits in a tool call is stopped. After a failed step, the peer ends here too; a peer that exited or stalled
-  // before its ready line is still open here, so it gets its final scan and its exit result as well.
+  // Finish any pending turns. After a failed step, scan the peer before closing its handle.
   await finalScan(senderAttributed);
   sender.finish();
   peerModel.release();
@@ -3198,8 +3190,7 @@ class TerminalOmp {
 }
 
 /**
- * One omp process of a talk mode: not started, open while the driver holds a handle to close (whether or not the
- * process passed its readiness check), or closed with its exit result.
+ * An open handle needs cleanup even before readiness. A closed handle has a shutdown result, not proof of exit.
  */
 type FixtureProcess<Handle, Completion> =
   | { readonly kind: "absent" }
@@ -3858,8 +3849,6 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     await screen.waitFor(UI_READY_TEXT, 0, "footer with the model name");
     if (checks === OLD_OMP_CHECKS) await oldOmpFlow(screen);
     else {
-      // The mode holds the peer handle before the ready line, so a peer that ends or stalls first still gets its
-      // final scan and its exit result.
       const started = startRpcOmp(
         ["--mode", "rpc", "--model", `${MODEL_PROVIDER}/${PEER_MODEL_ID}`, "--no-title"],
         run.workDir,

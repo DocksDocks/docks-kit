@@ -6,6 +6,26 @@ export type PeerResult =
   | { readonly kind: "exited"; readonly code: number | null; readonly stderr: string }
   | { readonly kind: "unconfirmed"; readonly reason: string; readonly stderr: string };
 
+function exitReason(code: number | null): string {
+  return code === null ? "a signal terminated the peer omp" : `the peer omp exited ${code}`;
+}
+
+export function peerSessionFailure(
+  result: PeerResult | null,
+  excerpt: (stderr: string) => string,
+): string {
+  if (result === null) return "the peer omp did not run";
+  if (result.kind === "exited" && result.code === 0) return "";
+  const reason = result.kind === "unconfirmed" ? result.reason : exitReason(result.code);
+  const detail = excerpt(result.stderr);
+  return detail ? `${reason}: ${detail}` : reason;
+}
+
+interface PeerEvents {
+  once(event: "exit", listener: (code: number | null) => void): unknown;
+  once(event: "close", listener: () => void): unknown;
+}
+
 export interface PeerControls {
   readonly endInput: () => void;
   readonly signal: (signal: "SIGTERM" | "SIGKILL") => void;
@@ -15,8 +35,6 @@ export interface PeerControls {
 }
 
 export interface PeerShutdown {
-  readonly exited: (code: number | null) => void;
-  readonly pipesClosed: () => void;
   readonly failedToStart: () => void;
   readonly close: () => Promise<PeerResult>;
 }
@@ -27,7 +45,7 @@ type Phase =
   | { readonly kind: "draining"; readonly timer: NodeJS.Timeout; readonly code: number | null };
 
 /** Deadlines for sending signals stop at exit, even if a descendant holds the output pipes. */
-export function peerShutdown(controls: PeerControls): PeerShutdown {
+export function peerShutdown(events: PeerEvents, controls: PeerControls): PeerShutdown {
   let phase: Phase = { kind: "running" };
   const result = Promise.withResolvers<PeerResult>();
 
@@ -43,7 +61,7 @@ export function peerShutdown(controls: PeerControls): PeerShutdown {
     result.resolve({
       kind: "exited",
       code,
-      stderr: controls.release(`the peer omp exited ${code}`),
+      stderr: controls.release(exitReason(code)),
     });
   }
 
@@ -65,13 +83,14 @@ export function peerShutdown(controls: PeerControls): PeerShutdown {
     else controls.signal(stage);
   }
 
+  events.once("exit", (code) => {
+    if (phase.kind === "done" || phase.kind === "draining") return;
+    clearDeadline();
+    phase = { kind: "draining", code, timer: setTimeout(finish, RPC_OUTPUT_DRAIN_MS) };
+  });
+  events.once("close", finish);
+
   return {
-    exited: (code) => {
-      if (phase.kind === "done" || phase.kind === "draining") return;
-      clearDeadline();
-      phase = { kind: "draining", code, timer: setTimeout(finish, RPC_OUTPUT_DRAIN_MS) };
-    },
-    pipesClosed: finish,
     failedToStart: () => {
       if (phase.kind === "running" || phase.kind === "stopping")
         unconfirmed("the peer omp did not start");
