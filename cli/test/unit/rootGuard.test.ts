@@ -67,6 +67,10 @@ function spawnError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`spawnSync git ${code}`), { code });
 }
 
+function gitMissing(): GitResult {
+  return { status: null, signal: null, stdout: "", stderr: "", error: spawnError("ENOENT") };
+}
+
 describe("rootGuard", () => {
   beforeEach(() => {
     state.files = {};
@@ -106,6 +110,9 @@ describe("rootGuard", () => {
       expect.arrayContaining(["--untracked-files=all"]),
       expect.anything(),
     );
+    // Teardown rehashes only the setup baseline, not the new entry.
+    const read = mocks.readFileSync.mock.calls.map(([path]) => repoPath(path));
+    expect(read).toEqual(["scratch/a.txt", "scratch/a.txt"]);
   });
 
   it("stays quiet when status and content are unchanged", async () => {
@@ -190,11 +197,41 @@ describe("rootGuard", () => {
     expect(mocks.readdirSync).not.toHaveBeenCalled();
   });
 
+  it("stays quiet and skips rehashing when git disappears after a porcelain setup", async () => {
+    const guard = await loadGuard();
+    gitStatus(" M SoT/.omp/config.yml");
+    state.files["SoT/.omp/config.yml"] = "dirty";
+    guard.setup();
+    expect(mocks.readFileSync).toHaveBeenCalledTimes(1);
+
+    state.repo = gitMissing();
+    state.names = ["cli", "stray.txt"];
+    state.files["SoT/.omp/config.yml"] = "overwritten";
+    expect(() => guard.teardown()).not.toThrow();
+    expect(process.exitCode).toBe(ORIGINAL_EXIT_CODE);
+    expect(mocks.readdirSync).toHaveBeenCalledTimes(1);
+    expect(mocks.readFileSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays quiet when git appears after a names setup", async () => {
+    const guard = await loadGuard();
+    state.repo = gitMissing();
+    state.names = ["cli"];
+    guard.setup();
+
+    state.repo = { status: 0, signal: null, stdout: "true\n", stderr: "", error: undefined };
+    gitStatus(" M cli/src/main.ts", "?? stray.txt");
+    state.files["cli/src/main.ts"] = "edited";
+    state.files["stray.txt"] = "stray";
+    expect(() => guard.teardown()).not.toThrow();
+    expect(process.exitCode).toBe(ORIGINAL_EXIT_CODE);
+    expect(mocks.spawnSync.mock.calls.some(([, args]) => args[0] === "status")).toBe(true);
+    // A names baseline carries no fingerprints, and teardown hashes none.
+    expect(mocks.readFileSync).not.toHaveBeenCalled();
+  });
+
   it.each<[string, GitResult]>([
-    [
-      "git is not installed",
-      { status: null, signal: null, stdout: "", stderr: "", error: spawnError("ENOENT") },
-    ],
+    ["git is not installed", gitMissing()],
     [
       "the checkout is not a git work tree",
       {

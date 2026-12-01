@@ -12,6 +12,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import type * as ChildProcessModule from "node:child_process";
 import type * as FsModule from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -58,6 +59,31 @@ vi.mock("node:fs", async () => {
     readFileSync: faulty("readFileSync", actual.readFileSync),
     unlinkSync: faulty("unlinkSync", actual.unlinkSync),
   };
+});
+
+const dockerChecks = vi.hoisted(() => ({
+  /**
+   * When set, takes each `docker` call of the extension in place of a
+   * process. `reply` ends the call with exit code 0 and `stdout`.
+   */
+  answer: undefined as
+    | ((args: ReadonlyArray<string>, reply: (stdout: string) => void) => void)
+    | undefined,
+}));
+
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof ChildProcessModule>("node:child_process");
+  type Callback = (error: Error | null, stdout: string, stderr: string) => void;
+  function execFile(...call: Array<unknown>): unknown {
+    const [file, args, , callback] = call;
+    const answer = dockerChecks.answer;
+    if (file !== "docker" || answer === undefined) {
+      return Reflect.apply(actual.execFile, undefined, call);
+    }
+    answer(args as ReadonlyArray<string>, (stdout) => (callback as Callback)(null, stdout, ""));
+    return undefined;
+  }
+  return { ...actual, execFile };
 });
 
 import docksKitOmp, {
@@ -110,6 +136,7 @@ function worktrees(command: string): Array<string> {
 afterEach(() => {
   faults.pending.length = 0;
   faults.seen.length = 0;
+  dockerChecks.answer = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -142,6 +169,25 @@ describe("splitShellSegments", () => {
   it("skips a heredoc body", () => {
     expect(splitShellSegments("cat > f <<'EOF'\ndon't run & this\nEOF\necho done")).toEqual([
       { words: ["cat", ">", "f", "<<EOF"], background: false },
+      { words: ["echo", "done"], background: false },
+    ]);
+  });
+
+  it("keeps an empty quoted word and starts no word at a line continuation", () => {
+    expect(splitShellSegments(`a '' "" b`)).toEqual([
+      { words: ["a", "", "", "b"], background: false },
+    ]);
+    expect(splitShellSegments("'' && b")).toEqual([
+      { words: [""], background: false },
+      { words: ["b"], background: false },
+    ]);
+    expect(splitShellSegments("echo ''#x")).toEqual([{ words: ["echo", "#x"], background: false }]);
+    expect(splitShellSegments("a \\\nb")).toEqual([{ words: ["a", "b"], background: false }]);
+  });
+
+  it("ends a heredoc with an empty quoted delimiter at the first empty line", () => {
+    expect(splitShellSegments("cat << ''\nrm -rf x & y\n\necho done")).toEqual([
+      { words: ["cat", "<<", ""], background: false },
       { words: ["echo", "done"], background: false },
     ]);
   });
@@ -1460,6 +1506,80 @@ describe("extension handlers", () => {
       | { additionalContext: string }
       | undefined;
     expect(result?.additionalContext).toContain(`the temporary file ${file}`);
+  });
+
+  describe("overlapping stops", () => {
+    type StopResult = { continue: boolean; additionalContext: string } | undefined;
+
+    /** Ends the stop check of each earlier record in this file, so a test sees only its own. */
+    async function settleRecords(stop: Handler): Promise<void> {
+      dockerChecks.answer = (_args, reply) => reply("");
+      await stop({ stop_hook_active: false }, {});
+    }
+
+    /** Holds each docker check of the extension until the test calls its reply. */
+    function holdDockerChecks(): Array<(stdout: string) => void> {
+      const replies: Array<(stdout: string) => void> = [];
+      dockerChecks.answer = (_args, reply) => replies.push(reply);
+      return replies;
+    }
+
+    it("keeps a reminded key when an overlapping stop finds it gone later", async () => {
+      const { handlers } = load();
+      const stop = handlers.get("session_stop")!;
+      await settleRecords(stop);
+      const directory = join(sandbox(), "scratch", "late-ab12");
+      const containerId = "1a".repeat(32);
+      const container = `the container ${containerId.slice(0, 12)}`;
+      await bash(handlers, "docks-kit scratch new late", `${directory}\n`);
+      await bash(handlers, "docker run -d --rm img", `${containerId}\n`);
+      const replies = holdDockerChecks();
+
+      // The first stop finds the directory missing, then waits for its
+      // container check; the second stop finds both and ends first.
+      const late = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
+      mkdirSync(directory, { recursive: true });
+      const early = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
+      expect(replies).toHaveLength(2);
+      replies[1]!("present\n");
+      const earlyText = (await early)?.additionalContext;
+      expect(earlyText).toContain(`the scratch directory ${directory}`);
+      expect(earlyText).toContain(container);
+      replies[0]!("present\n");
+      const lateText = (await late)?.additionalContext;
+      expect(lateText).toContain(container);
+      expect(lateText).not.toContain(directory);
+
+      // A repeated creation gets its notice, and the key stays reminded.
+      expect(await bash(handlers, "docks-kit scratch new late", `${directory}\n`)).toBe(
+        creationReminder({ kind: "scratch", path: directory }),
+      );
+      dockerChecks.answer = (_args, reply) => reply("present\n");
+      expect(await stop({ stop_hook_active: false }, {})).toBeUndefined();
+    });
+
+    it("removes a missing key even if it was recorded again during the stop", async () => {
+      const { handlers } = load();
+      const stop = handlers.get("session_stop")!;
+      await settleRecords(stop);
+      const directory = join(sandbox(), "scratch", "again-ab12");
+      const containerId = "2b".repeat(32);
+      await bash(handlers, "docks-kit scratch new again", `${directory}\n`);
+      await bash(handlers, "docker run -d --rm img", `${containerId}\n`);
+      const replies = holdDockerChecks();
+
+      const checking = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
+      mkdirSync(directory, { recursive: true });
+      expect(await bash(handlers, "docks-kit scratch new again", `${directory}\n`)).toBe(
+        creationReminder({ kind: "scratch", path: directory }),
+      );
+      expect(replies).toHaveLength(1);
+      replies[0]!("");
+      expect(await checking).toBeUndefined();
+
+      dockerChecks.answer = (_args, reply) => reply("present\n");
+      expect(await stop({ stop_hook_active: false }, {})).toBeUndefined();
+    });
   });
 
   it("ignores a failed bash call", async () => {

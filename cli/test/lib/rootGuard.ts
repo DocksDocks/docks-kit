@@ -35,15 +35,23 @@ import { resolve } from "node:path";
  */
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 
-type Snapshot = {
-  readonly kind: "porcelain" | "names";
-  // Human-readable `XY path` entries, or top-level names in the fallback.
-  readonly lines: ReadonlyArray<string>;
-  // Repository-relative paths named by the porcelain entries.
-  readonly paths: ReadonlyArray<string>;
-};
-
 type Porcelain = { readonly lines: ReadonlyArray<string>; readonly paths: ReadonlyArray<string> };
+
+// Human-readable `XY path` entries with the paths they name, or the top-level
+// names when git is unavailable.
+type Snapshot =
+  | { readonly kind: "names"; readonly lines: ReadonlyArray<string> }
+  | ({ readonly kind: "porcelain" } & Porcelain);
+
+// The setup snapshot. Only a porcelain baseline carries content fingerprints,
+// keyed by the paths that were already dirty; the name list has no paths.
+type Baseline =
+  | { readonly kind: "names"; readonly lines: ReadonlyArray<string> }
+  | {
+      readonly kind: "porcelain";
+      readonly lines: ReadonlyArray<string>;
+      readonly content: ReadonlyMap<string, string>;
+    };
 
 // One NUL-terminated entry per untracked file can exceed Node's default 1 MiB
 // stdout cap on a large untracked tree; spawnSync then fails with ENOBUFS.
@@ -112,7 +120,7 @@ function porcelainEntries(): Porcelain {
 
 function takeSnapshot(): Snapshot {
   if (!insideGitWorkTree()) {
-    return { kind: "names", lines: readdirSync(ROOT).sort(), paths: [] };
+    return { kind: "names", lines: readdirSync(ROOT).sort() };
   }
   return { kind: "porcelain", ...porcelainEntries() };
 }
@@ -128,23 +136,35 @@ function fingerprint(path: string): string {
   }
 }
 
-let before: Snapshot = { kind: "names", lines: [], paths: [] };
-let beforeContent: ReadonlyMap<string, string> = new Map();
+let baseline: Baseline = { kind: "names", lines: [] };
 
 export function setup(): void {
-  before = takeSnapshot();
-  beforeContent = new Map(before.paths.map((path) => [path, fingerprint(path)]));
+  const snapshot = takeSnapshot();
+  baseline =
+    snapshot.kind === "names"
+      ? snapshot
+      : {
+          kind: "porcelain",
+          lines: snapshot.lines,
+          content: new Map(snapshot.paths.map((path) => [path, fingerprint(path)])),
+        };
 }
 
 export function teardown(): void {
+  const before = baseline;
   const after = takeSnapshot();
   // The two snapshots compare only within one mode, so a git binary that
-  // disappeared mid-run produces no report instead of a false one.
+  // disappeared or appeared mid-run produces no report instead of a false one.
   if (after.kind !== before.kind) return;
   const added = after.lines.filter((line) => !before.lines.includes(line));
-  const modified = [...beforeContent]
-    .filter(([path, hash]) => fingerprint(path) !== hash)
-    .map(([path]) => `modified during run: ${path}`);
+  // Only the paths dirty at setup are hashed again; a path that became dirty
+  // during the run already shows up as an added entry.
+  const modified =
+    before.kind === "porcelain"
+      ? [...before.content]
+          .filter(([path, hash]) => fingerprint(path) !== hash)
+          .map(([path]) => `modified during run: ${path}`)
+      : [];
   const reported = [...added, ...modified];
   if (reported.length === 0) return;
   const subject = after.kind === "porcelain" ? "working tree change(s)" : "root entry(s)";

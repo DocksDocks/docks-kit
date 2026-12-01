@@ -85,6 +85,7 @@ import {
   isObject,
   type Json,
   type JsonObject,
+  loadFixtureTools,
   newUserText,
   objects,
   offersTool,
@@ -412,13 +413,8 @@ interface Script {
    * session lasts until the driver has acted on another session.
    */
   respond?: (request: JsonObject) => Promise<Answer>;
-  /** When set, each answer waits for it first, so the omp session stays live until a check ends. */
-  hold?: Promise<unknown>;
-  /**
-   * When set, a text answer waits for it first. A text answer ends an `omp -p` session, so the session stays
-   * live until the final check ends.
-   */
-  final?: () => Promise<unknown>;
+  /** Keep the print session live through attribution and the scan before its final answer. */
+  registry?: SessionRegistryChecks;
 }
 
 function sseChunk(model: Json, choice: JsonObject, extra: JsonObject = {}): string {
@@ -430,7 +426,7 @@ function sseChunk(model: Json, choice: JsonObject, extra: JsonObject = {}): stri
  * `script.turns[n]` answers a request that holds n assistant messages, unless `script.respond` is set.
  */
 async function scriptedAnswer(script: Script, request: JsonObject): Promise<Answer> {
-  if (script.hold !== undefined) await script.hold;
+  if (script.registry !== undefined) await script.registry.attribution;
   let answer: Answer | undefined;
   if (script.respond !== undefined) answer = await script.respond(request);
   else {
@@ -441,7 +437,7 @@ async function scriptedAnswer(script: Script, request: JsonObject): Promise<Answ
     answer = typeof turn === "function" ? turn(request) : turn;
   }
   const finalAnswer = answer === undefined || answer.length === 0 || typeof answer === "string";
-  if (finalAnswer && script.final !== undefined) await script.final();
+  if (finalAnswer && script.registry !== undefined) await script.registry.finalAnswer();
   return answer === undefined || answer.length === 0 ? "ok" : answer;
 }
 
@@ -1172,13 +1168,11 @@ function printSessionRegistry(
             ? Promise.resolve("")
             : finalLeakProblem(run, [{ label, registration: { processId: pid, cwd } }]),
       });
-      run.script.hold = checks.attribution;
-      run.script.final = checks.finalAnswer;
+      run.script.registry = checks;
     },
     beforeTimeoutKill: () => checks?.timeout() ?? Promise.resolve(""),
     problem: async () => {
-      run.script.hold = undefined;
-      run.script.final = undefined;
+      run.script.registry = undefined;
       return checks === undefined ? `${label}: the omp session did not start` : checks.problem();
     },
   };
@@ -1219,20 +1213,6 @@ function pluginSkillNames(root: string): string[] {
     .filter((entry) => entry.isDirectory() && existsSync(join(skillsDir, entry.name, "SKILL.md")))
     .map((entry) => frontmatterName(join(skillsDir, entry.name, "SKILL.md")) ?? entry.name)
     .sort();
-}
-
-/** Agent names in the "Available Agents" list of the task tool that the model receives. */
-function taskToolAgents(requests: readonly JsonObject[]): string[] | null {
-  for (const request of requests) {
-    for (const tool of objects(request["tools"])) {
-      const fn = isObject(tool["function"]) ? tool["function"] : tool;
-      if (fn["name"] !== "task") continue;
-      const description = text(fn["description"]);
-      if (description !== undefined)
-        return [...description.matchAll(/^- `([^`]+)`/gm)].map((match) => match[1] ?? "");
-    }
-  }
-  return null;
 }
 
 function stateLogLines(stateDir: string): string[] {
@@ -1539,23 +1519,23 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
       `skills: ${skills.length}, expected the ${required.length} skills of REQUIRED_SKILLS: ${required.join(",")}; update REQUIRED_SKILLS only when a skill was added, removed, or renamed on purpose`,
     );
 
-  const offered = taskToolAgents(run.requests);
+  const tools = loadFixtureTools(run.requests, MODEL_ID, SESSION_PROMPT);
   const ownAgents = run.plugin === null ? new Set<string>() : pluginAgentNames(run.plugin.realPath);
-  const agents = (offered ?? []).filter((agent) => ownAgents.has(agent)).sort();
+  const agents = (tools?.agents ?? []).filter((agent) => ownAgents.has(agent)).sort();
   lines.push(`agents: ${agents.join(",")}`);
   if (run.requests.length === 0)
     failures.push("the fake model received no request from the omp session");
-  else if (offered === null) failures.push("the model request has no task tool with an agent list");
+  else if (tools === undefined) failures.push("the fake model received no opening fixture request");
+  else if (tools.agents === null) failures.push("the fixture request has no task tool with an agent list");
   const missingAgents = REQUIRED_AGENTS.filter((agent) => !agents.includes(agent));
   if (missingAgents.length > 0)
     failures.push(`agents missing from the task tool: ${missingAgents.join(",")}`);
 
   lines.push(`extensions: ${extensions.join(",")}`);
-  const firstRequest = run.requests[0];
-  const talkOffered = firstRequest !== undefined && offersTool(firstRequest, TALK_TOOL);
+  const talkOffered = tools?.talkOffered === true;
   lines.push(`talk tool: ${talkOffered ? "offered" : "missing"}`);
-  if (firstRequest !== undefined && !talkOffered)
-    failures.push(`the first model request does not offer the ${TALK_TOOL} tool`);
+  if (tools !== undefined && !talkOffered)
+    failures.push(`the first fixture request does not offer the ${TALK_TOOL} tool`);
 
   const skillWarnings = Array.isArray(skillList?.["warnings"]) ? skillList["warnings"] : [];
   const warnings = countWarnings(
@@ -1967,6 +1947,23 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         ? null
         : `no added-context message with '${SCRATCH_REMINDER_TEXT}' after the tool result`,
     );
+  const directory = temp?.text.trim();
+  const stopReachedModel =
+    directory !== undefined &&
+    isAbsolute(directory) &&
+    run.requests.some((request, index) => {
+      if (index < requestsBefore) return false;
+      if (request["model"] !== MODEL_ID) return false;
+      const messages = request["messages"];
+      const last = Array.isArray(messages) ? messages.at(-1) : undefined;
+      if (!isObject(last) || last["role"] !== "user") return false;
+      const context = textOf(last["content"]);
+      return (
+        context.includes("These resources from this session still exist:") &&
+        context.includes(`- the temporary directory ${directory}:`)
+      );
+    });
+  check("hygiene-stop-reminder", stopReachedModel ? null : "the stop reminder did not name the fixture directory in the next model request");
 
   const warnings = countWarnings(
     [],
@@ -2359,8 +2356,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   const pass = (): void => {
     results.set(step, "");
   };
-  let peer: RpcPeer | null = null;
-  let peerResult: OmpResult | null = null;
+  let peer: FixtureProcess<RpcPeer> = { kind: "absent" };
   let senderRun: Promise<OmpResult> | null = null;
   // The registrations that the mode attributed for each omp process, and the problems of the `registry` line.
   const peerAttributed: Attributed[] = [];
@@ -2388,7 +2384,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
           peerAttributed.push({ label: "peer", registration: { processId: pid, cwd: run.workDir } });
       },
     );
-    peer = rpc;
+    peer = { kind: "ready", handle: rpc };
     const peerRegistry = sessionAttribution(run, "peer", rpc.pid, run.workDir);
     const peerState = async (): Promise<JsonObject> => {
       const data = await rpc.send({ type: "get_state" });
@@ -2708,7 +2704,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     step = "closed-peer-not-live";
     // The smoke ends the peer here; the sender stays live until the end of the mode.
     await finalScan(peerAttributed);
-    peerResult = await rpc.close();
+    peer = { kind: "closed", result: await rpc.close() };
     const closed = await sender.call(TALK_TOOL, {
       action: "send",
       instance: afterFork.instance,
@@ -2727,10 +2723,11 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   await finalScan(senderAttributed);
   sender.finish();
   peerModel.release();
-  if (peerResult === null) {
+  if (peer.kind !== "closed") {
     await finalScan(peerAttributed);
-    if (peer !== null) peerResult = await peer.close();
+    if (peer.kind === "ready") peer = { kind: "closed", result: await peer.handle.close() };
   }
+  const peerResult = peer.kind === "closed" ? peer.result : null;
   const senderResult =
     senderRun === null
       ? null
@@ -3165,12 +3162,25 @@ class TerminalOmp {
   }
 }
 
+type FixtureProcess<Handle> =
+  | { readonly kind: "absent" }
+  | { readonly kind: "ready"; readonly handle: Handle }
+  | { readonly kind: "closed"; readonly result: OmpResult };
+
 /** One `talk` call of the RPC peer that the driver waits for. */
 interface MarkedCall {
-  readonly marker: string;
-  readonly call: ToolCall;
+  phase:
+    | { readonly kind: "prompt"; readonly marker: string; readonly call: ToolCall }
+    | { readonly kind: "result"; readonly id: string };
   readonly result: Deferred<string>;
-  issued: boolean;
+}
+
+/** Issue the call once, on the matching prompt. Only its result ID matters after that. */
+function issueMarkedCall(pending: MarkedCall, prompt: string | undefined): readonly ToolCall[] {
+  const phase = pending.phase;
+  if (phase.kind !== "prompt" || prompt?.includes(phase.marker) !== true) return [];
+  pending.phase = { kind: "result", id: phase.call.id };
+  return [phase.call];
 }
 
 /**
@@ -3186,10 +3196,8 @@ class PeerCalls {
     this.#count += 1;
     const result = Promise.withResolvers<string>();
     this.#pending = {
-      marker,
-      call: { id: `peer-${this.#count}`, name: TALK_TOOL, arguments: toolArgs },
+      phase: { kind: "prompt", marker, call: { id: `peer-${this.#count}`, name: TALK_TOOL, arguments: toolArgs } },
       result,
-      issued: false,
     };
     return withTimeout(
       result.promise,
@@ -3201,12 +3209,8 @@ class PeerCalls {
   async respond(request: JsonObject): Promise<Answer> {
     const pending = this.#pending;
     if (pending === null) return [];
-    if (!pending.issued) {
-      if (newUserText(request)?.includes(pending.marker) !== true) return [];
-      pending.issued = true;
-      return [pending.call];
-    }
-    const result = toolResultText(request, pending.call.id);
+    if (pending.phase.kind === "prompt") return issueMarkedCall(pending, newUserText(request));
+    const result = toolResultText(request, pending.phase.id);
     if (result !== undefined) {
       this.#pending = null;
       pending.result.resolve(result);
@@ -3244,7 +3248,7 @@ class TerminalModel {
     const id = `tui-${this.#count}`;
     const result = Promise.withResolvers<string>();
     const call = { id, name: TALK_TOOL, arguments: toolArgs };
-    this.#pending = { marker, call, draft, result, issued: false };
+    this.#pending = { phase: { kind: "prompt", marker, call }, draft, result };
     return withTimeout(result.promise, STEP_TIMEOUT_MS, `the handover call ${id} of the TUI omp`);
   }
 
@@ -3254,14 +3258,10 @@ class TerminalModel {
     // The side turn copies the session with the pending call and a synthetic result of it (#260 F7), so the
     // template decides before the result does.
     if (prompt?.includes(HANDOVER_PROMPT_TEXT) === true)
-      return pending?.issued === true ? pending.draft : HANDOVER_DRAFT;
+      return pending?.phase.kind === "result" ? pending.draft : HANDOVER_DRAFT;
     if (pending === null) return [];
-    if (!pending.issued) {
-      if (prompt?.includes(pending.marker) !== true) return [];
-      pending.issued = true;
-      return [pending.call];
-    }
-    const result = toolResultText(request, pending.call.id);
+    if (pending.phase.kind === "prompt") return issueMarkedCall(pending, prompt);
+    const result = toolResultText(request, pending.phase.id);
     if (result !== undefined) {
       this.#pending = null;
       pending.result.resolve(result);
@@ -3315,8 +3315,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   const pass = (): void => {
     results.set(step, "");
   };
-  let terminal: TerminalOmp | null = null;
-  let terminalResult: OmpResult | null = null;
+  let terminal: FixtureProcess<TerminalOmp> = { kind: "absent" };
   let peer: RpcPeer | null = null;
 
   /**
@@ -3807,7 +3806,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       run.workDir,
       env,
     );
-    terminal = screen;
+    terminal = { kind: "ready", handle: screen };
     // On omp 19.2.0 or later the TUI omp runs talk from its spawn, so its final scan runs also when its footer or
     // the peer never shows. On an older omp talk is off, and the TUI omp has no final scan.
     if (checks !== OLD_OMP_CHECKS)
@@ -3840,15 +3839,16 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       await currentFlow(screen, peer);
     }
     await finalScan(terminalAttributed);
-    terminalResult = await screen.close();
+    terminal = { kind: "closed", result: await screen.close() };
   } catch (error) {
     results.set(step, error instanceof Error ? error.message : String(error));
   }
 
-  if (terminal !== null && terminalResult === null) {
+  if (terminal.kind === "ready") {
     await finalScan(terminalAttributed);
-    terminalResult = await terminal.close();
+    terminal = { kind: "closed", result: await terminal.handle.close() };
   }
+  const terminalResult = terminal.kind === "closed" ? terminal.result : null;
   // The peer stays live while the TUI omp closes, so its final scan comes after that; a peer that never became
   // ready stays live until the cleanup.
   await finalScan(peerAttributed);

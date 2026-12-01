@@ -5,6 +5,7 @@ import {
   HANDOVER_PROMPT_TEXT,
   holdsHandoverPrompt,
   type JsonObject,
+  loadFixtureTools,
   PeerModel,
   PONG,
   ScriptedSession,
@@ -158,6 +159,72 @@ describe("expectTalkOffered", () => {
   });
 });
 
+describe("loadFixtureTools", () => {
+  /** The model id and prompt of the load fixture (`MODEL_ID` and `SESSION_PROMPT` in `omp-smoke.ts`). */
+  const MODEL = "smoke-model";
+  const AGENTS = ["explore", "reviewer"];
+  const TASK: JsonObject = {
+    type: "function",
+    function: {
+      name: "task",
+      description: `Launch a subagent.\n\nAvailable Agents\n${AGENTS.map((agent) => `- \`${agent}\`: does work`).join("\n")}`,
+    },
+  };
+  const BOTH = [...TALK_TOOLS, TASK];
+  const load = (messages: JsonObject[], tools: JsonObject[], model = MODEL): JsonObject => ({
+    model,
+    messages,
+    tools,
+  });
+  const opening = (tools: JsonObject[]): JsonObject => load([SYSTEM, reminded(PEER_PROMPT)], tools);
+  const auxiliary = (tools: JsonObject[]): JsonObject =>
+    load([SYSTEM, user("Name this session.")], tools);
+
+  it("reads both tools from the opening request with a host reminder part, past auxiliary ones", () => {
+    const requests = [auxiliary([]), auxiliary([]), opening(BOTH)];
+    expect(loadFixtureTools(requests, MODEL, PEER_PROMPT)).toEqual({
+      talkOffered: true,
+      agents: AGENTS,
+    });
+  });
+
+  it("does not take an advertisement from an auxiliary request", () => {
+    expect(loadFixtureTools([auxiliary([TASK]), opening(TALK_TOOLS)], MODEL, PEER_PROMPT)).toEqual({
+      talkOffered: true,
+      agents: null,
+    });
+    expect(loadFixtureTools([auxiliary(TALK_TOOLS), opening([TASK])], MODEL, PEER_PROMPT)).toEqual({
+      talkOffered: false,
+      agents: AGENTS,
+    });
+  });
+
+  it("skips copied prompts, handover side turns and other models", () => {
+    const copied = load([SYSTEM, user(PEER_PROMPT), ANSWER, user("Summarize.")], BOTH);
+    const quoted = load([user(`Title for: ${PEER_PROMPT}`)], BOTH);
+    const handover = load([SYSTEM, user(HANDOVER_PROMPT_TEXT), ANSWER, user(PEER_PROMPT)], BOTH);
+    const otherModel = load([SYSTEM, user(PEER_PROMPT)], BOTH, "talk-peer");
+    const others = [copied, quoted, handover, otherModel];
+    expect(loadFixtureTools([...others, opening([])], MODEL, PEER_PROMPT)).toEqual({
+      talkOffered: false,
+      agents: null,
+    });
+    expect(loadFixtureTools(others, MODEL, PEER_PROMPT)).toBeUndefined();
+  });
+
+  it("keeps a first opening without the tools when a later opening offers them", () => {
+    expect(loadFixtureTools([opening([]), opening(BOTH)], MODEL, PEER_PROMPT)).toEqual({
+      talkOffered: false,
+      agents: null,
+    });
+  });
+
+  it("gives undefined without any opening request", () => {
+    expect(loadFixtureTools([], MODEL, PEER_PROMPT)).toBeUndefined();
+    expect(loadFixtureTools([auxiliary(BOTH)], MODEL, PEER_PROMPT)).toBeUndefined();
+  });
+});
+
 describe("ScriptedSession", () => {
   it("starts only on a request whose current turn is the fixture prompt", async () => {
     await withSender(async (sender) => {
@@ -233,6 +300,38 @@ describe("ScriptedSession", () => {
       expect(await sent).toBe("Delivered");
       sender.finish();
       expect(await answered(afterSend)).toEqual([]);
+    });
+  });
+
+  it("does not start on a call staged before the opening prompt", async () => {
+    await withSender(async (sender) => {
+      const staged = handled(sender.call(TALK_TOOL, { action: "list" }));
+      expect(await answered(sender.respond(AUXILIARY))).toEqual([]);
+      expect(await settles(sender.firstRequest)).toBe(false);
+      expect(await settles(staged)).toBe(false);
+    });
+  });
+
+  it("fails the first request and each call after an exit before any call", async () => {
+    const sender = new ScriptedSession("sender", SENDER_PROMPT);
+    sender.abort("the sender omp exited 1");
+    await expect(sender.firstRequest).rejects.toThrow("the sender omp exited 1");
+    await expect(sender.call(TALK_TOOL, { action: "list" })).rejects.toThrow(
+      "the sender omp exited 1",
+    );
+  });
+
+  it("fails a waiting call at the exit, and each later call with the same error", async () => {
+    await withSender(async (sender) => {
+      const first = request([SYSTEM, user(SENDER_PROMPT)]);
+      const opening = sender.respond(first);
+      const listed = handled(sender.call(TALK_TOOL, { action: "list" }));
+      expect(await answered(opening)).toMatchObject([{ id: "sender-1" }]);
+      sender.abort("the sender omp exited 1");
+      const error: unknown = await listed.catch((reason: unknown) => reason);
+      expect(error).toEqual(new Error("the sender omp exited 1"));
+      await expect(sender.call(TALK_TOOL, { action: "send" })).rejects.toBe(error);
+      expect(await sender.firstRequest).toBe(first);
     });
   });
 });

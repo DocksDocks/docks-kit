@@ -1,11 +1,12 @@
 /**
  * The scripted model turns of the `talk` mode of `omp-smoke.ts`: the JSON narrowing and the reading of provider
- * requests, the responders of the sender and of the peer, and the `talk-offered` check. omp can send other
- * requests with the model id of a session, for example a request without tools and without the fixture prompt
- * before the first prompted turn, or one that copies the conversation. A responder acts only on the current
- * turn of a request: the user messages and tool results after its last assistant message. Any other request
- * gets a plain answer and neither starts a responder nor takes or advances a call of it. The module uses no Bun
- * API and has no side effect at import, so unit tests can load it (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
+ * requests, the responders of the sender and of the peer, the `talk-offered` check, and the tools of the opening
+ * request of the load mode. omp can send other requests with the model id of a session, for example a request
+ * without tools and without the fixture prompt before the first prompted turn, or one that copies the
+ * conversation. A responder acts only on the current turn of a request: the user messages and tool results after
+ * its last assistant message. Any other request gets a plain answer and neither starts a responder nor takes or
+ * advances a call of it. The module uses no Bun API and has no side effect at import, so unit tests can load it
+ * (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
  */
 import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 
@@ -153,6 +154,11 @@ function latestEvent(request: JsonObject): FixtureEvent | undefined {
   return undefined;
 }
 
+/** Whether an event is the user instruction `prompt`: the opening of a fixture conversation. */
+function isOpening(event: FixtureEvent | undefined, prompt: string): boolean {
+  return event?.role === "user" && event.text.trim() === prompt;
+}
+
 /**
  * Whether a user message of a request holds the handover template: the request is a side turn. The template
  * counts also when it spans adjacent text parts of one message.
@@ -162,6 +168,45 @@ export function holdsHandoverPrompt(request: JsonObject): boolean {
     (message) =>
       message["role"] === "user" && textOf(message["content"]).includes(HANDOVER_PROMPT_TEXT),
   );
+}
+
+interface FixtureTools {
+  readonly talkOffered: boolean;
+  /** Null when the task tool has no agent list. */
+  readonly agents: readonly string[] | null;
+}
+
+/** The agent names of the task tool of a request, or null when no task tool has a description. */
+function taskToolAgents(request: JsonObject): string[] | null {
+  for (const tool of objects(request["tools"])) {
+    const fn = isObject(tool["function"]) ? tool["function"] : tool;
+    if (fn["name"] !== "task") continue;
+    const description = fn["description"];
+    if (typeof description === "string")
+      return [...description.matchAll(/^- `([^`]+)`/gm)].map((match) => match[1] ?? "");
+  }
+  return null;
+}
+
+/**
+ * The tools of the first request of `model` whose latest user instruction is `prompt`, outside handover side
+ * turns, or undefined when no request opens the fixture. Auxiliary requests of omp with the same model id do
+ * not count, and the tools of a request never select it: both checks read the same opening request.
+ */
+export function loadFixtureTools(
+  requests: readonly JsonObject[],
+  model: string,
+  prompt: string,
+): FixtureTools | undefined {
+  const opening = requests.find(
+    (request) =>
+      request["model"] === model &&
+      isOpening(latestEvent(request), prompt) &&
+      !holdsHandoverPrompt(request),
+  );
+  return opening === undefined
+    ? undefined
+    : { talkOffered: offersTool(opening, TALK_TOOL), agents: taskToolAgents(opening) };
 }
 
 /**
@@ -182,6 +227,15 @@ export async function expectTalkOffered(
 }
 
 /**
+ * The outstanding call of a scripted session: none, a call that waits for its result, or the exit of omp, which
+ * fails each later call.
+ */
+type CallSlot =
+  | { readonly state: "idle" }
+  | { readonly state: "waiting"; readonly id: string; readonly result: Deferred<string> }
+  | { readonly state: "aborted"; readonly error: Error };
+
+/**
  * The sender starts when its opening prompt is the latest user instruction. Each call waits until
  * its result is the latest event. A newer instruction supersedes a copied result. Handover side
  * turns receive a plain answer without advancing the script.
@@ -191,9 +245,9 @@ export class ScriptedSession {
   readonly #prompt: string;
   readonly #first = Promise.withResolvers<JsonObject>();
   #next = Promise.withResolvers<ToolCall | null>();
-  #pending: { readonly id: string; readonly result: Deferred<string> } | null = null;
+  #call: CallSlot = { state: "idle" };
+  /** Whether the opening prompt came; a staged call or an auxiliary request does not imply it. */
   #started = false;
-  #ended: Error | null = null;
   #count = 0;
 
   constructor(label: string, prompt: string) {
@@ -210,15 +264,15 @@ export class ScriptedSession {
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
     if (holdsHandoverPrompt(request)) return [];
     const event = latestEvent(request);
-    const pending = this.#pending;
-    if (pending === null) {
-      if (this.#started || event?.role !== "user" || event.text.trim() !== this.#prompt) return [];
+    const slot = this.#call;
+    if (slot.state === "waiting") {
+      if (event?.role !== "tool" || event.id !== slot.id) return [];
+      this.#call = { state: "idle" };
+      slot.result.resolve(event.text);
+    } else {
+      if (this.#started || !isOpening(event, this.#prompt)) return [];
       this.#started = true;
       this.#first.resolve(request);
-    } else {
-      if (event?.role !== "tool" || event.id !== pending.id) return [];
-      this.#pending = null;
-      pending.result.resolve(event.text);
     }
     const call = await this.#next.promise;
     this.#next = Promise.withResolvers();
@@ -227,11 +281,11 @@ export class ScriptedSession {
 
   /** Makes the next turn of the session call `name` with `args`; gives the text of its tool result. */
   call(name: string, toolArgs: Readonly<Record<string, string>>): Promise<string> {
-    if (this.#ended !== null) return Promise.reject(this.#ended);
+    if (this.#call.state === "aborted") return Promise.reject(this.#call.error);
     this.#count += 1;
     const id = `${this.#label}-${this.#count}`;
     const result = Promise.withResolvers<string>();
-    this.#pending = { id, result };
+    this.#call = { state: "waiting", id, result };
     this.#next.resolve({ id, name, arguments: toolArgs });
     return withTimeout(
       result.promise,
@@ -247,10 +301,11 @@ export class ScriptedSession {
 
   /** The omp process exited: a call that waits fails at once. */
   abort(reason: string): void {
-    this.#ended = new Error(reason);
-    this.#first.reject(this.#ended);
-    this.#pending?.result.reject(this.#ended);
-    this.#pending = null;
+    const error = new Error(reason);
+    const slot = this.#call;
+    this.#call = { state: "aborted", error };
+    this.#first.reject(error);
+    if (slot.state === "waiting") slot.result.reject(error);
   }
 }
 

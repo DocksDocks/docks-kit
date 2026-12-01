@@ -70,6 +70,19 @@ describe("sessionRegistryChecks", () => {
     expect(await checks.problem()).toBe("leak");
   });
 
+  it("keeps the original final scan for later answers after each fresh timeout scan", async () => {
+    const scanFinal = fakeScan("final", "first", "second");
+    const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });
+    const final = checks.finalAnswer();
+    expect(await final).toBe("final");
+    expect(await checks.timeout()).toBe("first");
+    expect(checks.finalAnswer()).toBe(final);
+    expect(await checks.timeout()).toBe("second");
+    expect(checks.finalAnswer()).toBe(final);
+    expect(scanFinal).toHaveBeenCalledTimes(3);
+    expect(await checks.problem()).toBe("final; second");
+  });
+
   it("reuses a final scan that did not end at the timeout", async () => {
     const pending = Promise.withResolvers<string>();
     const scanFinal = vi.fn(() => pending.promise);
