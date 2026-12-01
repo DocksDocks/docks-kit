@@ -1,26 +1,26 @@
 ---
 name: engine-native-context
-description: "Use when modifying cli/src/engine-native, the cli/src/engine.ts engine seam or requireSupportedHost, the cli/src/main.ts native-raw harness path, cli/test/golden-dryrun.ts, cli/test/golden-mutation.ts, cli/test/lib/golden*.ts, or cli/test/goldens; covers the golden-regression contract, the removed-engine failure for DOCKS_KIT_ENGINE value bash, the p() slash-join rule, ExitError aborts, jq.ts JSON helpers, prove-red, GOLDEN_FILTER, and supported-host rejection before engine execution. Not for sync flags or sync dispatch (use sync-orchestration-context) or toolchain pins and installs (use toolchain-context)."
+description: "Use when modifying cli/src/engine-native, the cli/src/engine.ts engine seam or requireSupportedHost, the cli/src/main.ts native-raw harness path, cli/test/golden-dryrun.ts, cli/test/golden-mutation.ts, cli/test/lib/golden*.ts, or cli/test/goldens; covers the golden-regression contract, the removed-engine failure for DOCKS_KIT_ENGINE value bash, the p() slash-join rule, the typed engine aborts (HelpShown, UsageRefused, LockWaitInvalid), jq.ts JSON helpers, prove-red, GOLDEN_FILTER, and supported-host rejection before engine execution. Not for sync flags or sync dispatch (use sync-orchestration-context) or toolchain pins and installs (use toolchain-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/index.ts
-      lines: "1-66"
+      lines: "1-82"
     - path: cli/src/engine.ts
-      lines: "1-53"
+      lines: "1-72"
     - path: cli/src/main.ts
-      lines: "1-60"
+      lines: "1-78"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/engine-native/jq.ts
       lines: "1-38"
     - path: cli/src/engine-native/parseHelp.ts
-      lines: "1-25"
+      lines: "1-33"
     - path: cli/src/engine-native/os/targets.ts
       lines: "1-64"
     - path: cli/test/unit/engine.test.ts
-      lines: "1-112"
+      lines: "1-133"
     - path: cli/test/golden-dryrun.ts
       lines: "1-199"
     - path: cli/test/golden-mutation.ts
@@ -39,7 +39,7 @@ metadata:
       lines: "1-18"
     - path: cli/test/lib/goldenProveRed.ts
       lines: "1-63"
-  updated: "2026-11-27"
+  updated: "2026-12-01"
 ---
 
 # EngineNative Golden Contract
@@ -72,10 +72,11 @@ Engine output is snapshotted and must use forward slashes across platforms.
 </constraint>
 
 <constraint>
-Use `ExitError` (`parseHelp.ts`, re-exported by `parseArgs.ts`) for intentional
-engine aborts and validation failures; `index.ts runEngineNative` turns it into
-the exit code. Swallowing a failed child process turns a real sync failure into a
-success log.
+End an intentional engine abort or a validation failure with a typed failure
+in the error channel: `HelpShown` or `UsageRefused` (`parseHelp.ts`), or
+`LockWaitInvalid` (`syncDispatch.ts`). `index.ts runEngineNative` turns each
+into its exit code after its text; never throw for an abort. Swallowing a
+failed child process turns a real sync failure into a success log.
 </constraint>
 
 ## Golden Suites
