@@ -85,29 +85,25 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
   });
 
   it.each([
-    ["an empty tier", "tier:\n"],
-    ["tier: null", "tier: null\n"],
-    ["tier: ~", "tier: ~\n"],
-  ])("treats %s as off, turns fast on, then off again, and keeps the rest", (_name, tier) => {
-    const text = `# user note\n${tier}advisor:\n  enabled: true\n`;
-    const on = toggleFast(text);
-    expect(on).toMatchObject({ previous: "none", next: "priority" });
-    expect(on.text.startsWith("# user note\n")).toBe(true);
-    expect(parse(on.text)).toEqual({ tier: { openai: "priority" }, advisor: { enabled: true } });
+    ["an empty tier", "tier: # set by hand\n"],
+    ["tier: null", "tier: null # set by hand\n"],
+    ["tier: ~", "tier: ~ # set by hand\n"],
+  ])(
+    "treats %s as off, turns fast on, then off again, and keeps the rest and its comment",
+    (_name, tier) => {
+      const text = `# user note\n${tier}advisor:\n  enabled: true\n`;
+      const on = toggleFast(text);
+      expect(on).toMatchObject({ previous: "none", next: "priority" });
+      expect(on.text.startsWith("# user note\n")).toBe(true);
+      expect(on.text).toContain("# set by hand");
+      expect(parse(on.text)).toEqual({ tier: { openai: "priority" }, advisor: { enabled: true } });
 
-    const off = toggleFast(on.text);
-    expect(off).toMatchObject({ previous: "priority", next: "none" });
-    expect(parse(off.text)).toEqual({ tier: { openai: "none" }, advisor: { enabled: true } });
-  });
-
-  it("keeps the comment of a null tier value", () => {
-    const toggle = toggleFast("tier: null # set by hand\nadvisor:\n  enabled: true\n");
-    expect(toggle.text).toContain("# set by hand");
-    expect(parse(toggle.text)).toEqual({
-      tier: { openai: "priority" },
-      advisor: { enabled: true },
-    });
-  });
+      const off = toggleFast(on.text);
+      expect(off).toMatchObject({ previous: "priority", next: "none" });
+      expect(off.text).toContain("# set by hand");
+      expect(parse(off.text)).toEqual({ tier: { openai: "none" }, advisor: { enabled: true } });
+    },
+  );
 
   it("refuses a null tier that carries an anchor and names the recovery", () => {
     expect(() => toggleFast("tier: &unset null\nautoResume: *unset\n")).toThrow(
@@ -115,10 +111,21 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
     );
   });
 
+  it("escapes control characters of the anchor name in the refusal", () => {
+    expect(() => toggleFast("tier: &a\u001bX null\n")).toThrow(
+      "YAML anchor &a\\u001bX, which the toggle does not rewrite; if other keys use *a\\u001bX,",
+    );
+  });
+
   it.each([
     ["a number", "tier: 5\n"],
     ["a quoted 'null' string", "tier: 'null'\n"],
     ["a sequence", "tier:\n  - openai\n"],
+    ["a null with a short tag", "tier: !!null\n"],
+    [
+      "a null with a verbatim tag, which Bun reads as a string",
+      "tier: !<tag:yaml.org,2002:null> null\n",
+    ],
   ])("still rejects %s as tier", (_name, text) => {
     expect(() => toggleFast(text)).toThrow("omp config.yml key 'tier' must be a mapping");
   });
@@ -388,6 +395,29 @@ describe("omp --ultrafast", () => {
     expect(run.exitCode).not.toBe(0);
     expect(run.output).toContain("--ultrafast toggles ultrafast mode and exits; pass it alone");
     expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
+  });
+});
+
+describe("omp --fast refusals", () => {
+  it.each([
+    [
+      "an anchored null tier",
+      "tier: &unset null\nautoResume: *unset\n",
+      "omp config.yml key 'tier' is a null value with YAML anchor &unset",
+    ],
+    ["a number tier", "tier: 5\n", "omp config.yml key 'tier' must be a mapping"],
+    ["a sequence tier", "tier:\n  - openai\n", "omp config.yml key 'tier' must be a mapping"],
+  ])("exits 2 for %s and leaves config.yml unchanged", async (_name, text, message) => {
+    const { agentDir } = fastHome("100");
+    mkdirSync(agentDir, { recursive: true });
+    const configPath = join(agentDir, "config.yml");
+    writeFileSync(configPath, text);
+
+    const run = await runOmp(["--fast"]);
+
+    expect(run.exitCode).toBe(2);
+    expect(run.output).toContain(message);
+    expect(readFileSync(configPath, "utf8")).toBe(text);
   });
 });
 

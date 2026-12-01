@@ -51,24 +51,35 @@ export function toggleOpenAiTier(configText: string, onTier: OpenAiOnTier): Fast
 }
 
 /**
- * omp reads `tier:`, `tier: null`, and `tier: ~` as an empty mapping, so
- * replace such a value with a map that keeps its comments. An anchored null
- * stays: omp parses config.yml with Bun's YAML reader, which binds a repeated
- * anchor name differently from this parser, so a rewrite could change the
- * value of another key that aliases the anchor.
+ * omp reads an untagged `tier:`, `tier: null`, or `tier: ~` as an empty
+ * mapping, so replace such a value with a map that keeps its comments. omp
+ * parses config.yml with Bun's YAML reader, which disagrees with this parser
+ * on two null forms, so both stay as they are: an explicit tag (Bun reads
+ * `!<tag:yaml.org,2002:null> null` as a string), and an anchor (Bun binds a
+ * repeated anchor name differently, so a rewrite could change the value of
+ * another key that aliases it).
  */
 function replaceNullTier(doc: Document): void {
   const tier = doc.get("tier", true);
-  if (!isScalar(tier) || tier.value !== null) return;
+  if (!isScalar(tier) || tier.value !== null || tier.tag !== undefined) return;
   if (tier.anchor !== undefined) {
+    const anchor = printable(tier.anchor);
     throw new Error(
-      `omp config.yml key 'tier' is a null value with YAML anchor &${tier.anchor}, which the toggle does not rewrite; if other keys use *${tier.anchor}, replace each with its value first, then write 'tier: {}' and retry`,
+      `omp config.yml key 'tier' is a null value with YAML anchor &${anchor}, which the toggle does not rewrite; if other keys use *${anchor}, replace each with its value first, then write 'tier: {}' and retry`,
     );
   }
   const map = doc.createNode({});
   map.commentBefore = tier.commentBefore;
   map.comment = tier.comment;
   doc.set("tier", map);
+}
+
+/** Escape control characters and line separators, so a diagnostic cannot drive the terminal. */
+function printable(text: string): string {
+  return text.replace(
+    /[\p{Cc}\u2028\u2029]/gu,
+    (char) => `\\u${char.codePointAt(0)?.toString(16).padStart(4, "0") ?? ""}`,
+  );
 }
 
 /** Throw the error of the toggle when the deployed config.yml is missing. */
