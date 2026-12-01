@@ -67,7 +67,20 @@ describe("sessionRegistryChecks", () => {
     expect(await checks.finalAnswer()).toBe("");
     expect(await checks.timeout()).toBe("leak");
     expect(scanFinal).toHaveBeenCalledTimes(2);
-    expect(await checks.problem()).toBe("leak");
+    expect(await checks.problem("load")).toBe("leak");
+  });
+
+  it("keeps the original final scan for later answers after each fresh timeout scan", async () => {
+    const scanFinal = fakeScan("final", "first", "second");
+    const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });
+    const final = checks.finalAnswer();
+    expect(await final).toBe("final");
+    expect(await checks.timeout()).toBe("first");
+    expect(checks.finalAnswer()).toBe(final);
+    expect(await checks.timeout()).toBe("second");
+    expect(checks.finalAnswer()).toBe(final);
+    expect(scanFinal).toHaveBeenCalledTimes(3);
+    expect(await checks.problem("load")).toBe("final; second");
   });
 
   it("reuses a final scan that did not end at the timeout", async () => {
@@ -79,7 +92,16 @@ describe("sessionRegistryChecks", () => {
     expect(atTimeout).toBe(final);
     expect(scanFinal).toHaveBeenCalledTimes(1);
     pending.resolve("leak");
-    expect(await checks.problem()).toBe("leak");
+    expect(await checks.problem("load")).toBe("leak");
+  });
+
+  it("does not report a clean registry if the session ended without its final scan", async () => {
+    const scanFinal = fakeScan();
+    const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });
+    expect(await checks.problem("hygiene")).toBe(
+      "hygiene: the session ended without its final registry scan",
+    );
+    expect(scanFinal).not.toHaveBeenCalled();
   });
 
   it("starts the final scan at the timeout when no final answer came", async () => {
@@ -87,7 +109,7 @@ describe("sessionRegistryChecks", () => {
     const checks = sessionRegistryChecks({ attribution: Promise.resolve(""), scanFinal });
     expect(await checks.timeout()).toBe("leak");
     expect(scanFinal).toHaveBeenCalledTimes(1);
-    expect(await checks.problem()).toBe("leak");
+    expect(await checks.problem("load")).toBe("leak");
   });
 
   it("keeps the problems of the attribution and of both scans, without exact duplicates", async () => {
@@ -97,7 +119,7 @@ describe("sessionRegistryChecks", () => {
     });
     await distinct.finalAnswer();
     await distinct.timeout();
-    expect(await distinct.problem()).toBe("attribution; first; second");
+    expect(await distinct.problem("load")).toBe("attribution; first; second");
 
     const repeated = sessionRegistryChecks({
       attribution: Promise.resolve(""),
@@ -105,6 +127,6 @@ describe("sessionRegistryChecks", () => {
     });
     await repeated.finalAnswer();
     await repeated.timeout();
-    expect(await repeated.problem()).toBe("leak");
+    expect(await repeated.problem("load")).toBe("leak");
   });
 });

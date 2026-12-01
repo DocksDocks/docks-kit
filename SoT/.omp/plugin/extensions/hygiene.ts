@@ -308,6 +308,15 @@ interface ScopedSegment extends ShellSegment {
   setupKnown: boolean;
 }
 
+/** The word that scopedSegments reads. An empty quoted word such as `''` is a word too. */
+interface ShellToken {
+  text: string;
+  /** True when the word holds a quoted or escaped character. */
+  quoted: boolean;
+  /** The source index of the last character that the word took without quoting, else -1. */
+  lastUnquoted: number;
+}
+
 export interface RunOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs: number;
@@ -536,12 +545,8 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
   const scopes = [rootScope];
   let childScopes = 0;
   let words: Array<string> = [];
-  let word = "";
-  let inWord = false;
-  /** True when the current word holds a quoted or escaped character. */
-  let wordQuoted = false;
-  /** The source index of the last character that the word took without quoting. */
-  let lastUnquoted = -1;
+  /** The word that the scan reads, or undefined between words. */
+  let token: ShellToken | undefined;
   /** The strip flag of a `<<` operator whose delimiter is the next word. */
   let heredocOperator: boolean | undefined;
   /** The operators after the last segment; they count only when a segment follows. */
@@ -550,8 +555,12 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
 
   const currentScope = (): string => scopes.at(-1) ?? rootScope;
   const childScope = (): string => `${currentScope()}/${childScopes++}`;
+  /** The current word; the first character of a word starts it. */
+  const startToken = (): ShellToken => (token ??= { text: "", quoted: false, lastUnquoted: -1 });
   const finishWord = (): void => {
-    if (!inWord) return;
+    if (token === undefined) return;
+    const word = token.text;
+    token = undefined;
     if (heredocOperator !== undefined) {
       heredocs.push({ delimiter: word, strip: heredocOperator });
       heredocOperator = undefined;
@@ -565,9 +574,6 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
       }
     }
     words.push(word);
-    word = "";
-    inWord = false;
-    wordQuoted = false;
   };
 
   /**
@@ -614,8 +620,7 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
       else if (char === ")" && --depth === 0) break;
     }
     nested.push(...scopedSegments(command.slice(start + 2, index), childScope()));
-    word += command.slice(start, index + 1);
-    inWord = true;
+    startToken().text += command.slice(start, index + 1);
     return index + 1;
   };
 
@@ -625,26 +630,26 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
       index += command[index] === "\\" ? 2 : 1;
     }
     nested.push(...scopedSegments(command.slice(start + 1, index), childScope()));
-    word += command.slice(start, index + 1);
-    inWord = true;
+    startToken().text += command.slice(start, index + 1);
     return index + 1;
   };
 
   const readDoubleQuoted = (start: number): number => {
+    const current = startToken();
+    current.quoted = true;
     let index = start;
-    inWord = true;
     while (index < command.length && command[index] !== '"') {
       const char = command[index];
       const next = command[index + 1];
       if (char === "\\" && next !== undefined && '"\\$`\n'.includes(next)) {
-        if (next !== "\n") word += next;
+        if (next !== "\n") current.text += next;
         index += 2;
       } else if (char === "$" && next === "(") {
         index = readSubstitution(index);
       } else if (char === "`") {
         index = readBacktick(index);
       } else {
-        word += char;
+        current.text += char;
         index++;
       }
     }
@@ -674,18 +679,17 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
     if (char === "'") {
       const close = command.indexOf("'", index + 1);
       const end = close === -1 ? command.length : close;
-      word += command.slice(index + 1, end);
-      inWord = true;
-      wordQuoted = true;
+      const current = startToken();
+      current.text += command.slice(index + 1, end);
+      current.quoted = true;
       index = end + 1;
     } else if (char === '"') {
-      wordQuoted = true;
       index = readDoubleQuoted(index + 1);
     } else if (char === "\\") {
       if (next !== undefined && next !== "\n") {
-        word += next;
-        inWord = true;
-        wordQuoted = true;
+        const current = startToken();
+        current.text += next;
+        current.quoted = true;
       }
       index += 2;
     } else if (char === "$" && next === "(") {
@@ -695,16 +699,16 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
     } else if (char === " " || char === "\t" || char === "\r") {
       finishWord();
       index++;
-    } else if (char === "#" && !inWord) {
+    } else if (char === "#" && token === undefined) {
       const newline = command.indexOf("\n", index);
       index = newline === -1 ? command.length : newline;
     } else if (char === "\n") {
       // A line break after `&&`, `||`, or `|` continues the command, so it
       // separates nothing.
-      const continues = words.length === 0 && !inWord && pendingSeparators.size > 0;
+      const continues = words.length === 0 && token === undefined && pendingSeparators.size > 0;
       finishSegment(continues ? undefined : ";");
       index = skipHeredocBodies(index + 1);
-    } else if (char === "(" && !inWord) {
+    } else if (char === "(" && token === undefined) {
       // `name ()` defines a function: its body runs only when it is called.
       if (definesFunction(words)) skipsCommands = true;
       finishSegment(undefined);
@@ -721,7 +725,7 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
       // In `>|file` the `|` belongs to the redirection; the split stays as it
       // was, but it separates nothing. Only an unquoted `>` directly before
       // the `|` makes a clobber, so `echo '>'|` and `echo \>|` are pipes.
-      const clobber = inWord && command[index - 1] === ">" && lastUnquoted === index - 1;
+      const clobber = command[index - 1] === ">" && token?.lastUnquoted === index - 1;
       if (clobber) {
         finishSegment(undefined);
         index++;
@@ -733,23 +737,31 @@ function scopedSegments(command: string, rootScope: string): Array<ScopedSegment
       if (next === "&") {
         finishSegment("&&");
         index += 2;
-      } else if (next === ">" || word.endsWith(">") || word.endsWith("<")) {
+      } else if (
+        next === ">" ||
+        token?.text.endsWith(">") === true ||
+        token?.text.endsWith("<") === true
+      ) {
         // A redirection such as `&>file` or `2>&1`.
-        word += char;
-        inWord = true;
+        startToken().text += char;
         index++;
       } else {
         finishSegment("&");
         index++;
       }
     } else {
+      const current = startToken();
       // `name()` without a space: an unquoted name word directly before `(`.
-      if (char === "(" && words.length === 0 && !wordQuoted && FUNCTION_NAME.test(word)) {
+      if (
+        char === "(" &&
+        words.length === 0 &&
+        !current.quoted &&
+        FUNCTION_NAME.test(current.text)
+      ) {
         skipsCommands = true;
       }
-      word += char;
-      inWord = true;
-      lastUnquoted = index;
+      current.text += char;
+      current.lastUnquoted = index;
       index++;
     }
   }
@@ -1919,11 +1931,28 @@ export function claimSweep(cacheDir: string, nowMs: number): boolean {
 // ---------------------------------------------------------------- ledger ----
 
 /**
+ * The stop state of one resource key; a key without an entry is absent. A
+ * pending entry holds the latest resource recorded under the key, and a stop
+ * names it while it exists. A reminded key stays reminded, also when a later
+ * call records the same resource again. A stop applies its result only while
+ * the key still holds the exact record that it checked.
+ */
+type LedgerEntry = HygieneResource | "reminded";
+/**
  * One omp process shares module state across its sessions, so the main
  * session also sees the resources that its subagents created.
  */
-const ledger = new Map<string, HygieneResource>();
-const reminded = new Set<string>();
+const ledger = new Map<string, LedgerEntry>();
+
+/**
+ * Resource detection creates a fresh object for each creation. A pending stop
+ * checks that object's identity before it applies its result. Reminded keys stay reminded.
+ */
+function recordResource(resource: HygieneResource): void {
+  const key = resourceKey(resource);
+  if (ledger.get(key) !== "reminded") ledger.set(key, resource);
+}
+
 /**
  * The stash IDs of each directory of a bash call before the call ran, keyed
  * by tool call ID. The tool_result handler takes the snapshot out. omp sends
@@ -2114,7 +2143,7 @@ async function resourceLines(event: ToolResultEvent, ctx: ExtensionContext): Pro
   const detected = detectResources(call.command, call.cwd, output, homedir());
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
-  for (const resource of resources) ledger.set(resourceKey(resource), resource);
+  for (const resource of resources) recordResource(resource);
   return [...resources.map(creationReminder), ...(failed ? [] : detected.notes)];
 }
 
@@ -2147,7 +2176,7 @@ export default function docksKitOmp(pi: ExtensionApi): void {
         const path = lastAbsoluteLine(output);
         if (path === undefined) throw new Error(`docks-kit scratch new printed no path: ${output}`);
         const resource: HygieneResource = { kind: "scratch", path };
-        ledger.set(resourceKey(resource), resource);
+        recordResource(resource);
         return textResult(path, { path });
       } catch (error) {
         throw toError(error);
@@ -2229,7 +2258,11 @@ export default function docksKitOmp(pi: ExtensionApi): void {
   pi.on("session_stop", async (event) => {
     try {
       if (event.stop_hook_active === true) return undefined;
-      const pending = [...ledger].filter(([key]) => !reminded.has(key));
+      // Each check holds the resource as it was when this stop started.
+      const pending: Array<[string, HygieneResource]> = [];
+      for (const [key, entry] of ledger) {
+        if (entry !== "reminded") pending.push([key, entry]);
+      }
       if (pending.length === 0) return undefined;
       const states = await Promise.all(
         pending.map(async ([key, resource]) => ({
@@ -2241,11 +2274,14 @@ export default function docksKitOmp(pi: ExtensionApi): void {
       const verified: Array<HygieneResource> = [];
       const unverified: Array<HygieneResource> = [];
       for (const { key, resource, exists } of states) {
+        // A result says nothing about a record that a call stored after this
+        // stop started, and another stop that ended first already reminded.
+        if (ledger.get(key) !== resource) continue;
         if (!exists) {
           ledger.delete(key);
           continue;
         }
-        reminded.add(key);
+        ledger.set(key, "reminded");
         if (resource.kind === "other") unverified.push(resource);
         else verified.push(resource);
       }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-01 - docks-kit 0.31.3: cleanup reminders during overlapping stops
+
+Overlapping stop checks no longer repeat a cleanup reminder for the same resource.
+If you recreate a resource under the same name, an older check no longer marks it as checked or removes its reminder.
+
 ## 2026-11-27 - docks-kit 0.31.0: the talk tool starts a handover
 
 An agent can now start a handover when the user asks for one in words, so

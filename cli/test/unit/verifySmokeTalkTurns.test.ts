@@ -5,13 +5,24 @@ import {
   HANDOVER_PROMPT_TEXT,
   holdsHandoverPrompt,
   type JsonObject,
+  type LoadFixture,
+  type LoadVerdict,
+  loadVerdict,
   PeerModel,
+  PLAIN_ANSWER,
   PONG,
   ScriptedSession,
   SLOW_PROMPT,
+  type StopFixture,
+  stopContinued,
   TALK_TOOL,
   type ToolCall,
 } from "../../../.agents/skills/verify/scripts/smokeTalkTurns.ts";
+import {
+  creationReminder,
+  type HygieneResource,
+  stopReminder,
+} from "../../../SoT/.omp/plugin/extensions/hygiene.ts";
 import { replyHint, TRUST_LINE } from "../../talk/tool/format";
 
 /** The fixture prompts of the sender and of the peer (`SCRIPTED_PROMPT` and `SESSION_PROMPT` in `omp-smoke.ts`). */
@@ -20,7 +31,7 @@ const PEER_PROMPT = "Reply with ok.";
 const ASK_ID = "0123456789abcdef";
 const TALK_TOOLS: JsonObject[] = [{ type: "function", function: { name: TALK_TOOL } }];
 const SYSTEM: JsonObject = { role: "system", content: "You are omp." };
-const ANSWER: JsonObject = { role: "assistant", content: "ok" };
+const ANSWER: JsonObject = { role: "assistant", content: PLAIN_ANSWER };
 const REMINDER = { type: "text", text: "<system-reminder>Fixture reminder</system-reminder>" };
 
 const user = (content: string): JsonObject => ({ role: "user", content });
@@ -158,6 +169,261 @@ describe("expectTalkOffered", () => {
   });
 });
 
+describe("loadVerdict", () => {
+  /** The load fixture (`MODEL_ID`, `SESSION_PROMPT` and `REQUIRED_AGENTS` in `omp-smoke.ts`). */
+  const REVIEWERS = ["code-reviewer", "plan-reviewer"];
+  const FIXTURE: LoadFixture = {
+    model: "smoke-model",
+    prompt: PEER_PROMPT,
+    ownAgents: new Set(REVIEWERS),
+    requiredAgents: REVIEWERS,
+  };
+  /**
+   * A task tool description in the shape of `prompts/tools/task.md` of omp 19.2.1: bullets of its inputs,
+   * then `sections`, such as its `# Available Agents` section.
+   */
+  const taskDescription = (sections: string): string =>
+    [
+      "Run one agent synchronously.",
+      "",
+      "# Inputs",
+      "- `agent`: most specific.",
+      "- `task`: self-contained.",
+      "- `name`: CamelCase ≤32, auto-generated if omitted; address agent by name.",
+      "",
+      "Shared edits need one integration owner; give each task its files and interfaces.",
+      "",
+      sections,
+    ].join("\n");
+  const describedTask = (description: string): JsonObject => ({
+    type: "function",
+    function: { name: "task", description },
+  });
+  const agentBullets = (agents: readonly string[]): string =>
+    agents.map((agent) => `- \`${agent}\`: does work\n`).join("");
+  const taskTool = (agents: readonly string[]): JsonObject =>
+    describedTask(taskDescription(`# Available Agents\n${agentBullets(agents)}`));
+  /** A task tool with both review agents and a built-in agent that the plugin does not ship. */
+  const REVIEW_TASK = taskTool(["code-reviewer", "explore", "plan-reviewer"]);
+  const BOTH = [...TALK_TOOLS, REVIEW_TASK];
+  const NO_REQUEST = "the fake model received no request from the omp session";
+  const NO_OPENING = "the fake model received no opening fixture request";
+  const NO_TASK = "the fixture request has no task tool with an agent list";
+  const NO_TALK = "the first fixture request does not offer the talk tool";
+  const PASSED: LoadVerdict = { agents: REVIEWERS, talkOffered: true, failures: [] };
+  const NOTHING_OFFERED: LoadVerdict = {
+    agents: [],
+    talkOffered: false,
+    failures: [NO_TASK, NO_TALK],
+  };
+  const load = (
+    messages: JsonObject[],
+    tools: JsonObject[],
+    model = FIXTURE.model,
+  ): JsonObject => ({ model, messages, tools });
+  const opening = (tools: JsonObject[]): JsonObject => load([SYSTEM, reminded(PEER_PROMPT)], tools);
+  const auxiliary = (tools: JsonObject[]): JsonObject =>
+    load([SYSTEM, user("Name this session.")], tools);
+
+  it("passes the opening request with a host reminder part, past auxiliary ones", () => {
+    expect(loadVerdict([auxiliary([]), auxiliary([]), opening(BOTH)], FIXTURE)).toEqual(PASSED);
+  });
+
+  it("names the review agents missing when only an auxiliary request lists them", () => {
+    const requests = [auxiliary([REVIEW_TASK]), opening([...TALK_TOOLS, taskTool(["explore"])])];
+    expect(loadVerdict(requests, FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
+    });
+  });
+
+  it("reports the talk tool missing when only an auxiliary request offers it", () => {
+    expect(loadVerdict([auxiliary(TALK_TOOLS), opening([REVIEW_TASK])], FIXTURE)).toEqual({
+      agents: REVIEWERS,
+      talkOffered: false,
+      failures: [NO_TALK],
+    });
+  });
+
+  it("selects the exact visible prompt, not an earlier whitespace-padded copy", () => {
+    const padded = load([SYSTEM, reminded(` ${PEER_PROMPT}\n`)], BOTH);
+    expect(loadVerdict([padded, opening([])], FIXTURE)).toEqual(NOTHING_OFFERED);
+    expect(loadVerdict([padded], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_OPENING],
+    });
+  });
+
+  it("names no missing agents before it reads an agent list of the opening request", () => {
+    expect(loadVerdict([], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_REQUEST],
+    });
+    expect(loadVerdict([auxiliary(BOTH)], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_OPENING],
+    });
+    expect(loadVerdict([opening(TALK_TOOLS)], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: [NO_TASK],
+    });
+  });
+
+  it("skips copied prompts, handover side turns and other models", () => {
+    const copied = load([SYSTEM, user(PEER_PROMPT), ANSWER, user("Summarize.")], BOTH);
+    const quoted = load([user(`Title for: ${PEER_PROMPT}`)], BOTH);
+    const handover = load([SYSTEM, user(HANDOVER_PROMPT_TEXT), ANSWER, user(PEER_PROMPT)], BOTH);
+    const otherModel = load([SYSTEM, user(PEER_PROMPT)], BOTH, "talk-peer");
+    const others = [copied, quoted, handover, otherModel];
+    expect(loadVerdict([...others, opening([])], FIXTURE)).toEqual(NOTHING_OFFERED);
+    expect(loadVerdict(others, FIXTURE).failures).toEqual([NO_OPENING]);
+  });
+
+  it("keeps a first opening without the tools when a later opening offers them", () => {
+    expect(loadVerdict([opening([]), opening(BOTH)], FIXTURE)).toEqual(NOTHING_OFFERED);
+  });
+
+  it("reads the agent bullets of the real section, with markers and the model mention line", () => {
+    const section = [
+      "# Available Agents",
+      '`m<N>` = user-tagged model (`<model agent="m<N>" name="…"/>`), not specialist; spawn only when user names it.',
+      "- `code-reviewer` (read-only, no edits): Reviews a diff.",
+      "- `explore` (read-only, no edits) (STRUCTURED; schema result): Explores the code.",
+      "- `plan-reviewer` (read-only, no edits) (BLOCKING; inline result): Reviews a plan.",
+      "",
+    ].join("\n");
+    const tools = [...TALK_TOOLS, describedTask(taskDescription(section))];
+    expect(loadVerdict([opening(tools)], FIXTURE)).toEqual(PASSED);
+  });
+
+  it("names the agents that a partial or empty agent section leaves out", () => {
+    const partial = [...TALK_TOOLS, taskTool(["code-reviewer", "explore"])];
+    expect(loadVerdict([opening(partial)], FIXTURE)).toEqual({
+      agents: ["code-reviewer"],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: plan-reviewer"],
+    });
+    const disabled = describedTask(
+      taskDescription("# Available Agents\nAgent spawning is currently disabled.\n"),
+    );
+    expect(loadVerdict([opening([...TALK_TOOLS, disabled])], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
+    });
+  });
+
+  it("reports no agent list for a task description without the agent section", () => {
+    const prose = describedTask("Launch a subagent.");
+    const otherList = describedTask(taskDescription(`# Reviewers\n${agentBullets(REVIEWERS)}`));
+    for (const task of [prose, otherList])
+      expect(loadVerdict([opening([...TALK_TOOLS, task])], FIXTURE)).toEqual({
+        agents: [],
+        talkOffered: true,
+        failures: [NO_TASK],
+      });
+  });
+
+  it("ignores reviewer bullets of a section after the agent section", () => {
+    const later = describedTask(
+      taskDescription(
+        `# Available Agents\n${agentBullets(["explore"])}\n# Reviewers\n${agentBullets(REVIEWERS)}`,
+      ),
+    );
+    expect(loadVerdict([opening([...TALK_TOOLS, later])], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
+    });
+  });
+
+  it("leaves the talk responders tolerant of a whitespace-padded prompt", async () => {
+    await withPeer(async (peer) => {
+      expect(await answered(peer.respond(request([SYSTEM, user(` ${PEER_PROMPT}\n`)])))).toEqual(
+        [],
+      );
+      expect(await settles(peer.firstRequest)).toBe(true);
+    });
+  });
+});
+
+describe("stopContinued", () => {
+  /** The `hygiene-mktemp` call of the hooks fixture (`hooks` in `omp-smoke.ts`) and its synthetic directory. */
+  const DIRECTORY = "/tmp/tmp.fixture01";
+  const FIXTURE: StopFixture = {
+    model: "smoke-model",
+    callId: "hygiene-mktemp",
+    directory: DIRECTORY,
+  };
+  const TEMP_DIR: HygieneResource = { kind: "tempDir", path: DIRECTORY };
+  const STOP = user(stopReminder([TEMP_DIR], []));
+  const MKTEMP: JsonObject = {
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      { id: FIXTURE.callId, type: "function", function: { name: "bash", arguments: "{}" } },
+    ],
+  };
+  /** The history up to the tool reply, then the creation notice that follows it. */
+  const REPLIED = [
+    SYSTEM,
+    user("Do the hooks steps."),
+    MKTEMP,
+    toolResult(FIXTURE.callId, `${DIRECTORY}\n`),
+  ];
+  const CREATED = [...REPLIED, user(creationReminder(TEMP_DIR))];
+  const hooks = (messages: JsonObject[], model = FIXTURE.model): JsonObject => ({
+    model,
+    messages,
+    tools: [],
+  });
+  const CONTINUED = hooks([...CREATED, ANSWER, STOP]);
+
+  it("passes a new stop message after the plain answer to the tool reply", () => {
+    expect(stopContinued(AUXILIARY, FIXTURE)).toBe(false);
+    expect(stopContinued(hooks(CREATED), FIXTURE)).toBe(false);
+    expect(stopContinued(CONTINUED, FIXTURE)).toBe(true);
+  });
+
+  it("does not count a stop text that reaches the model before the plain answer", () => {
+    const early = [
+      hooks([...REPLIED, STOP]),
+      hooks([...CREATED, STOP]),
+      hooks([...REPLIED, STOP, ANSWER]),
+      hooks([...REPLIED, STOP, ANSWER, user("Summarize.")]),
+    ];
+    for (const turn of early) expect(stopContinued(turn, FIXTURE)).toBe(false);
+  });
+
+  it("does not count a stale or copied stop message that a later message follows", () => {
+    const stale = [
+      hooks([...CREATED, ANSWER, STOP, ANSWER, user("Summarize.")]),
+      hooks([...CREATED, ANSWER, STOP, user("Summarize.")]),
+    ];
+    for (const turn of stale) expect(stopContinued(turn, FIXTURE)).toBe(false);
+  });
+
+  it("requires a plain answer, the fixture model, the fixture call and the exact directory", () => {
+    const called = hooks([
+      ...CREATED,
+      { ...assistantCall("hygiene-next"), content: PLAIN_ANSWER },
+      STOP,
+    ]);
+    const otherText = hooks([...CREATED, { role: "assistant", content: "done" }, STOP]);
+    const otherModel = hooks([...CREATED, ANSWER, STOP], "talk-peer");
+    for (const turn of [called, otherText, otherModel]) {
+      expect(stopContinued(turn, FIXTURE)).toBe(false);
+    }
+    expect(stopContinued(CONTINUED, { ...FIXTURE, callId: "nudge-url" })).toBe(false);
+    expect(stopContinued(CONTINUED, { ...FIXTURE, directory: "/tmp/tmp.fixture0" })).toBe(false);
+  });
+});
+
 describe("ScriptedSession", () => {
   it("starts only on a request whose current turn is the fixture prompt", async () => {
     await withSender(async (sender) => {
@@ -233,6 +499,38 @@ describe("ScriptedSession", () => {
       expect(await sent).toBe("Delivered");
       sender.finish();
       expect(await answered(afterSend)).toEqual([]);
+    });
+  });
+
+  it("does not start on a call staged before the opening prompt", async () => {
+    await withSender(async (sender) => {
+      const staged = handled(sender.call(TALK_TOOL, { action: "list" }));
+      expect(await answered(sender.respond(AUXILIARY))).toEqual([]);
+      expect(await settles(sender.firstRequest)).toBe(false);
+      expect(await settles(staged)).toBe(false);
+    });
+  });
+
+  it("fails the first request and each call after an exit before any call", async () => {
+    const sender = new ScriptedSession("sender", SENDER_PROMPT);
+    sender.abort("the sender omp exited 1");
+    await expect(sender.firstRequest).rejects.toThrow("the sender omp exited 1");
+    await expect(sender.call(TALK_TOOL, { action: "list" })).rejects.toThrow(
+      "the sender omp exited 1",
+    );
+  });
+
+  it("fails a waiting call at the exit, and each later call with the same error", async () => {
+    await withSender(async (sender) => {
+      const first = request([SYSTEM, user(SENDER_PROMPT)]);
+      const opening = sender.respond(first);
+      const listed = handled(sender.call(TALK_TOOL, { action: "list" }));
+      expect(await answered(opening)).toMatchObject([{ id: "sender-1" }]);
+      sender.abort("the sender omp exited 1");
+      const error: unknown = await listed.catch((reason: unknown) => reason);
+      expect(error).toEqual(new Error("the sender omp exited 1"));
+      await expect(sender.call(TALK_TOOL, { action: "send" })).rejects.toBe(error);
+      expect(await sender.firstRequest).toBe(first);
     });
   });
 });

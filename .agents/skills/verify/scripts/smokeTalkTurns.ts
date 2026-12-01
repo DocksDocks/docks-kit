@@ -1,11 +1,12 @@
 /**
  * The scripted model turns of the `talk` mode of `omp-smoke.ts`: the JSON narrowing and the reading of provider
- * requests, the responders of the sender and of the peer, and the `talk-offered` check. omp can send other
- * requests with the model id of a session, for example a request without tools and without the fixture prompt
- * before the first prompted turn, or one that copies the conversation. A responder acts only on the current
- * turn of a request: the user messages and tool results after its last assistant message. Any other request
- * gets a plain answer and neither starts a responder nor takes or advances a call of it. The module uses no Bun
- * API and has no side effect at import, so unit tests can load it (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
+ * requests, the responders of the sender and of the peer, the `talk-offered` check, the tool verdict of the load
+ * mode, and the stop continuation of the `hooks` mode. omp can send other requests with the model id of a
+ * session, for example a request without tools and without the fixture prompt before the first prompted turn, or
+ * one that copies the conversation. A responder acts only on the current turn of a request: the user messages and
+ * tool results after its last assistant message. Any other request gets a plain answer and neither starts a
+ * responder nor takes or advances a call of it. The module uses no Bun API and has no side effect at import, so
+ * unit tests can load it (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
  */
 import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 
@@ -38,6 +39,8 @@ export interface Deferred<T> {
 
 /** The name of the tool that the talk extension registers. */
 export const TALK_TOOL = "talk";
+/** The text answer of the fake model to a turn without tool calls. */
+export const PLAIN_ANSWER = "ok";
 /** The longest wait of one step: a tool call, an RPC command, or a peer state. */
 export const STEP_TIMEOUT_MS = 30_000;
 /** The peer holds this RPC prompt until the driver releases it or the step timeout expires. */
@@ -154,6 +157,14 @@ function latestEvent(request: JsonObject): FixtureEvent | undefined {
 }
 
 /**
+ * Whether an event is the user instruction `prompt`, apart from surrounding whitespace: the opening of a talk
+ * fixture conversation.
+ */
+function isOpening(event: FixtureEvent | undefined, prompt: string): boolean {
+  return event?.role === "user" && event.text.trim() === prompt;
+}
+
+/**
  * Whether a user message of a request holds the handover template: the request is a side turn. The template
  * counts also when it spans adjacent text parts of one message.
  */
@@ -161,6 +172,164 @@ export function holdsHandoverPrompt(request: JsonObject): boolean {
   return objects(request["messages"]).some(
     (message) =>
       message["role"] === "user" && textOf(message["content"]).includes(HANDOVER_PROMPT_TEXT),
+  );
+}
+
+/**
+ * The heading line of the agent list in the task tool description, as omp renders `prompts/tools/task.md`
+ * (`# Available Agents`, the last section of that template).
+ */
+const AGENTS_HEADING = /^# Available Agents$/m;
+/** A markdown heading line, which ends the agent list. */
+const NEXT_HEADING = /^#{1,6}[ \t]/m;
+/**
+ * One agent of the list: "- `<name>`", the optional markers of the template such as " (read-only, no edits)",
+ * then ":" and the agent description, which may be empty.
+ */
+const AGENT_BULLET = /^- `([^`\s]+)`(?: \([^()\n]*\))*:(?: |$)/gm;
+
+/**
+ * The agent names of a task tool description, or null when it has no agent list. Only the agent bullets of
+ * the `# Available Agents` section count, up to the next heading. Other lines of that section, such as the
+ * notice of disabled spawning, and bullets of other sections are not agents. A section without agent
+ * bullets is an empty list.
+ */
+function advertisedAgents(description: string): string[] | null {
+  const heading = AGENTS_HEADING.exec(description);
+  if (heading === null) return null;
+  const rest = description.slice(heading.index + heading[0].length);
+  const next = NEXT_HEADING.exec(rest);
+  const section = next === null ? rest : rest.slice(0, next.index);
+  return [...section.matchAll(AGENT_BULLET)].map((match) => match[1] ?? "");
+}
+
+/**
+ * The agent names of the task tool of a request, or null when the first task tool with a description has
+ * no agent list, or no task tool has a description.
+ */
+function taskToolAgents(request: JsonObject): string[] | null {
+  for (const tool of objects(request["tools"])) {
+    const fn = isObject(tool["function"]) ? tool["function"] : tool;
+    if (fn["name"] !== "task") continue;
+    const description = fn["description"];
+    if (typeof description === "string") return advertisedAgents(description);
+  }
+  return null;
+}
+
+/**
+ * The first request of `model` whose latest user instruction is exactly `prompt` once whole host-reminder parts
+ * are left out, outside handover side turns. Auxiliary requests of omp with the same model id, also one with a
+ * whitespace-padded copy of the prompt, do not count, and the tools of a request never select it.
+ */
+function loadOpening(
+  requests: readonly JsonObject[],
+  model: string,
+  prompt: string,
+): JsonObject | undefined {
+  return requests.find((request) => {
+    if (request["model"] !== model || holdsHandoverPrompt(request)) return false;
+    const event = latestEvent(request);
+    return event?.role === "user" && event.text === prompt;
+  });
+}
+
+/** The load fixture: its model id and prompt, the agents that the plugin ships, and the required ones. */
+export interface LoadFixture {
+  readonly model: string;
+  readonly prompt: string;
+  readonly ownAgents: ReadonlySet<string>;
+  readonly requiredAgents: readonly string[];
+}
+
+/** What the load mode reports about the provider requests of its print session. */
+export interface LoadVerdict {
+  /** The plugin agents that the task tool of the opening request lists, sorted. */
+  readonly agents: readonly string[];
+  /** Whether the opening request offers the `talk` tool. */
+  readonly talkOffered: boolean;
+  readonly failures: readonly string[];
+}
+
+/**
+ * The tool checks of the load mode. Both advertisements come from the same opening request (`loadOpening`). The
+ * missing agents are named only when that request has a task tool whose description holds the
+ * `# Available Agents` section, so a missing request, task tool or section is not reported as missing agents.
+ */
+export function loadVerdict(requests: readonly JsonObject[], fixture: LoadFixture): LoadVerdict {
+  if (requests.length === 0)
+    return {
+      agents: [],
+      talkOffered: false,
+      failures: ["the fake model received no request from the omp session"],
+    };
+  const opening = loadOpening(requests, fixture.model, fixture.prompt);
+  if (opening === undefined)
+    return {
+      agents: [],
+      talkOffered: false,
+      failures: ["the fake model received no opening fixture request"],
+    };
+  const failures: string[] = [];
+  const listed = taskToolAgents(opening);
+  const agents =
+    listed === null ? [] : listed.filter((agent) => fixture.ownAgents.has(agent)).sort();
+  if (listed === null) failures.push("the fixture request has no task tool with an agent list");
+  else {
+    const missing = fixture.requiredAgents.filter((agent) => !agents.includes(agent));
+    if (missing.length > 0)
+      failures.push(`agents missing from the task tool: ${missing.join(",")}`);
+  }
+  const talkOffered = offersTool(opening, TALK_TOOL);
+  if (!talkOffered) failures.push(`the first fixture request does not offer the ${TALK_TOOL} tool`);
+  return { agents, talkOffered, failures };
+}
+
+/** The heading of the resources that still exist in the stop reminder (`stopReminder` in `hygiene.ts`). */
+const STOP_HEADING = "These resources from this session still exist:";
+
+/** The temporary directory of the hooks fixture: its creating call and its path. */
+export interface StopFixture {
+  readonly model: string;
+  readonly callId: string;
+  readonly directory: string;
+}
+
+/**
+ * Whether one request continues the session after the stop hook. The first assistant message after the tool
+ * result of `callId` is the plain answer, without tool calls, and the last assistant message of the request. The
+ * last message is a new user message after it, with the stop heading and then the line of the directory. A
+ * reminder before that answer, or one that a later message follows, does not count.
+ */
+export function stopContinued(request: JsonObject, fixture: StopFixture): boolean {
+  if (request["model"] !== fixture.model) return false;
+  const messages = objects(request["messages"]);
+  const result = messages.findIndex(
+    (message) => message["role"] === "tool" && message["tool_call_id"] === fixture.callId,
+  );
+  if (result === -1) return false;
+  const answer = messages.findIndex(
+    (message, index) => index > result && message["role"] === "assistant",
+  );
+  if (
+    answer === -1 ||
+    messages.some((message, index) => index > answer && message["role"] === "assistant")
+  )
+    return false;
+  const plain = messages[answer];
+  if (
+    plain === undefined ||
+    objects(plain["tool_calls"]).length > 0 ||
+    textOf(plain["content"]) !== PLAIN_ANSWER
+  )
+    return false;
+  const last = messages.at(-1);
+  if (last === undefined || last["role"] !== "user") return false;
+  const context = textOf(last["content"]);
+  const heading = context.indexOf(STOP_HEADING);
+  return (
+    heading !== -1 &&
+    context.includes(`\n- the temporary directory ${fixture.directory}: `, heading)
   );
 }
 
@@ -182,6 +351,15 @@ export async function expectTalkOffered(
 }
 
 /**
+ * The outstanding call of a scripted session: none, a call that waits for its result, or the exit of omp, which
+ * fails each later call.
+ */
+type CallSlot =
+  | { readonly state: "idle" }
+  | { readonly state: "waiting"; readonly id: string; readonly result: Deferred<string> }
+  | { readonly state: "aborted"; readonly error: Error };
+
+/**
  * The sender starts when its opening prompt is the latest user instruction. Each call waits until
  * its result is the latest event. A newer instruction supersedes a copied result. Handover side
  * turns receive a plain answer without advancing the script.
@@ -191,9 +369,9 @@ export class ScriptedSession {
   readonly #prompt: string;
   readonly #first = Promise.withResolvers<JsonObject>();
   #next = Promise.withResolvers<ToolCall | null>();
-  #pending: { readonly id: string; readonly result: Deferred<string> } | null = null;
+  #call: CallSlot = { state: "idle" };
+  /** Whether the opening prompt came; a staged call or an auxiliary request does not imply it. */
   #started = false;
-  #ended: Error | null = null;
   #count = 0;
 
   constructor(label: string, prompt: string) {
@@ -210,15 +388,15 @@ export class ScriptedSession {
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
     if (holdsHandoverPrompt(request)) return [];
     const event = latestEvent(request);
-    const pending = this.#pending;
-    if (pending === null) {
-      if (this.#started || event?.role !== "user" || event.text.trim() !== this.#prompt) return [];
+    const slot = this.#call;
+    if (slot.state === "waiting") {
+      if (event?.role !== "tool" || event.id !== slot.id) return [];
+      this.#call = { state: "idle" };
+      slot.result.resolve(event.text);
+    } else {
+      if (this.#started || !isOpening(event, this.#prompt)) return [];
       this.#started = true;
       this.#first.resolve(request);
-    } else {
-      if (event?.role !== "tool" || event.id !== pending.id) return [];
-      this.#pending = null;
-      pending.result.resolve(event.text);
     }
     const call = await this.#next.promise;
     this.#next = Promise.withResolvers();
@@ -227,11 +405,11 @@ export class ScriptedSession {
 
   /** Makes the next turn of the session call `name` with `args`; gives the text of its tool result. */
   call(name: string, toolArgs: Readonly<Record<string, string>>): Promise<string> {
-    if (this.#ended !== null) return Promise.reject(this.#ended);
+    if (this.#call.state === "aborted") return Promise.reject(this.#call.error);
     this.#count += 1;
     const id = `${this.#label}-${this.#count}`;
     const result = Promise.withResolvers<string>();
-    this.#pending = { id, result };
+    this.#call = { state: "waiting", id, result };
     this.#next.resolve({ id, name, arguments: toolArgs });
     return withTimeout(
       result.promise,
@@ -247,10 +425,11 @@ export class ScriptedSession {
 
   /** The omp process exited: a call that waits fails at once. */
   abort(reason: string): void {
-    this.#ended = new Error(reason);
-    this.#first.reject(this.#ended);
-    this.#pending?.result.reject(this.#ended);
-    this.#pending = null;
+    const error = new Error(reason);
+    const slot = this.#call;
+    this.#call = { state: "aborted", error };
+    this.#first.reject(error);
+    if (slot.state === "waiting") slot.result.reject(error);
   }
 }
 

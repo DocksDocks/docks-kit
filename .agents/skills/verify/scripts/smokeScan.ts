@@ -54,9 +54,18 @@ export interface SessionRegistryChecks {
    * can have written an entry since.
    */
   readonly timeout: () => Promise<string>;
-  /** The problems of the attribution and of each scan, without exact duplicates, or an empty text. */
-  readonly problem: () => Promise<string>;
+  /** The distinct problems from attribution, the original final scan, and the latest timeout scan. */
+  readonly problem: (session: string) => Promise<string>;
 }
+
+/**
+ * The final scan of one print session: not started, running, or ended once its promise fulfilled, with a leak
+ * diagnostic or with an empty text. A running or ended scan keeps its original promise, so repeated final answers
+ * and the problem report share it.
+ */
+type FinalScan =
+  | { readonly phase: "idle" }
+  | { readonly phase: "running" | "ended"; readonly scan: Promise<string> };
 
 /**
  * The check state of one print session. `scanFinal` runs one bounded scan of the default folder for the session
@@ -66,28 +75,33 @@ export function sessionRegistryChecks(options: {
   readonly attribution: Promise<string>;
   readonly scanFinal: () => Promise<string>;
 }): SessionRegistryChecks {
-  let final: Promise<string> | undefined;
-  let finalEnded = false;
+  let final: FinalScan = { phase: "idle" };
   let timeoutScan: Promise<string> | undefined;
   const finalAnswer = (): Promise<string> => {
-    if (final === undefined) {
-      final = options.scanFinal();
-      void final.then(() => {
-        finalEnded = true;
-      });
-    }
-    return final;
+    if (final.phase !== "idle") return final.scan;
+    const scan = options.scanFinal();
+    final = { phase: "running", scan };
+    void scan.then(() => {
+      final = { phase: "ended", scan };
+    });
+    return scan;
   };
   return {
     attribution: options.attribution,
     finalAnswer,
     timeout: () => {
-      if (!finalEnded) return finalAnswer();
+      if (final.phase !== "ended") return finalAnswer();
       timeoutScan = options.scanFinal();
       return timeoutScan;
     },
-    problem: async () => {
-      const problems = [await options.attribution, await (final ?? ""), await (timeoutScan ?? "")];
+    problem: async (session) => {
+      const problems = [
+        await options.attribution,
+        await (final.phase === "idle"
+          ? `${session}: the session ended without its final registry scan`
+          : final.scan),
+        await (timeoutScan ?? ""),
+      ];
       return [...new Set(problems.filter(Boolean))].join("; ");
     },
   };

@@ -769,6 +769,12 @@ describe("talk build lexer", () => {
     expect([...lexCode("import(a").importCalls]).toEqual([[0, -1]]);
   });
 
+  it("closes an import ( inside the ( of if and keeps the regular expression after both", () => {
+    const lexed = lexCode("if (import((n))) /'/.test(s)");
+    expect([...lexed.importCalls]).toEqual([[4, 14]]);
+    expect(lexed.text).toBe("if (import((n))) / /.test(s)");
+  });
+
   it("keeps no ( after a member, private, longer, or escaped name", () => {
     const code = String.raw`f(x.import(a), this.#import(b), αimport(c), \u{3b1}import(c), (e), import /* c */ (d))`;
     expect([...lexCode(code).importCalls]).toEqual([
@@ -791,6 +797,11 @@ describe("talk build lexer", () => {
       [at("__require"), at('("b")')],
       [at("import.meta"), at('("c")')],
     ]);
+  });
+
+  it("keeps the offset of import in an import.meta.require call with comments between its parts", () => {
+    const code = 'x;import /*a*/ . /*b*/ meta./*c*/require /*d*/ ("e");import.meta("f")';
+    expect([...lexCode(code).requireCalls]).toEqual([[2, code.indexOf('("e")')]]);
   });
 });
 

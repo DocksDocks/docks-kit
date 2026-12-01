@@ -236,14 +236,17 @@ export interface LexedCode {
   readonly requireCalls: ReadonlyMap<number, number>;
 }
 
-/** What the tokens before a "(" call: nothing that matters, the `import` word,
- * `import.meta`, or a `require` loader. */
-type Callee = "none" | "import" | "import.meta" | "require";
+/** A run of tokens that a "(" may call as a loader: the `import` word,
+ * `import.meta`, or a `require` loader, with the offset of the name that
+ * starts it. */
+interface LoaderCandidate {
+  kind: "import" | "import.meta" | "require";
+  readonly start: number;
+}
 
-// The stack entry of a "(" that does not follow `import`; an `import(` entry is
-// the offset of its word.
-const PLAIN_PAREN = -1;
-const CONTROL_PAREN = -2;
+/** An open "(": after `import`, with the offset of that word; after the word
+ * of a control statement such as `if`; or any other. */
+type OpenParen = number | "control" | "plain";
 
 /** Lex `code` in one pass. In the returned text, quotes, backticks, the `${`
  * and `}` of a template, and the slashes and flags of a regular expression
@@ -266,15 +269,14 @@ export function lexCode(code: string): LexedCode {
   const requireCalls = new Map<number, number>();
   // The brace depth at each open template `${`, innermost last.
   const templateBraces: Array<number> = [];
-  // Each open "(": the offset of its `import` word, PLAIN_PAREN, or CONTROL_PAREN.
-  const openParens: Array<number> = [];
+  const openParens: Array<OpenParen> = [];
   let braces = 0;
   let regexNext = true;
   let word = "";
   // Whether the token before is the "." of a property access.
   let propertyNext = false;
-  let callee: Callee = "none";
-  let calleeStart = 0;
+  // The loader that a "(" at this point would call; undefined for most tokens.
+  let candidate: LoaderCandidate | undefined;
   let at = 0;
 
   // Skip template text from `at` to the closing backtick or the next `${`.
@@ -311,18 +313,19 @@ export function lexCode(code: string): LexedCode {
       at = identifierEnd(code, nameAt + part);
       const name = code.slice(start, at);
       if (propertyNext || privateName) {
-        // A member name continues `import.meta.require`; any other ends the callee.
-        if (callee === "import" && name === "meta") callee = "import.meta";
-        else if (callee === "import.meta" && name === "require") callee = "require";
-        else callee = "none";
+        // A member name continues `import.meta.require`; any other ends the candidate.
+        if (candidate?.kind === "import" && name === "meta") {
+          candidate.kind = "import.meta";
+        } else if (candidate?.kind === "import.meta" && name === "require") {
+          candidate.kind = "require";
+        } else candidate = undefined;
         word = "";
       } else {
         // `import` must be the whole name. A bare name that ends in `require`,
         // such as `__require`, is a loader.
-        if (name === "import") callee = "import";
-        else if (name.endsWith("require")) callee = "require";
-        else callee = "none";
-        calleeStart = start;
+        if (name === "import") candidate = { kind: "import", start };
+        else if (name.endsWith("require")) candidate = { kind: "require", start };
+        else candidate = undefined;
         word = name;
       }
       propertyNext = false;
@@ -345,11 +348,11 @@ export function lexCode(code: string): LexedCode {
       continue;
     }
     const before = word;
-    const called = callee;
+    const called = candidate;
     word = "";
     propertyNext = char === "." && next !== "." && code[at - 1] !== ".";
-    // A property "." keeps the callee for the member name after it.
-    if (!propertyNext) callee = "none";
+    // A property "." keeps the candidate for the member name after it.
+    if (!propertyNext) candidate = undefined;
     if (char === '"' || char === "'") {
       let end = at + 1;
       while (end < code.length && code[end] !== char) end += code[end] === "\\" ? 2 : 1;
@@ -395,20 +398,20 @@ export function lexCode(code: string): LexedCode {
       continue;
     }
     if (char === "(") {
-      if (called === "import") {
-        importCalls.set(calleeStart, -1);
-        openParens.push(calleeStart);
+      if (called?.kind === "import") {
+        importCalls.set(called.start, -1);
+        openParens.push(called.start);
       } else {
-        if (called === "require") requireCalls.set(calleeStart, at);
-        openParens.push(CONTROL_WORDS[before] === true ? CONTROL_PAREN : PLAIN_PAREN);
+        if (called?.kind === "require") requireCalls.set(called.start, at);
+        openParens.push(CONTROL_WORDS[before] === true ? "control" : "plain");
       }
     }
     if (char === "{") braces += 1;
     if (char === "}") braces -= 1;
     if (char === ")") {
-      const open = openParens.pop() ?? PLAIN_PAREN;
-      if (open >= 0) importCalls.set(open, at);
-      regexNext = open === CONTROL_PAREN;
+      const open = openParens.pop();
+      if (typeof open === "number") importCalls.set(open, at);
+      regexNext = open === "control";
     } else regexNext = char !== "]";
     at += 1;
   }
