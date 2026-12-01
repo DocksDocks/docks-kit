@@ -3,13 +3,19 @@
 ## 2026-12-01 - docks-kit 0.31.4: fast toggles accept an empty tier section
 
 `docks-kit omp --fast` and `docks-kit omp --ultrafast` now accept a deployed
-`config.yml` whose `tier` key is empty (`tier:`, `tier: null`, or `tier: ~`),
-which omp reads as no tier setting (DocksDocks/docks-kit#284). The toggle
-writes a `tier` mapping with `openai` and keeps the other keys and the
-comment of the old value. A `tier` value that is a string, a number, or a
-list still stops the toggle with no write. A null `tier` with a YAML anchor
-also stops it with no write: replace each alias of the anchor with its
-value, then write `tier: {}` and run the toggle again.
+`config.yml` whose `tier` key omp reads as empty, such as `tier:`,
+`tier: null`, `tier: ~`, or `tier: !!null` (DocksDocks/docks-kit#284). The
+toggle writes a `tier` mapping with `openai` and keeps the other keys and the
+comment of the old value. A `tier` value that omp reads as a string, a
+number, or a list still stops the toggle with no write.
+
+Each toggle now reads `config.yml` as omp reads it, before and after the
+rewrite. When the rewrite would change any other setting as omp reads it (a
+YAML anchor, alias, or tag that the kit's YAML writer reads differently), the
+toggle stops with no write and names the manual edit. It also stops with no
+write when the legacy key `serviceTier` sets omp's OpenAI tier: replace that
+key with the `tier` values that omp derives from it, then run the toggle
+again.
 
 ## 2026-12-01 - docks-kit 0.31.3: cleanup reminders during overlapping stops
 
