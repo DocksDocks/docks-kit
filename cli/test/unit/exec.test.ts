@@ -33,6 +33,15 @@ function isRunning(pid: number): boolean {
   }
 }
 
+function stopFixtureProcess(pid: number): void {
+  if (pid <= 0 || !isRunning(pid)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "ESRCH")) throw cause;
+  }
+}
+
 /** A PATH holding exactly the named shims, so resolution is the same on every host. */
 const withPath = async <A>(names: ReadonlyArray<string>, use: () => Promise<A>): Promise<A> => {
   const dir = mkdtempSync(join(tmpdir(), "docks-exec-"));
@@ -167,12 +176,14 @@ describe("spawnProcess time limit", () => {
         if (!child.stdout || !child.stderr || !child.pid) {
           throw new Error("missing child pipes or PID");
         }
-        const [[pidText]] = await Promise.all([
-          once(createInterface({ input: child.stdout }), "line", options),
+        await Promise.all([
+          once(createInterface({ input: child.stdout }), "line", options).then(([line]) => {
+            const pid = Number(line);
+            if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid fixture PID");
+            grandchild = pid;
+          }),
           once(createInterface({ input: child.stderr }), "line", options),
         ]);
-        grandchild = Number(pidText);
-        expect(Number.isSafeInteger(grandchild) && grandchild > 0).toBe(true);
         const completion = Promise.all([result, once(child, "close", options)]);
         vi.advanceTimersByTime(1000);
         const [outcome] = await completion;
@@ -186,12 +197,13 @@ describe("spawnProcess time limit", () => {
         await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
           timeout: Math.max(0, deadline - performance.now()),
         });
+        grandchild = 0;
       } finally {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }
     } finally {
-      if (grandchild > 0 && isRunning(grandchild)) process.kill(grandchild, "SIGKILL");
       vi.useRealTimers();
+      stopFixtureProcess(grandchild);
     }
   });
 
