@@ -1338,7 +1338,25 @@ if (group === "issue" && command === "view") {
   // Real gh reads `labels(first:100)` for `issue view` (cli/cli api/query_builder.go), so it never
   // returns a label past the first 100.
   const view = issueJson(issue);
-  emit(JSON.stringify(select({ ...view, labels: view.labels.slice(0, 100) }, value("--json"))));
+  const selected = select({ ...view, labels: view.labels.slice(0, 100) }, value("--json"));
+  // `issueViewOmitsViewerLoginOnce` shows the viewer assignee of one view with its node id alone, as an actor reply
+  // whose login is missing.
+  const viewer = state.viewerLogin;
+  const omitsLogin =
+    state.issueViewOmitsViewerLoginOnce === number &&
+    Object.hasOwn(selected, "assignees") &&
+    viewer !== undefined &&
+    (issue.assignees ?? []).includes(viewer);
+  if (omitsLogin) delete state.issueViewOmitsViewerLoginOnce;
+  const shown = omitsLogin
+    ? {
+        ...selected,
+        assignees: (issue.assignees ?? []).map((login) =>
+          login === viewer ? { id: userNodeId(login) } : { id: userNodeId(login), login },
+        ),
+      }
+    : selected;
+  emit(JSON.stringify(shown));
   // `afterIssueViewOnce` lands its change right after the view, such as a change between a pre-write read and a later
   // GraphQL read.
   const viewChange = state.afterIssueViewOnce;

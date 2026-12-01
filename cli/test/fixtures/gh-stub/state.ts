@@ -176,6 +176,11 @@ export type StubState = {
    * view once the issue has served `afterReads` GraphQL reads. The view shows the issue before the change.
    */
   afterIssueViewOnce?: StubChange & { issue: number };
+  /**
+   * The issue whose next `gh issue view` that lists the viewer as an assignee shows that assignee with its node id and
+   * without its login.
+   */
+  issueViewOmitsViewerLoginOnce?: number;
   /** A change, in the form of a scheduled change, that lands right after one GraphQL request that lists issues. */
   afterListOnce?: StubChange & { issue: number };
   ghLacksParentFlag?: boolean;

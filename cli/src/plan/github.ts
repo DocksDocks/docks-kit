@@ -32,6 +32,7 @@ import {
   type PullRequestNode,
   type RepositoryInfo,
   type SpawnError,
+  type WritablePlanIssue,
 } from "./types";
 
 const ACTING_LOGIN_ERROR =
@@ -330,11 +331,9 @@ export const issueSummaries = Effect.fn("plan.issueSummaries")(function* (
   return summaries;
 });
 
-export interface SnapshotOptions {
-  readonly acting?: boolean;
+/** The repository fields and issue connections that a snapshot selects, apart from the acting viewer. */
+export interface SnapshotConnections {
   readonly labelLookup?: boolean;
-  /** Read the acting login and the plan label names without their node ids, for `new`, which writes by name. */
-  readonly namesOnly?: boolean;
   readonly comments?: boolean;
   readonly history?: boolean;
   readonly defaultBranch?: boolean;
@@ -343,17 +342,33 @@ export interface SnapshotOptions {
   readonly parent?: boolean;
 }
 
-export interface RepositorySnapshot {
-  readonly login: string | undefined;
-  readonly viewerId: string | undefined;
+/** A read-only snapshot: `acting` also reads the acting login. */
+export interface SnapshotOptions extends SnapshotConnections {
+  readonly acting?: boolean;
+  /** Read the plan label names without their node ids, for `new`, which creates the issue with label names. */
+  readonly namesOnly?: boolean;
+}
+
+interface RepositoryLabels {
   /** Each plan label name maps to its node id, or to null when the repository lacks the label. */
   readonly labelIds: ReadonlyMap<string, string | null> | undefined;
   /** The plan labels that the repository lacks, when the read looked labels up. */
   readonly missingLabels: ReadonlyArray<string>;
 }
 
+export interface RepositorySnapshot extends RepositoryLabels {
+  /** The acting login of an `acting` read. */
+  readonly login: string | undefined;
+}
+
 export interface IssueSnapshot extends RepositorySnapshot {
   readonly issue: PlanIssue;
+}
+
+/** The read that prepares a write: the plan issue, the acting viewer that a claim assigns, and the plan labels. */
+export interface WriteSnapshot extends RepositoryLabels {
+  readonly issue: PlanIssue;
+  readonly viewer: WritablePlanIssue["viewer"];
 }
 
 const decodeClosure = malformed(
@@ -368,7 +383,7 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   const { nodes } = yield* decodeClosure(latestClosure);
   if (nodes.length > 1)
     return yield* new GraphqlError({ message: "gh api graphql returned malformed latest closure" });
-  if (nodes.length === 0) return { closer: undefined, closedEventAt: undefined };
+  if (nodes.length === 0) return undefined;
   const event = yield* decodeClosedEvent(nodes[0]);
   const rawCloser = field(nodes[0], "closer");
   let closer: Closer | null = null;
@@ -377,10 +392,19 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   else if (event.closer?.__typename === "Commit")
     closer = { __typename: "Commit", ...(yield* decodeCommit(rawCloser)) };
   else if (event.closer) closer = { __typename: "Other" };
-  return { closer, closedEventAt: event.createdAt };
+  return { closer, createdAt: event.createdAt };
 });
 
-function snapshotQuery(number: number | undefined, options: SnapshotOptions): string {
+/** The viewer fields of a snapshot: none, the acting login, or the login and the node id that a write claims with. */
+type ViewerFields = "" | "login" | "login id";
+type LabelSelection = "none" | "names" | "ids";
+
+function snapshotQuery(
+  number: number | undefined,
+  options: SnapshotConnections,
+  viewerFields: ViewerFields,
+  labelSelection: LabelSelection,
+): string {
   const issueFields =
     number === undefined
       ? ""
@@ -402,9 +426,13 @@ function snapshotQuery(number: number | undefined, options: SnapshotOptions): st
           options.children ? issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS) : "",
           options.parent ? "parent{number repository{nameWithOwner}}" : "",
         ].join(" ");
-  const viewerFields = options.namesOnly ? "login" : "login id";
-  const labels = options.namesOnly ? REPOSITORY_LABEL_NAMES : REPOSITORY_LABELS;
-  return `query($owner:String!,$name:String!${number === undefined ? "" : ",$number:Int!"}){${options.acting ? `viewer{${viewerFields}}` : ""} repository(owner:$owner,name:$name){nameWithOwner visibility ${options.defaultBranch ? "defaultBranchRef{name}" : ""} ${options.labelLookup ? labels : ""} ${number === undefined ? "" : `issue(number:$number){${issueFields}}`}}}`;
+  const labels =
+    labelSelection === "ids"
+      ? REPOSITORY_LABELS
+      : labelSelection === "names"
+        ? REPOSITORY_LABEL_NAMES
+        : "";
+  return `query($owner:String!,$name:String!${number === undefined ? "" : ",$number:Int!"}){${viewerFields ? `viewer{${viewerFields}}` : ""} repository(owner:$owner,name:$name){nameWithOwner visibility ${options.defaultBranch ? "defaultBranchRef{name}" : ""} ${labels} ${number === undefined ? "" : `issue(number:$number){${issueFields}}`}}}`;
 }
 
 const decodeRepository = malformed(RepositoryFields, "repository");
@@ -417,13 +445,18 @@ const decodeViewerId = malformed(Schema.NonEmptyString, "viewer");
 const decodeOptionalLabel = malformed(OptionalLabel, "repository labels");
 const decodeOptionalLabelName = malformed(Schema.NullOr(LabelName), "repository labels");
 
-/** The repository part of a snapshot. It records the repository for the later writes of the command. */
-const readRepository = Effect.fn("plan.readRepository")(function* (
+/**
+ * The GraphQL read of a snapshot and its repository part, which records the repository for the later writes of the
+ * command. Returns the repository and the viewer that `viewerFields` selected, for the caller to decode.
+ */
+const queryRepository = Effect.fn("plan.queryRepository")(function* (
   number: number | undefined,
-  options: SnapshotOptions,
+  options: SnapshotConnections,
+  viewerFields: ViewerFields,
+  labelSelection: LabelSelection,
 ) {
   const data = yield* graphql(
-    snapshotQuery(number, options),
+    snapshotQuery(number, options, viewerFields, labelSelection),
     number === undefined ? {} : { number },
   );
   const repo = field(data, "repository");
@@ -433,20 +466,32 @@ const readRepository = Effect.fn("plan.readRepository")(function* (
     : undefined;
   const repository = yield* PlanRepository;
   repository.current = { nameWithOwner, visibility, defaultBranch } satisfies RepositoryInfo;
-  const viewer = field(data, "viewer");
-  const login = options.acting ? yield* decodeLogin(field(viewer, "login")) : undefined;
-  const viewerId =
-    options.acting && !options.namesOnly ? yield* decodeViewerId(field(viewer, "id")) : undefined;
+  return { repo, viewer: field(data, "viewer") };
+});
+
+/** The acting viewer of a write read: its login, then the node id that a claim assigns. */
+const decodeViewer = Effect.fn("plan.decodeViewer")(function* (viewer: unknown) {
+  const decoded: WritablePlanIssue["viewer"] = {
+    login: yield* decodeLogin(field(viewer, "login")),
+    id: yield* decodeViewerId(field(viewer, "id")),
+  };
+  return decoded;
+});
+
+/** Decode the same repository label fields that the query selected. */
+const repositoryLabels = Effect.fn("plan.repositoryLabels")(function* (
+  repo: unknown,
+  selection: LabelSelection,
+) {
   let labelIds: Map<string, string | null> | undefined;
   const missingLabels: Array<string> = [];
-  if (options.labelLookup) {
-    if (!options.namesOnly) labelIds = new Map();
+  if (selection !== "none") {
+    if (selection === "ids") labelIds = new Map();
     for (const name of PLAN_LABELS) {
       const raw = field(repo, name.split(":").at(-1) ?? name);
-      const label = options.namesOnly ? null : yield* decodeOptionalLabel(raw);
-      const labelName = options.namesOnly
-        ? (yield* decodeOptionalLabelName(raw))?.name
-        : label?.name;
+      const label = selection === "ids" ? yield* decodeOptionalLabel(raw) : null;
+      const labelName =
+        selection === "names" ? (yield* decodeOptionalLabelName(raw))?.name : label?.name;
       if (labelName !== undefined && token(labelName) !== name)
         return yield* new GraphqlError({
           message: "gh api graphql returned malformed repository labels",
@@ -455,7 +500,23 @@ const readRepository = Effect.fn("plan.readRepository")(function* (
       labelIds?.set(name, label?.id ?? null);
     }
   }
-  const snapshot: RepositorySnapshot = { login, viewerId, labelIds, missingLabels };
+  const labels: RepositoryLabels = { labelIds, missingLabels };
+  return labels;
+});
+
+/** The repository part of a read-only snapshot. */
+const readRepository = Effect.fn("plan.readRepository")(function* (
+  number: number | undefined,
+  options: SnapshotOptions,
+) {
+  const viewerFields = options.acting ? "login" : "";
+  const labelSelection = !options.labelLookup ? "none" : options.namesOnly ? "names" : "ids";
+  const { repo, viewer } = yield* queryRepository(number, options, viewerFields, labelSelection);
+  const login = options.acting ? yield* decodeLogin(field(viewer, "login")) : undefined;
+  const snapshot: RepositorySnapshot = {
+    login,
+    ...(yield* repositoryLabels(repo, labelSelection)),
+  };
   return { repo, snapshot };
 });
 
@@ -474,12 +535,12 @@ const decodeComments = malformed(Schema.Array(CommentFields), "issue comments");
 const decodeHistory = malformed(Schema.Array(LabeledEvent), "label history");
 const decodeParent = malformed(ParentFields, "parent issue");
 
-/** One GraphQL read of the repository and the plan issue, with the connections that `options` select. */
-export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
+/** The plan issue of the snapshot read `repo`, with the connections that `options` select. */
+const snapshotIssue = Effect.fn("plan.snapshotIssue")(function* (
   number: number,
-  options: SnapshotOptions = {},
+  repo: unknown,
+  options: SnapshotConnections,
 ) {
-  const { repo, snapshot } = yield* readRepository(number, options);
   const rawIssue = field(repo, "issue");
   const issue = yield* decodeIssue(rawIssue);
   if (issue.number !== number)
@@ -514,9 +575,9 @@ export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
         ),
       )).map((event) => event.label)
     : [];
-  const closure = options.closure
+  const closeEvent = options.closure
     ? yield* latestCloser(field(rawIssue, "latestClosure"))
-    : { closer: undefined, closedEventAt: undefined };
+    : undefined;
   const children = options.children
     ? yield* issueSummaries(
         yield* issueNodes(number, field(rawIssue, "subIssues"), "subIssues", ISSUE_SUMMARY_FIELDS),
@@ -537,13 +598,38 @@ export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
     assignees,
     comments,
     history,
-    closer: closure.closer,
-    closedEventAt: closure.closedEventAt,
+    closeEvent,
     children,
     parent,
-    claimantId: undefined,
   };
-  const result: IssueSnapshot = { ...snapshot, issue: planIssue };
+  return planIssue;
+});
+
+/** One read-only GraphQL read of the repository and the plan issue, with the connections that `options` select. */
+export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
+  number: number,
+  options: SnapshotOptions = {},
+) {
+  const { repo, snapshot } = yield* readRepository(number, options);
+  const issue = yield* snapshotIssue(number, repo, options);
+  const result: IssueSnapshot = { ...snapshot, issue };
+  return result;
+});
+
+/** The read before a write: a snapshot that always reads the acting viewer with the node id that a claim assigns. */
+export const readWriteSnapshot = Effect.fn("plan.readWriteSnapshot")(function* (
+  number: number,
+  connections: SnapshotConnections = {},
+) {
+  const labelSelection = connections.labelLookup ? "ids" : "none";
+  const { repo, viewer } = yield* queryRepository(number, connections, "login id", labelSelection);
+  const actor = yield* decodeViewer(viewer);
+  const labels = yield* repositoryLabels(repo, labelSelection);
+  const result: WriteSnapshot = {
+    ...labels,
+    issue: yield* snapshotIssue(number, repo, connections),
+    viewer: actor,
+  };
   return result;
 });
 
@@ -698,11 +784,11 @@ const currentIssue = Effect.fn("plan.currentIssue")(function* (number: number, c
  * Refuse a write when the pre-write read `read` shows a change that governs the write: the body, the open or closed
  * state and the close reason, the base `plan` label of an open plan, the phase labels, or the owners. `expected` gives
  * the state and the phase labels after the command's own earlier writes; by default they are the snapshot's. An owner
- * other than the snapshot owner, the acting login, and the claim is refused by name; a snapshot owner that is gone is
- * a change. Returns the read to write with.
+ * other than the snapshot owners, the acting login, and the viewer ID of a pending claim is refused by name; a snapshot
+ * owner that is gone is a change, and so is a confirmed claim without the acting login. Returns the read to write with.
  */
 export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function* (
-  issue: PlanIssue,
+  issue: WritablePlanIssue,
   read: PreWrite,
   {
     state = issue.state,
@@ -723,12 +809,13 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
   )
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   const owners = new Set(issue.assignees.map((owner) => owner.login));
+  const { viewer, claim } = issue;
   const foreign = current.assignees.find(
     (owner) =>
-      owner.id !== issue.claimantId &&
+      !(claim === "pending" && owner.id === viewer.id) &&
       !(
         Predicate.isString(owner.login) &&
-        (owners.has(owner.login) || owner.login === issue.actingLogin)
+        (owners.has(owner.login) || owner.login === viewer.login)
       ),
   );
   if (foreign)
@@ -738,10 +825,7 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
   if (owners.size > 0 && current.assignees.length === 0)
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   // A claim that an earlier write of the command confirmed must still hold.
-  if (
-    issue.confirmedOwner !== undefined &&
-    !current.assignees.some((owner) => owner.login === issue.confirmedOwner)
-  )
+  if (claim === "confirmed" && !current.assignees.some((owner) => owner.login === viewer.login))
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   return current;
 });
@@ -752,11 +836,11 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
 // removals, so a non-phase label that someone else adds meanwhile survives. The last field returns the stored state,
 // which the post-write checks read: the body, the claim, and exactly the expected phase labels.
 export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(function* (
-  issue: PlanIssue,
+  issue: WritablePlanIssue,
   { body, add, remove = [], labelIds, state, stateReason, phases, verify = false }: IssueWrite = {},
 ) {
-  const claimantId = issue.claimantId;
-  const sends = body !== undefined || !!add || remove.length > 0 || claimantId !== undefined;
+  const claims = issue.claim === "pending";
+  const sends = body !== undefined || !!add || remove.length > 0 || claims;
   if (!sends && !verify) return;
   const addId = add ? (labelIds?.get(add) ?? (yield* createdLabelId(add))) : undefined;
   const current = yield* refuseChangedIssue(issue, yield* preWriteIssue(issue.number), {
@@ -768,22 +852,16 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   const removeIds = issue.labels
     .filter((label) => removed.has(token(label.name)))
     .map((label) => label.id);
-  if (
-    body === undefined &&
-    addId === undefined &&
-    removeIds.length === 0 &&
-    claimantId === undefined
-  )
-    return;
+  if (body === undefined && addId === undefined && removeIds.length === 0 && !claims) return;
   const idLists: Array<readonly [string, ReadonlyArray<string>]> = [];
   const fields: Array<MutationField> = [];
-  if (body !== undefined || claimantId !== undefined) {
+  if (body !== undefined || claims) {
     const input = ["id:$issue"];
     if (body !== undefined) input.push("body:$body");
-    if (claimantId !== undefined) {
+    if (claims) {
       idLists.push([
         "assignees",
-        [...new Set([...current.assignees.map((owner) => owner.id), claimantId])],
+        [...new Set([...current.assignees.map((owner) => owner.id), issue.viewer.id])],
       ]);
       input.push("assigneeIds:$assignees");
     }
@@ -833,12 +911,12 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   const stored = yield* decodeStored(rawStored);
   if (body !== undefined && stored.body !== body)
     return yield* new PlanRefusal({ message: "plan issue body differs after edit" });
-  if (claimantId !== undefined) {
-    if (!stored.assignees.nodes.some((owner) => owner.id === claimantId))
+  if (claims) {
+    if (!stored.assignees.nodes.some((owner) => owner.id === issue.viewer.id))
       return yield* new PlanRefusal({
         message: "plan issue claim did not land; re-read and retry",
       });
-    issue.confirmedOwner = issue.actingLogin;
+    issue.claim = "confirmed";
   }
   const storedLabels = yield* decodeStoredLabels(
     yield* issueNodes(issue.number, field(rawStored, "labels"), "labels", "name"),
@@ -852,11 +930,11 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
 });
 
-export interface PullRequestRead {
+export interface MergedPullRequest {
   readonly number: number;
   readonly url: string;
-  readonly merged: boolean;
-  readonly mergedAt: string | null;
+  readonly merged: true;
+  readonly mergedAt: string;
   readonly baseRefName: string;
   readonly body: string | null;
   readonly closesPlan: boolean;
@@ -875,6 +953,7 @@ const MergeFields = Schema.Struct({
 });
 const decodeMerge = malformed(MergeFields, "pull request");
 
+const decodeMergedAt = malformed(ParsableTime, "pull request");
 const decodePullRequest = malformed(
   Schema.Struct({
     nameWithOwner: Schema.String,
@@ -887,8 +966,7 @@ const decodeClosingReferences = malformed(
   "closing issue references",
 );
 
-// Pull request `number`: whether, when, and where it merged, its description, and whether GitHub lists plan
-// `planNumber` of this repository among the issues that it closes.
+// `closesPlan` means GitHub lists this repository's plan among the issues closed by the merged pull request.
 export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   number: number,
   planNumber: number,
@@ -904,12 +982,7 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   const rawRepo = field(yield* graphql(query, { pr: number }), "repository");
   const repo = yield* decodePullRequest(rawRepo);
   const { pullRequest } = repo;
-  const mergedAt = pullRequest.mergedAt;
-  if (
-    pullRequest.merged &&
-    !(Predicate.isString(mergedAt) && Number.isFinite(Date.parse(mergedAt)))
-  )
-    return yield* new GraphqlError({ message: "gh api graphql returned malformed pull request" });
+  const mergedAt = pullRequest.merged ? yield* decodeMergedAt(pullRequest.mergedAt) : undefined;
   const pageQuery = `query($owner:String!,$name:String!,$pr:Int!,$after:String!){repository(owner:$owner,name:$name){pullRequest(number:$pr){${references(true)}}}}`;
   const closed = yield* decodeClosingReferences(
     yield* connectionNodes(
@@ -924,20 +997,20 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
     ),
   );
   const { headRefOid, mergeCommit } = yield* decodeMerge(field(rawRepo, "pullRequest"));
+  if (mergedAt === undefined) return { number, merged: false } as const;
   const isThis = (candidate: PullRequestNode): boolean =>
     candidate.number === number && candidate.repository.nameWithOwner === repo.nameWithOwner;
   const landedByItself =
-    pullRequest.merged &&
     mergeCommit !== null &&
     mergeCommit.oid !== headRefOid &&
     (yield* pullRequestNodes(
       yield* associatedNodes({ __typename: "Commit", ...mergeCommit }),
     )).some(isThis);
-  const read: PullRequestRead = {
+  const read: MergedPullRequest = {
     number,
     url: pullRequest.url,
-    merged: pullRequest.merged,
-    mergedAt: Predicate.isString(mergedAt) ? mergedAt : null,
+    merged: true,
+    mergedAt,
     baseRefName: pullRequest.baseRefName,
     body: pullRequest.body,
     closesPlan: closed.some(
