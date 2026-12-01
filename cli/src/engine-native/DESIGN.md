@@ -12,9 +12,11 @@ shell engine was removed after the `bash-engine-final` tag.
 ## Selection Contract
 
 - The public `sync` and `toolchain` commands route through `engine(args)`
-  after `effect/cli` (the CLI module inside `effect` 4) parses pickers and flag
-  spellings. `sync` takes no positional argument, so `effect/cli` refuses a
-  word such as `omp` with `Unexpected positional argument` and exit 1.
+  after `argv.ts prepareArgv` validates the raw arguments and `effect/cli`
+  (the CLI module inside `effect` 4) parses the subcommand, its flags, and
+  their spellings. `sync` takes no positional argument, so `effect/cli`
+  refuses a word such as `omp` with `Unexpected positional argument` and
+  exit 1.
 - Other public commands call engine-native modules directly, for example
   `tidy.ts` `planTidy` and `applyTidy`, `scratch.ts` `createScratchDir`, and
   `ompFastMode.ts` `toggleDeployedOpenAiTier`.

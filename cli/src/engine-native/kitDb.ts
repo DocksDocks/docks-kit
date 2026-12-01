@@ -101,8 +101,9 @@ export function withKitDb<T>(
   if (access === "read" && !existsSync(file)) return undefined;
 
   const directory = p(home, ".docks-kit");
-  // A read of an existing kit.db changes no permissions, so it works on a
-  // home that cannot be written.
+  // A read of an existing kit.db changes no permissions. SQLite still opens
+  // it read-write in WAL mode, so a read can need write access; the cache
+  // readers treat a failed read as a miss.
   const secure = access === "write" || !existsSync(file);
   if (secure) {
     // `mode` applies only when mkdir creates the path, so an existing permissive

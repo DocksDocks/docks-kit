@@ -10,12 +10,24 @@ import { runEngineNative } from "./engine-native";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
+/** The usage line that Effect renders for the root command, which has subcommands. */
+const ROOT_USAGE = "docks-kit <subcommand> [flags]";
+
+const defaultFormatter = CliOutput.defaultFormatter();
+
 // v4's default formatter renders `name vversion`, but the `docks-kit` launcher
 // compares `--version` against the bare `package.json` version. The CLI output
 // presenter prints the result with `Console.log`, which adds the one newline.
-const bareVersionFormatter: CliOutput.Formatter = {
-  ...CliOutput.defaultFormatter(),
+// The root help also shows the root-only tier toggles, which take no subcommand.
+const kitFormatter: CliOutput.Formatter = {
+  ...defaultFormatter,
   formatVersion: (_name, version) => version,
+  formatHelpDoc: (doc) =>
+    defaultFormatter.formatHelpDoc(
+      doc.usage === ROOT_USAGE
+        ? { ...doc, usage: `docks-kit [--fast | --ultrafast]\n  ${ROOT_USAGE}` }
+        : doc,
+    ),
 };
 
 // Harness-private raw channel:
@@ -23,7 +35,7 @@ const bareVersionFormatter: CliOutput.Formatter = {
 // argv to EngineNative so golden tests drive the internal vocabulary directly.
 // Only this channel honors the unprefixed env globals DRY_RUN and DOCKS_KIT_VERBOSE.
 // PUBLIC engine execution lives at the engine.ts seam after the CLI has
-// parsed/normalized pickers, --flag value forms, and non-engine commands.
+// parsed and normalized flag spellings, --flag value forms, and non-engine commands.
 if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   const rawArgs = process.argv.slice(2);
   const rawOperation = rawArgs.join(" ") || "default";
@@ -54,7 +66,7 @@ if (prepared.kind === "reject") {
 
 Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pipe(
   Effect.provide(
-    Layer.mergeAll(BunServices.layer, EngineServicesLive, CliOutput.layer(bareVersionFormatter)),
+    Layer.mergeAll(BunServices.layer, EngineServicesLive, CliOutput.layer(kitFormatter)),
   ),
   BunRuntime.runMain,
 );

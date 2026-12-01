@@ -189,4 +189,20 @@ describe("docks-kit --fast --ultrafast", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "refuses both flags before the config check, so a home without config.yml gets the conflict and no folder",
+    () => {
+      const { home } = tempHome(false);
+
+      const result = run(home, ["--fast", "--ultrafast"]);
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("Pass either --fast or --ultrafast, not both");
+      expect(result.stderr).not.toContain("does not exist");
+      expect(existsSync(join(home, ".omp"))).toBe(false);
+      expect(existsSync(join(home, ".cache"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

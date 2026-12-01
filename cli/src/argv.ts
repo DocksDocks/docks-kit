@@ -8,7 +8,7 @@ import { tidyCommand } from "./commands/tidy";
 import { planCommand } from "./commands/plan";
 import { agentDocsCommand } from "./commands/agentDocs";
 import { skillCommand } from "./commands/skill";
-import { rootCommand } from "./commands/root";
+import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
 import {
   buildSurfaces,
   normalizeArgv,
@@ -67,6 +67,18 @@ const passthroughBoundary = (args: ReadonlyArray<string>): ReadonlyArray<string>
   return word !== undefined && RAW_PASSTHROUGH.has(word) ? spliceRawBoundary(args, word) : args;
 };
 
+/**
+ * The root tier toggles act only through the root handler, but Effect runs a
+ * global action such as `--help`, `--version`, or `--wizard` before it. So
+ * the refusals that hold whatever action follows run here, before Effect parses.
+ */
+const rootTierRefusal = (names: ReadonlyArray<string | undefined>): string | undefined => {
+  const tiers = TIER_FLAGS.filter((flag) => names.includes(flag));
+  if (tiers.length > 1) return TIER_CONFLICT;
+  if (tiers.length === 1 && names.includes("--wizard")) return TIER_WITH_WIZARD;
+  return undefined;
+};
+
 /** Validate the argument list, then hand back the arguments Effect 4 should parse. */
 export const prepareArgv = (args: ReadonlyArray<string>): ArgvOutcome => {
   const boundaryArgs = passthroughBoundary(args);
@@ -74,7 +86,11 @@ export const prepareArgv = (args: ReadonlyArray<string>): ArgvOutcome => {
   const commandSurface =
     subcommand === undefined ? SURFACES.rootSurface : SURFACES.commandSurfaces.get(subcommand);
   const { flags, normalizations } = scanArgv(boundaryArgs, commandSurface, SURFACES);
-  const message = validateScannedArgv(subcommand, commandSurface, SURFACES, flags);
+  const message =
+    validateScannedArgv(subcommand, commandSurface, SURFACES, flags) ??
+    (subcommand === undefined
+      ? rootTierRefusal(flags.map((flag) => flag.canonicalName))
+      : undefined);
   if (message !== undefined) return reject(message);
   return { kind: "accept", args: normalizeArgv(boundaryArgs, normalizations) };
 };

@@ -26,14 +26,26 @@ const fast = Flag.Boolean("fast").pipe(
   Flag.withDescription(
     "Toggle fast mode (tier.openai priority/none) for OpenAI and Codex models in the deployed omp config, then exit",
   ),
+  Flag.withoutNegation,
   Flag.withDefault(false),
 );
 const ultrafast = Flag.Boolean("ultrafast").pipe(
   Flag.withDescription(
     "Toggle ultrafast mode (tier.openai ultrafast/none) for OpenAI and Codex models in the deployed omp config, then exit",
   ),
+  Flag.withoutNegation,
   Flag.withDefault(false),
 );
+
+/** The two root tier flags, which `argv.ts` checks before Effect runs a global action. */
+export const TIER_FLAGS: ReadonlyArray<string> = ["--fast", "--ultrafast"];
+
+/** The refusal of both root tier flags in one run. */
+export const TIER_CONFLICT = "Pass either --fast or --ultrafast, not both";
+
+/** The refusal of a root tier flag with `--wizard`, which would drop the toggle and open a picker. */
+export const TIER_WITH_WIZARD =
+  "--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly";
 
 /** The flag name and the omp slash command of each tier that a toggle turns on. */
 const TIER_MODES: Readonly<
@@ -111,7 +123,7 @@ async function toggleTierUnderLocks(
 export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (config) =>
   Effect.gen(function* () {
     if (config.fast && config.ultrafast) {
-      return yield* bail("Pass either --fast or --ultrafast, not both");
+      return yield* bail(TIER_CONFLICT);
     }
     if (!config.fast && !config.ultrafast) {
       for (const line of SUMMARY) yield* Console.log(line);

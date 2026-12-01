@@ -1,7 +1,11 @@
 # Flag reference
 
-Convention: global flags are unprefixed; a flag that touches one tool's
-deployed config is `--<tool>-<setting>`.
+Convention: flag names are unprefixed. The built-in flags `--help`,
+`--version`, `--log-level`, `--wizard`, and `--completions` apply to every
+command. The flags under Global flags apply to each subcommand that declares
+them, and each other subcommand flag belongs to its subcommand only. The root
+flags `--fast` and `--ultrafast` belong only to the bare `docks-kit` command
+(see Root tier flags).
 
 ## Sync
 
@@ -83,17 +87,29 @@ docks-kit --ultrafast               # toggle omp ultrafast mode, then exit
 
 | Flag | Effect |
 |------|--------|
-| `--fast` | Toggle `tier.openai` between `priority` and `none` in the deployed `~/.omp/agent/config.yml`, print the change, and exit; the same tier omp's `/fast on` selects for OpenAI and Codex models |
-| `--ultrafast` | Toggle `tier.openai` between `ultrafast` and `none` in the deployed `~/.omp/agent/config.yml`, print the change, and exit; the same tier omp's `/fast ultra` selects for OpenAI and Codex models |
+| `--fast` | Toggle `tier.openai` between `priority` and `none` in the deployed `config.yml` of the active omp agent folder, print the change, and exit; the same tier omp's `/fast on` selects for OpenAI and Codex models |
+| `--ultrafast` | Toggle `tier.openai` between `ultrafast` and `none` in the deployed `config.yml` of the active omp agent folder, print the change, and exit; the same tier omp's `/fast ultra` selects for OpenAI and Codex models |
+
+The active omp agent folder is the folder that `sync` deploys into. By
+default its file is `~/.omp/agent/config.yml`. A named profile (`OMP_PROFILE`,
+or the legacy `PI_PROFILE`) selects
+`<config root>/profiles/<name>/agent/config.yml`, and with the default profile
+`PI_CODING_AGENT_DIR` replaces the agent folder.
+[sync-layers.md](sync-layers.md) gives the full path resolution.
 
 The two flags change only `tier.openai` and never invoke `sync`. `--fast`
 over `ultrafast` selects `priority`. `--ultrafast` over `priority` selects
 `ultrafast`. With both flags, the run prints
 `Pass either --fast or --ultrafast, not both` and exits 2 before it takes a
-lock or writes a file. The two flags belong to the `docks-kit` root command
-only. A subcommand does not accept them: `docks-kit sync --fast` stops with
-`unknown flag --fast for 'sync'` and exit 2. A bare `docks-kit` prints the
-command summary. To start a session, run `omp` directly.
+lock or writes a file, also when `--help` or `--version` is given. With
+`--wizard`, a root tier flag exits 2 with
+`--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly`.
+The flags take no value: `docks-kit --fast false` stops with
+`flag --fast does not take a value` and exit 2. The two flags belong to the
+`docks-kit` root command only. A subcommand does not accept them:
+`docks-kit sync --fast` stops with `unknown flag --fast for 'sync'` and
+exit 2. A bare `docks-kit` prints the command summary. To start a session,
+run `omp` directly.
 
 ## `scratch` and `tidy`
 

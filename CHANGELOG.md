@@ -13,15 +13,22 @@ flags of `docks-kit` itself.
   between `ultrafast` and `none`. They replace `docks-kit omp --fast` and
   `docks-kit omp --ultrafast`, with the same output, locks, and exit codes.
 - Both flags together exit 2 with `Pass either --fast or --ultrafast, not
-  both`, before any lock or write.
+  both`, before any lock or write, also with `--help` or `--version`. A root
+  tier flag with `--wizard` exits 2 instead of opening the picker.
 
 ### Removed
 
 - `docks-kit omp`, with `--model`, `--pick`, and its forwarded arguments.
-  The command is now an unknown subcommand. Replace `docks-kit omp [args]`
-  with `omp [args]`, and choose a model with omp's own `--model` or
-  `/model`. Replace `docks-kit omp --fast` with `docks-kit --fast`, and
-  `docks-kit omp --ultrafast` with `docks-kit --ultrafast`.
+  The command is now an unknown subcommand. For an interactive session, run
+  `omp`. To pass the session arguments that the launcher forwarded, run
+  `omp launch [args]`: like the launcher, `launch` reads each forwarded word
+  as message text, so `omp launch commit` sends `commit` as a prompt, while
+  `omp commit` runs omp's own `commit` command. Neither replacement checks
+  that a model is free or sets the roles to one model: omp uses the deployed
+  configuration, which can select paid models; choose a model with omp's own
+  `--model` or `/model`. Replace `docks-kit omp --fast` with
+  `docks-kit --fast`, and `docks-kit omp --ultrafast` with
+  `docks-kit --ultrafast`.
 - The remembered free model in `~/.docks-kit/kit.db` and the one-time import
   of a legacy `~/.docks-kit/state.json`. The store keeps its schema, so an
   older kit still opens it; no code reads the old table now. The cached run

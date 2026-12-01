@@ -178,6 +178,23 @@ describe("argument validation", () => {
   );
 
   it.each([
+    [["--fast", "--ultrafast"], "Pass either --fast or --ultrafast, not both"],
+    [["--fast", "--ultrafast", "--help"], "Pass either --fast or --ultrafast, not both"],
+    [["--ultrafast", "--version", "--fast"], "Pass either --fast or --ultrafast, not both"],
+    [
+      ["--fast", "--wizard"],
+      "--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly",
+    ],
+    [["--fast", "false"], "flag --fast does not take a value"],
+    [["--ultrafast", "no"], "flag --ultrafast does not take a value"],
+  ] as const)(
+    "refuses %j before Effect runs a global action or reads a subcommand",
+    (input, message) => {
+      expect(prepareArgv(input)).toEqual({ kind: "reject", message, exitCode: 2 });
+    },
+  );
+
+  it.each([
     [
       "rejects an unknown subcommand before blaming one of its flags",
       ["snyc", "--dry-run"],

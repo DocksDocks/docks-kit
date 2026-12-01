@@ -8,61 +8,44 @@
  * launcher left in 0.32.0 (#283).
  */
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { childEnv, cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const CLI = cliEntry();
 const home = mkdtempSync(join(tmpdir(), "removed-names-"));
-const stubDir = mkdtempSync(join(tmpdir(), "removed-names-bin-"));
 afterAll(() => {
   rmSync(home, { recursive: true, force: true });
-  rmSync(stubDir, { recursive: true, force: true });
+  cleanupTemporaryDirs();
 });
 
-// A stub `omp` first on PATH records each call, so a refusal that still
-// reached the removed launcher shows up as a call instead of a real session.
-const ompCalls = join(stubDir, "omp-calls.log");
-const ompSource = join(stubDir, "omp.mjs");
-writeFileSync(
-  ompSource,
-  `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(ompCalls)}, process.argv.slice(2).join(" ") + "\\n");\n`,
-);
-if (process.platform === "win32") {
-  writeFileSync(
-    join(stubDir, "omp.cmd"),
-    `@echo off\r\n"${process.execPath}" "${ompSource}" %*\r\n`,
-  );
-} else {
-  const stub = join(stubDir, "omp");
-  writeFileSync(stub, `#!/bin/sh\nexec "${process.execPath}" "${ompSource}" "$@"\n`);
-  chmodSync(stub, 0o755);
-}
+// The golden tool stubs come first on PATH and log each call, so a refusal
+// that still reached the removed launcher shows up as an `omp` call instead
+// of a real session.
+const stubDir = makeStubDir({}, { nativeHost: true });
+const stubCalls = join(temporaryDir("removed-names-calls-"), "argv.log");
+writeFileSync(stubCalls, "");
 
 // The CLI reads its home from USERPROFILE on Windows and from HOME elsewhere.
 // The four agent-folder variables are empty, so the child resolves
-// `<home>/.omp/agent` and never a real profile folder.
-const envFor = (root: string) => ({
-  ...process.env,
-  HOME: root,
-  USERPROFILE: root,
-  PI_CODING_AGENT_DIR: "",
-  OMP_PROFILE: "",
-  PI_PROFILE: "",
-  PI_CONFIG_DIR: "",
-  PATH: `${stubDir}${delimiter}${process.env["PATH"] ?? ""}`,
-});
+// `<home>/.omp/agent` and never a real profile folder; an empty
+// DOCKS_KIT_ENGINE keeps the public parser.
+const envFor = (root: string) =>
+  childEnv({
+    HOME: root,
+    USERPROFILE: root,
+    DOCKS_KIT_ENGINE: "",
+    PI_CODING_AGENT_DIR: "",
+    OMP_PROFILE: "",
+    PI_PROFILE: "",
+    PI_CONFIG_DIR: "",
+    GOLDEN_ARGV_LOG: stubCalls,
+    PATH: `${stubDir}${delimiter}${process.env["PATH"] ?? ""}`,
+  });
 
 const HARNESS_FILES = [".agents", ".claude", ".claude.json", ".codex"];
 
@@ -155,27 +138,26 @@ describe("names removed by the omp-only cutover", () => {
     "refuses the removed omp launcher and its toggles without starting omp or writing config.yml",
     () => {
       // Its own home, with a deployed config.yml that a removed toggle must leave unchanged.
-      const ompHome = mkdtempSync(join(tmpdir(), "removed-names-omp-"));
-      try {
-        const CONFIG = "tier:\n  openai: none\n";
-        const configPath = join(ompHome, ".omp", "agent", "config.yml");
-        mkdirSync(join(ompHome, ".omp", "agent"), { recursive: true });
-        writeFileSync(configPath, CONFIG);
+      const ompHome = temporaryDir("removed-names-omp-");
+      const CONFIG = "tier:\n  openai: none\n";
+      const configPath = join(ompHome, ".omp", "agent", "config.yml");
+      mkdirSync(join(ompHome, ".omp", "agent"), { recursive: true });
+      writeFileSync(configPath, CONFIG);
 
-        const bare = run(["omp"], ompHome);
-        expect(bare.status).toBe(1);
-        expect(bare.stderr).toContain('Unknown subcommand "omp" for "docks-kit"');
+      const bare = run(["omp"], ompHome);
+      expect(bare.status).toBe(1);
+      expect(bare.stderr).toContain('Unknown subcommand "omp" for "docks-kit"');
 
-        const toggle = run(["omp", "--fast"], ompHome);
-        expect(toggle.status).toBe(2);
-        expect(toggle.stderr).toContain("unknown command 'omp'");
+      const toggle = run(["omp", "--fast"], ompHome);
+      expect(toggle.status).toBe(2);
+      expect(toggle.stderr).toContain("unknown command 'omp'");
 
-        expect(existsSync(ompCalls)).toBe(false);
-        expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
-        expect(existsSync(join(ompHome, ".docks-kit", "kit.db"))).toBe(false);
-      } finally {
-        rmSync(ompHome, { recursive: true, force: true });
-      }
+      const ompCalls = readFileSync(stubCalls, "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith("omp\t"));
+      expect(ompCalls).toEqual([]);
+      expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
+      expect(existsSync(join(ompHome, ".docks-kit", "kit.db"))).toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );

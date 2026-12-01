@@ -14,13 +14,15 @@ Resolve the store path from the engine home (`home.ts engineHome`) with
 `kitDb.ts kitDbFile`.
 Open the store only through `kitDb.ts withKitDb`, which applies the migrations.
 Append a new migration to `kitDb.ts MIGRATIONS`; never edit a shipped entry.
-Give `cache_entry` a drop-and-recreate migration when its shape changes,
-because every row can be fetched again.
+A migration may drop and recreate `cache_entry`, because every row can be
+fetched again (`kitDb.ts MIGRATIONS` comment).
 Write the state directory with mode `0700`.
 Chmod the database file to mode `0600`.
 Never create the store on a read when `kit.db` does not exist.
-A read of an existing store changes no permissions, so it works on a home
-that cannot be written.
+A read of an existing store changes no permissions. SQLite still opens the
+store read-write and in WAL mode, so a read can need write access to the
+state directory and the database file; `readCache` treats a failed read as a
+cache miss.
 
 `withKitDb` refuses a store whose `user_version` is above
 `KIT_DB_SCHEMA_VERSION` with `KitDbTooNewError`, which tells the user to run

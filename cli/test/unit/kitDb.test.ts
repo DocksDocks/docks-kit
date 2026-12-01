@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -31,6 +32,24 @@ describe("kit store", () => {
   it("creates no store when a read finds no kit.db", () => {
     expect(readCache(home, "toolchain:bun", DAY_MS, NOW)).toBeUndefined();
     expect(existsSync(kitDbFile(home))).toBe(false);
+  });
+
+  it("leaves a legacy state.json alone: a read creates no store, and a write keeps the file", () => {
+    const legacy = join(home, ".docks-kit", "state.json");
+    const content = JSON.stringify({ version: 1, ompSession: { selector: "a/b" } });
+    mkdirSync(join(home, ".docks-kit"));
+    writeFileSync(legacy, content);
+
+    expect(readCache(home, "toolchain:bun", DAY_MS, NOW)).toBeUndefined();
+    expect(existsSync(kitDbFile(home))).toBe(false);
+
+    writeCache(home, "toolchain:bun", "1.4.5", NOW);
+    expect(readFileSync(legacy, "utf8")).toBe(content);
+    expect(existsSync(`${legacy}.migrated`)).toBe(false);
+    const db = new DatabaseSync(kitDbFile(home), { readOnly: true });
+    const rows = db.prepare("SELECT count(*) AS n FROM omp_session").get()?.["n"];
+    db.close();
+    expect(rows).toBe(0);
   });
 
   it("treats a corrupt SQLite store as a cache miss", () => {

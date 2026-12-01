@@ -346,6 +346,7 @@ function assertTierToggles(workDir: string, binaryPath: string): void {
   const configPath = join(home, ".omp", "agent", "config.yml");
   mkdirSync(join(home, ".omp", "agent"), { recursive: true });
   writeFileSync(configPath, TIER_CONFIG);
+  // A valid lock wait keeps an ambient DOCKS_KIT_SYNC_LOCK_WAIT_MS from failing a healthy toggle.
   const env: NodeJS.ProcessEnv = {
     ...CHILD_ENV,
     HOME: home,
@@ -354,6 +355,7 @@ function assertTierToggles(workDir: string, binaryPath: string): void {
     OMP_PROFILE: "",
     PI_PROFILE: "",
     PI_CONFIG_DIR: "",
+    DOCKS_KIT_SYNC_LOCK_WAIT_MS: "10000",
   };
   const runToggle = (args: ReadonlyArray<string>) =>
     spawnSync(binaryPath, args, { cwd: home, encoding: "utf8", env });
@@ -375,17 +377,18 @@ function assertTierToggles(workDir: string, binaryPath: string): void {
     console.log(`[package-smoke] docks-kit --fast: ${run.stdout.trim().split("\n")[0]}`);
   }
 
+  const before = readFileSync(configPath, "utf8");
   const both = runToggle(["--fast", "--ultrafast"]);
-  const unchanged = readFileSync(configPath, "utf8") === TIER_CONFIG;
+  const unchanged = readFileSync(configPath, "utf8") === before;
   if (
     both.status !== 2 ||
     !both.stderr.includes("Pass either --fast or --ultrafast, not both") ||
     !unchanged
   ) {
     fail(
-      `assertion "installed --fast --ultrafast exits 2 with no write" failed: observed exit ` +
+      `assertion "installed --fast --ultrafast exits 2 and leaves config.yml unchanged" failed: observed exit ` +
         `${both.status ?? "unknown"}, stderr ${JSON.stringify(both.stderr.trim())}, config unchanged ${unchanged}. ` +
-        `Repair: refuse both root flags before any lock or write in cli/src/commands/root.ts.`,
+        `Repair: refuse both root flags in cli/src/argv.ts prepareArgv before Effect runs.`,
     );
   }
   console.log("[package-smoke] docks-kit --fast --ultrafast: exit 2, config.yml unchanged");

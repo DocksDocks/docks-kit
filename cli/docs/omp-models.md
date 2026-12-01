@@ -718,11 +718,13 @@ for GPT-6.2 Astra.
 
 ## OpenAI fast mode (`docks-kit --fast` and `--ultrafast`)
 
-`docks-kit --fast` toggles `tier.openai` in the deployed
-`~/.omp/agent/config.yml` between `priority` and `none`, prints the old and new
-values, and exits without starting a session. `priority` is the tier omp's
-`/fast on` selects for OpenAI and OpenAI-Codex models. `--fast` over
-`ultrafast` selects `priority`.
+`docks-kit --fast` toggles `tier.openai` in the deployed `config.yml` of the
+active omp agent folder (by default `~/.omp/agent/config.yml`; a named profile
+or `PI_CODING_AGENT_DIR` selects another folder, see `docks-kit docs flags`)
+between `priority` and `none`, prints the old and new values, and exits
+without starting a session. `priority` is the tier omp's `/fast on` selects
+for OpenAI and OpenAI-Codex models. `--fast` over `ultrafast` selects
+`priority`.
 
 `docks-kit --ultrafast` toggles `tier.openai` between `ultrafast` and
 `none` in the same way. `ultrafast` is the tier omp's `/fast ultra` selects.

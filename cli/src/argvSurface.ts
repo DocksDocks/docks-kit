@@ -180,19 +180,24 @@ const declaredFlagName = (
 
 const declaredInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean => {
   if (canonicalFlagName(name, surfaces.globalSurface) !== undefined) return true;
-  for (const surface of [surfaces.rootSurface, ...surfaces.commandSurfaces.values()]) {
+  if (canonicalFlagName(name, surfaces.rootSurface) !== undefined) return true;
+  for (const surface of surfaces.commandSurfaces.values()) {
     if (canonicalFlagName(name, surface) !== undefined) return true;
   }
   return false;
 };
 
+const takesValueIn = (name: string, surface: FlagSurface): boolean => {
+  const canonicalName = canonicalFlagName(name, surface);
+  return canonicalName !== undefined && surface.valueFlags.includes(canonicalName);
+};
+
 const takesValueInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean => {
-  const globalName = canonicalFlagName(name, surfaces.globalSurface);
-  if (globalName !== undefined && surfaces.globalSurface.valueFlags.includes(globalName))
+  if (takesValueIn(name, surfaces.globalSurface) || takesValueIn(name, surfaces.rootSurface)) {
     return true;
-  for (const surface of [surfaces.rootSurface, ...surfaces.commandSurfaces.values()]) {
-    const canonicalName = canonicalFlagName(name, surface);
-    if (canonicalName !== undefined && surface.valueFlags.includes(canonicalName)) return true;
+  }
+  for (const surface of surfaces.commandSurfaces.values()) {
+    if (takesValueIn(name, surface)) return true;
   }
   return false;
 };
@@ -206,8 +211,8 @@ export const subcommandName = (
     const token = args[index];
     if (token === "--") return undefined;
     const name = flagNameOf(token);
+    const next = args[index + 1];
     if (token === name && takesValueInAnySurface(name, surfaces)) {
-      const next = args[index + 1];
       if (next === "--") return undefined;
       if (
         next !== undefined &&
@@ -216,6 +221,17 @@ export const subcommandName = (
         index++;
         continue;
       }
+    }
+    // A separate Boolean literal after a root flag (`--fast false`) is the
+    // flag's refused value, not a subcommand, so validation names the flag.
+    if (
+      token === name &&
+      canonicalFlagName(name, surfaces.rootSurface) !== undefined &&
+      next !== undefined &&
+      Object.hasOwn(EFFECT_BOOLEAN_LITERALS, next)
+    ) {
+      index++;
+      continue;
     }
     if (!token.startsWith("-")) return token;
   }
