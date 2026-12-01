@@ -77,6 +77,27 @@ import {
   type SessionRegistryChecks,
   sessionRegistryChecks,
 } from "./smokeScan.ts";
+import {
+  type Deferred,
+  HANDOVER_PROMPT_TEXT,
+  holdsHandoverPrompt,
+  isObject,
+  type Json,
+  type JsonObject,
+  newUserText,
+  objects,
+  offersTool,
+  PeerModel,
+  PONG,
+  ScriptedSession,
+  SLOW_PROMPT,
+  STEP_TIMEOUT_MS,
+  TALK_TOOL,
+  textOf,
+  type ToolCall,
+  toolResultText,
+  withTimeout,
+} from "./smokeTalkTurns.ts";
 
 /** The `name` of the kit plugin package, and of its npm row in `omp plugin list --json`. */
 const PACKAGE_NAME = "docks-kit-omp";
@@ -159,19 +180,6 @@ const COMMANDS = ["hooks", "talk", "talk-ui"];
 const SCAN_COMMAND = "registry-scan";
 
 // ---------- JSON narrowing ----------
-
-type Json = null | boolean | number | string | Json[] | JsonObject;
-interface JsonObject {
-  [key: string]: Json;
-}
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function objects(value: unknown): JsonObject[] {
-  return Array.isArray(value) ? value.filter(isObject) : [];
-}
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -393,11 +401,6 @@ function runOmp(
 
 // ---------- fake model ----------
 
-interface ToolCall {
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: Readonly<Record<string, string>>;
-}
 type Turn = readonly ToolCall[] | ((request: JsonObject) => readonly ToolCall[]);
 /** The answer of the fake model to one request: tool calls, or a text; an empty list is a plain "ok" answer. */
 type Answer = readonly ToolCall[] | string;
@@ -1322,7 +1325,6 @@ interface Run {
 /** The shipped talk bundle and its manifest entry in the kit plugin. */
 const TALK_BUNDLE = "talk.js";
 const TALK_EXTENSION_ENTRY = `./extensions/${TALK_BUNDLE}`;
-const TALK_TOOL = "talk";
 /**
  * The `talk` and `talk-ui` modes: omp offers each enabled tool to the provider and mounts none as a Bash
  * command. The load mode keeps the default settings of omp.
@@ -1602,16 +1604,6 @@ const FIXTURE_FILES: Readonly<Record<string, string>> = {
 
 function bash(id: string, commandText: string): ToolCall[] {
   return [{ id, name: "bash", arguments: { command: commandText } }];
-}
-
-function textOf(content: Json | undefined): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      typeof part === "string" ? part : isObject(part) ? (text(part["text"]) ?? "") : "",
-    )
-    .join("");
 }
 
 /** The snapshot tag of `path` in the result of the read call `readId`, as the model sees it in the request. */
@@ -2000,11 +1992,6 @@ const PEER_MODEL_ID = "talk-peer";
 const SENDER_MODEL_ID = "talk-sender";
 /** The `customType` of a talk message entry in a session (`TALK_MESSAGE_TYPE` in `cli/talk/tool/host.ts`). */
 const TALK_ENTRY_TYPE = "talk";
-/** A prompt with this marker makes the fake model hold the peer turn until the cancel check ends. */
-const SLOW_MARKER = "SLOW-TURN";
-const SLOW_PROMPT = `${SLOW_MARKER}: wait for the driver.`;
-/** The reply hint of an ask (`replyHint` in `cli/talk/tool/format.ts`). */
-const ASK_HINT = /action "reply", replyTo "([0-9a-f]{16})"/;
 /** The id lines of a `send`, `ask`, or `cancel` result (`idLines` in `cli/talk/tool/tool.ts`). */
 const MESSAGE_ID_LINE = /^Message id: ([0-9a-f]{16})$/m;
 /** A talk message id: 16 lowercase hex digits (`MessageId` in `cli/talk/tool/protocol.ts`). */
@@ -2018,15 +2005,10 @@ const INSTANCE_LINE = /^Instance: (\S+)/m;
 const LIST_LINE =
   /^- (.*) \[[^\]]*\]( \(this session\))?: session `([^`\s]+)`, folder .*, instance ([^\s;]+)/;
 const NOT_LIVE_SEND = "the send failed: not-live";
-const PONG = "talk smoke pong";
-/** The first line of the handover template (`HANDOVER_PROMPT` in `cli/talk/ui/handover.ts`). */
-const HANDOVER_PROMPT_TEXT = "Write a handover of the work in this session";
 /** The kind of a handover message (`DeliverKind` in `cli/talk/tool/protocol.ts`). */
 const HANDOVER_KIND = "handover";
 /** The refusal of `handover` outside a TUI session (`HANDOVER_NEEDS_TUI` in `cli/talk/extension.ts`). */
 const HANDOVER_NEEDS_TUI_TEXT = "talk: the handover action needs an interactive omp session";
-/** The longest wait of one step: a tool call, an RPC command, or a peer state. */
-const STEP_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;
 /** A new registration appears within the 1 s repair timer of talk; the list retries until then. */
 const LIST_ATTEMPTS = 20;
@@ -2068,184 +2050,8 @@ function sleep(ms: number): Promise<void> {
   return promise;
 }
 
-/** `promise`, or a failure that names `what` when it takes longer than `ms`. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(
-    () => late.reject(new Error(`${what} took more than ${ms / 1_000} s`)),
-    ms,
-  );
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** A promise with the functions that settle it, as `Promise.withResolvers` gives them. */
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-  readonly reject: (reason: Error) => void;
-}
-
 function failStep(problem: string): never {
   throw new Error(problem);
-}
-
-function offersTool(request: JsonObject, name: string): boolean {
-  return objects(request["tools"]).some(
-    (tool) => (isObject(tool["function"]) ? tool["function"] : tool)["name"] === name,
-  );
-}
-
-/** The text of the tool result of call `id` in a request, as the model sees it. */
-function toolResultText(request: JsonObject, id: string): string | undefined {
-  const result = objects(request["messages"]).find(
-    (message) => message["role"] === "tool" && message["tool_call_id"] === id,
-  );
-  return result === undefined ? undefined : textOf(result["content"]);
-}
-
-/**
- * The text of the user messages after the last assistant message, which start this turn; a talk message
- * reaches the provider as a user message. Undefined when a tool result continues the turn.
- */
-function newUserText(request: JsonObject): string | undefined {
-  const messages = objects(request["messages"]);
-  const lastAssistant = messages.map((message) => message["role"]).lastIndexOf("assistant");
-  const fresh = messages.slice(lastAssistant + 1).filter((message) => message["role"] === "user");
-  return fresh.length === 0
-    ? undefined
-    : fresh.map((message) => textOf(message["content"])).join("\n");
-}
-
-/** Whether a user message of a request holds the handover template: the request is a side turn. */
-function holdsHandoverPrompt(request: JsonObject): boolean {
-  return objects(request["messages"]).some(
-    (message) =>
-      message["role"] === "user" && textOf(message["content"]).includes(HANDOVER_PROMPT_TEXT),
-  );
-}
-
-/**
- * A session whose model turns this program writes: each `call` becomes the next tool call of the session,
- * and gives the tool result that the following request of the session carries.
- */
-class ScriptedSession {
-  readonly #label: string;
-  readonly #first = Promise.withResolvers<JsonObject>();
-  #next = Promise.withResolvers<ToolCall | null>();
-  #pending: { readonly id: string; readonly result: Deferred<string> } | null = null;
-  #started = false;
-  #ended: Error | null = null;
-  #count = 0;
-
-  constructor(label: string) {
-    this.#label = label;
-    this.#first.promise.catch(() => undefined);
-  }
-
-  /** The first provider request of the session. */
-  get firstRequest(): Promise<JsonObject> {
-    return this.#first.promise;
-  }
-
-  async respond(request: JsonObject): Promise<readonly ToolCall[]> {
-    if (!this.#started) {
-      this.#started = true;
-      this.#first.resolve(request);
-    }
-    const pending = this.#pending;
-    if (pending !== null) {
-      this.#pending = null;
-      const result = toolResultText(request, pending.id);
-      if (result === undefined)
-        pending.result.reject(
-          new Error(`the next request of ${this.#label} holds no result of the call ${pending.id}`),
-        );
-      else pending.result.resolve(result);
-    }
-    const call = await this.#next.promise;
-    this.#next = Promise.withResolvers();
-    return call === null ? [] : [call];
-  }
-
-  /** Makes the next turn of the session call `name` with `args`; gives the text of its tool result. */
-  call(name: string, toolArgs: Readonly<Record<string, string>>): Promise<string> {
-    if (this.#ended !== null) return Promise.reject(this.#ended);
-    this.#count += 1;
-    const id = `${this.#label}-${this.#count}`;
-    const result = Promise.withResolvers<string>();
-    this.#pending = { id, result };
-    this.#next.resolve({ id, name, arguments: toolArgs });
-    return withTimeout(
-      result.promise,
-      STEP_TIMEOUT_MS,
-      `the ${toolArgs["action"] ?? name} call ${id}`,
-    );
-  }
-
-  /** Ends the script: the next turn answers "ok" without a tool call, so the session ends. */
-  finish(): void {
-    this.#next.resolve(null);
-  }
-
-  /** The omp process exited: a call that waits fails at once. */
-  abort(reason: string): void {
-    this.#ended = new Error(reason);
-    this.#first.reject(this.#ended);
-    this.#pending?.result.reject(this.#ended);
-    this.#pending = null;
-  }
-}
-
-/** The fake model of the peer: it replies to an ask, holds the slow turn, and else answers "ok". */
-class PeerModel {
-  readonly #first = Promise.withResolvers<JsonObject>();
-  readonly #slowStarted = Promise.withResolvers<void>();
-  readonly #release = Promise.withResolvers<void>();
-  #started = false;
-
-  get firstRequest(): Promise<JsonObject> {
-    return this.#first.promise;
-  }
-
-  /** Resolves when the fake model holds the slow turn, so the peer is busy. */
-  get slowStarted(): Promise<void> {
-    return this.#slowStarted.promise;
-  }
-
-  /** Ends the slow turn. */
-  release(): void {
-    this.#release.resolve();
-  }
-
-  async respond(request: JsonObject): Promise<readonly ToolCall[]> {
-    if (!this.#started) {
-      this.#started = true;
-      this.#first.resolve(request);
-    }
-    const prompt = newUserText(request);
-    if (prompt === undefined) return [];
-    if (prompt.includes(SLOW_MARKER)) {
-      this.#slowStarted.resolve();
-      await withTimeout(this.#release.promise, STEP_TIMEOUT_MS, "the slow turn").catch(
-        () => undefined,
-      );
-      return [];
-    }
-    const askId = ASK_HINT.exec(prompt)?.[1];
-    return askId === undefined
-      ? []
-      : [
-          {
-            id: `peer-reply-${askId}`,
-            name: TALK_TOOL,
-            arguments: { action: "reply", replyTo: askId, message: `${PONG} ${askId}` },
-          },
-        ];
-  }
 }
 
 /** An omp process in RPC mode: one JSON command per stdin line, one JSON response or event per stdout line. */
@@ -2539,8 +2345,8 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   results.set("install", installFailures.join("; "));
   if (installFailures.length > 0) return { lines: lines(), registry };
 
-  const peerModel = new PeerModel();
-  const sender = new ScriptedSession(SENDER_MODEL_ID);
+  const peerModel = new PeerModel(SESSION_PROMPT);
+  const sender = new ScriptedSession(SENDER_MODEL_ID, SCRIPTED_PROMPT);
   run.script.respond = (request) =>
     request["model"] === PEER_MODEL_ID
       ? peerModel.respond(request)
@@ -2674,14 +2480,16 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       }
     };
 
+    // The responders count only the turns of the fixture conversation, so an auxiliary request of omp with the
+    // same model id neither passes nor fails this check; a fixture turn without the tool fails it.
     await rpc.send({ type: "prompt", message: SESSION_PROMPT });
     const peerFirst = await withTimeout(
       peerModel.firstRequest,
       STEP_TIMEOUT_MS,
-      "the first request of the peer",
+      "the first fixture turn of the peer",
     );
     if (!offersTool(peerFirst, TALK_TOOL))
-      failStep("the first provider request of the peer does not offer the talk tool");
+      failStep("the first fixture turn of the peer does not offer the talk tool");
     await waitPeerIdle();
     // The sender: omp in print mode. Each of its turns waits for this program.
     let senderRegistry = Promise.resolve("sender: the omp session did not start");
@@ -2711,10 +2519,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     const senderFirst = await withTimeout(
       sender.firstRequest,
       STEP_TIMEOUT_MS,
-      "the first request of the sender",
+      "the first fixture turn of the sender",
     );
     if (!offersTool(senderFirst, TALK_TOOL))
-      failStep("the first provider request of the sender does not offer the talk tool");
+      failStep("the first fixture turn of the sender does not offer the talk tool");
     pass();
     // Both omp processes are live: the peer waits for RPC commands, and the sender waits in its first turn.
     registryProblems.push(await attributionProblem([peerRegistry, senderRegistry]));
