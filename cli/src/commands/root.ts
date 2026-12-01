@@ -68,7 +68,7 @@ const SUMMARY: ReadonlyArray<string> = [
   "  docks-kit update [--no-sync]              self-update the kit, then sync",
   "  docks-kit toolchain [check|ensure|outdated] verified-version floors",
   "  docks-kit docs [topic]                     self-documentation",
-  "  docks-kit --fast | --ultrafast            toggle omp fast or ultrafast mode for OpenAI/Codex models",
+  `  ${`docks-kit --${FAST} | --${ULTRAFAST}`.padEnd(42)}toggle omp fast or ultrafast mode for OpenAI/Codex models`,
   "  docks-kit scratch new|remove              agent temporary files and directories",
   "  docks-kit tidy [--apply] [--repo <path>] [--report] remove safe agent leftovers",
   "  docks-kit plan <command> [...]            GitHub-issue plan records (plan-manager helper)",
@@ -146,6 +146,6 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
   }),
 ).pipe(
   Command.withDescription(
-    "Portable AI coding agent config kit — SoT sync engine + helpers for Oh My Pi. --fast toggles OpenAI/Codex fast mode in the deployed omp config and exits; --ultrafast does the same for ultrafast mode.",
+    "Portable AI coding agent config kit — SoT sync engine + helpers for Oh My Pi. Each root tier flag toggles its OpenAI/Codex mode in the deployed omp config and exits.",
   ),
 );
