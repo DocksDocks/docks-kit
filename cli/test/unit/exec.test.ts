@@ -1,9 +1,16 @@
+import * as childProcess from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureWithin, processFailureSummary, spawnProcess } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof childProcess>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
 
 /**
  * Whether `pid` still runs. A killed orphan can stay a zombie until an init
@@ -124,33 +131,48 @@ describe("spawnProcess host resolution", () => {
 });
 
 describe("spawnProcess time limit", () => {
-  // These cases spawn a real child, so the limit runs on the real clock: a fake
-  // timer cannot make a child process start or print. The child prints its
-  // pid, then runs until a signal ends it.
+  // Real children exercise the platform kill path. Only the partial-output test drives its deadline.
   const neverCloses = [
     "-e",
     "process.stdout.write(String(process.pid)); process.stderr.write('waiting'); setInterval(() => {}, 1000)",
   ];
 
-  it("kills a child that does not close within the limit and reports the timeout", async () => {
-    const started = Date.now();
-    const result = await spawnProcess(process.execPath, neverCloses, {
-      host: hostOs("linux"),
-      stdio: ["ignore", "pipe", "pipe"],
-      timeoutMs: 1000,
-    });
-
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(result).toStrictEqual({
-      exitCode: null,
-      timedOut: true,
-      stdout: expect.stringMatching(/^\d+$/),
-      stderr: "waiting",
-    });
-    const pid = Number(result.stdout);
-    expect(pid).toBeGreaterThan(0);
-    // The kill is asynchronous; the pid disappears after the parent reaps it.
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+  it("returns both partial streams on timeout and ends the child", async () => {
+    vi.mocked(childProcess.spawn).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = spawnProcess(process.execPath, neverCloses, {
+        host: hostOs("linux"),
+        stdio: ["ignore", "pipe", "pipe"],
+        timeoutMs: 1000,
+      });
+      const call = vi.mocked(childProcess.spawn).mock.results[0];
+      if (call?.type !== "return") throw new Error("test child did not start");
+      const child = call.value;
+      try {
+        if (!child.stdout || !child.stderr || !child.pid) {
+          throw new Error("missing child pipes or PID");
+        }
+        const options = { signal: AbortSignal.timeout(4000) };
+        await Promise.all([
+          once(child.stdout, "data", options),
+          once(child.stderr, "data", options),
+        ]);
+        const completion = Promise.all([result, once(child, "close", options)]);
+        vi.advanceTimersByTime(1000);
+        const [outcome] = await completion;
+        expect(outcome).toStrictEqual({
+          exitCode: null,
+          timedOut: true,
+          stdout: String(child.pid),
+          stderr: "waiting",
+        });
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("also ends a process that the timed-out child started", async () => {
