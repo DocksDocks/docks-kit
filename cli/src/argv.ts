@@ -3,7 +3,6 @@ import { docsCommand } from "./commands/docs";
 import { syncCommand } from "./commands/sync";
 import { toolchainCommand } from "./commands/toolchain";
 import { updateCommand } from "./commands/update";
-import { ompCommand } from "./commands/omp";
 import { scratchCommand } from "./commands/scratch";
 import { tidyCommand } from "./commands/tidy";
 import { planCommand } from "./commands/plan";
@@ -14,7 +13,6 @@ import {
   buildSurfaces,
   normalizeArgv,
   scanArgv,
-  spliceOmpBoundary,
   subcommandName as scanSubcommandName,
   type ArgvSurfaces,
 } from "./argvSurface";
@@ -33,7 +31,6 @@ export const COMMANDS = [
   updateCommand,
   toolchainCommand,
   docsCommand,
-  ompCommand,
   scratchCommand,
   tidyCommand,
   planCommand,
@@ -67,7 +64,6 @@ const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyA
 
 const passthroughBoundary = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
   const word = subcommandName(args);
-  if (word === "omp") return spliceOmpBoundary(args, SURFACES);
   return word !== undefined && RAW_PASSTHROUGH.has(word) ? spliceRawBoundary(args, word) : args;
 };
 

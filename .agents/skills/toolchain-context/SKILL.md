@@ -16,11 +16,11 @@ metadata:
     - path: cli/src/engine-native/deps.ts
       lines: "1-224"
     - path: cli/src/engine-native/kitDb.ts
-      lines: "1-240"
+      lines: "1-177"
     - path: cli/src/engine-native/ompSync.ts
       lines: "1-122"
     - path: cli/src/engine-native/sharedTypes.d.ts
-      lines: "1-23"
+      lines: "1-12"
     - path: SoT/toolchain.json
       lines: "1-15"
   updated: "2026-11-27"

@@ -9,7 +9,7 @@ import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
 import { p } from "../engine-native/exec";
-import { engineHome } from "../engine-native/ompSession";
+import { engineHome } from "../engine-native/home";
 import {
   FAST_ON_TIER,
   requireDeployedConfig,

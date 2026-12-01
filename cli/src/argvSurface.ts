@@ -1,9 +1,8 @@
 /**
  * Flag grammar and parsing for the Effect CLI layer: flag surfaces derived
- * from caller-supplied command values, argv scanning/normalization,
- * subcommand detection, and the omp passthrough boundary. Pure: surfaces are
- * built from structural command values, so this module never touches Effect
- * CLI globals or process state.
+ * from caller-supplied command values, argv scanning/normalization, and
+ * subcommand detection. Pure: surfaces are built from structural command
+ * values, so this module never touches Effect CLI globals or process state.
  */
 
 export interface FlagSurface {
@@ -349,69 +348,4 @@ export const normalizeArgv = (
     normalized.push(args[index]);
   }
   return normalized;
-};
-
-// Without the injected `--`, Effect 4 rejects a forwarded flag such as `-p` or
-// `--mode` as unrecognized. The omp launcher therefore owns a passthrough
-// boundary: the first token after the `omp` word that is neither a flag
-// declared on the omp or global surface nor a value consumed by such a flag
-// starts the verbatim tail forwarded to omp. An undeclared long flag joins the
-// tail too, because most omp flags are long (`--mode`, `--continue`,
-// `--models`), and omp itself reports an unrecognized one accurately. Use
-// `docks-kit omp -- --model x` to reach omp's own same-named flag.
-export const spliceOmpBoundary = (
-  args: ReadonlyArray<string>,
-  surfaces: ArgvSurfaces,
-): ReadonlyArray<string> => {
-  const surface = surfaces.commandSurfaces.get("omp");
-  let ompIndex = -1;
-  for (let index = 0; index < args.length; index++) {
-    const token = args[index] as string;
-    if (token === "--") return args;
-    const name = flagNameOf(token);
-    if (token === name && takesValueInAnySurface(name, surfaces)) {
-      const next = args[index + 1];
-      if (next === "--") return args;
-      if (
-        next !== undefined &&
-        !(next.startsWith("-") && declaredInAnySurface(flagNameOf(next), surfaces))
-      ) {
-        index++;
-        continue;
-      }
-    }
-    if (!token.startsWith("-")) {
-      ompIndex = index;
-      break;
-    }
-  }
-  if (ompIndex === -1 || args[ompIndex] !== "omp") return args;
-  for (let index = ompIndex + 1; index < args.length; index++) {
-    const token = args[index] as string;
-    // An explicit delimiter already marks the tail; a second one would be
-    // forwarded to omp as a literal argument.
-    if (token === "--") return args;
-    if (!token.startsWith("-")) {
-      return [...args.slice(0, index), "--", ...args.slice(index)];
-    }
-    const name = flagNameOf(token);
-    const canonical = declaredFlagName(name, surface, surfaces);
-    if (canonical === undefined) return [...args.slice(0, index), "--", ...args.slice(index)];
-    const takesValue =
-      surface?.valueFlags.includes(canonical) === true ||
-      surfaces.globalSurface.valueFlags.includes(canonical);
-    if (takesValue && !token.includes("=")) {
-      const next = args[index + 1];
-      if (
-        next !== undefined &&
-        !(
-          next.startsWith("-") &&
-          declaredFlagName(flagNameOf(next), surface, surfaces) !== undefined
-        )
-      ) {
-        index++;
-      }
-    }
-  }
-  return args;
 };
