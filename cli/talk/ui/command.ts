@@ -461,20 +461,16 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
   /**
    * Mounts one view as an overlay and resolves with its choice (G3).
    *
-   * A choice that is not `ended` leaves the view shown and focused until the
-   * factory of the next view of the flow runs, in the microtasks after the
-   * key: a key that omp dispatches before them still reaches a talk view,
-   * never the composer. A settled view consumes every key: `escape` and
-   * `alt+t` end the flow, and every other key does nothing. A settled text
-   * field consumes each paste and ignores each late edit. The outgoing view closes
-   * inside the next factory, before omp opens the next overlay, because omp
-   * gives the focus back to the node that was focused when an overlay
-   * opened (`overlays.ts` v19.2.1:63-79); a closed talk view must not be that
-   * node. A choice equal to `ended` ends the flow at once, before any later
-   * key runs. The view closes through its own `done` with `ended` when the
-   * flow ends, and `check` cancels it with `ended` when omp closed its
-   * overlay without `done`. With `tracked`, the settled view stays observed
-   * until `tracked` settles, so such a close still ends the flow (#260 H2).
+   * A choice during construction calls host `done` immediately; omp does not mount that view.
+   * Cancelling before a choice finishes the view with `ended`. For a mounted view, a choice
+   * that continues the flow resolves this step but holds the overlay and its original choice.
+   * The next factory or flow cleanup releases it through `done` with that saved choice.
+   *
+   * Holding the outgoing view prevents buffered input from reaching the composer. It consumes
+   * keys and pastes, ignores late edits, and lets Escape or Alt+T abort the flow. Release it
+   * before the next overlay opens so omp does not restore focus to a closed view.
+   * A settled view with `tracked` remains observed until that promise settles: a host close
+   * during that interval aborts the flow without changing the choice.
    */
   const mount = <T>(
     flow: Flow,
