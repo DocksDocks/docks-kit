@@ -158,6 +158,48 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write postconditions", () => {
   );
 
   it(
+    "retire admits a pending claim by the viewer's node id and refuses a confirmed claim without the viewer's login",
+    () => {
+      const { run, issue, updateIssue, updateState, loadState, createPlan, schedule } =
+        planCliContext();
+      // The viewer is assigned after the snapshot, and the pre-write read shows it by its node id alone.
+      const pending = createPlan("viewer by node id before the claim");
+      updateIssue(pending, (entry) => {
+        entry.assignees = [];
+      });
+      schedule(pending, { afterReads: 1, assignees: ["plan-agent"] });
+      updateState((state) => {
+        state.issueViewOmitsViewerLoginOnce = pending;
+      });
+      const retired = run("retire", String(pending), "--reason", "No longer needed");
+      expectSuccess(retired, "retire with the viewer by node id");
+      expect(loadState().issueViewOmitsViewerLoginOnce).toBeUndefined();
+      expect(retired.stdout.trim()).toBe(`plan #${pending} retired`);
+      expect(issue(pending).state).toBe("CLOSED");
+      expect(issue(pending).assignees).toStrictEqual(["plan-agent"]);
+
+      // The claim lands, and the read right before the close shows the viewer by its node id alone.
+      const confirmed = createPlan("viewer by node id after the claim");
+      updateIssue(confirmed, (entry) => {
+        entry.assignees = [];
+      });
+      updateState((state) => {
+        state.issueViewOmitsViewerLoginOnce = confirmed;
+      });
+      refuse(
+        run("retire", String(confirmed), "--reason", "No longer needed"),
+        `plan #${confirmed} is owned by undefined`,
+      );
+      expect(loadState().issueViewOmitsViewerLoginOnce).toBeUndefined();
+      expect(issue(confirmed).state).toBe("OPEN");
+      expect(issue(confirmed).comments ?? []).toStrictEqual([]);
+      expect(issue(confirmed).assignees).toStrictEqual(["plan-agent"]);
+      expect(issue(confirmed).labels).toStrictEqual(["plan"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "retire reads the plan before the close even when it removes and claims nothing",
     () => {
       const { run, issue, updateIssue, createPlan, schedule } = planCliContext();

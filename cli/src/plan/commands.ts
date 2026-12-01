@@ -32,7 +32,7 @@ import {
   withBodyFile,
   writeIssueIfUnchanged,
   type MergedPullRequest,
-  type SnapshotOptions,
+  type SnapshotConnections,
 } from "./github";
 import {
   ACCEPTANCE_HEADER,
@@ -179,7 +179,7 @@ const lacksPlanLabel = (number: number): string =>
 
 const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
   value: string | undefined,
-  connections: SnapshotOptions = {},
+  connections: SnapshotConnections = {},
 ) {
   const number = yield* attempt(() => parseIssueNumber(value));
   const { issue } = yield* readSnapshot(number, connections);
@@ -197,7 +197,7 @@ const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
 // issue for the acting viewer.
 const readWritablePlan = Effect.fn("plan.readWritablePlan")(function* (
   value: string | undefined,
-  connections: SnapshotOptions = {},
+  connections: SnapshotConnections = {},
 ) {
   const number = yield* attempt(() => parseIssueNumber(value));
   const { issue, viewer, labelIds } = yield* readWriteSnapshot(number, connections);
@@ -804,7 +804,7 @@ function openWork(
 }
 
 // The read of a plan for archive's recovery and close checks.
-const archiveConnections: SnapshotOptions = {
+const archiveConnections: SnapshotConnections = {
   comments: true,
   children: true,
   closure: true,
@@ -1239,7 +1239,13 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     return yield* refuse(
       `plan #${issue.number} ${isClosed(current) ? "closed again after the reopen" : `reopened, but it reads phase labels ${phaseList(current.labels)} and owners ${current.assignees.map((owner) => owner.login).join(", ") || "none"}`}; no comment was posted; ${reopenRecovery(current, login, expectedPhase, command, comment)}`,
     );
-  yield* postReopenComment(issue, id, expectedPhase, comment, command);
+  const reopened = {
+    id,
+    number: current.number,
+    owner: current.assignees[0].login,
+    closeEvent: issue.closeEvent,
+  };
+  yield* postReopenComment(reopened, expectedPhase, comment, command);
   yield* printLine(`plan #${issue.number} reopened: ${statusFromIssueOf(current)}`);
 });
 
@@ -1279,11 +1285,17 @@ const phaseList = (labels: ReadonlyArray<{ readonly name: string }>): string =>
     .filter(isPhaseLabel)
     .join(", ") || "none";
 
+interface ReopenedPlan {
+  readonly id: string;
+  readonly number: number;
+  readonly owner: string;
+  readonly closeEvent: PlanIssue["closeEvent"];
+}
+
 // The second write of a reopen. When it fails, the comments show whether it landed: a trusted comment with its text that
 // is newer than the close that this reopen observed belongs to this attempt.
 const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
-  issue: WritablePlanIssue,
-  id: string,
+  reopened: ReopenedPlan,
   expectedPhase: string,
   comment: string,
   command: string,
@@ -1292,14 +1304,14 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
     "-f",
     "query=mutation($issue:ID!,$body:String!){addComment(input:{subjectId:$issue,body:$body}){clientMutationId}}",
     "-f",
-    `issue=${id}`,
+    `issue=${reopened.id}`,
     "-f",
     `body=${comment}`,
   ]).pipe(
     Effect.catch((error) =>
-      readSnapshot(issue.number, { comments: true }).pipe(
+      readSnapshot(reopened.number, { comments: true }).pipe(
         Effect.flatMap(({ issue: now }) => {
-          const since = Date.parse(issue.closeEvent?.createdAt ?? "");
+          const since = Date.parse(reopened.closeEvent?.createdAt ?? "");
           const landed = trustedComments(now).some(
             (entry) =>
               entry.body === comment &&
@@ -1308,7 +1320,7 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
           );
           if (landed) return Effect.void;
           return refuse(
-            `plan #${issue.number} ${isClosed(now) ? "closed again after the reopen" : "is open again"}, but its reopen comment did not post (${error.message}); ${reopenRecovery(now, issue.viewer.login, expectedPhase, command, comment)}`,
+            `plan #${reopened.number} ${isClosed(now) ? "closed again after the reopen" : "is open again"}, but its reopen comment did not post (${error.message}); ${reopenRecovery(now, reopened.owner, expectedPhase, command, comment)}`,
           );
         }),
       ),

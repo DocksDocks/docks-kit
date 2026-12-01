@@ -66,6 +66,43 @@ function stored({ issue }: PlanCliContext, number: number) {
   };
 }
 
+// The data of a pull request read for an unmerged `plan.pr` that closes the plan, as GitHub answers it, with the
+// `pullRequest` fields of `replaced` in place of its own. `graphqlMissingData` serves it for the next page read.
+function unmergedRead(plan: PartialMerge, replaced: Readonly<Record<string, unknown>>) {
+  return {
+    repository: {
+      nameWithOwner: "DocksDocks/fixture",
+      pullRequest: {
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        merged: false,
+        mergedAt: null,
+        baseRefName: "main",
+        body: null,
+        headRefOid: `head${plan.pr}`,
+        mergeCommit: null,
+        closingIssuesReferences: {
+          nodes: [{ number: plan.number, repository: { nameWithOwner: "DocksDocks/fixture" } }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+        ...replaced,
+      },
+    },
+  };
+}
+
+// A closing reference whose issue number is a string.
+function malformedReferences(plan: PartialMerge) {
+  return {
+    closingIssuesReferences: {
+      nodes: [{ number: String(plan.number), repository: { nameWithOwner: "DocksDocks/fixture" } }],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    },
+  };
+}
+
+const MALFORMED_REFERENCES = "gh api graphql returned malformed closing issue references";
+const MALFORMED_PULL_REQUEST = "gh api graphql returned malformed pull request";
+
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   it(
     "reopen waits for the close by the pull request, then reopens with the contract comment and a claim",
@@ -233,6 +270,52 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // The pull request read checks its closing references, then its merge fields, before it decides that the pull request
+  // has not merged; an unmerged pull request is no reason to skip a malformed field.
+  for (const [name, replaced, message] of [
+    ["well-formed fields", () => ({}), (plan) => `pull request #${plan.pr} is not merged`],
+    ["malformed closing references", malformedReferences, () => MALFORMED_REFERENCES],
+    ["a head commit without an oid", () => ({ headRefOid: null }), () => MALFORMED_PULL_REQUEST],
+    [
+      "a merge commit without an oid",
+      () => ({ mergeCommit: { oid: "", associatedPullRequests: null } }),
+      () => MALFORMED_PULL_REQUEST,
+    ],
+    [
+      "malformed closing references and a head commit without an oid",
+      (plan) => ({ ...malformedReferences(plan), headRefOid: null }),
+      () => MALFORMED_REFERENCES,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [
+      string,
+      (plan: PartialMerge) => Readonly<Record<string, unknown>>,
+      (plan: PartialMerge) => string,
+    ]
+  >) {
+    it(
+      `reopen answers an unmerged pull request read with ${name} from that read alone and writes nothing`,
+      () => {
+        const context = planCliContext();
+        const plan = context.partialMerge(`unmerged pull request with ${name}`, { merged: false });
+        context.updateState((state) => {
+          state.graphqlMissingData = { on: "page", data: unmergedRead(plan, replaced(plan)) };
+        });
+        refuse(reopen(context, plan), message(plan));
+        const state = context.loadState();
+        expect(state.graphqlMissingData, "the pull request read got the response").toBeUndefined();
+        expect(
+          state.calls.filter(([group, command]) => group === "api" && command === "graphql"),
+          "the pull request read is the only GraphQL read",
+        ).toHaveLength(1);
+        expect(stored(context, plan.number)).toStrictEqual(ONGOING);
+        expect(context.writes()).toStrictEqual([]);
+        expect(context.waits()).toStrictEqual([]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+  }
 
   it(
     "reopen refuses a v5 plan before any wait or write, and names child plans",
@@ -817,6 +900,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         assignees: ["other-agent"],
       });
       expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen refuses an unassigned plan that only its last read before the write shows owned by the acting login",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("acting login claims after the pre-write read");
+      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      // The pre-write read shows no owner, so the reopen would claim the plan. The acting login is no foreign owner, but
+      // the owners of the last read no longer match the owners that the claim was decided from.
+      context.updateState((state) => {
+        state.afterIssueViewOnce = { issue: plan.number, afterReads: 2, assignees: ["plan-agent"] };
+      });
+      refuse(reopen(context, plan), settleRefusal(plan.number));
+      expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
+      expect(stored(context, plan.number)).toStrictEqual({
+        ...ONGOING,
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        assignees: ["plan-agent"],
+      });
+      expect(context.writes(), "no reopen, no claim, and no comment").toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -397,11 +397,13 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
 
 /** The viewer fields of a snapshot: none, the acting login, or the login and the node id that a write claims with. */
 type ViewerFields = "" | "login" | "login id";
+type LabelSelection = "none" | "names" | "ids";
 
 function snapshotQuery(
   number: number | undefined,
-  options: SnapshotOptions,
+  options: SnapshotConnections,
   viewerFields: ViewerFields,
+  labelSelection: LabelSelection,
 ): string {
   const issueFields =
     number === undefined
@@ -424,8 +426,13 @@ function snapshotQuery(
           options.children ? issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS) : "",
           options.parent ? "parent{number repository{nameWithOwner}}" : "",
         ].join(" ");
-  const labels = options.namesOnly ? REPOSITORY_LABEL_NAMES : REPOSITORY_LABELS;
-  return `query($owner:String!,$name:String!${number === undefined ? "" : ",$number:Int!"}){${viewerFields ? `viewer{${viewerFields}}` : ""} repository(owner:$owner,name:$name){nameWithOwner visibility ${options.defaultBranch ? "defaultBranchRef{name}" : ""} ${options.labelLookup ? labels : ""} ${number === undefined ? "" : `issue(number:$number){${issueFields}}`}}}`;
+  const labels =
+    labelSelection === "ids"
+      ? REPOSITORY_LABELS
+      : labelSelection === "names"
+        ? REPOSITORY_LABEL_NAMES
+        : "";
+  return `query($owner:String!,$name:String!${number === undefined ? "" : ",$number:Int!"}){${viewerFields ? `viewer{${viewerFields}}` : ""} repository(owner:$owner,name:$name){nameWithOwner visibility ${options.defaultBranch ? "defaultBranchRef{name}" : ""} ${labels} ${number === undefined ? "" : `issue(number:$number){${issueFields}}`}}}`;
 }
 
 const decodeRepository = malformed(RepositoryFields, "repository");
@@ -444,11 +451,12 @@ const decodeOptionalLabelName = malformed(Schema.NullOr(LabelName), "repository 
  */
 const queryRepository = Effect.fn("plan.queryRepository")(function* (
   number: number | undefined,
-  options: SnapshotOptions,
+  options: SnapshotConnections,
   viewerFields: ViewerFields,
+  labelSelection: LabelSelection,
 ) {
   const data = yield* graphql(
-    snapshotQuery(number, options, viewerFields),
+    snapshotQuery(number, options, viewerFields, labelSelection),
     number === undefined ? {} : { number },
   );
   const repo = field(data, "repository");
@@ -470,21 +478,20 @@ const decodeViewer = Effect.fn("plan.decodeViewer")(function* (viewer: unknown) 
   return decoded;
 });
 
-/** The plan labels of the repository `repo`, when `options` looks them up. */
+/** Decode the same repository label fields that the query selected. */
 const repositoryLabels = Effect.fn("plan.repositoryLabels")(function* (
   repo: unknown,
-  options: SnapshotOptions,
+  selection: LabelSelection,
 ) {
   let labelIds: Map<string, string | null> | undefined;
   const missingLabels: Array<string> = [];
-  if (options.labelLookup) {
-    if (!options.namesOnly) labelIds = new Map();
+  if (selection !== "none") {
+    if (selection === "ids") labelIds = new Map();
     for (const name of PLAN_LABELS) {
       const raw = field(repo, name.split(":").at(-1) ?? name);
-      const label = options.namesOnly ? null : yield* decodeOptionalLabel(raw);
-      const labelName = options.namesOnly
-        ? (yield* decodeOptionalLabelName(raw))?.name
-        : label?.name;
+      const label = selection === "ids" ? yield* decodeOptionalLabel(raw) : null;
+      const labelName =
+        selection === "names" ? (yield* decodeOptionalLabelName(raw))?.name : label?.name;
       if (labelName !== undefined && token(labelName) !== name)
         return yield* new GraphqlError({
           message: "gh api graphql returned malformed repository labels",
@@ -503,9 +510,13 @@ const readRepository = Effect.fn("plan.readRepository")(function* (
   options: SnapshotOptions,
 ) {
   const viewerFields = options.acting ? "login" : "";
-  const { repo, viewer } = yield* queryRepository(number, options, viewerFields);
+  const labelSelection = !options.labelLookup ? "none" : options.namesOnly ? "names" : "ids";
+  const { repo, viewer } = yield* queryRepository(number, options, viewerFields, labelSelection);
   const login = options.acting ? yield* decodeLogin(field(viewer, "login")) : undefined;
-  const snapshot: RepositorySnapshot = { login, ...(yield* repositoryLabels(repo, options)) };
+  const snapshot: RepositorySnapshot = {
+    login,
+    ...(yield* repositoryLabels(repo, labelSelection)),
+  };
   return { repo, snapshot };
 });
 
@@ -610,9 +621,10 @@ export const readWriteSnapshot = Effect.fn("plan.readWriteSnapshot")(function* (
   number: number,
   connections: SnapshotConnections = {},
 ) {
-  const { repo, viewer } = yield* queryRepository(number, connections, "login id");
+  const labelSelection = connections.labelLookup ? "ids" : "none";
+  const { repo, viewer } = yield* queryRepository(number, connections, "login id", labelSelection);
   const actor = yield* decodeViewer(viewer);
-  const labels = yield* repositoryLabels(repo, connections);
+  const labels = yield* repositoryLabels(repo, labelSelection);
   const result: WriteSnapshot = {
     ...labels,
     issue: yield* snapshotIssue(number, repo, connections),
@@ -954,8 +966,8 @@ const decodeClosingReferences = malformed(
   "closing issue references",
 );
 
-// Pull request `number`: whether, when, and where it merged, its description, and whether GitHub lists plan
-// `planNumber` of this repository among the issues that it closes.
+// An unmerged pull request returns only its number and merge status. A merged one includes its timestamp,
+// destination, description, closing references for this plan, and whether its own merge landed the change.
 export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   number: number,
   planNumber: number,

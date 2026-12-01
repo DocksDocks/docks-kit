@@ -187,17 +187,35 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
   );
 
   it(
-    "new writes the v5 marker",
+    "new without --parent writes the v5 marker and links the plan to no parent",
     () => {
       const context = planCliContext();
+      // An open plan of the acting login that `new --parent` would accept, so a stray link has a parent to land on.
+      const possibleParent = context.createPlan("possible parent");
+      const expected = context.loadState().nextIssue;
       const result = context.run("new", "--title", "plain plan", "--goal", "Fix the parser");
       expectSuccess(result, "new");
       const number = Number(/^plan created: #(\d+) /m.exec(result.stdout)?.[1]);
+      expect(number, "new prints the created plan").toBe(expected);
       expect(context.issue(number).body).toMatch(/^<!-- plan-contract: v5 -->\n/);
+      expect(creates(context).at(-1), "the create names no parent").not.toContain("--parent");
       expect(
-        context.issue(number).subIssues,
-        "a plan without --parent gets no parent",
+        context.issue(possibleParent).subIssues,
+        "the possible parent stores no sub-issue",
       ).toBeUndefined();
+      expect(
+        context
+          .loadState()
+          .issues.filter((entry) => entry.subIssues?.includes(number))
+          .map((entry) => entry.number),
+        "no issue stores the plan as its sub-issue",
+      ).toStrictEqual([]);
+      expect(
+        context
+          .loadState()
+          .calls.filter(([group, command]) => group === "api" && command !== "graphql"),
+        "no REST sub-issue link",
+      ).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
