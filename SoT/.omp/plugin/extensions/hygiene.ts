@@ -1934,7 +1934,8 @@ export function claimSweep(cacheDir: string, nowMs: number): boolean {
  * The stop state of one resource key; a key without an entry is absent. A
  * pending entry holds the latest resource recorded under the key, and a stop
  * names it while it exists. A reminded key stays reminded, also when a later
- * call records the same resource again.
+ * call records the same resource again. A stop applies its result only while
+ * the key still holds the exact record that it checked.
  */
 type LedgerEntry = HygieneResource | "reminded";
 /**
@@ -1943,7 +1944,10 @@ type LedgerEntry = HygieneResource | "reminded";
  */
 const ledger = new Map<string, LedgerEntry>();
 
-/** Records a created resource for the stop check; a reminded key stays reminded. */
+/**
+ * Resource detection creates a fresh object for each creation. A pending stop
+ * checks that object's identity before it applies its result. Reminded keys stay reminded.
+ */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
   if (ledger.get(key) !== "reminded") ledger.set(key, resource);
@@ -2270,9 +2274,11 @@ export default function docksKitOmp(pi: ExtensionApi): void {
       const verified: Array<HygieneResource> = [];
       const unverified: Array<HygieneResource> = [];
       for (const { key, resource, exists } of states) {
+        // A result says nothing about a record that a call stored after this
+        // stop started, and another stop that ended first already reminded.
+        if (ledger.get(key) !== resource) continue;
         if (!exists) {
-          // A missing key leaves the pending ledger, but cannot undo another stop's reminder.
-          if (ledger.get(key) !== "reminded") ledger.delete(key);
+          ledger.delete(key);
           continue;
         }
         ledger.set(key, "reminded");

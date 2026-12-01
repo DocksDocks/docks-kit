@@ -52,6 +52,20 @@ Each mode loads the shipped `talk` extension (`extensions/talk.js`), so each mod
 
 The load mode writes no `config.yml`. It compares `omp skill list --json` with the linked plugin folders and the fixed `REQUIRED_SKILLS` list. Update that list only when adding, removing or renaming a skill on purpose. It checks the manifest for `./extensions/talk.js` and checks that the file exists. It checks both the task tool's agent list and the top-level `talk` tool on the first request for the fixture prompt. An earlier auxiliary request or a later request cannot supply either advertisement. Talk uses `loadMode: "essential"` so omp does not mount it as a Bash command.
 
+Expected load output (`<checkout>` is the private fixture's checkout):
+
+```text
+docks-kit-omp -> <checkout>/SoT/.omp/plugin
+skills: 34
+skill names: accessibility,agent-first-setup,ci-speed,claude-md-migration,code-clarity,code-guardrails,code-review,code-reviewer,commit-discipline,context-tree,dep-vuln-workflow,design-tokenization,effect-ts,fix-workflow,lint-no-suppressions,make-interfaces-feel-better,plan-manager,plan-reviewer,plan-workspace,react-component-patterns,refactor,report-skill-issue,security,skill-agent-pipeline,skill-maintenance,solid,talk,tdd-workflow,test-coverage,type-safety-discipline,workspace-hygiene,write-skill,yolo,zoom-out
+agents: code-reviewer,plan-reviewer
+extensions: ./extensions/hygiene.ts,./extensions/verify-gate.ts,./extensions/context-tree-nudge.ts,./extensions/talk.js
+talk tool: offered
+warnings: 0
+ok registry: talk registered only in the private folder
+ok registry-removed
+```
+
 The `hooks` mode runs scripted `omp -p --mode json` sessions in a scratch Git repository with private Git configuration. Each session has its own `XDG_STATE_HOME`. The driver checks the event stream, provider requests, Git log and each `verify-gate.jsonl` log. Expected output, in order:
 
 ```text
@@ -253,10 +267,13 @@ The other lines are as above. talk is off on this omp and registers no session, 
 | V6 prints `skills:` other than 34, a `FAIL skills:` line, or misses an agent | omp did not load a skill or agent file of `SoT/.omp/plugin`, a folder moved, or a skill folder was added, removed, or renamed | Check the folders under `SoT/.omp/plugin/skills/` and `SoT/.omp/plugin/agents/`, and the `name` frontmatter of each `SKILL.md` and agent file. When the change adds, removes, or renames a skill on purpose, update `REQUIRED_SKILLS` in `omp-smoke.ts` and the count in this skill |
 | V6 prints `FAIL extensions-loaded` or `warnings:` above `0` with `Failed to load extension` | A kit extension throws when omp loads it | Fix the file that the `FAIL` line names in `SoT/.omp/plugin/extensions/` |
 | V6 prints a `FAIL gate-` or `FAIL nudge-` line | The gate or the nudge acted on the wrong command, path, or node | Check `checkCommand` in `SoT/.omp/plugin/extensions/verify-gate-core.ts` or `nudgeText` in `SoT/.omp/plugin/extensions/context-tree-core.ts`, and their adapters `verify-gate.ts` and `context-tree-nudge.ts` |
+| V6 reports `no request from the omp session` or `no opening fixture request` | No request arrived, or none matched the fixture prompt and model | Check the private provider and the exact prompt `Reply with ok.`. These messages say nothing about the installed agents. |
+| V6 reports `no task tool with an agent list` | The opening request arrived without a readable list | Check the `task` tool description in that request. Only `agents missing from the task tool:` identifies absent names in a list the provider received. |
+| V6 prints `FAIL hygiene-stop-reminder` | The completed turn did not produce the stop notice for the fixture directory | Check the `session_stop` handler and `stopReminder` in `hygiene.ts`. The fixture must receive the tool reply, the assistant's `ok`, then a new stop notice. A creation notice does not count. |
 | V6 prints a `FAIL hygiene-` line | The `scratch_new` description or the temporary-file reminder lost its preference for scratch, or the reminder did not run | Check the `scratch_new` description and `SCRATCH_NOTE` in `SoT/.omp/plugin/extensions/hygiene.ts` |
 | V6 prints a `FAIL` line that names `./extensions/talk.js` or `extensions/talk.js` (a missing file or manifest entry) | The shipped plugin has no `talk.js` bundle or no manifest entry for it | Run `bun cli/scripts/build-talk.ts --check`; when it reports a stale or missing bundle, run `bun cli/scripts/build-talk.ts` and check the `omp.extensions` list of `SoT/.omp/plugin/package.json` |
 | V6 prints `FAIL install` with another reason, or the load mode prints `FAIL omp <command> exited` | An omp command exited with a status other than 0, omp kept no plugin state, `omp plugin list --json` has no `docks-kit-omp` row, `omp --version` names no version, or the private registry folder has the wrong mode | Read the reason on the `FAIL` line: it names the command, the path, or the output that failed. Check the omp binary (V2) and the scratch folder |
-| V6 load mode prints `talk tool: missing` | The prompted request does not offer `talk`, or no such request reached the local provider | Read the `FAIL` and `warnings:` lines. If the tool is missing, check `loadMode: "essential"` in `cli/talk/extension.ts` and rebuild `talk.js`. |
+| V6 load mode prints `talk tool: missing` | The fixture prompt did not reach the provider, or its first request did not offer `talk` | If the request is absent, check the model and prompt in the fixture. If it arrived without `talk`, check `loadMode: "essential"` in `cli/talk/extension.ts` and rebuild `talk.js`. |
 | V6 prints `FAIL registry:` with `no valid entry of process` | No poll that the scan child started before its cutoff, 9 s after the launch of the child, found a valid entry of the session in the private folder: talk did not load, did not register, or did not read `DOCKS_KIT_TALK_DIR`. A poll sees a registration that appears before it lists the folder, so a registration close to the cutoff can still count. With `and the session`, the peer did not publish the new session of `new_session` or `fork` | Read the `extensions-loaded` line and the warnings. Check `cli/talk/transport/folder.ts` and the registration in `cli/talk/extension.ts` |
 | V6 prints `FAIL registry:` with `did not end within 10 s` | Timeout cancellation: the scan child of a registry check gave no result before the 10 s deadline, so the script killed the child and its process group. A scan stalled, for example because the macOS ACL listing (`ls -led`) or a file system call hung | Run `ls -led` on the folder that the line names and check that it ends at once. Check the folder trust check in `cli/talk/transport/trustPosix.ts` |
 | V6 prints `FAIL registry:` with `ended early` | The scan child exited with an error code or stopped on a signal before it gave a result; the script read this at the exit of the child and then killed its process group | Run the child by hand to see its error: `bun .agents/skills/verify/scripts/omp-smoke.ts registry-scan '<request>'`. A malformed request exits 2 |

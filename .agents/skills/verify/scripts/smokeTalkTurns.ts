@@ -1,12 +1,12 @@
 /**
  * The scripted model turns of the `talk` mode of `omp-smoke.ts`: the JSON narrowing and the reading of provider
- * requests, the responders of the sender and of the peer, the `talk-offered` check, and the tools of the opening
- * request of the load mode. omp can send other requests with the model id of a session, for example a request
- * without tools and without the fixture prompt before the first prompted turn, or one that copies the
- * conversation. A responder acts only on the current turn of a request: the user messages and tool results after
- * its last assistant message. Any other request gets a plain answer and neither starts a responder nor takes or
- * advances a call of it. The module uses no Bun API and has no side effect at import, so unit tests can load it
- * (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
+ * requests, the responders of the sender and of the peer, the `talk-offered` check, the tool verdict of the load
+ * mode, and the stop continuation of the `hooks` mode. omp can send other requests with the model id of a
+ * session, for example a request without tools and without the fixture prompt before the first prompted turn, or
+ * one that copies the conversation. A responder acts only on the current turn of a request: the user messages and
+ * tool results after its last assistant message. Any other request gets a plain answer and neither starts a
+ * responder nor takes or advances a call of it. The module uses no Bun API and has no side effect at import, so
+ * unit tests can load it (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
  */
 import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 
@@ -39,6 +39,8 @@ export interface Deferred<T> {
 
 /** The name of the tool that the talk extension registers. */
 export const TALK_TOOL = "talk";
+/** The text answer of the fake model to a turn without tool calls. */
+export const PLAIN_ANSWER = "ok";
 /** The longest wait of one step: a tool call, an RPC command, or a peer state. */
 export const STEP_TIMEOUT_MS = 30_000;
 /** The peer holds this RPC prompt until the driver releases it or the step timeout expires. */
@@ -154,7 +156,10 @@ function latestEvent(request: JsonObject): FixtureEvent | undefined {
   return undefined;
 }
 
-/** Whether an event is the user instruction `prompt`: the opening of a fixture conversation. */
+/**
+ * Whether an event is the user instruction `prompt`, apart from surrounding whitespace: the opening of a talk
+ * fixture conversation.
+ */
 function isOpening(event: FixtureEvent | undefined, prompt: string): boolean {
   return event?.role === "user" && event.text.trim() === prompt;
 }
@@ -170,12 +175,6 @@ export function holdsHandoverPrompt(request: JsonObject): boolean {
   );
 }
 
-interface FixtureTools {
-  readonly talkOffered: boolean;
-  /** Null when the task tool has no agent list. */
-  readonly agents: readonly string[] | null;
-}
-
 /** The agent names of the task tool of a request, or null when no task tool has a description. */
 function taskToolAgents(request: JsonObject): string[] | null {
   for (const tool of objects(request["tools"])) {
@@ -189,24 +188,124 @@ function taskToolAgents(request: JsonObject): string[] | null {
 }
 
 /**
- * The tools of the first request of `model` whose latest user instruction is `prompt`, outside handover side
- * turns, or undefined when no request opens the fixture. Auxiliary requests of omp with the same model id do
- * not count, and the tools of a request never select it: both checks read the same opening request.
+ * The first request of `model` whose latest user instruction is exactly `prompt` once whole host-reminder parts
+ * are left out, outside handover side turns. Auxiliary requests of omp with the same model id, also one with a
+ * whitespace-padded copy of the prompt, do not count, and the tools of a request never select it.
  */
-export function loadFixtureTools(
+function loadOpening(
   requests: readonly JsonObject[],
   model: string,
   prompt: string,
-): FixtureTools | undefined {
-  const opening = requests.find(
-    (request) =>
-      request["model"] === model &&
-      isOpening(latestEvent(request), prompt) &&
-      !holdsHandoverPrompt(request),
+): JsonObject | undefined {
+  return requests.find((request) => {
+    if (request["model"] !== model || holdsHandoverPrompt(request)) return false;
+    const event = latestEvent(request);
+    return event?.role === "user" && event.text === prompt;
+  });
+}
+
+/** The load fixture: its model id and prompt, the agents that the plugin ships, and the required ones. */
+export interface LoadFixture {
+  readonly model: string;
+  readonly prompt: string;
+  readonly ownAgents: ReadonlySet<string>;
+  readonly requiredAgents: readonly string[];
+}
+
+/** What the load mode reports about the provider requests of its print session. */
+export interface LoadVerdict {
+  /** The plugin agents that the task tool of the opening request lists, sorted. */
+  readonly agents: readonly string[];
+  /** Whether the opening request offers the `talk` tool. */
+  readonly talkOffered: boolean;
+  readonly failures: readonly string[];
+}
+
+/**
+ * The tool checks of the load mode. Both advertisements come from the same opening request (`loadOpening`). The
+ * missing agents are named only when that request has a task tool with an agent list, so a missing request or
+ * task tool is not reported as missing agents.
+ */
+export function loadVerdict(requests: readonly JsonObject[], fixture: LoadFixture): LoadVerdict {
+  if (requests.length === 0)
+    return {
+      agents: [],
+      talkOffered: false,
+      failures: ["the fake model received no request from the omp session"],
+    };
+  const opening = loadOpening(requests, fixture.model, fixture.prompt);
+  if (opening === undefined)
+    return {
+      agents: [],
+      talkOffered: false,
+      failures: ["the fake model received no opening fixture request"],
+    };
+  const failures: string[] = [];
+  const listed = taskToolAgents(opening);
+  const agents =
+    listed === null ? [] : listed.filter((agent) => fixture.ownAgents.has(agent)).sort();
+  if (listed === null) failures.push("the fixture request has no task tool with an agent list");
+  else {
+    const missing = fixture.requiredAgents.filter((agent) => !agents.includes(agent));
+    if (missing.length > 0)
+      failures.push(`agents missing from the task tool: ${missing.join(",")}`);
+  }
+  const talkOffered = offersTool(opening, TALK_TOOL);
+  if (!talkOffered) failures.push(`the first fixture request does not offer the ${TALK_TOOL} tool`);
+  return { agents, talkOffered, failures };
+}
+
+/** The heading of the resources that still exist in the stop reminder (`stopReminder` in `hygiene.ts`). */
+export const STOP_HEADING = "These resources from this session still exist:";
+
+/** The temporary directory of the hooks fixture: its creating call and its path. */
+export interface StopFixture {
+  readonly model: string;
+  readonly callId: string;
+  readonly directory: string;
+}
+
+/**
+ * Whether one request continues the session after the stop hook. The first assistant message after the tool
+ * result of `callId` is the plain answer, without tool calls, and the last assistant message of the request. The
+ * last message is a new user message after it, with the stop heading and then the line of the directory. A
+ * reminder before that answer, or one that a later message follows, does not count.
+ */
+function continuesAfterStop(request: JsonObject, fixture: StopFixture): boolean {
+  if (request["model"] !== fixture.model) return false;
+  const messages = objects(request["messages"]);
+  const result = messages.findIndex(
+    (message) => message["role"] === "tool" && message["tool_call_id"] === fixture.callId,
   );
-  return opening === undefined
-    ? undefined
-    : { talkOffered: offersTool(opening, TALK_TOOL), agents: taskToolAgents(opening) };
+  if (result === -1) return false;
+  const answer = messages.findIndex(
+    (message, index) => index > result && message["role"] === "assistant",
+  );
+  if (
+    answer === -1 ||
+    messages.some((message, index) => index > answer && message["role"] === "assistant")
+  )
+    return false;
+  const plain = messages[answer];
+  if (
+    plain === undefined ||
+    objects(plain["tool_calls"]).length > 0 ||
+    textOf(plain["content"]) !== PLAIN_ANSWER
+  )
+    return false;
+  const last = messages.at(-1);
+  if (last === undefined || last["role"] !== "user") return false;
+  const context = textOf(last["content"]);
+  const heading = context.indexOf(STOP_HEADING);
+  return (
+    heading !== -1 &&
+    context.includes(`\n- the temporary directory ${fixture.directory}: `, heading)
+  );
+}
+
+/** Whether a request of the hooks fixture continues its session with the stop reminder for the directory. */
+export function stopContinued(requests: readonly JsonObject[], fixture: StopFixture): boolean {
+  return requests.some((request) => continuesAfterStop(request, fixture));
 }
 
 /**

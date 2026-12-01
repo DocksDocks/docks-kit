@@ -5,14 +5,24 @@ import {
   HANDOVER_PROMPT_TEXT,
   holdsHandoverPrompt,
   type JsonObject,
-  loadFixtureTools,
+  type LoadFixture,
+  type LoadVerdict,
+  loadVerdict,
   PeerModel,
+  PLAIN_ANSWER,
   PONG,
   ScriptedSession,
   SLOW_PROMPT,
+  type StopFixture,
+  stopContinued,
   TALK_TOOL,
   type ToolCall,
 } from "../../../.agents/skills/verify/scripts/smokeTalkTurns.ts";
+import {
+  creationReminder,
+  type HygieneResource,
+  stopReminder,
+} from "../../../SoT/.omp/plugin/extensions/hygiene.ts";
 import { replyHint, TRUST_LINE } from "../../talk/tool/format";
 
 /** The fixture prompts of the sender and of the peer (`SCRIPTED_PROMPT` and `SESSION_PROMPT` in `omp-smoke.ts`). */
@@ -21,7 +31,7 @@ const PEER_PROMPT = "Reply with ok.";
 const ASK_ID = "0123456789abcdef";
 const TALK_TOOLS: JsonObject[] = [{ type: "function", function: { name: TALK_TOOL } }];
 const SYSTEM: JsonObject = { role: "system", content: "You are omp." };
-const ANSWER: JsonObject = { role: "assistant", content: "ok" };
+const ANSWER: JsonObject = { role: "assistant", content: PLAIN_ANSWER };
 const REMINDER = { type: "text", text: "<system-reminder>Fixture reminder</system-reminder>" };
 
 const user = (content: string): JsonObject => ({ role: "user", content });
@@ -159,43 +169,90 @@ describe("expectTalkOffered", () => {
   });
 });
 
-describe("loadFixtureTools", () => {
-  /** The model id and prompt of the load fixture (`MODEL_ID` and `SESSION_PROMPT` in `omp-smoke.ts`). */
-  const MODEL = "smoke-model";
-  const AGENTS = ["explore", "reviewer"];
-  const TASK: JsonObject = {
+describe("loadVerdict", () => {
+  /** The load fixture (`MODEL_ID`, `SESSION_PROMPT` and `REQUIRED_AGENTS` in `omp-smoke.ts`). */
+  const REVIEWERS = ["code-reviewer", "plan-reviewer"];
+  const FIXTURE: LoadFixture = {
+    model: "smoke-model",
+    prompt: PEER_PROMPT,
+    ownAgents: new Set(REVIEWERS),
+    requiredAgents: REVIEWERS,
+  };
+  const taskTool = (agents: readonly string[]): JsonObject => ({
     type: "function",
     function: {
       name: "task",
-      description: `Launch a subagent.\n\nAvailable Agents\n${AGENTS.map((agent) => `- \`${agent}\`: does work`).join("\n")}`,
+      description: `Launch a subagent.\n\nAvailable Agents\n${agents.map((agent) => `- \`${agent}\`: does work`).join("\n")}`,
     },
-  };
-  const BOTH = [...TALK_TOOLS, TASK];
-  const load = (messages: JsonObject[], tools: JsonObject[], model = MODEL): JsonObject => ({
-    model,
-    messages,
-    tools,
   });
+  /** A task tool with both review agents and a built-in agent that the plugin does not ship. */
+  const REVIEW_TASK = taskTool(["code-reviewer", "explore", "plan-reviewer"]);
+  const BOTH = [...TALK_TOOLS, REVIEW_TASK];
+  const NO_REQUEST = "the fake model received no request from the omp session";
+  const NO_OPENING = "the fake model received no opening fixture request";
+  const NO_TASK = "the fixture request has no task tool with an agent list";
+  const NO_TALK = "the first fixture request does not offer the talk tool";
+  const PASSED: LoadVerdict = { agents: REVIEWERS, talkOffered: true, failures: [] };
+  const NOTHING_OFFERED: LoadVerdict = {
+    agents: [],
+    talkOffered: false,
+    failures: [NO_TASK, NO_TALK],
+  };
+  const load = (
+    messages: JsonObject[],
+    tools: JsonObject[],
+    model = FIXTURE.model,
+  ): JsonObject => ({ model, messages, tools });
   const opening = (tools: JsonObject[]): JsonObject => load([SYSTEM, reminded(PEER_PROMPT)], tools);
   const auxiliary = (tools: JsonObject[]): JsonObject =>
     load([SYSTEM, user("Name this session.")], tools);
 
-  it("reads both tools from the opening request with a host reminder part, past auxiliary ones", () => {
-    const requests = [auxiliary([]), auxiliary([]), opening(BOTH)];
-    expect(loadFixtureTools(requests, MODEL, PEER_PROMPT)).toEqual({
+  it("passes the opening request with a host reminder part, past auxiliary ones", () => {
+    expect(loadVerdict([auxiliary([]), auxiliary([]), opening(BOTH)], FIXTURE)).toEqual(PASSED);
+  });
+
+  it("names the review agents missing when only an auxiliary request lists them", () => {
+    const requests = [auxiliary([REVIEW_TASK]), opening([...TALK_TOOLS, taskTool(["explore"])])];
+    expect(loadVerdict(requests, FIXTURE)).toEqual({
+      agents: [],
       talkOffered: true,
-      agents: AGENTS,
+      failures: ["agents missing from the task tool: code-reviewer,plan-reviewer"],
     });
   });
 
-  it("does not take an advertisement from an auxiliary request", () => {
-    expect(loadFixtureTools([auxiliary([TASK]), opening(TALK_TOOLS)], MODEL, PEER_PROMPT)).toEqual({
-      talkOffered: true,
-      agents: null,
-    });
-    expect(loadFixtureTools([auxiliary(TALK_TOOLS), opening([TASK])], MODEL, PEER_PROMPT)).toEqual({
+  it("reports the talk tool missing when only an auxiliary request offers it", () => {
+    expect(loadVerdict([auxiliary(TALK_TOOLS), opening([REVIEW_TASK])], FIXTURE)).toEqual({
+      agents: REVIEWERS,
       talkOffered: false,
-      agents: AGENTS,
+      failures: [NO_TALK],
+    });
+  });
+
+  it("selects the exact visible prompt, not an earlier whitespace-padded copy", () => {
+    const padded = load([SYSTEM, reminded(` ${PEER_PROMPT}\n`)], BOTH);
+    expect(loadVerdict([padded, opening([])], FIXTURE)).toEqual(NOTHING_OFFERED);
+    expect(loadVerdict([padded], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_OPENING],
+    });
+  });
+
+  it("names no missing agents before it reads an agent list of the opening request", () => {
+    expect(loadVerdict([], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_REQUEST],
+    });
+    expect(loadVerdict([auxiliary(BOTH)], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: false,
+      failures: [NO_OPENING],
+    });
+    expect(loadVerdict([opening(TALK_TOOLS)], FIXTURE)).toEqual({
+      agents: [],
+      talkOffered: true,
+      failures: [NO_TASK],
     });
   });
 
@@ -205,23 +262,90 @@ describe("loadFixtureTools", () => {
     const handover = load([SYSTEM, user(HANDOVER_PROMPT_TEXT), ANSWER, user(PEER_PROMPT)], BOTH);
     const otherModel = load([SYSTEM, user(PEER_PROMPT)], BOTH, "talk-peer");
     const others = [copied, quoted, handover, otherModel];
-    expect(loadFixtureTools([...others, opening([])], MODEL, PEER_PROMPT)).toEqual({
-      talkOffered: false,
-      agents: null,
-    });
-    expect(loadFixtureTools(others, MODEL, PEER_PROMPT)).toBeUndefined();
+    expect(loadVerdict([...others, opening([])], FIXTURE)).toEqual(NOTHING_OFFERED);
+    expect(loadVerdict(others, FIXTURE).failures).toEqual([NO_OPENING]);
   });
 
   it("keeps a first opening without the tools when a later opening offers them", () => {
-    expect(loadFixtureTools([opening([]), opening(BOTH)], MODEL, PEER_PROMPT)).toEqual({
-      talkOffered: false,
-      agents: null,
-    });
+    expect(loadVerdict([opening([]), opening(BOTH)], FIXTURE)).toEqual(NOTHING_OFFERED);
   });
 
-  it("gives undefined without any opening request", () => {
-    expect(loadFixtureTools([], MODEL, PEER_PROMPT)).toBeUndefined();
-    expect(loadFixtureTools([auxiliary(BOTH)], MODEL, PEER_PROMPT)).toBeUndefined();
+  it("leaves the talk responders tolerant of a whitespace-padded prompt", async () => {
+    await withPeer(async (peer) => {
+      expect(await answered(peer.respond(request([SYSTEM, user(` ${PEER_PROMPT}\n`)])))).toEqual(
+        [],
+      );
+      expect(await settles(peer.firstRequest)).toBe(true);
+    });
+  });
+});
+
+describe("stopContinued", () => {
+  /** The `hygiene-mktemp` call of the hooks fixture (`hooks` in `omp-smoke.ts`) and its synthetic directory. */
+  const DIRECTORY = "/tmp/tmp.fixture01";
+  const FIXTURE: StopFixture = {
+    model: "smoke-model",
+    callId: "hygiene-mktemp",
+    directory: DIRECTORY,
+  };
+  const TEMP_DIR: HygieneResource = { kind: "tempDir", path: DIRECTORY };
+  const STOP = user(stopReminder([TEMP_DIR], []));
+  const MKTEMP: JsonObject = {
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      { id: FIXTURE.callId, type: "function", function: { name: "bash", arguments: "{}" } },
+    ],
+  };
+  /** The history up to the tool reply, then the creation notice that follows it. */
+  const REPLIED = [
+    SYSTEM,
+    user("Do the hooks steps."),
+    MKTEMP,
+    toolResult(FIXTURE.callId, `${DIRECTORY}\n`),
+  ];
+  const CREATED = [...REPLIED, user(creationReminder(TEMP_DIR))];
+  const hooks = (messages: JsonObject[], model = FIXTURE.model): JsonObject => ({
+    model,
+    messages,
+    tools: [],
+  });
+  const CONTINUED = hooks([...CREATED, ANSWER, STOP]);
+
+  it("passes a new stop message after the plain answer to the tool reply", () => {
+    expect(stopContinued([AUXILIARY, hooks(CREATED), CONTINUED], FIXTURE)).toBe(true);
+  });
+
+  it("does not count a stop text that reaches the model before the plain answer", () => {
+    const early = [
+      hooks([...REPLIED, STOP]),
+      hooks([...CREATED, STOP]),
+      hooks([...REPLIED, STOP, ANSWER]),
+      hooks([...REPLIED, STOP, ANSWER, user("Summarize.")]),
+    ];
+    expect(stopContinued(early, FIXTURE)).toBe(false);
+  });
+
+  it("does not count a stale or copied stop message that a later message follows", () => {
+    const stale = [
+      hooks([...CREATED, ANSWER, STOP, ANSWER, user("Summarize.")]),
+      hooks([...CREATED, ANSWER, STOP, user("Summarize.")]),
+    ];
+    expect(stopContinued(stale, FIXTURE)).toBe(false);
+  });
+
+  it("requires a plain answer, the fixture model, the fixture call and the exact directory", () => {
+    const called = hooks([
+      ...CREATED,
+      assistantCall("hygiene-next"),
+      toolResult("hygiene-next", "done"),
+      STOP,
+    ]);
+    const otherText = hooks([...CREATED, { role: "assistant", content: "done" }, STOP]);
+    const otherModel = hooks([...CREATED, ANSWER, STOP], "talk-peer");
+    expect(stopContinued([called, otherText, otherModel], FIXTURE)).toBe(false);
+    expect(stopContinued([CONTINUED], { ...FIXTURE, callId: "nudge-url" })).toBe(false);
+    expect(stopContinued([CONTINUED], { ...FIXTURE, directory: "/tmp/tmp.fixture0" })).toBe(false);
   });
 });
 

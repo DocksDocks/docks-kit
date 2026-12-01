@@ -63,24 +63,24 @@ vi.mock("node:fs", async () => {
 
 const dockerChecks = vi.hoisted(() => ({
   /**
-   * When set, takes each `docker` call of the extension in place of a
-   * process. `reply` ends the call with exit code 0 and `stdout`.
+   * When set, takes each `docker` call of the extension that has a callback
+   * in place of a process. `reply` ends the call with exit code 0 and `stdout`.
    */
-  answer: undefined as
-    | ((args: ReadonlyArray<string>, reply: (stdout: string) => void) => void)
-    | undefined,
+  answer: undefined as ((reply: (stdout: string) => void) => void) | undefined,
 }));
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof ChildProcessModule>("node:child_process");
-  type Callback = (error: Error | null, stdout: string, stderr: string) => void;
   function execFile(...call: Array<unknown>): unknown {
-    const [file, args, , callback] = call;
     const answer = dockerChecks.answer;
-    if (file !== "docker" || answer === undefined) {
+    // run passes the callback fourth, after the arguments and the options.
+    const callback = call[3];
+    if (call[0] !== "docker" || answer === undefined || typeof callback !== "function") {
       return Reflect.apply(actual.execFile, undefined, call);
     }
-    answer(args as ReadonlyArray<string>, (stdout) => (callback as Callback)(null, stdout, ""));
+    answer((stdout) => {
+      Reflect.apply(callback, undefined, [null, stdout, ""]);
+    });
     return undefined;
   }
   return { ...actual, execFile };
@@ -1482,14 +1482,13 @@ describe("extension handlers", () => {
       creationReminder({ kind: "scratch", path: directory }),
     );
 
+    // An active stop hook gets no continuation while the directory is pending.
     const stop = handlers.get("session_stop");
-    const first = (await stop?.({ stop_hook_active: false }, { cwd: "/w" })) as {
-      continue: boolean;
-      additionalContext: string;
-    };
-    expect(first.continue).toBe(true);
-    expect(first.additionalContext).toContain(`the scratch directory ${directory}`);
     expect(await stop?.({ stop_hook_active: true }, { cwd: "/w" })).toBeUndefined();
+    expect(await stop?.({ stop_hook_active: false }, { cwd: "/w" })).toEqual({
+      continue: true,
+      additionalContext: expect.stringContaining(`the scratch directory ${directory}`),
+    });
     expect(await stop?.({ stop_hook_active: false }, { cwd: "/w" })).toBeUndefined();
     expect(statSync(directory).isDirectory()).toBe(true);
   });
@@ -1509,76 +1508,134 @@ describe("extension handlers", () => {
   });
 
   describe("overlapping stops", () => {
-    type StopResult = { continue: boolean; additionalContext: string } | undefined;
+    function stopHandler(handlers: Map<string, Handler>): Handler {
+      const stop = handlers.get("session_stop");
+      if (stop === undefined) throw new Error("the extension registered no session_stop handler");
+      return stop;
+    }
 
     /** Ends the stop check of each earlier record in this file, so a test sees only its own. */
     async function settleRecords(stop: Handler): Promise<void> {
-      dockerChecks.answer = (_args, reply) => reply("");
+      dockerChecks.answer = (reply) => reply("");
       await stop({ stop_hook_active: false }, {});
     }
 
-    /** Holds each docker check of the extension until the test calls its reply. */
-    function holdDockerChecks(): Array<(stdout: string) => void> {
-      const replies: Array<(stdout: string) => void> = [];
-      dockerChecks.answer = (_args, reply) => replies.push(reply);
-      return replies;
+    type HeldChecks = { count: () => number; answer: (index: number, stdout: string) => void };
+
+    /** Holds each docker check of the extension until the test answers it by its order. */
+    function holdDockerChecks(): HeldChecks {
+      const held: Array<(stdout: string) => void> = [];
+      dockerChecks.answer = (reply) => {
+        held.push(reply);
+      };
+      return {
+        count: () => held.length,
+        answer: (index, stdout) => {
+          const reply = held[index];
+          if (reply === undefined) throw new Error(`docker check ${index} did not start`);
+          reply(stdout);
+        },
+      };
     }
 
-    it("keeps a reminded key when an overlapping stop finds it gone later", async () => {
+    /** The record of `docker run -d --rm img` in /w that printed `id`. */
+    function runContainer(id: string): HygieneResource {
+      const short = id.slice(0, 12);
+      return { kind: "container", id: short, down: `docker stop ${short}`, docker: DEFAULT_DAEMON };
+    }
+
+    it("reminds once when two overlapping stops check the same records", async () => {
       const { handlers } = load();
-      const stop = handlers.get("session_stop")!;
+      const stop = stopHandler(handlers);
       await settleRecords(stop);
       const directory = join(sandbox(), "scratch", "late-ab12");
+      const scratch: HygieneResource = { kind: "scratch", path: directory };
       const containerId = "1a".repeat(32);
-      const container = `the container ${containerId.slice(0, 12)}`;
       await bash(handlers, "docks-kit scratch new late", `${directory}\n`);
       await bash(handlers, "docker run -d --rm img", `${containerId}\n`);
-      const replies = holdDockerChecks();
+      const checks = holdDockerChecks();
 
       // The first stop finds the directory missing, then waits for its
       // container check; the second stop finds both and ends first.
-      const late = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
+      const late = stop({ stop_hook_active: false }, {});
       mkdirSync(directory, { recursive: true });
-      const early = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
-      expect(replies).toHaveLength(2);
-      replies[1]!("present\n");
-      const earlyText = (await early)?.additionalContext;
-      expect(earlyText).toContain(`the scratch directory ${directory}`);
-      expect(earlyText).toContain(container);
-      replies[0]!("present\n");
-      const lateText = (await late)?.additionalContext;
-      expect(lateText).toContain(container);
-      expect(lateText).not.toContain(directory);
+      const early = stop({ stop_hook_active: false }, {});
+      expect(checks.count()).toBe(2);
+      checks.answer(1, "present\n");
+      expect(await early).toEqual({
+        continue: true,
+        additionalContext: stopReminder([scratch, runContainer(containerId)], []),
+      });
+      // Neither the stale missing directory nor the second present container
+      // changes the reminded keys or repeats the reminder.
+      checks.answer(0, "present\n");
+      expect(await late).toBeUndefined();
 
       // A repeated creation gets its notice, and the key stays reminded.
       expect(await bash(handlers, "docks-kit scratch new late", `${directory}\n`)).toBe(
-        creationReminder({ kind: "scratch", path: directory }),
+        creationReminder(scratch),
       );
-      dockerChecks.answer = (_args, reply) => reply("present\n");
       expect(await stop({ stop_hook_active: false }, {})).toBeUndefined();
+      expect(checks.count()).toBe(2);
     });
 
-    it("removes a missing key even if it was recorded again during the stop", async () => {
+    it("keeps a record stored again while a stop found the old one missing", async () => {
       const { handlers } = load();
-      const stop = handlers.get("session_stop")!;
+      const stop = stopHandler(handlers);
       await settleRecords(stop);
       const directory = join(sandbox(), "scratch", "again-ab12");
+      const scratch: HygieneResource = { kind: "scratch", path: directory };
       const containerId = "2b".repeat(32);
       await bash(handlers, "docks-kit scratch new again", `${directory}\n`);
       await bash(handlers, "docker run -d --rm img", `${containerId}\n`);
-      const replies = holdDockerChecks();
+      const checks = holdDockerChecks();
 
-      const checking = stop({ stop_hook_active: false }, {}) as Promise<StopResult>;
+      // The stop finds the directory missing and waits for its container
+      // check, while a call creates the directory and records it again.
+      const checking = stop({ stop_hook_active: false }, {});
       mkdirSync(directory, { recursive: true });
       expect(await bash(handlers, "docks-kit scratch new again", `${directory}\n`)).toBe(
-        creationReminder({ kind: "scratch", path: directory }),
+        creationReminder(scratch),
       );
-      expect(replies).toHaveLength(1);
-      replies[0]!("");
+      expect(checks.count()).toBe(1);
+      checks.answer(0, "");
       expect(await checking).toBeUndefined();
 
-      dockerChecks.answer = (_args, reply) => reply("present\n");
-      expect(await stop({ stop_hook_active: false }, {})).toBeUndefined();
+      // The missing container leaves the ledger, and the next stop checks the
+      // new directory record.
+      expect(await stop({ stop_hook_active: false }, {})).toEqual({
+        continue: true,
+        additionalContext: stopReminder([scratch], []),
+      });
+      expect(checks.count()).toBe(1);
+    });
+
+    it("checks a record stored again while a stop found the old one present", async () => {
+      const { handlers } = load();
+      const stop = stopHandler(handlers);
+      await settleRecords(stop);
+      const containerId = "3c".repeat(32);
+      const container = runContainer(containerId);
+      await bash(handlers, "docker run -d --rm img", `${containerId}\n`);
+      const checks = holdDockerChecks();
+
+      // A call records the container again while the stop checks the old record.
+      const checking = stop({ stop_hook_active: false }, {});
+      expect(await bash(handlers, "docker run -d --rm img", `${containerId}\n`)).toBe(
+        creationReminder(container),
+      );
+      expect(checks.count()).toBe(1);
+      checks.answer(0, "present\n");
+      expect(await checking).toBeUndefined();
+
+      // The old result neither reminded nor marked the new record.
+      const next = stop({ stop_hook_active: false }, {});
+      expect(checks.count()).toBe(2);
+      checks.answer(1, "present\n");
+      expect(await next).toEqual({
+        continue: true,
+        additionalContext: stopReminder([container], []),
+      });
     });
   });
 

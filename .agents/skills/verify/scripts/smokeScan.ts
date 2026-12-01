@@ -59,8 +59,9 @@ export interface SessionRegistryChecks {
 }
 
 /**
- * The final scan of one print session: not started, running, or ended with success. A running or ended scan keeps
- * its original promise, so repeated final answers and the problem report share it.
+ * The final scan of one print session: not started, running, or ended once its promise fulfilled, with a leak
+ * diagnostic or with an empty text. A running or ended scan keeps its original promise, so repeated final answers
+ * and the problem report share it.
  */
 type FinalScan =
   | { readonly phase: "idle" }
