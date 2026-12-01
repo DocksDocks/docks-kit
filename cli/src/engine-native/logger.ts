@@ -76,9 +76,8 @@ export function makeLogger(sinks: LoggerSinks): Logger {
       : undefined);
   let progressPending = false;
   let activeLease: TerminalLease | undefined;
-  let exclusiveActive = false;
+  let bufferedWrites: Array<() => void> | undefined;
   const exclusiveContext = new AsyncLocalStorage<{ active: boolean }>();
-  const durableBuffer: Array<() => void> = [];
 
   const eraseProgress = (): void => {
     if (!progressPending || progressWrite === undefined) return;
@@ -95,24 +94,24 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     eraseProgress();
   };
   const writeDurable = (write: () => void): void => {
-    if (exclusiveActive) {
-      durableBuffer.push(write);
+    if (bufferedWrites !== undefined) {
+      bufferedWrites.push(write);
       return;
     }
     eraseProgress();
     write();
   };
-  const flushDurable = (): void => {
+  const flushDurable = (writes: Array<() => void>): void => {
     let firstError: unknown;
-    while (durableBuffer.length > 0) {
-      for (const write of durableBuffer.splice(0)) {
-        try {
-          write();
-        } catch (error) {
-          firstError ??= error;
-        }
+    // The sink can enqueue another write. Array iteration visits appended items in order.
+    for (const write of writes) {
+      try {
+        write();
+      } catch (error) {
+        firstError ??= error;
       }
     }
+    writes.length = 0;
     if (firstError !== undefined) throw firstError;
   };
   const ok = (msg: string): void => {
@@ -122,13 +121,12 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   const acquireTerminal = (message: string): TerminalLease => {
     if (activeLease !== undefined) throw new Error("terminal lease already acquired");
 
-    let released = false;
     let coordinatorMessage = message;
     let exclusiveTail = Promise.resolve();
     let exclusivePending = 0;
     const lease: TerminalLease = {
       update: (nextMessage) => {
-        if (released) return;
+        if (activeLease !== lease) return;
         coordinatorMessage = nextMessage;
         if (exclusivePending === 0) drawProgress(coordinatorMessage);
       },
@@ -136,35 +134,32 @@ export function makeLogger(sinks: LoggerSinks): Logger {
         if (exclusiveContext.getStore()?.active === true) {
           throw new Error("terminal lease withExclusive cannot be re-entered");
         }
-        if (released) return await action();
+        if (activeLease !== lease) return await action();
         exclusivePending += 1;
         const previous = exclusiveTail;
-        let unlock!: () => void;
-        exclusiveTail = new Promise<void>((resolve) => {
-          unlock = resolve;
-        });
+        const { promise, resolve: unlock } = Promise.withResolvers<void>();
+        exclusiveTail = promise;
         await previous;
         eraseProgress();
-        exclusiveActive = true;
+        bufferedWrites ??= [];
         const owner = { active: true };
         try {
           return await exclusiveContext.run(owner, action);
         } finally {
           owner.active = false;
           try {
-            flushDurable();
+            if (bufferedWrites !== undefined) flushDurable(bufferedWrites);
           } finally {
-            exclusiveActive = false;
+            bufferedWrites = undefined;
             exclusivePending -= 1;
             unlock();
-            if (!released && exclusivePending === 0) drawProgress(coordinatorMessage);
+            if (activeLease === lease && exclusivePending === 0) drawProgress(coordinatorMessage);
           }
         }
       },
       release: () => {
-        if (released) return;
-        released = true;
-        if (activeLease === lease) activeLease = undefined;
+        if (activeLease !== lease) return;
+        activeLease = undefined;
         eraseProgress();
       },
     };
