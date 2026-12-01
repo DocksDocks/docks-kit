@@ -145,10 +145,9 @@ describe("public sync of a fresh home", () => {
       expect(valueAt(config, "astGrep.enabled")).toBe(true);
       expect(valueAt(config, "commands")).toBeUndefined();
       expect(keyNames(config).filter((key) => /opencode/i.test(key))).toEqual([]);
-      // A provider opt-in would import the user OpenCode commands.
-      const providers = valueAt(config, "enabledProviders");
-      const optIns = Array.isArray(providers) ? providers.map(String) : [];
-      expect(optIns.filter((name) => ["opencode", "*", "all"].includes(name))).toEqual([]);
+      // A provider opt-in, bare or path-scoped, would import the user OpenCode
+      // commands. The kit ships no `enabledProviders`, so none may appear.
+      expect(valueAt(config, "enabledProviders")).toBeUndefined();
       expect(`${run.stdout}${run.stderr}`).not.toMatch(/opencode/i);
     },
     SPAWN_TIMEOUT_MS,
