@@ -1,11 +1,11 @@
 /**
  * The scripted model turns of the `talk` mode of `omp-smoke.ts`: the JSON narrowing and the reading of provider
- * requests, the classification of the requests that belong to the fixture conversation of a session, and the
- * responders of the sender and of the peer. omp can send other requests with the model id of a session, for
- * example a request without tools and without the fixture prompt before the first prompted turn. Such an auxiliary
- * request gets a plain answer and neither starts a responder nor takes or advances a call of it. The module uses
- * no Bun API and has no side effect at import, so unit tests can load it
- * (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
+ * requests, the responders of the sender and of the peer, and the `talk-offered` check. omp can send other
+ * requests with the model id of a session, for example a request without tools and without the fixture prompt
+ * before the first prompted turn, or one that copies the conversation. A responder acts only on the current
+ * turn of a request: the user messages and tool results after its last assistant message. Any other request
+ * gets a plain answer and neither starts a responder nor takes or advances a call of it. The module uses no Bun
+ * API and has no side effect at import, so unit tests can load it (`cli/test/unit/verifySmokeTalkTurns.test.ts`).
  */
 import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 
@@ -40,9 +40,8 @@ export interface Deferred<T> {
 export const TALK_TOOL = "talk";
 /** The longest wait of one step: a tool call, an RPC command, or a peer state. */
 export const STEP_TIMEOUT_MS = 30_000;
-/** A prompt with this marker makes the fake model hold the peer turn until the cancel check ends. */
-const SLOW_MARKER = "SLOW-TURN";
-export const SLOW_PROMPT = `${SLOW_MARKER}: wait for the driver.`;
+/** This RPC prompt makes the fake model hold the peer turn until the cancel check ends. */
+export const SLOW_PROMPT = "SLOW-TURN: wait for the driver.";
 /** The reply hint of an ask (`replyHint` in `cli/talk/tool/format.ts`). */
 const ASK_HINT = /action "reply", replyTo "([0-9a-f]{16})"/;
 /** The reply text of the peer model, before the ask id. */
@@ -92,68 +91,75 @@ export function toolResultText(request: JsonObject, id: string): string | undefi
   return result === undefined ? undefined : textOf(result["content"]);
 }
 
+/** The messages after the last assistant message of a request: the current turn. */
+function currentMessages(request: JsonObject): JsonObject[] {
+  const messages = objects(request["messages"]);
+  return messages.slice(messages.map((message) => message["role"]).lastIndexOf("assistant") + 1);
+}
+
 /**
  * The text of the user messages after the last assistant message, which start this turn; a talk message
  * reaches the provider as a user message. Undefined when a tool result continues the turn.
  */
 export function newUserText(request: JsonObject): string | undefined {
-  const messages = objects(request["messages"]);
-  const lastAssistant = messages.map((message) => message["role"]).lastIndexOf("assistant");
-  const fresh = messages.slice(lastAssistant + 1).filter((message) => message["role"] === "user");
+  const fresh = currentMessages(request).filter((message) => message["role"] === "user");
   return fresh.length === 0
     ? undefined
     : fresh.map((message) => textOf(message["content"])).join("\n");
 }
 
-/** The host can put its reminder and the actual prompt in separate text parts of one user message. */
-function someUserText(request: JsonObject, matches: (text: string) => boolean): boolean {
-  const messages = request["messages"];
-  if (!Array.isArray(messages)) return false;
-  for (const message of messages) {
-    if (!isObject(message) || message["role"] !== "user") continue;
+/**
+ * The texts of the user messages of the current turn, one for each string content and each text part: the host
+ * can put its reminder and the actual prompt in separate parts of one user message.
+ */
+function currentUserTexts(request: JsonObject): string[] {
+  const texts: string[] = [];
+  for (const message of currentMessages(request)) {
+    if (message["role"] !== "user") continue;
     const content = message["content"];
-    if (typeof content === "string" && matches(content)) return true;
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      const text = isObject(part) ? part["text"] : part;
-      if (typeof text === "string" && matches(text)) return true;
-    }
+    if (typeof content === "string") texts.push(content);
+    else if (Array.isArray(content))
+      for (const part of content) {
+        const partText = isObject(part) ? part["text"] : part;
+        if (typeof partText === "string") texts.push(partText);
+      }
   }
-  return false;
+  return texts;
 }
 
-/** Whether a user message of a request holds the handover template: the request is a side turn. */
+/**
+ * Whether a user message of a request holds the handover template: the request is a side turn. The template
+ * counts also when it spans adjacent text parts of one message.
+ */
 export function holdsHandoverPrompt(request: JsonObject): boolean {
-  return someUserText(request, (text) => text.includes(HANDOVER_PROMPT_TEXT));
-}
-
-/**
- * Whether a request is a turn of the fixture conversation that the user prompt `prompt` opened: a user message
- * of it is exactly the prompt, and no user message holds the handover template. The tools of the request do not
- * count, so a fixture turn without the `talk` tool still reaches its responder and fails the tool check there.
- */
-export function isFixtureTurn(request: JsonObject, prompt: string): boolean {
-  if (holdsHandoverPrompt(request)) return false;
-  return someUserText(request, (text) => text.trim() === prompt);
-}
-
-/**
- * Whether a request is a turn of a peer session: of the fixture conversation that `prompt` opened, or of a
- * session after `new_session` or `fork`, which a talk message opened. A talk message is a user message whose
- * second line is the trust line (`formatDelivery` in `cli/talk/tool/format.ts`).
- */
-export function isPeerTurn(request: JsonObject, prompt: string): boolean {
-  if (holdsHandoverPrompt(request)) return false;
-  return someUserText(
-    request,
-    (text) => text.trim() === prompt || text.split("\n", 3)[1] === TRUST_LINE,
+  return objects(request["messages"]).some(
+    (message) =>
+      message["role"] === "user" && textOf(message["content"]).includes(HANDOVER_PROMPT_TEXT),
   );
 }
 
 /**
+ * The `talk-offered` check of one session: its first fixture turn comes within the step timeout, and that turn
+ * offers the `talk` tool.
+ */
+export async function expectTalkOffered(
+  session: { readonly firstRequest: Promise<JsonObject> },
+  label: string,
+): Promise<void> {
+  const first = await withTimeout(
+    session.firstRequest,
+    STEP_TIMEOUT_MS,
+    `the first fixture turn of the ${label}`,
+  );
+  if (!offersTool(first, TALK_TOOL))
+    throw new Error(`the first fixture turn of the ${label} does not offer the ${TALK_TOOL} tool`);
+}
+
+/**
  * A session whose model turns this program writes: each `call` becomes the next tool call of the session,
- * and gives the tool result that the following request of the session carries. Only the turns of the fixture
- * conversation that `prompt` opened count; any other request gets a plain answer.
+ * and gives the tool result that the following request of the session carries. The session starts on a request
+ * whose current turn is the user prompt `prompt`, and a pending call ends on a request whose current turn holds
+ * its result. A handover side turn and every other request get a plain answer.
  */
 export class ScriptedSession {
   readonly #label: string;
@@ -177,20 +183,20 @@ export class ScriptedSession {
   }
 
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
-    if (!isFixtureTurn(request, this.#prompt)) return [];
-    if (!this.#started) {
+    if (holdsHandoverPrompt(request)) return [];
+    const pending = this.#pending;
+    if (pending === null) {
+      if (this.#started || !currentUserTexts(request).some((text) => text.trim() === this.#prompt))
+        return [];
       this.#started = true;
       this.#first.resolve(request);
-    }
-    const pending = this.#pending;
-    if (pending !== null) {
+    } else {
+      const result = currentMessages(request).find(
+        (message) => message["role"] === "tool" && message["tool_call_id"] === pending.id,
+      );
+      if (result === undefined) return [];
       this.#pending = null;
-      const result = toolResultText(request, pending.id);
-      if (result === undefined)
-        pending.result.reject(
-          new Error(`the next request of ${this.#label} holds no result of the call ${pending.id}`),
-        );
-      else pending.result.resolve(result);
+      pending.result.resolve(textOf(result["content"]));
     }
     const call = await this.#next.promise;
     this.#next = Promise.withResolvers();
@@ -226,9 +232,16 @@ export class ScriptedSession {
   }
 }
 
+/** The ask id of a talk message (`formatDelivery` in `cli/talk/tool/format.ts`): the trust line, then the reply hint. */
+function askIdOf(text: string): string | undefined {
+  const [, trust, hint] = text.split("\n", 3);
+  return trust === TRUST_LINE && hint !== undefined ? ASK_HINT.exec(hint)?.[1] : undefined;
+}
+
 /**
- * The fake model of the peer: it replies to an ask, holds the slow turn, and else answers "ok". Only the turns
- * of a peer session (`isPeerTurn`) count; any other request gets a plain answer.
+ * The fake model of the peer. It starts on a request whose current turn is the user prompt `prompt`, holds the
+ * turn of the RPC prompt `SLOW_PROMPT`, replies to a delivered ask, and else answers "ok". Only the current turn
+ * counts, so a request that copies an earlier prompt or ask gets a plain answer.
  */
 export class PeerModel {
   readonly #prompt: string;
@@ -257,21 +270,21 @@ export class PeerModel {
   }
 
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
-    if (!isPeerTurn(request, this.#prompt)) return [];
-    if (!this.#started) {
+    if (holdsHandoverPrompt(request)) return [];
+    const texts = currentUserTexts(request);
+    if (!this.#started && texts.some((text) => text.trim() === this.#prompt)) {
       this.#started = true;
       this.#first.resolve(request);
+      return [];
     }
-    const prompt = newUserText(request);
-    if (prompt === undefined) return [];
-    if (prompt.includes(SLOW_MARKER)) {
+    if (texts.some((text) => text.trim() === SLOW_PROMPT)) {
       this.#slowStarted.resolve();
       await withTimeout(this.#release.promise, STEP_TIMEOUT_MS, "the slow turn").catch(
         () => undefined,
       );
       return [];
     }
-    const askId = ASK_HINT.exec(prompt)?.[1];
+    const askId = texts.map(askIdOf).find((id) => id !== undefined);
     return askId === undefined
       ? []
       : [

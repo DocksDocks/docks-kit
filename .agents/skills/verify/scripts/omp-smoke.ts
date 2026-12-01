@@ -79,6 +79,7 @@ import {
 } from "./smokeScan.ts";
 import {
   type Deferred,
+  expectTalkOffered,
   HANDOVER_PROMPT_TEXT,
   holdsHandoverPrompt,
   isObject,
@@ -2480,16 +2481,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       }
     };
 
-    // The responders count only the turns of the fixture conversation, so an auxiliary request of omp with the
-    // same model id neither passes nor fails this check; a fixture turn without the tool fails it.
+    // The responders count only the current turn of a fixture conversation, so an auxiliary request of omp with
+    // the same model id neither passes nor fails this check; a fixture turn without the tool fails it.
     await rpc.send({ type: "prompt", message: SESSION_PROMPT });
-    const peerFirst = await withTimeout(
-      peerModel.firstRequest,
-      STEP_TIMEOUT_MS,
-      "the first fixture turn of the peer",
-    );
-    if (!offersTool(peerFirst, TALK_TOOL))
-      failStep("the first fixture turn of the peer does not offer the talk tool");
+    await expectTalkOffered(peerModel, "peer");
     await waitPeerIdle();
     // The sender: omp in print mode. Each of its turns waits for this program.
     let senderRegistry = Promise.resolve("sender: the omp session did not start");
@@ -2516,13 +2511,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     );
     senderRun = senderStarted;
     void senderStarted.then((result) => sender.abort(`the sender omp exited ${result.code}`));
-    const senderFirst = await withTimeout(
-      sender.firstRequest,
-      STEP_TIMEOUT_MS,
-      "the first fixture turn of the sender",
-    );
-    if (!offersTool(senderFirst, TALK_TOOL))
-      failStep("the first fixture turn of the sender does not offer the talk tool");
+    await expectTalkOffered(sender, "sender");
     pass();
     // Both omp processes are live: the peer waits for RPC commands, and the sender waits in its first turn.
     registryProblems.push(await attributionProblem([peerRegistry, senderRegistry]));
