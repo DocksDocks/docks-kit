@@ -1,15 +1,18 @@
 /**
  * EngineNative flag layer: the argv dispatch loop of `docks-kit sync`.
- * Help text and the early-exit error live in parseHelp.ts (re-exported here
- * so existing `from "./parseArgs"` imports keep working).
+ * Help text and the intended aborts live in parseHelp.ts.
  */
-import type { Ctx } from "./index";
-import { ExitError, printUsage } from "./parseHelp";
+import { Effect } from "effect";
 
-export { ExitError } from "./parseHelp";
+import { EngineContext } from "./engineCtx";
+import { HelpShown, printUsage, UsageRefused } from "./parseHelp";
 
-export function parseArgs(ctx: Ctx, args: ReadonlyArray<string>): void {
-  const { err } = ctx.services.logger;
+/**
+ * Read the sync flags into the run context. `-h` or `--help` prints the help
+ * and fails with `HelpShown`; any other word fails with `UsageRefused`.
+ */
+export const parseArgs = Effect.fn("parseArgs")(function* (args: ReadonlyArray<string>) {
+  const ctx = yield* EngineContext;
   for (const arg of args) {
     switch (arg) {
       case "--dry-run":
@@ -20,11 +23,10 @@ export function parseArgs(ctx: Ctx, args: ReadonlyArray<string>): void {
         continue;
       case "-h":
       case "--help":
-        printUsage(ctx);
-        throw new ExitError(0);
+        yield* Effect.sync(() => printUsage(ctx));
+        return yield* new HelpShown();
       default:
-        err(`Unknown arg: ${arg}`);
-        throw new ExitError(2);
+        return yield* new UsageRefused({ message: `Unknown arg: ${arg}` });
     }
   }
-}
+});

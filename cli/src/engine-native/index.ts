@@ -10,32 +10,46 @@
  * module keeps the entry routing and re-exports the public surface so
  * existing import paths keep working.
  */
-import { makeCtx, type Ctx } from "./engineCtx";
+import { Effect, type FileSystem } from "effect";
+
+import { DependencyManagerService, LoggerService, PlatformService } from "../services";
+import type { LegacyStepFailed } from "./bridge";
+import { EngineContext, makeCtx, type KitHomeInvalid } from "./engineCtx";
+import type { LeaseHeld } from "./logger";
 import { modeToolchain } from "./modes";
-import { ExitError } from "./parseArgs";
-import { makeEngineServices, type EngineServices, type Logger } from "./services";
-import { engineSync } from "./syncDispatch";
+import type { Logger } from "./services";
+import { engineSync, type LockAcquireError } from "./syncDispatch";
 
 export type { Ctx } from "./engineCtx";
 export { runBounded } from "./syncConcurrency";
 export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
 
+/** A run that failed: each failure keeps the original value that the seam prints. */
+export type EngineFailure = LegacyStepFailed | LockAcquireError | KitHomeInvalid | LeaseHeld;
+
 /**
- * Run one engine operation. `options.envGlobals` defaults to false; only the
- * main.ts native-raw branch sets it, so the public CLI ignores env globals.
+ * Run one engine operation and succeed with its exit code. Help, a refused
+ * usage, and an invalid lock wait are already exit codes, after their text.
+ * `options.envGlobals` defaults to false; only the main.ts native-raw branch
+ * sets it, so the public CLI ignores env globals.
  */
-export async function runEngineNative(
+export const runEngineNative: (
   argv: ReadonlyArray<string>,
-  services?: EngineServices,
+  options?: { readonly envGlobals?: boolean },
+) => Effect.Effect<
+  number,
+  EngineFailure,
+  LoggerService | DependencyManagerService | PlatformService | FileSystem.FileSystem
+> = Effect.fn("runEngineNative")(function* (
+  argv: ReadonlyArray<string>,
   options: { readonly envGlobals?: boolean } = {},
-): Promise<number> {
-  let ctx!: Ctx;
-  const baseServices = services ?? makeEngineServices();
-  const baseLogger = baseServices.logger;
+) {
+  const baseLogger = yield* LoggerService;
   const logger: Logger = {
     change: (msg) => baseLogger.change(msg),
     progress: (msg) => baseLogger.progress(msg),
     clearProgress: () => baseLogger.clearProgress(),
+    // `ctx` exists before any line prints: makeCtx prints nothing.
     verbose: (msg) => {
       if (ctx.verbose) baseLogger.verbose(msg);
     },
@@ -44,23 +58,25 @@ export async function runEngineNative(
     echo: (line) => baseLogger.echo(line),
     acquireTerminal: (message) => baseLogger.acquireTerminal(message),
   };
-  const runServices: EngineServices = {
-    logger,
-    deps: baseServices.deps,
-    platform: baseServices.platform,
-  };
-  try {
-    ctx = makeCtx(runServices, { envGlobals: options.envGlobals === true });
-    switch (argv[0]) {
-      case "toolchain":
-        return await modeToolchain(ctx, argv.slice(1));
-      case "sync":
-        return await engineSync(ctx, argv.slice(1));
-      default:
-        return await engineSync(ctx, argv);
-    }
-  } catch (e) {
-    if (e instanceof ExitError) return e.code;
-    throw e;
-  }
-}
+  const ctx = yield* makeCtx(
+    { logger, deps: yield* DependencyManagerService, platform: yield* PlatformService },
+    { envGlobals: options.envGlobals === true },
+  );
+  const operation =
+    argv[0] === "toolchain"
+      ? modeToolchain(argv.slice(1))
+      : engineSync(argv[0] === "sync" ? argv.slice(1) : argv);
+  const refused = (message: string) =>
+    Effect.sync(() => {
+      logger.err(message);
+      return 2;
+    });
+  return yield* operation.pipe(
+    Effect.provideService(EngineContext, ctx),
+    Effect.catchTags({
+      HelpShown: () => Effect.succeed(0),
+      UsageRefused: (refusal) => refused(refusal.message),
+      LockWaitInvalid: (invalid) => refused(invalid.message),
+    }),
+  );
+});

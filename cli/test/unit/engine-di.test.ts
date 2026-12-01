@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-import { runBounded, runEngineNative } from "../../src/engine-native";
+import { runBounded } from "../../src/engine-native";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { makeEngineServices } from "../../src/engine-native/services";
+import { runEngine } from "../lib/engineRun";
 
 describe("sync pipeline coordinator", () => {
   function gatedFailure(reason: unknown) {
@@ -163,7 +164,7 @@ describe("native CLI argument and output behavior", () => {
           stderr: (chunk) => void stderr.push(chunk),
         },
       });
-      expect(await runEngineNative(["sync", "--help"], services)).toBe(0);
+      expect(await runEngine(["sync", "--help"], services)).toBe(0);
       const help = stdout.join("");
       expect(help).toContain("Usage: docks-kit sync [flags]");
       for (const flag of ["--dry-run", "--verbose"]) {
@@ -183,7 +184,7 @@ describe("native CLI argument and output behavior", () => {
         sinks: { stdout: () => {}, stderr: (chunk) => void stderr.push(chunk) },
       });
 
-      expect(await runEngineNative(["sync", "--skip-plugin-refresh"], services)).toBe(2);
+      expect(await runEngine(["sync", "--skip-plugin-refresh"], services)).toBe(2);
 
       expect(stderr.join("")).toContain("Unknown arg: --skip-plugin-refresh");
       for (const folder of [".omp", ".pi", ".docks-kit"]) {

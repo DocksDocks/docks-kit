@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 import { Command, CliOutput } from "effect/cli";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
 import { rootCommand, TIER_USAGE } from "./commands/root";
+import { engineFailureDetail } from "./engine";
 import { runEngineNative } from "./engine-native";
 import { OmpYamlReader } from "./engine-native/ompFastMode";
 
@@ -43,15 +44,16 @@ if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   // `exit` event, and exec.ts then cannot end its bounded probes.
   process.once("SIGINT", () => process.exit(130));
   process.once("SIGTERM", () => process.exit(143));
-  try {
-    process.exit(await runEngineNative(rawArgs, undefined, { envGlobals: true }));
-  } catch (error) {
-    let detail = "unknown error";
-    if (error instanceof Error && error.message !== "") detail = error.message;
-    else if (typeof error === "string" && error !== "") detail = error;
-    process.stderr.write(`docks-kit raw operation '${rawOperation}' failed: ${detail}\n`);
-    process.exit(1);
-  }
+  const exit = await Effect.runPromiseExit(
+    runEngineNative(rawArgs, { envGlobals: true }).pipe(
+      Effect.provide(Layer.mergeAll(BunServices.layer, EngineServicesLive)),
+    ),
+  );
+  if (Exit.isSuccess(exit)) process.exit(exit.value);
+  process.stderr.write(
+    `docks-kit raw operation '${rawOperation}' failed: ${engineFailureDetail(exit.cause)}\n`,
+  );
+  process.exit(1);
 }
 
 // Validate and normalize before parsing because the kit refuses to guess at unrecognized

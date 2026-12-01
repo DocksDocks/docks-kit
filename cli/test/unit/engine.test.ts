@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
@@ -6,6 +7,7 @@ const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 vi.mock("../../src/engine-native", () => ({ runEngineNative: mocks.runEngineNative }));
 
 import { engine } from "../../src/engine";
+import { LegacyStepFailed } from "../../src/engine-native/bridge";
 import { EngineServicesLive } from "../../src/services";
 
 beforeEach(() => {
@@ -27,7 +29,9 @@ afterEach(() => {
 });
 
 const runEngine = (args: ReadonlyArray<string>) =>
-  Effect.runPromise(Effect.provide(engine(args), EngineServicesLive));
+  Effect.runPromise(
+    Effect.provide(engine(args), Layer.mergeAll(BunServices.layer, EngineServicesLive)),
+  );
 
 describe("supported host boundary", () => {
   it.each([
@@ -40,7 +44,7 @@ describe("supported host boundary", () => {
     async (platform, arch) => {
       vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       vi.spyOn(process, "arch", "get").mockReturnValue(arch);
-      mocks.runEngineNative.mockResolvedValue(37);
+      mocks.runEngineNative.mockReturnValue(Effect.succeed(37));
 
       await expect(runEngine(["toolchain"])).rejects.toThrow("exit 37");
       expect(console.error).not.toHaveBeenCalled();
@@ -83,8 +87,16 @@ describe("EngineNative Effect seam", () => {
     expect(mocks.runEngineNative).not.toHaveBeenCalled();
   });
 
-  it("maps a rejected EngineNative Promise to a user-facing CLI failure", async () => {
-    mocks.runEngineNative.mockRejectedValue(new Error("native engine failed"));
+  it("maps a failed EngineNative step to a user-facing CLI failure with the original message", async () => {
+    mocks.runEngineNative.mockReturnValue(
+      Effect.fail(
+        new LegacyStepFailed({
+          step: "syncPlugins",
+          message: "native engine failed",
+          cause: new Error("native engine failed"),
+        }),
+      ),
+    );
 
     await expect(runEngine(["toolchain"])).rejects.toMatchObject({
       _tag: "UserError",
@@ -92,8 +104,17 @@ describe("EngineNative Effect seam", () => {
     });
   });
 
-  it("reports the default operation and unknown cause when the native engine rejects silently", async () => {
-    mocks.runEngineNative.mockRejectedValue(new Error(""));
+  it("maps a defect of the run, such as a stream write error, to the same CLI failure", async () => {
+    mocks.runEngineNative.mockReturnValue(Effect.die(new Error("write EIO")));
+
+    await expect(runEngine(["sync"])).rejects.toMatchObject({
+      _tag: "UserError",
+      message: "engine operation 'sync' failed: write EIO",
+    });
+  });
+
+  it("reports the default operation and unknown cause when the native engine fails silently", async () => {
+    mocks.runEngineNative.mockReturnValue(Effect.die(new Error("")));
 
     await expect(runEngine([])).rejects.toMatchObject({
       _tag: "UserError",
@@ -102,10 +123,10 @@ describe("EngineNative Effect seam", () => {
   });
 
   it("runs the public engine with env globals disabled", async () => {
-    mocks.runEngineNative.mockResolvedValue(0);
+    mocks.runEngineNative.mockReturnValue(Effect.succeed(0));
 
     await runEngine(["sync", "--dry-run"]);
-    expect(mocks.runEngineNative).toHaveBeenCalledWith(["sync", "--dry-run"], expect.anything(), {
+    expect(mocks.runEngineNative).toHaveBeenCalledWith(["sync", "--dry-run"], {
       envGlobals: false,
     });
   });

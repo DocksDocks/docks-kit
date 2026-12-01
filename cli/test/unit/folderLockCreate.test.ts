@@ -17,7 +17,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Fiber } from "effect";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Fiber, type FileSystem } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
@@ -38,6 +39,10 @@ function tempRoot(): string {
   return realpathSync.native(created);
 }
 
+/** Run `effect` with the Bun platform services, whose `FileSystem` makes the lock folders. */
+const runWithPlatform = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> =>
+  Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+
 /** Take the lock at `path` as another run does, or throw when it is held. */
 async function takeLock(path: string, privateDirectory: boolean): Promise<KitLock> {
   const held = await acquireKitLock(path, { waitMs: 0, privateDirectory });
@@ -53,7 +58,7 @@ describe("folders under the folder locks", () => {
     chmodSync(parent, 0o755);
     const folder = join(parent, "omp", "agent");
 
-    await Effect.runPromise(Effect.scoped(homeAndFolderLocks(root, [folder])));
+    await runWithPlatform(Effect.scoped(homeAndFolderLocks(root, [folder])));
 
     expect(statSync(folder).isDirectory()).toBe(true);
     if (POSIX) {
@@ -74,7 +79,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const held = await takeLock(folderLock, false);
 
     try {
-      const error = await Effect.runPromise(
+      const error = await runWithPlatform(
         Effect.flip(Effect.scoped(homeAndFolderLocks(root, [folder]))),
       );
 
@@ -96,7 +101,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const held = await takeLock(folderSyncLockPath(folder), false);
 
     try {
-      await Effect.runPromise(
+      await runWithPlatform(
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(Effect.scoped(homeAndFolderLocks(root, [folder])));
           // Wait until the run holds the home lock and polls the folder lock. A
@@ -131,7 +136,7 @@ describe("homeAndFolderLocks lock lifetime", () => {
     const root = tempRoot();
     const folder = join(root, "agent");
 
-    const error = await Effect.runPromise(
+    const error = await runWithPlatform(
       Effect.flip(Effect.scoped(homeAndFolderLocks(root, [folder]))),
     );
 
