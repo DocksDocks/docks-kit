@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-01 - docks-kit 0.32.1: fast toggles accept an empty tier section
+
+`docks-kit --fast` and `docks-kit --ultrafast` now accept a deployed
+`config.yml` whose `tier` key omp reads as empty, such as `tier:`,
+`tier: null`, `tier: ~`, or `tier: !!null` (DocksDocks/docks-kit#284). The
+toggle writes a `tier` mapping with `openai` and keeps the other keys and the
+comment of the old value. A `tier` value that omp reads as a string, a
+number, a boolean, or a list still stops the toggle and leaves `config.yml`
+unchanged.
+
+Each toggle now reads `config.yml` as omp reads it, before and after the
+rewrite. When the rewrite would change any other setting as omp reads it (a
+YAML anchor, alias, or tag that the kit's YAML writer reads differently), the
+toggle leaves `config.yml` unchanged and names the manual edit. It also
+leaves `config.yml` unchanged when the legacy key `serviceTier` sets omp's
+OpenAI tier: replace that key with the `tier` values that omp derives from
+it, replace each alias of `serviceTier` with its value, then run the toggle
+again. When another writer changes `config.yml` or the target of its link
+during the check, the toggle leaves the file unchanged and asks you to run it
+again.
+
+A refusal of `config.yml` and an invalid `DOCKS_KIT_SYNC_LOCK_WAIT_MS` still
+exit 2. A lock that cannot be opened (the message names the lock) and a
+failed read or write of `config.yml` now exit 1 with their error, as a held
+lock does; they exited 2 before. The success line shows a previous tier that
+omp does not document as `another value`.
+
 ## 2026-12-01 - docks-kit 0.32.0: root fast tier flags replace the free-model launcher
 
 The kit no longer starts omp sessions (DocksDocks/docks-kit#283). Run `omp`

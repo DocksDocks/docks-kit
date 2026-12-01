@@ -5,10 +5,19 @@
  */
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { Clock, Effect, Schema, type Scope } from "effect";
 
+import { errorMessage } from "./errorText";
 import type { Ctx } from "./index";
 import { compareCodepoints } from "./jq";
-import { acquireKitLock, releaseKitLock, type KitLock } from "./kitLock";
+import {
+  acquireKitLock,
+  KIT_LOCK_POLL_MS,
+  preparePrivateLockDirectory,
+  releaseKitLock,
+  tryAcquireKitLock,
+  type KitLock,
+} from "./kitLock";
 import {
   ompNextSteps,
   ompSummary,
@@ -27,6 +36,16 @@ const SYNC_LOCK_WAIT_ERROR = "DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative
 /** Print one error line, as `Logger.err` does. */
 type ErrorSink = (message: string) => void;
 
+/** The wait bound from `DOCKS_KIT_SYNC_LOCK_WAIT_MS`, or undefined for an invalid value. */
+function configuredLockWaitMs(): number | undefined {
+  const configured = process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"];
+  if (configured === undefined || configured === "") return SYNC_LOCK_WAIT_MS;
+  if (/^\d+$/.test(configured) && Number.isSafeInteger(Number(configured))) {
+    return Number(configured);
+  }
+  return undefined;
+}
+
 /**
  * The sync lock wait bound: `DOCKS_KIT_SYNC_LOCK_WAIT_MS` in ms, or
  * `SYNC_LOCK_WAIT_MS` when unset or empty. A value above
@@ -34,13 +53,25 @@ type ErrorSink = (message: string) => void;
  * Infinity, and an Infinity wait never ends.
  */
 function syncLockWaitMs(err: ErrorSink): number {
-  const configured = process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"];
-  if (configured === undefined || configured === "") return SYNC_LOCK_WAIT_MS;
-  if (/^\d+$/.test(configured) && Number.isSafeInteger(Number(configured))) {
-    return Number(configured);
-  }
+  const waitMs = configuredLockWaitMs();
+  if (waitMs !== undefined) return waitMs;
   err(SYNC_LOCK_WAIT_ERROR);
   throw new ExitError(2);
+}
+
+/** The line that a run prints when another sync keeps the lock at `path` past the wait bound. */
+function heldLine(path: string): string {
+  return `another docks-kit sync holds ${path}; run sync again after it ends`;
+}
+
+/**
+ * Make the folder of the folder lock `path` before the lock, with mode 0700
+ * for each folder that this creates, as `ompFileDeploy.ts ensureDirectory`
+ * gives the parents of an omp folder. An existing folder keeps its mode:
+ * `mkdirSync` applies `mode` only to the folders that it creates.
+ */
+function makeLockFolder(path: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 }
 
 /**
@@ -51,10 +82,7 @@ function syncLockWaitMs(err: ErrorSink): number {
  *
  * With `privateDirectory` false, each path is a folder lock. A missing folder
  * is created just before its lock, so the locks of its ancestors in the set
- * are already held. Each folder that this creates gets mode 0700, as
- * `ompFileDeploy.ts ensureDirectory` gives the parents of an omp folder. An
- * existing folder keeps its mode: `mkdirSync` applies `mode` only to the
- * folders that it creates.
+ * are already held.
  */
 async function withKitLocks(
   err: ErrorSink,
@@ -66,10 +94,10 @@ async function withKitLocks(
   const held: Array<KitLock> = [];
   try {
     for (const path of paths) {
-      if (!privateDirectory) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      if (!privateDirectory) makeLockFolder(path);
       const result = await acquireKitLock(path, { waitMs, privateDirectory });
       if (result.kind === "held") {
-        err(`another docks-kit sync holds ${path}; run sync again after it ends`);
+        err(heldLine(path));
         return 1;
       }
       held.push(result.lock);
@@ -132,21 +160,108 @@ async function withFolderLocks(
   return await withKitLocks(ctx.services.logger.err, folderLockPaths(folders), false, body);
 }
 
+/** `DOCKS_KIT_SYNC_LOCK_WAIT_MS` is not a non-negative safe integer; the run exits 2. */
+export class LockWaitInvalid extends Schema.TaggedError<
+  LockWaitInvalid,
+  { readonly brand: unique symbol }
+>()("LockWaitInvalid", {
+  message: Schema.String,
+}) {}
+
+/** Another sync kept a lock past the wait bound; the run exits 1. */
+export class KitLockHeld extends Schema.TaggedError<
+  KitLockHeld,
+  { readonly brand: unique symbol }
+>()("KitLockHeld", {
+  path: Schema.String,
+  message: Schema.String,
+}) {}
+
+/** A lock folder or lock file could not be resolved, made, or opened; the run exits 1. */
+export class LockAcquireError extends Schema.TaggedError<
+  LockAcquireError,
+  { readonly brand: unique symbol }
+>()("LockAcquireError", {
+  path: Schema.String,
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => {
+  const waitMs = configuredLockWaitMs();
+  return waitMs === undefined
+    ? Effect.fail(new LockWaitInvalid({ message: SYNC_LOCK_WAIT_ERROR }))
+    : Effect.succeed(waitMs);
+});
+
+const lockFailure = (path: string) => (cause: unknown) =>
+  new LockAcquireError({
+    path,
+    message: `cannot take the lock ${path}: ${errorMessage(cause)}`,
+    cause,
+  });
+
+const NANOS_PER_MS = 1_000_000n;
+
 /**
- * Run `body` under the sync lock of `home` and the folder locks of `folders`,
- * with the wait and the held line of a sync. A command that writes a sync
- * file outside a sync run uses it. Print each error line with `err`.
+ * Take the lock at `path` for the rest of the scope, polling until the wait
+ * bound ends. The lock folder is prepared once. The bound runs on the
+ * monotonic clock, so a wall-clock change cannot extend it, and no try starts
+ * after it. Each try and the release that the scope registers for it run
+ * without interruption; only the sleep between two tries can be interrupted,
+ * when no lock of a try is held.
  */
-export async function withHomeAndFolderLocks(
+const scopedKitLock = (
+  path: string,
+  privateDirectory: boolean,
+  waitMs: number,
+): Effect.Effect<KitLock, KitLockHeld | LockAcquireError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.gen(function* () {
+      yield* Effect.try({
+        try: () => (privateDirectory ? preparePrivateLockDirectory(path) : makeLockFolder(path)),
+        catch: lockFailure(path),
+      });
+      const clock = yield* Clock.Clock;
+      const deadline = (yield* clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
+      const held = new KitLockHeld({ path, message: heldLine(path) });
+      for (;;) {
+        const lock = yield* Effect.try({
+          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
+          catch: lockFailure(path),
+        });
+        if (lock !== undefined) return lock;
+        const remaining = deadline - (yield* clock.monotonicTimeNanos);
+        if (remaining <= 0n) return yield* held;
+        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+        yield* Effect.interruptible(Effect.sleep(sleepMs));
+        if ((yield* clock.monotonicTimeNanos) >= deadline) return yield* held;
+      }
+    }),
+    (lock) => Effect.sync(() => releaseKitLock(lock)),
+  );
+
+/**
+ * Hold the sync lock of `home`, then the folder lock of each folder in
+ * `folders`, for the rest of the scope, with the wait and the held line of a
+ * sync. A command that writes a sync file outside a sync run uses it. The
+ * folder lock paths are resolved after the sync lock, and a missing folder is
+ * created under the locks of its ancestors in the set. Each taken lock goes
+ * when the scope closes: after the run, a failure, or an interrupt.
+ */
+export const homeAndFolderLocks = Effect.fn("homeAndFolderLocks")(function* (
   home: string,
   folders: ReadonlyArray<string>,
-  err: ErrorSink,
-  body: () => Promise<number>,
-): Promise<number> {
-  return await withKitLocks(err, [syncLockPath(home)], true, () =>
-    withKitLocks(err, folderLockPaths(folders), false, body),
-  );
-}
+) {
+  const waitMs = yield* lockWaitMs;
+  const homeLock = syncLockPath(home);
+  yield* scopedKitLock(homeLock, true, waitMs);
+  const paths = yield* Effect.try({
+    try: () => folderLockPaths(folders),
+    catch: lockFailure(folders.join(", ")),
+  });
+  for (const path of paths) yield* scopedKitLock(path, false, waitMs);
+});
 
 /**
  * Run a sync. `parseArgs` reads the flags first, so an unknown argument exits

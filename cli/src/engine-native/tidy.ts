@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
+import { errorMessage } from "./errorText";
 import { spawnProcess, type AsyncProcessResult } from "./exec";
 import { ensureDirectory } from "./ompFileDeploy";
 import { processExited } from "./processes";
@@ -110,10 +111,6 @@ function errorCode(cause: unknown): string | undefined {
   return cause instanceof Error && "code" in cause && typeof cause.code === "string"
     ? cause.code
     : undefined;
-}
-
-export function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 function isMissingCommand(result: AsyncProcessResult): boolean {
