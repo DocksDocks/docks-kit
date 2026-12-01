@@ -1,6 +1,6 @@
 import { BunServices } from "@effect/platform-bun";
 import { spawnSync } from "node:child_process";
-import { Effect, Exit, Layer } from "effect";
+import { Effect, Exit, FileSystem, Layer } from "effect";
 import { Command } from "effect/cli";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  linkSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -65,6 +66,67 @@ const readerLayer = (read: (text: string) => unknown = parse) =>
           catch: (cause) => new YamlReadFailure({ message: errorMessage(cause) }),
         }),
     }),
+  );
+
+/** The file system calls that a hook can watch: each gets the call count and the path. */
+interface FsHooks {
+  readonly realPath?: (call: number, path: string) => void;
+  readonly lstat?: (call: number, path: string) => void;
+  readonly stat?: (call: number, path: string) => void;
+  readonly readFile?: (call: number, path: string) => void;
+}
+
+/**
+ * The Bun file system, with each hook run right before the call that it
+ * names, so a test can stand in for another writer at an exact step of the
+ * toggle. The count starts at 1 for each call name.
+ */
+const hookedFileSystem = (hooks: FsHooks) =>
+  Layer.effect(
+    FileSystem.FileSystem,
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const counts = { realPath: 0, lstat: 0, stat: 0, readFile: 0 };
+      return {
+        ...fs,
+        realPath: (path: string) =>
+          Effect.suspend(() => {
+            hooks.realPath?.((counts.realPath += 1), path);
+            return fs.realPath(path);
+          }),
+        lstat: (path: string) =>
+          Effect.suspend(() => {
+            hooks.lstat?.((counts.lstat += 1), path);
+            return fs.lstat(path);
+          }),
+        stat: (path: string) =>
+          Effect.suspend(() => {
+            hooks.stat?.((counts.stat += 1), path);
+            return fs.stat(path);
+          }),
+        readFile: (path: string) =>
+          Effect.suspend(() => {
+            hooks.readFile?.((counts.readFile += 1), path);
+            return fs.readFile(path);
+          }),
+      };
+    }),
+  ).pipe(Layer.provide(BunServices.layer));
+
+/**
+ * The outcome of a deployed toggle of `configPath` to `priority` through
+ * `hooks`: its error, or its result when it succeeds, so that an assertion on
+ * the error fails on its value.
+ */
+const deployedOutcome = (configPath: string, hooks: FsHooks) =>
+  Effect.runPromise(
+    toggleDeployedOpenAiTier(configPath, "priority").pipe(
+      Effect.match({
+        onFailure: (error): unknown => error,
+        onSuccess: (toggle): unknown => toggle,
+      }),
+      Effect.provide(Layer.mergeAll(hookedFileSystem(hooks), readerLayer())),
+    ),
   );
 
 const CONFIG = `# user note
@@ -373,6 +435,172 @@ describe("toggleDeployedOpenAiTier", () => {
       expect(readFileSync(configPath, "utf8")).toBe(changed);
     },
   );
+
+  /** A temporary folder for one deployed-config case, removed after the test. */
+  const caseRoot = (prefix: string) => {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    roots.push(root);
+    return root;
+  };
+
+  /** A config.yml link to `old.yml` that holds `oldText`, beside `new.yml`. */
+  const linkedConfig = (oldText: string) => {
+    const root = caseRoot("omp-fast-retarget-");
+    const oldTarget = join(root, "old.yml");
+    const newTarget = join(root, "new.yml");
+    const other = CONFIG.replace("anthropic: none", "anthropic: priority");
+    writeFileSync(oldTarget, oldText);
+    writeFileSync(newTarget, other);
+    const configPath = join(root, "config.yml");
+    symlinkSync(oldTarget, configPath);
+    const retarget = () => {
+      rmSync(configPath);
+      symlinkSync(newTarget, configPath);
+    };
+    return { configPath, oldTarget, newTarget, other, retarget };
+  };
+
+  // Each check runs realPath, lstat of the target, then stat through
+  // config.yml; the third check runs after the second read.
+  it.each([
+    ["before the lstat of the last check", "lstat" as const],
+    ["after the lstat and before the stat of the last check", "stat" as const],
+  ])("refuses with ConfigChanged when config.yml moves to another file %s", async (_name, step) => {
+    const link = linkedConfig(CONFIG);
+    const error = await deployedOutcome(link.configPath, {
+      [step]: (call: number) => {
+        if (call === 3) link.retarget();
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(link.oldTarget, "utf8")).toBe(CONFIG);
+    expect(readFileSync(link.newTarget, "utf8")).toBe(link.other);
+    expect(readlinkSync(link.configPath)).toBe(link.newTarget);
+  });
+
+  it("refuses with ConfigChanged when config.yml moves to a hard link of the same file before the lstat of the last check", async () => {
+    const root = caseRoot("omp-fast-hardlink-");
+    const oldTarget = join(root, "old.yml");
+    const newTarget = join(root, "new.yml");
+    writeFileSync(oldTarget, CONFIG);
+    // The same file under a second name: its identity, time, and bytes match,
+    // so only the path tells the move.
+    linkSync(oldTarget, newTarget);
+    const configPath = join(root, "config.yml");
+    symlinkSync(oldTarget, configPath);
+    const error = await deployedOutcome(configPath, {
+      lstat: (call) => {
+        if (call !== 3) return;
+        rmSync(configPath);
+        symlinkSync(newTarget, configPath);
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(newTarget, "utf8")).toBe(CONFIG);
+    expect(readFileSync(oldTarget, "utf8")).toBe(CONFIG);
+  });
+
+  it("refuses with ConfigChanged, before it parses, when config.yml moves during the first check", async () => {
+    // The old target is not YAML, so a toggle that parsed it would refuse
+    // with InvalidConfigYaml instead.
+    const link = linkedConfig("tier: [\n");
+    const error = await deployedOutcome(link.configPath, {
+      stat: (call) => {
+        if (call === 1) link.retarget();
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(link.newTarget, "utf8")).toBe(link.other);
+  });
+
+  it("refuses with ConfigChanged when another writer saves config.yml as a new file after the lstat of the last check", async () => {
+    const root = caseRoot("omp-fast-replace-");
+    const configPath = join(root, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    const saved = CONFIG.replace("anthropic: none", "anthropic: priority");
+    // An editor saves through a temporary file and a rename, so config.yml
+    // is a new file at the same path.
+    const error = await deployedOutcome(configPath, {
+      stat: (call) => {
+        if (call !== 3) return;
+        writeFileSync(join(root, "config.yml.tmp"), saved);
+        renameSync(join(root, "config.yml.tmp"), configPath);
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(configPath, "utf8")).toBe(saved);
+  });
+
+  /** A config.yml in `agent/`, and a step that replaces `agent/` with a file. */
+  const nestedConfig = () => {
+    const root = caseRoot("omp-fast-notdir-");
+    const folder = join(root, "agent");
+    mkdirSync(folder);
+    const configPath = join(folder, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    const moved = join(root, "agent.moved", "config.yml");
+    const replaceFolder = () => {
+      renameSync(folder, join(root, "agent.moved"));
+      writeFileSync(folder, "a file now\n");
+    };
+    return { configPath, moved, replaceFolder };
+  };
+
+  // Each check runs realPath, lstat, stat, and realPath again, so the second
+  // check runs realPath calls 3 and 4, lstat call 2, and stat call 2.
+  it.each([
+    ["before the first realPath of the second check", "realPath" as const, 3, "ConfigMissing"],
+    ["before the lstat of the second check", "lstat" as const, 2, "ConfigChanged"],
+    ["before the stat of the second check", "stat" as const, 2, "ConfigChanged"],
+    ["before the last realPath of the second check", "realPath" as const, 4, "ConfigChanged"],
+  ])("refuses when a folder of the path becomes a file %s", async (_name, step, at, reason) => {
+    const nested = nestedConfig();
+    const error = await deployedOutcome(nested.configPath, {
+      [step]: (call: number) => {
+        if (call === at) nested.replaceFolder();
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: reason } });
+    expect(readFileSync(nested.moved, "utf8")).toBe(CONFIG);
+  });
+
+  it("refuses with ConfigMissing when a folder of the path is a file from the start", async () => {
+    const root = caseRoot("omp-fast-notdir-start-");
+    writeFileSync(join(root, "agent"), "a file\n");
+    const configPath = join(root, "agent", "config.yml");
+
+    const fromCheck = await Effect.runPromise(
+      Effect.flip(requireDeployedConfig(configPath).pipe(Effect.provide(BunServices.layer))),
+    );
+    const fromToggle = await deployedOutcome(configPath, {});
+
+    for (const error of [fromCheck, fromToggle]) {
+      expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigMissing" } });
+    }
+  });
+
+  it("refuses with ConfigChanged when config.yml becomes a folder at the second read", async () => {
+    const root = caseRoot("omp-fast-folder-");
+    const configPath = join(root, "config.yml");
+    writeFileSync(configPath, CONFIG);
+    // The second read fails on the folder; the check after it turns that
+    // failure into a change.
+    const error = await deployedOutcome(configPath, {
+      readFile: (call) => {
+        if (call !== 2) return;
+        renameSync(configPath, join(root, "config.moved"));
+        mkdirSync(configPath);
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(join(root, "config.moved"), "utf8")).toBe(CONFIG);
+  });
 });
 
 /** The lock file that a writing sync takes inside the omp agent folder. */
