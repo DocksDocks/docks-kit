@@ -182,9 +182,9 @@ The kit writes no OpenCode setting. Sync still prunes
 `commands.enableOpencodeProject: false` (the row above) and
 `commands.enableOpencodeUser: false`, which the kit dropped in the omp 18.19.0
 cleanup, while they hold that old kit value, also when you set that value
-yourself. When `config.yml` no longer supplies the key, omp uses the value of
-another settings layer, such as a project configuration or a
-`PI_CONFIG_FILES` file, or else its own default.
+yourself. Once sync removes the key, `config.yml` adds no value for it, and
+omp applies its other settings layers, such as a project configuration or a
+`PI_CONFIG_FILES` file, in their usual order, or else its own default.
 `commands.enableOpencodeProject: false` turns off the project OpenCode
 commands, so to keep that opt-out, set it in a project configuration or a
 `PI_CONFIG_FILES` file.

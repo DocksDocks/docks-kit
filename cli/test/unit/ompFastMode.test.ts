@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  linkSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -478,6 +479,29 @@ describe("toggleDeployedOpenAiTier", () => {
     expect(readlinkSync(link.configPath)).toBe(link.newTarget);
   });
 
+  it("refuses with ConfigChanged when config.yml moves to a hard link of the same file before the lstat of the last check", async () => {
+    const root = caseRoot("omp-fast-hardlink-");
+    const oldTarget = join(root, "old.yml");
+    const newTarget = join(root, "new.yml");
+    writeFileSync(oldTarget, CONFIG);
+    // The same file under a second name: its identity, time, and bytes match,
+    // so only the path tells the move.
+    linkSync(oldTarget, newTarget);
+    const configPath = join(root, "config.yml");
+    symlinkSync(oldTarget, configPath);
+    const error = await deployedOutcome(configPath, {
+      lstat: (call) => {
+        if (call !== 3) return;
+        rmSync(configPath);
+        symlinkSync(newTarget, configPath);
+      },
+    });
+
+    expect(error).toMatchObject({ _tag: "TierToggleError", reason: { _tag: "ConfigChanged" } });
+    expect(readFileSync(newTarget, "utf8")).toBe(CONFIG);
+    expect(readFileSync(oldTarget, "utf8")).toBe(CONFIG);
+  });
+
   it("refuses with ConfigChanged, before it parses, when config.yml moves during the first check", async () => {
     // The old target is not YAML, so a toggle that parsed it would refuse
     // with InvalidConfigYaml instead.
@@ -526,14 +550,16 @@ describe("toggleDeployedOpenAiTier", () => {
     return { configPath, moved, replaceFolder };
   };
 
+  // Each check runs realPath twice and lstat once, so the second check starts
+  // with realPath call 3 and runs lstat call 2.
   it.each([
-    ["before the realPath of the second check", "realPath" as const, "ConfigMissing"],
-    ["after the realPath of the second check", "lstat" as const, "ConfigChanged"],
-  ])("refuses when a folder of the path becomes a file %s", async (_name, step, reason) => {
+    ["before the first realPath of the second check", "realPath" as const, 3, "ConfigMissing"],
+    ["after the first realPath of the second check", "lstat" as const, 2, "ConfigChanged"],
+  ])("refuses when a folder of the path becomes a file %s", async (_name, step, at, reason) => {
     const nested = nestedConfig();
     const error = await deployedOutcome(nested.configPath, {
       [step]: (call: number) => {
-        if (call === 2) nested.replaceFolder();
+        if (call === at) nested.replaceFolder();
       },
     });
 

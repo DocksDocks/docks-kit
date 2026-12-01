@@ -332,8 +332,12 @@ interface ConfigIdentity {
   readonly mtimeMs: number | undefined;
 }
 
-/** The identity and time of the file that `info` describes. */
-function identityFields(info: FileSystem.File.Info) {
+/** The identity and time of the file that a `stat` or `lstat` result describes. */
+function identityFields(info: {
+  readonly dev: bigint;
+  readonly ino: Option.Option<bigint>;
+  readonly mtime: Option.Option<Date>;
+}) {
   return {
     dev: info.dev,
     ino: Option.getOrUndefined(info.ino),
@@ -361,21 +365,21 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * atomic 0600 write, checked against omp's reader. The toggle resolves a
  * symlinked config.yml and writes its target, so the link stays.
  *
- * Each identity check resolves the link, reads the type, identity, and time of
- * its target with `lstat`, and then reads them again through config.yml with
- * `stat`, which follows the link as omp does. A retarget or a replace between
- * the two reads gives another file or time and refuses with `ConfigChanged`,
- * also in the first check, before the toggle parses anything. The toggle runs
- * one check before it reads the bytes, one before it reads them again, and one
- * after, and refuses any change. A path that names no file (missing, or a
- * folder of it that is not a folder) when the check resolves it is
- * `ConfigMissing`; a file that goes away later in the same check is
- * `ConfigChanged`.
+ * Each identity check resolves the link with `realPath`, reads the type,
+ * identity, and time of its target with `lstat`, reads them again through
+ * config.yml with `stat`, which follows the link as omp does, and resolves the
+ * link once more. A retarget or a replace during the check gives another file,
+ * time, or path and refuses with `ConfigChanged`, also in the first check,
+ * before the toggle parses anything; the second `realPath` also sees a move to
+ * a hard link of the same file. The toggle runs one check before it reads the
+ * bytes, one before it reads them again, and one after, and refuses any
+ * change. A path that names no file (missing, or a folder of it that is not a
+ * folder) at the first `realPath` of a check is `ConfigMissing`; a file that
+ * goes away later in the same check is `ConfigChanged`.
  *
- * The last `stat` is the last check. A writer that acts after it and before
- * the rename still loses: a save of the file is overwritten, and after a
- * retarget of the link the toggle writes the old target. omp shares no lock
- * with the kit.
+ * The last check leaves two windows before the rename: a save of the file
+ * after its `stat` is overwritten, and after its last `realPath` a retarget of
+ * the link gets the old target written. omp shares no lock with the kit.
  */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
@@ -405,15 +409,22 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
       ),
     );
   // The file that config.yml names now, with its type, identity, and time.
-  // The `stat` through config.yml comes last: it sees a retarget of the link,
-  // or a replace of the file, after the `lstat` of the old target.
+  // The `stat` through config.yml sees a retarget of the link, or a replace of
+  // the file, after the `lstat` of the old target; the last `realPath` sees a
+  // move to another path of the same file.
   const identityOf = Effect.gen(function* () {
     const target = yield* missingAsRefusal(fs.realPath(configPath));
     const info = yield* goneAsChange(fs.lstat(target));
     const live = yield* goneAsChange(fs.stat(configPath));
+    const targetNow = yield* goneAsChange(fs.realPath(configPath));
     const identity: ConfigIdentity = { target, type: info.type, ...identityFields(info) };
     const now = identityFields(live);
-    if (identity.dev !== now.dev || identity.ino !== now.ino || identity.mtimeMs !== now.mtimeMs) {
+    if (
+      targetNow !== target ||
+      identity.dev !== now.dev ||
+      identity.ino !== now.ino ||
+      identity.mtimeMs !== now.mtimeMs
+    ) {
       return yield* changed;
     }
     return identity;
