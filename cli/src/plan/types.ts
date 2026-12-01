@@ -148,8 +148,8 @@ export interface PlanIssue {
   readonly assignees: ReadonlyArray<Actor>;
   readonly comments: ReadonlyArray<IssueComment>;
   readonly history: ReadonlyArray<NamedLabel>;
-  readonly closer: Closer | null | undefined;
-  readonly closedEventAt: string | undefined;
+  /** No event and an event whose closer is unknown have different meanings. */
+  readonly closeEvent: { readonly createdAt: string; readonly closer: Closer | null } | undefined;
   readonly children: ReadonlyArray<IssueSummary>;
   readonly parent: ParentLink | null | undefined;
 }

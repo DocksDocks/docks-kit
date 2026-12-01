@@ -383,7 +383,7 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   const { nodes } = yield* decodeClosure(latestClosure);
   if (nodes.length > 1)
     return yield* new GraphqlError({ message: "gh api graphql returned malformed latest closure" });
-  if (nodes.length === 0) return { closer: undefined, closedEventAt: undefined };
+  if (nodes.length === 0) return undefined;
   const event = yield* decodeClosedEvent(nodes[0]);
   const rawCloser = field(nodes[0], "closer");
   let closer: Closer | null = null;
@@ -392,7 +392,7 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   else if (event.closer?.__typename === "Commit")
     closer = { __typename: "Commit", ...(yield* decodeCommit(rawCloser)) };
   else if (event.closer) closer = { __typename: "Other" };
-  return { closer, closedEventAt: event.createdAt };
+  return { closer, createdAt: event.createdAt };
 });
 
 /** The viewer fields of a snapshot: none, the acting login, or the login and the node id that a write claims with. */
@@ -564,9 +564,9 @@ const snapshotIssue = Effect.fn("plan.snapshotIssue")(function* (
         ),
       )).map((event) => event.label)
     : [];
-  const closure = options.closure
+  const closeEvent = options.closure
     ? yield* latestCloser(field(rawIssue, "latestClosure"))
-    : { closer: undefined, closedEventAt: undefined };
+    : undefined;
   const children = options.children
     ? yield* issueSummaries(
         yield* issueNodes(number, field(rawIssue, "subIssues"), "subIssues", ISSUE_SUMMARY_FIELDS),
@@ -587,8 +587,7 @@ const snapshotIssue = Effect.fn("plan.snapshotIssue")(function* (
     assignees,
     comments,
     history,
-    closer: closure.closer,
-    closedEventAt: closure.closedEventAt,
+    closeEvent,
     children,
     parent,
   };
@@ -919,11 +918,11 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
 });
 
-export interface PullRequestRead {
+export interface MergedPullRequest {
   readonly number: number;
   readonly url: string;
-  readonly merged: boolean;
-  readonly mergedAt: string | null;
+  readonly merged: true;
+  readonly mergedAt: string;
   readonly baseRefName: string;
   readonly body: string | null;
   readonly closesPlan: boolean;
@@ -942,6 +941,7 @@ const MergeFields = Schema.Struct({
 });
 const decodeMerge = malformed(MergeFields, "pull request");
 
+const decodeMergedAt = malformed(ParsableTime, "pull request");
 const decodePullRequest = malformed(
   Schema.Struct({
     nameWithOwner: Schema.String,
@@ -971,12 +971,7 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   const rawRepo = field(yield* graphql(query, { pr: number }), "repository");
   const repo = yield* decodePullRequest(rawRepo);
   const { pullRequest } = repo;
-  const mergedAt = pullRequest.mergedAt;
-  if (
-    pullRequest.merged &&
-    !(Predicate.isString(mergedAt) && Number.isFinite(Date.parse(mergedAt)))
-  )
-    return yield* new GraphqlError({ message: "gh api graphql returned malformed pull request" });
+  const mergedAt = pullRequest.merged ? yield* decodeMergedAt(pullRequest.mergedAt) : undefined;
   const pageQuery = `query($owner:String!,$name:String!,$pr:Int!,$after:String!){repository(owner:$owner,name:$name){pullRequest(number:$pr){${references(true)}}}}`;
   const closed = yield* decodeClosingReferences(
     yield* connectionNodes(
@@ -991,20 +986,20 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
     ),
   );
   const { headRefOid, mergeCommit } = yield* decodeMerge(field(rawRepo, "pullRequest"));
+  if (mergedAt === undefined) return { number, merged: false } as const;
   const isThis = (candidate: PullRequestNode): boolean =>
     candidate.number === number && candidate.repository.nameWithOwner === repo.nameWithOwner;
   const landedByItself =
-    pullRequest.merged &&
     mergeCommit !== null &&
     mergeCommit.oid !== headRefOid &&
     (yield* pullRequestNodes(
       yield* associatedNodes({ __typename: "Commit", ...mergeCommit }),
     )).some(isThis);
-  const read: PullRequestRead = {
+  const read: MergedPullRequest = {
     number,
     url: pullRequest.url,
-    merged: pullRequest.merged,
-    mergedAt: Predicate.isString(mergedAt) ? mergedAt : null,
+    merged: true,
+    mergedAt,
     baseRefName: pullRequest.baseRefName,
     body: pullRequest.body,
     closesPlan: closed.some(

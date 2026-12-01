@@ -31,7 +31,7 @@ import {
   runGh,
   withBodyFile,
   writeIssueIfUnchanged,
-  type PullRequestRead,
+  type MergedPullRequest,
   type SnapshotOptions,
 } from "./github";
 import {
@@ -248,6 +248,13 @@ function describeCloser(closer: Closer | null | undefined): string {
   return "an unknown closer";
 }
 
+function sameCloseEvent(left: PlanIssue["closeEvent"], right: PlanIssue["closeEvent"]): boolean {
+  return (
+    left?.createdAt === right?.createdAt &&
+    describeCloser(left?.closer) === describeCloser(right?.closer)
+  );
+}
+
 const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<string>) {
   if (args.length !== 1) return yield* refuse("export requires one issue");
   const { issue } = yield* readPlanIssue(args[0]);
@@ -328,8 +335,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
     .join("\n");
   const source = `## Goal\n${goalText}\n## Research\n${RESEARCH_PLACEHOLDER}\n## Steps\n${STEPS_HEADER}\n${STEPS_SEPARATOR}\n## Acceptance\n${ACCEPTANCE_HEADER}\n${ACCEPTANCE_SEPARATOR}`;
   const { body } = yield* attempt(() => normalizePlan(source, { mode }));
-  let linkByRest = false;
-  const url = yield* withBodyFile(body, (file) =>
+  const { url, pendingParent } = yield* withBodyFile(body, (file) =>
     Effect.gen(function* () {
       const argv = [
         "issue",
@@ -348,18 +354,20 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
         "--repo",
         nameWithOwner,
       ];
-      if (parent === undefined) return (yield* runGh(argv)).trim();
+      if (parent === undefined)
+        return { url: (yield* runGh(argv)).trim(), pendingParent: undefined };
       const withParent = [...argv, "--parent", String(parent)];
       const result = yield* ghResult(withParent);
       // gh refuses an unknown flag before it creates anything, so the plain create runs once.
-      linkByRest = result.status !== 0 && /unknown flag: --parent\b/.test(result.stderr);
-      return (linkByRest ? yield* runGh(argv) : yield* ghOutput(withParent, result)).trim();
+      if (result.status !== 0 && /unknown flag: --parent\b/.test(result.stderr))
+        return { url: (yield* runGh(argv)).trim(), pendingParent: parent };
+      return { url: (yield* ghOutput(withParent, result)).trim(), pendingParent: undefined };
     }),
   );
   const number = /\/issues\/([1-9]\d*)\/?$/.exec(url)?.[1];
   if (!number)
     return yield* new GhError({ message: "gh issue create returned an invalid issue URL" });
-  if (linkByRest && parent !== undefined) yield* linkSubIssue(parent, Number(number));
+  if (pendingParent !== undefined) yield* linkSubIssue(pendingParent, Number(number));
   yield* printLine(`plan created: #${number} ${url}`);
   yield* printAdvice(source, "drafting", [], { mode });
 });
@@ -417,9 +425,9 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
 // stuck (#90), so the advice names the helper's own paths: the step, when the merged work finished it; `reopen --pr` for
 // a v3 or v4 plan that a pull request closed; a new plan for a v5 plan, because `new --parent` refuses a closed parent.
 function unfinishedStepAdvice(issue: PlanIssue, step: Step): string {
-  const closed = `plan is closed as completed while step ${step.id} is ${step.status}; closed by ${describeCloser(issue.closer)}`;
+  const closer = issue.closeEvent?.closer;
+  const closed = `plan is closed as completed while step ${step.id} is ${step.status}; closed by ${describeCloser(closer)}`;
   const finish = `run step ${issue.number} ${step.id} done if the merged work finished it`;
-  const { closer } = issue;
   // `reopen --pr` also accepts a commit of a merged pull request that closes the plan (`closedByPullRequest`); it finds
   // and checks that pull request itself, so the advice names the condition and the way without that pull request.
   const rest =
@@ -1051,15 +1059,13 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
 // another closer after the merge.
 const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   issue: PlanIssue,
-  pullRequest: PullRequestRead,
+  pullRequest: MergedPullRequest,
 ) {
   yield* attempt(() => refuseStuck(issue));
-  if (
-    issue.closedEventAt === undefined ||
-    Date.parse(issue.closedEventAt) < Date.parse(String(pullRequest.mergedAt))
-  )
+  const { closeEvent } = issue;
+  if (!closeEvent || Date.parse(closeEvent.createdAt) < Date.parse(pullRequest.mergedAt))
     return false;
-  const { closer } = issue;
+  const { closer } = closeEvent;
   const { nameWithOwner } = yield* currentRepository();
   const isPullRequest = (candidate: {
     readonly number: number;
@@ -1129,8 +1135,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   const foreign = settled.assignees.find((owner) => !known.has(owner.login));
   if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign.login}`);
   if (
-    settled.closedEventAt !== issue.closedEventAt ||
-    describeCloser(settled.closer) !== describeCloser(issue.closer) ||
+    !sameCloseEvent(settled.closeEvent, issue.closeEvent) ||
     settled.state !== before.state ||
     settled.stateReason !== (before.stateReason ?? null) ||
     settled.body !== before.body ||
@@ -1294,7 +1299,7 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
     Effect.catch((error) =>
       readSnapshot(issue.number, { comments: true }).pipe(
         Effect.flatMap(({ issue: now }) => {
-          const since = Date.parse(issue.closedEventAt ?? "");
+          const since = Date.parse(issue.closeEvent?.createdAt ?? "");
           const landed = trustedComments(now).some(
             (entry) =>
               entry.body === comment &&
@@ -1334,8 +1339,7 @@ const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   const current = yield* read();
   const sameClose =
     (yield* stillReopenable(current)) &&
-    current.issue.closedEventAt === observed.issue.closedEventAt &&
-    describeCloser(current.issue.closer) === describeCloser(observed.issue.closer);
+    sameCloseEvent(current.issue.closeEvent, observed.issue.closeEvent);
   if (isClosed(current.issue) && (current.status !== "finished" || !sameClose))
     return yield* refuse(
       `plan #${current.issue.number} changed during the settle wait; run ${command} again`,
@@ -1390,7 +1394,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
       // close from this merge; telling the caller to run reopen again would loop forever.
       if (isClosed(observed.issue))
         return yield* refuse(
-          `plan #${number} was closed by ${describeCloser(observed.issue.closer)} before pull request #${pullRequest.number} merged; reopen it by hand only if that close was a mistake`,
+          `plan #${number} was closed by ${describeCloser(observed.issue.closeEvent?.closer)} before pull request #${pullRequest.number} merged; reopen it by hand only if that close was a mistake`,
         );
       return yield* refuse(
         `GitHub has not closed plan #${number} for pull request #${pullRequest.number} yet; run reopen again once it has`,
