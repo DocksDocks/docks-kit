@@ -287,35 +287,6 @@ const missingConfig = (configPath: string) =>
     new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
   );
 
-/** Refuse the toggle when the deployed config.yml is missing. */
-export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
-  configPath: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(configPath))) return yield* missingConfig(configPath);
-});
-
-/** The file that config.yml names, with its type, identity, and time. */
-interface ConfigIdentity {
-  readonly target: string;
-  /** The file type, or `Retargeted` when config.yml named another file after the `lstat`. */
-  readonly type: string;
-  readonly dev: bigint;
-  readonly ino: bigint | undefined;
-  readonly mtimeMs: number | undefined;
-}
-
-/** True when `now` names the same regular file, unchanged in identity and time. */
-function sameIdentity(before: ConfigIdentity, now: ConfigIdentity): boolean {
-  return (
-    before.target === now.target &&
-    now.type === "File" &&
-    before.dev === now.dev &&
-    before.ino === now.ino &&
-    before.mtimeMs === now.mtimeMs
-  );
-}
-
 /**
  * True when a folder of the path is not a folder (`ENOTDIR`). The Effect file
  * system reports that as `BadResource`, with the system error as its cause.
@@ -331,6 +302,56 @@ function notADirectory(error: PlatformError): boolean {
   );
 }
 
+/** True when the path names no file now: it is missing, or a folder of it is not a folder. */
+function pathMissing(error: PlatformError): boolean {
+  return error.reason._tag === "NotFound" || notADirectory(error);
+}
+
+/** Refuse the toggle when the deployed config.yml is missing. */
+export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
+  configPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  // `exists` is false for a missing path, and fails on a folder that is a file.
+  const present = yield* fs
+    .exists(configPath)
+    .pipe(
+      Effect.catchTag("PlatformError", (error) =>
+        notADirectory(error) ? Effect.succeed(false) : Effect.fail(error),
+      ),
+    );
+  if (!present) return yield* missingConfig(configPath);
+});
+
+/** The file that config.yml names, with its type, identity, and time. */
+interface ConfigIdentity {
+  readonly target: string;
+  readonly type: string;
+  readonly dev: bigint;
+  readonly ino: bigint | undefined;
+  readonly mtimeMs: number | undefined;
+}
+
+/** The identity and time of the file that `info` describes. */
+function identityFields(info: FileSystem.File.Info) {
+  return {
+    dev: info.dev,
+    ino: Option.getOrUndefined(info.ino),
+    mtimeMs: Option.getOrUndefined(info.mtime)?.getTime(),
+  };
+}
+
+/** True when `now` names the same regular file, unchanged in identity and time. */
+function sameIdentity(before: ConfigIdentity, now: ConfigIdentity): boolean {
+  return (
+    before.target === now.target &&
+    now.type === "File" &&
+    before.dev === now.dev &&
+    before.ino === now.ino &&
+    before.mtimeMs === now.mtimeMs
+  );
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
@@ -338,16 +359,23 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
  * atomic 0600 write, checked against omp's reader. The toggle resolves a
- * symlinked config.yml once and writes its target, so the link stays. Right
- * before the write it resolves the link and reads the file's type, identity,
- * and time again, refuses any change before it reads the bytes, reads them,
- * and checks the link and the identity once more, so a replace or a retarget
- * during that read also refuses. Each identity check resolves the link again
- * after its `lstat`, so a retarget between the two calls refuses too. A
- * missing file, or a folder of its path that is not a folder, is
- * `ConfigMissing` at each step. A writer that changes the file or the link
- * after the last check and before the rename still loses its change: omp
- * shares no lock with the kit.
+ * symlinked config.yml and writes its target, so the link stays.
+ *
+ * Each identity check resolves the link, reads the type, identity, and time of
+ * its target with `lstat`, and then reads them again through config.yml with
+ * `stat`, which follows the link as omp does. A retarget or a replace between
+ * the two reads gives another file or time and refuses with `ConfigChanged`,
+ * also in the first check, before the toggle parses anything. The toggle runs
+ * one check before it reads the bytes, one before it reads them again, and one
+ * after, and refuses any change. A path that names no file (missing, or a
+ * folder of it that is not a folder) when the check resolves it is
+ * `ConfigMissing`; a file that goes away later in the same check is
+ * `ConfigChanged`.
+ *
+ * The last `stat` is the last check. A writer that acts after it and before
+ * the rename still loses: a save of the file is overwritten, and after a
+ * retarget of the link the toggle writes the old target. omp shares no lock
+ * with the kit.
  */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
@@ -359,33 +387,39 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
       Effect.catchTag(
         "PlatformError",
         (error): Effect.Effect<never, PlatformError | TierToggleError> =>
-          error.reason._tag === "NotFound" || notADirectory(error)
-            ? Effect.fail(missingConfig(configPath))
-            : Effect.fail(error),
+          pathMissing(error) ? Effect.fail(missingConfig(configPath)) : Effect.fail(error),
       ),
     );
-  // The file that config.yml names now, with its type, identity, and time.
-  // The second `realPath` sees a link that moved after the first one, when
-  // `lstat` already read the old target.
-  const identityOf = Effect.gen(function* () {
-    const target = yield* missingAsRefusal(fs.realPath(configPath));
-    const info = yield* missingAsRefusal(fs.lstat(target));
-    const targetNow = yield* missingAsRefusal(fs.realPath(configPath));
-    return {
-      target,
-      type: targetNow === target ? info.type : "Retargeted",
-      dev: info.dev,
-      ino: Option.getOrUndefined(info.ino),
-      mtimeMs: Option.getOrUndefined(info.mtime)?.getTime(),
-    };
-  });
   const changed = refuse(
     new ConfigChanged({
       message: `${configPath} changed while the toggle checked it; run the toggle again`,
     }),
   );
+  // After the link resolved, a file that goes away is a change.
+  const goneAsChange = <A>(read: Effect.Effect<A, PlatformError>) =>
+    read.pipe(
+      Effect.catchTag(
+        "PlatformError",
+        (error): Effect.Effect<never, PlatformError | TierToggleError> =>
+          pathMissing(error) ? Effect.fail(changed) : Effect.fail(error),
+      ),
+    );
+  // The file that config.yml names now, with its type, identity, and time.
+  // The `stat` through config.yml comes last: it sees a retarget of the link,
+  // or a replace of the file, after the `lstat` of the old target.
+  const identityOf = Effect.gen(function* () {
+    const target = yield* missingAsRefusal(fs.realPath(configPath));
+    const info = yield* goneAsChange(fs.lstat(target));
+    const live = yield* goneAsChange(fs.stat(configPath));
+    const identity: ConfigIdentity = { target, type: info.type, ...identityFields(info) };
+    const now = identityFields(live);
+    if (identity.dev !== now.dev || identity.ino !== now.ino || identity.mtimeMs !== now.mtimeMs) {
+      return yield* changed;
+    }
+    return identity;
+  });
 
-  const identity: ConfigIdentity = yield* identityOf;
+  const identity = yield* identityOf;
   const bytes = yield* missingAsRefusal(fs.readFile(identity.target));
   // Decoding drops a UTF-8 byte order mark, as omp's reader does; the change
   // check compares the raw bytes, so an added or removed mark still counts.

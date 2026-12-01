@@ -1,13 +1,15 @@
 # Changelog
 
-## 2026-12-01 - docks-kit 0.32.2: fast toggles refuse a retargeted config link
+## 2026-12-01 - docks-kit 0.32.2: fast toggles refuse a retargeted or replaced config
 
 `docks-kit --fast` and `docks-kit --ultrafast` now also leave `config.yml`
 unchanged and ask you to run the toggle again when its link moves to another
-file during the last check (DocksDocks/docks-kit#293). Before, the toggle
-could write the old target while omp read the new one. When a folder of the
-`config.yml` path is no longer a folder, the toggle reports that `config.yml`
-does not exist and exits 2, as for a missing file; it exited 1 before.
+file, or another writer saves it as a new file, during a check
+(DocksDocks/docks-kit#293). Before, the toggle could write the old target
+while omp read the new one, or overwrite the save. When a folder of the
+`config.yml` path is not a folder, the toggle refuses and exits 2: it reports
+that `config.yml` does not exist, or that it changed when the folder changes
+during a check. It exited 1 before.
 
 `docks-kit docs omp-context` now says that sync does not follow a YAML merge
 key (`<<`) to find a retired setting.

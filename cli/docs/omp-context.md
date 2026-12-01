@@ -175,15 +175,16 @@ It prunes both on every sync. To keep an old kit value, set it in a project
 configuration or in a `PI_CONFIG_FILES` file, which sync does not write.
 
 Sync finds a retired key only where `config.yml` sets it directly. It does not
-follow a YAML merge key (`<<`), so a retired value that only a merge supplies
-is not pruned, while omp still reads it.
+follow a YAML merge key (`<<`), so it does not prune a retired value that a
+merge supplies.
 
 The kit writes no OpenCode setting. Sync still prunes
 `commands.enableOpencodeProject: false` (the row above) and
 `commands.enableOpencodeUser: false`, which the kit dropped in the omp 18.19.0
 cleanup, while they hold that old kit value, also when you set that value
-yourself. omp then uses the value of another settings layer, such as a
-project configuration or a `PI_CONFIG_FILES` file, or else its own default.
+yourself. When `config.yml` no longer supplies the key, omp uses the value of
+another settings layer, such as a project configuration or a
+`PI_CONFIG_FILES` file, or else its own default.
 `commands.enableOpencodeProject: false` turns off the project OpenCode
 commands, so to keep that opt-out, set it in a project configuration or a
 `PI_CONFIG_FILES` file.
