@@ -60,15 +60,20 @@ const typesOk = report(
 );
 
 const schemas = bun([join(checkPackage, "tool-schemas.ts")]);
-const expected = canonical(readFileSync(join(checkout, SNAPSHOT), "utf8"));
-const actual = schemas.ok ? canonical(schemas.stdout) : undefined;
-const schemasOk = actual?.json === expected.json;
-report(
-  schemasOk,
-  schemasOk
-    ? `label, description, and wire schema of ${expected.names.join(", ")} match ${SNAPSHOT}`
-    : `the hygiene tool definitions differ from ${SNAPSHOT}`,
-  schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output,
-);
+let schemasOk = false;
+let schemaLine = `the hygiene tool definitions differ from ${SNAPSHOT}`;
+let schemaOutput = schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output;
+try {
+  const expected = canonical(readFileSync(join(checkout, SNAPSHOT), "utf8"));
+  schemasOk = schemas.ok && canonical(schemas.stdout).json === expected.json;
+  if (schemasOk) {
+    schemaLine = `label, description, and wire schema of ${expected.names.join(", ")} match ${SNAPSHOT}`;
+  }
+} catch (error) {
+  // A missing or malformed snapshot or output still gets its FAIL line.
+  schemaLine = `the hygiene tool definitions could not be compared with ${SNAPSHOT}`;
+  schemaOutput = `${schemaOutput}\n${error instanceof Error ? error.message : String(error)}`;
+}
+report(schemasOk, schemaLine, schemaOutput);
 
 if (!typesOk || !schemasOk) process.exit(1);
