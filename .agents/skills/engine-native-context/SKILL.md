@@ -6,11 +6,11 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/index.ts
-      lines: "1-82"
+      lines: "1-96"
     - path: cli/src/engine.ts
-      lines: "1-103"
+      lines: "1-195"
     - path: cli/src/main.ts
-      lines: "1-78"
+      lines: "1-83"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/engine-native/jq.ts
@@ -39,7 +39,7 @@ metadata:
       lines: "1-18"
     - path: cli/test/lib/goldenProveRed.ts
       lines: "1-63"
-  updated: "2026-12-01"
+  updated: "2026-12-02"
 ---
 
 # EngineNative Golden Contract

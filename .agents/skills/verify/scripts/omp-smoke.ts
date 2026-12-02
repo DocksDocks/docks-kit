@@ -48,6 +48,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
@@ -572,11 +573,15 @@ function mtimeOf(file: string): number | null {
  * The real omp roots that can hold the registry: the base config root, the XDG data root when one is set,
  * and the config and data roots of the active omp profile, which the kit resolves the same way (`ompPaths`).
  */
-function realRegistryRoots(): string[] {
+async function realRegistryRoots(): Promise<string[]> {
   const roots = [join(homedir(), process.env["PI_CONFIG_DIR"] || ".omp")];
   const dataHome = process.env["XDG_DATA_HOME"];
   if (dataHome) roots.push(join(dataHome, "omp"));
-  const active = ompPaths({ home: homedir(), env: process.env, platform: process.platform });
+  const active = await Effect.runPromise(
+    ompPaths({ home: homedir(), env: process.env, platform: process.platform }).pipe(
+      Effect.provide(BunServices.layer),
+    ),
+  );
   roots.push(active.configRoot, active.dataRoot);
   return [...new Set(roots)];
 }
@@ -590,8 +595,8 @@ interface RealState {
  * A snapshot of the real state: the modification times of the real omp registry files, and the size of the
  * real verify-gate log, so that the check reads only the lines that come after it.
  */
-function realStateSnapshot(): RealState {
-  const files = realRegistryRoots().flatMap((root) =>
+async function realStateSnapshot(): Promise<RealState> {
+  const files = (await realRegistryRoots()).flatMap((root) =>
     REAL_REGISTRY_FILES.map((file) => join(root, file)),
   );
   return {
@@ -1486,7 +1491,7 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
     return { lines: [`FAIL plugin folder ${pluginDir} does not exist`], registry: null };
   const failures: string[] = [];
   const name = manifestName(failures);
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const run = await install(failures);
   const skillList = parseJson(
     (await run.omp(["skill", "list", "--json"])).stdout,
@@ -1692,7 +1697,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     check("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: checks, registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures);
   check("install", installFailures.join("; "));
@@ -2362,7 +2367,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     results.set("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: lines(), registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures, {
     modelIds: [PEER_MODEL_ID, SENDER_MODEL_ID],
@@ -3317,7 +3322,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     results.set("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: lines(), registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures, {
     modelIds: [PEER_MODEL_ID, UI_MODEL_ID],
