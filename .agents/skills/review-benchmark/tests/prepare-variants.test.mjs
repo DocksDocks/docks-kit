@@ -35,6 +35,7 @@ import {
   MODEL,
   neutralScratch,
   noContract,
+  onBun,
   overlayFixture,
   PASS_ROUND,
   PLAN_BLOCK,
@@ -98,9 +99,32 @@ const VARIANT_REFS = { 16: 'v16', a: 'cand-a' };
 const variantRoot = (root, name, sha) => path.join(root, `variant-${name}-${sha.slice(0, 12)}-plugin`);
 // The agent of a variant at the commit `sha` and the configuration `config`.
 const variantAgent = (name, sha, config) => `review-bench-variant-${name}-${sha.slice(0, 12)}-plan-${config}`;
+// Plan #315: moves the tag `tag` of `repo` to a child commit whose plan-reviewer agent also holds the camelCase skill
+// key and the camelCase effort key, which omp reads as the kebab-case keys, and returns the new commit.
+function camelCaseVariant(repo, tag) {
+  const file = 'plugins/plan-lifecycle/agents/plan-reviewer.md';
+  const text = gitIn(repo, 'show', `${tag}:${file}`).replace(
+    '\n---\n',
+    '\nautoloadSkills: plan-reviewer\nthinkingLevel: low\n---\n',
+  );
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(repo, '.git', 'camel-case-index') };
+  const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
+  const git = (args, input) => {
+    const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8', env, input });
+    assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  git(['read-tree', tag]);
+  const blob = git(['hash-object', '-w', '--stdin'], text);
+  git(['update-index', '--cacheinfo', `100644,${blob},${file}`]);
+  const commit = git(['commit-tree', git(['write-tree']), '-p', tag, '-m', 'camelCase keys'], '');
+  git(['tag', '-f', tag, commit]);
+  return commit;
+}
 test('agents --variants writes an agent per variant and configuration from the plan reviewer at its ref', () => {
   const fixture = variantRepo();
   const { root, repo, project, agentDir, shas } = fixture;
+  shas['cand-a'] = camelCaseVariant(repo, 'cand-a');
   agentsOnBun(variantOptions(fixture), repo);
   const list = readJson(path.join(agentDir, 'review-bench-configs.json'));
   assert.deepEqual(
@@ -128,16 +152,16 @@ test('agents --variants writes an agent per variant and configuration from the p
       const agent = variantAgent(name, shas[ref], config);
       const text = readText(path.join(agentDir, `${agent}.md`));
       // The agent text at the ref, with the model and the effort of the configuration and the variant plugin root.
-      const rendered = prepare.renderAgent(atRef('agents/plan-reviewer.md'), {
-        name: agent,
-        model,
-        effort,
-        pluginRoot,
-      });
+      // renderAgent checks the copy with the Bun YAML parser, so it runs in a Bun child.
+      const { result: rendered } = onBun('prepare.mjs', 'renderAgent', [
+        atRef('agents/plan-reviewer.md'),
+        { name: agent, model, effort, pluginRoot },
+      ]);
       assert.equal(text, rendered);
       assert.ok(text.includes(`\`${pluginRoot}/skills/plan-reviewer/SKILL.md\``));
       // The copy reads the skill of its plugin root, not the installed skill.
-      assert.doesNotMatch(text, /skill:\/\/|^autoload-skills:/m);
+      assert.doesNotMatch(text, /skill:\/\/|^(?:autoload-skills|autoloadSkills|thinkingLevel):/m);
+      assert.match(text, new RegExp(`^thinking-level: ${effort}$`, 'm'));
       assert.ok(!text.includes(LEGACY_PLUGIN_ROOT));
       assert.equal(overrides[agent], tier);
     }

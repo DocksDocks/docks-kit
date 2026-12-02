@@ -14,17 +14,24 @@ import {
   BASELINE_PLUGIN,
   CODE_KNOWN,
   CONFIGS,
+  copyScripts,
+  fakeOmp,
   FIXER_SETTING,
   frontmatter,
+  gitIn,
   gridFixture,
+  isolateGit,
   isoAt,
   jsonl,
   judgedArm,
   judgeLoop,
+  KIT_ROOT,
   LIVE,
   LIVE_PLUGIN,
   loopRepo,
   MODEL,
+  neutralScratch,
+  onBun,
   POLICY_ARMS,
   policyBlock,
   policyLoops,
@@ -265,6 +272,97 @@ test('agents CLI rejects --runtime', () => {
     assert.equal(result.status, 1, result.stdout);
     assert.equal(result.stderr.split('\n')[0], "prepare.mjs: Unknown option '--runtime'");
   }
+});
+// Plan #315: omp reads an agent frontmatter key in kebab case and in camelCase. A reviewer copy of the `agents` command
+// reads the skill of its own plugin root, so it loses both spellings of the skill key, and it keeps only the pinned
+// effort, so it loses `thinkingLevel` too. An agent at an old ref or in the work tree can hold each of them, as a bare
+// or a quoted key, and with a block list as its value. The copy loses the whole entry and keeps the next key.
+test('agents CLI drops both skill key spellings and thinkingLevel from the reviewer copies', () => {
+  isolateGit();
+  const root = neutralScratch();
+  const repo = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  const baselineDir = path.join(root, 'baseline-plugin');
+  fs.mkdirSync(project);
+  gitIn(root, 'init', '-q', '-b', 'main', repo);
+  const roles = ['code', 'plan'];
+  const agentText = (skill, keys) =>
+    ['---', `name: ${skill}`, 'description: Reviews.', ...keys, 'tools: read, glob, grep', '---', '']
+      .concat([`Follow \`skill://${skill}/SKILL.md\`.`, ''])
+      .join('\n');
+  // The baseline ref: a bare kebab key, a quoted camelCase key with an indented block list that has a comment between
+  // its items, and an effort key with a YAML escape in its quoted text.
+  const atRef = (skill) => [
+    `autoload-skills: ${skill}`,
+    '"autoloadSkills":',
+    `  - ${skill}`,
+    '# a comment between two items of the list',
+    `  - ${skill}`,
+    '"thinking\\u004cevel": low',
+  ];
+  // The work tree: a quoted camelCase key with a block list at the first column, a single-quoted kebab key, and a
+  // bare effort key.
+  const inTree = (skill) => ['"autoloadSkills":', `- ${skill}`, `'autoload-skills': ${skill}`, 'thinkingLevel: low'];
+  for (const role of roles) {
+    const skill = `${role}-reviewer`;
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, agentText(skill, atRef(skill)));
+    put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
+  }
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'agents');
+  for (const role of roles) {
+    const skill = `${role}-reviewer`;
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, agentText(skill, inTree(skill)));
+  }
+  const script = copyScripts(repo);
+  const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
+  const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
+    encoding: 'utf8',
+    env: fakeOmp().env,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const agentDir = path.join(project, '.omp', 'agents');
+  const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
+  assert.ok(configs.length > 0);
+  const pluginRoots = { baseline: baselineDir, candidate: path.join(repo, KIT_ROOT) };
+  // The frontmatter of a written agent as omp's parser reads it: Bun.YAML runs in a Bun child.
+  const parsedFrontmatter = (file) => {
+    const code =
+      'const t = await Bun.file(process.argv[1]).text(); console.log(JSON.stringify(Bun.YAML.parse(/^---\\n([\\s\\S]*?)\\n---\\n/.exec(t)[1])))';
+    const child = spawnSync(BUN_RUNTIME, ['-e', code, file], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  for (const { name } of configs) {
+    for (const [side, pluginRoot] of Object.entries(pluginRoots)) {
+      for (const role of roles) {
+        const file = path.join(agentDir, `review-bench-${side}-${role}-${name}.md`);
+        const text = readText(file);
+        const fields = parsedFrontmatter(file);
+        assert.deepEqual(
+          ['autoload-skills', 'autoloadSkills', 'thinkingLevel'].filter((key) => Object.hasOwn(fields, key)),
+          [],
+          file,
+        );
+        assert.equal(fields['thinking-level'], 'high', file);
+        assert.equal(fields.tools, 'read, glob, grep', `${file} keeps the tools after a removed block list`);
+        assert.doesNotMatch(text, /^\s*- |^# a comment/m, `${file} keeps a line of a removed block list`);
+        assert.ok(text.endsWith(`\n---\n\nFollow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.\n`), text);
+      }
+    }
+  }
+});
+// Plan #315: a removed key in a quoted spelling that the line reader does not decode (a YAML `\x` escape) still reads
+// as the key in the YAML parser, so renderAgent refuses the copy instead of writing it.
+test('renderAgent refuses a copy that keeps a removed key in a spelling that the line reader misses', () => {
+  const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
+    .concat(['', 'Body.', ''])
+    .join('\n');
+  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [source, options]),
+    /the agent copy still holds the removed frontmatter key autoloadSkills/,
+  );
 });
 test('agents gives a fixer model in no tier family the tier null and refuses --fixer-tier for it', () => {
   const fixture = selfReviewAgents('project', { 'fixer-model': NO_TIER_MODEL });

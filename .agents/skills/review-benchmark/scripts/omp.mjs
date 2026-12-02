@@ -35,10 +35,12 @@ export const EFFORT_KEY = 'thinking-level';
 export const EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // An omp model selector can carry an effort suffix. The benchmark takes the effort from its own options only.
 export const EFFORT_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max|auto|inherit)$/;
-// The frontmatter keys that set the model or the effort of an agent. A copied agent loses all of them.
-export const MODEL_KEYS = ['model', 'thinking-level', 'thinking', 'effort'];
-// The frontmatter key that loads a skill when the agent starts. omp resolves it to the installed skill.
-export const AUTOLOAD_KEY = 'autoload-skills';
+// The frontmatter keys that set the model or the effort of an agent. omp reads a key in kebab case and in camelCase,
+// so the list also holds `thinkingLevel`. A copied agent loses all of them.
+export const MODEL_KEYS = ['model', 'thinking-level', 'thinkingLevel', 'thinking', 'effort'];
+// The frontmatter keys that load a skill when the agent starts, in both spellings. omp resolves them to the installed
+// skill.
+export const AUTOLOAD_KEYS = ['autoload-skills', 'autoloadSkills'];
 // The frontmatter key that lists the tools of an agent (`tools: read, grep`), the key that lists the agents that it may
 // spawn, and the key that gives it the REPLY_TOOL tool with its output schema (structured mode) also when
 // SETTINGS.structured is false.

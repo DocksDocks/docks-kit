@@ -16,6 +16,10 @@
  *   hooks      Drive the verify-gate, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
+ *   agents     Run one `omp -p` session in which the fake model calls `task` once for each agent of
+ *              `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent
+ *              must hold the body of `skill://<agent>/SKILL.md` of the linked plugin (`autoloadSkills`). Prints
+ *              `ok <name>` or `FAIL <name>: <reason>`.
  *   talk       Link a copy of the plugin, start one omp as an RPC peer and drive a second omp in print mode, both
  *              with `tools.commands` off. The fake model scripts the `talk` calls of each session. Prints
  *              `ok <name>` or `FAIL <name>: <reason>`.
@@ -27,7 +31,7 @@
  *
  * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command.
  *
- * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|talk|talk-ui] [--repo <path>] [--omp <binary>]
+ * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -184,7 +188,7 @@ const REAL_GATE_LOG = join(
   "docks",
   "verify-gate.jsonl",
 );
-const COMMANDS = ["hooks", "talk", "talk-ui"];
+const COMMANDS = ["hooks", "agents", "talk", "talk-ui"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
  * it for each registry scan (`scanInChild`); a user does not run it.
@@ -224,7 +228,7 @@ if (
   (!scanChild &&
     (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
 ) {
-  console.log("usage: omp-smoke.ts [hooks|talk|talk-ui] [--repo <path>] [--omp <binary>]");
+  console.log("usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]");
   process.exit(args.help === true ? 0 : 2);
 }
 // omp resolves the home folder from HOME only on Linux and macOS. On Windows the scratch home would not
@@ -416,9 +420,15 @@ function runOmp(
 
 // ---------- fake model ----------
 
-type Turn = readonly ToolCall[] | ((request: JsonObject) => readonly ToolCall[]);
+/** One call of a fake model answer. A `task` call needs JSON arguments, such as its list of tasks. */
+interface ModelCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: JsonObject;
+}
+type Turn = readonly ModelCall[] | ((request: JsonObject) => readonly ModelCall[]);
 /** The answer of the fake model to one request: tool calls, or a text; an empty list is a plain "ok" answer. */
-type Answer = readonly ToolCall[] | string;
+type Answer = readonly ModelCall[] | string;
 interface Script {
   turns: readonly Turn[];
   /**
@@ -2013,6 +2023,228 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   check("isolated", isolationProblems(run).join("; "));
   check("real-state", realStateChanges(realBefore).join("; "));
   check(REGISTRY_CHECK, registryProblems.join("; "));
+  return { lines: checks, registry: run.isolation.registry };
+}
+
+// ---------- agents ----------
+
+/** The final text of each dispatched agent. */
+const AGENT_ANSWER = "agent smoke done";
+const TASK_TOOL = "task";
+/**
+ * The `agents` mode turns off background task execution, so each `task` call waits for its subagent before the
+ * parent session goes on. omp 19.2.1 runs a spawn as a background job only "When `async.enabled` is on"
+ * (https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/task/index.ts#L670-L671), and its
+ * print mode does not wait for background jobs, so a fast parent could end a subagent before its first request.
+ */
+const AGENTS_SETUP: InstallSetup = {
+  ...DEFAULT_SETUP,
+  configYaml: "async:\n  enabled: false\n",
+};
+
+/**
+ * The text of a Markdown file after its frontmatter, trimmed, with LF line ends as omp's frontmatter reader makes
+ * them (`\r\n` and a lone `\r`); the closing `---` can end the file. A file that cannot be read, such as a missing
+ * file or a folder, gives the problem instead.
+ */
+function markdownBody(file: string, label: string): { readonly body: string } | { readonly problem: string } {
+  let source: string;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch (error) {
+    const code = isObject(error) ? error["code"] : undefined;
+    return {
+      problem:
+        code === "ENOENT"
+          ? `the ${label} file ${file} does not exist`
+          : `the ${label} file ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const body = source
+    .replace(/\r\n?/g, "\n")
+    .replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "")
+    .trim();
+  return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
+}
+
+/** The expected agent body and skill body of one required agent, or the problem that stops its check. */
+interface AgentExpectation {
+  readonly agent: string;
+  readonly body: string;
+  readonly skill: string;
+  readonly problem: string;
+}
+
+/**
+ * Reads the agent file and the skill file of `agent` in the plugin `root`. A file that is missing, unreadable, or
+ * without a body is a problem of this agent only.
+ */
+function agentExpectation(root: string, agent: string): AgentExpectation {
+  const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
+  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill");
+  return {
+    agent,
+    body: "body" in body ? body.body : "",
+    skill: "body" in skill ? skill.body : "",
+    problem: "problem" in body ? body.problem : "problem" in skill ? skill.problem : "",
+  };
+}
+
+/** The function object of the tool `name` that a request offers, or undefined. */
+function offeredTool(request: JsonObject, name: string): JsonObject | undefined {
+  return objects(request["tools"])
+    .map((tool) => (isObject(tool["function"]) ? tool["function"] : tool))
+    .find((fn) => fn["name"] === name);
+}
+
+/** The texts of the messages of a request, with or without the system messages. */
+function messageTexts(request: JsonObject, system: boolean): string[] {
+  return objects(request["messages"])
+    .filter((message) => (message["role"] === "system") === system)
+    .map((message) => textOf(message["content"]));
+}
+
+/**
+ * The arguments of one `task` call that dispatches `agent`, in the shape of the task tool schema `schema`: the
+ * array field whose items have an `agent` field gets one item with that agent, and each other required field of
+ * the call and of the item gets a short text. A reason is returned when a required field is not a string.
+ */
+function taskArguments(schema: Json | undefined, agent: string): JsonObject | string {
+  if (!isObject(schema) || !isObject(schema["properties"]))
+    return "the task tool has no parameter schema";
+  const listEntry = Object.entries(schema["properties"]).find(
+    ([, field]) =>
+      isObject(field) &&
+      isObject(field["items"]) &&
+      isObject(field["items"]["properties"]) &&
+      "agent" in field["items"]["properties"],
+  );
+  const items = listEntry !== undefined && isObject(listEntry[1]) ? listEntry[1]["items"] : undefined;
+  if (listEntry === undefined || !isObject(items))
+    return "the task tool schema has no list of tasks with an agent field";
+  const fill = (object: JsonObject, given: JsonObject): JsonObject | string => {
+    const fields = isObject(object["properties"]) ? object["properties"] : {};
+    const required = Array.isArray(object["required"]) ? object["required"] : [];
+    const value: JsonObject = { ...given };
+    for (const key of required) {
+      if (typeof key !== "string" || key in value) continue;
+      const field = fields[key];
+      if (!isObject(field) || field["type"] !== "string")
+        return `the task tool schema needs the field ${key}, which is not a string`;
+      value[key] = `Reply with ${AGENT_ANSWER}.`;
+    }
+    return value;
+  };
+  const item = fill(items, { agent });
+  return typeof item === "string" ? item : fill(schema, { [listEntry[0]]: [item] });
+}
+
+/**
+ * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each of
+ * `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent must hold
+ * the body of `skill://<agent>/SKILL.md` of the linked plugin, which omp sends when the agent file names the
+ * skill in `autoloadSkills`.
+ */
+async function agentsMode(): Promise<{ lines: string[]; registry: string | null }> {
+  const checks: string[] = [];
+  const check = (name: string, problem: string): void => {
+    checks.push(checkLine(name, problem));
+  };
+  if (!existsSync(pluginDir)) {
+    check("install", `plugin folder ${pluginDir} does not exist`);
+    return { lines: checks, registry: null };
+  }
+  const realBefore = await realStateSnapshot();
+  const installFailures: string[] = [];
+  const run = await install(installFailures, AGENTS_SETUP);
+  check("install", installFailures.join("; "));
+  const plugin = run.plugin;
+  if (plugin === null) {
+    for (const agent of REQUIRED_AGENTS)
+      check(`agent-autoload ${agent}`, "omp did not link the plugin");
+    return { lines: checks, registry: run.isolation.registry };
+  }
+
+  // Each agent is checked on its own: a missing or empty file fails only the check of its agent.
+  const expectations = REQUIRED_AGENTS.map((agent) => agentExpectation(plugin.realPath, agent));
+  const dispatched = expectations.filter((expectation) => expectation.problem === "");
+  const firstRequests = new Map<string, JsonObject>();
+  let taskSchema: Json | undefined;
+  const dispatchProblems: string[] = [];
+  // A subagent request has the agent body in its system prompt and offers no task tool.
+  const mainRequest = (request: JsonObject): boolean =>
+    offeredTool(request, TASK_TOOL) !== undefined;
+  const assistantCount = (request: JsonObject): number =>
+    objects(request["messages"]).filter((message) => message["role"] === "assistant").length;
+  run.script.respond = async (request) => {
+    if (mainRequest(request)) {
+      const calls = assistantCount(request);
+      if (calls === 0) taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
+      const agent = dispatched[calls]?.agent;
+      if (agent === undefined) return PLAIN_ANSWER;
+      const taskArgs = taskArguments(taskSchema, agent);
+      if (typeof taskArgs === "string") {
+        dispatchProblems.push(taskArgs);
+        return PLAIN_ANSWER;
+      }
+      return [{ id: `agents-${agent}`, name: TASK_TOOL, arguments: taskArgs }];
+    }
+    const system = messageTexts(request, true);
+    const agent = dispatched.find(({ body }) => system.some((part) => part.includes(body)))?.agent;
+    if (agent === undefined) return PLAIN_ANSWER;
+    if (!firstRequests.has(agent)) firstRequests.set(agent, request);
+    return AGENT_ANSWER;
+  };
+  // The last answer of the session comes after each dispatched subagent answered.
+  run.script.final = (request) =>
+    mainRequest(request) &&
+    assistantCount(request) >= dispatched.length &&
+    firstRequests.size === dispatched.length;
+  const registry = printSessionRegistry(run, "agents", run.workDir);
+  const result = await run.omp(
+    [
+      "-p",
+      "--mode",
+      "json",
+      "--model",
+      `${MODEL_PROVIDER}/${MODEL_ID}`,
+      "--no-title",
+      "--no-session",
+      SCRIPTED_PROMPT,
+    ],
+    { onSpawn: registry.onSpawn, beforeTimeoutKill: registry.beforeTimeoutKill },
+  );
+  run.script.respond = undefined;
+  run.script.final = undefined;
+  const registryProblem = await registry.problem();
+
+  for (const { agent, skill, problem } of expectations) {
+    const first = firstRequests.get(agent);
+    check(
+      `agent-autoload ${agent}`,
+      problem !== ""
+        ? problem
+        : first === undefined
+          ? [`no request of a ${agent} subagent reached the fake model`, ...dispatchProblems].join("; ")
+          : messageTexts(first, false).some((part) => part.includes(skill))
+            ? ""
+            : `the first request of the ${agent} subagent does not hold the body of skill://${agent}/SKILL.md`,
+    );
+  }
+  const warnings = countWarnings([], run.results, run.isolation.stateDir, pluginMarkers(plugin));
+  check(
+    "extensions-loaded",
+    warnings.length > 0
+      ? `omp reported ${warnings.length} warning(s) about the plugin: ${warnings.join(" | ")}`
+      : "",
+  );
+  check(
+    "sessions",
+    result.code === 0 ? "" : `agents session exited ${result.code}: ${short(result.stderr || result.stdout)}`,
+  );
+  check("isolated", isolationProblems(run).join("; "));
+  check("real-state", realStateChanges(realBefore).join("; "));
+  check(REGISTRY_CHECK, registryProblem);
   return { lines: checks, registry: run.isolation.registry };
 }
 
@@ -3930,6 +4162,8 @@ try {
   const outcome =
     command === "hooks"
       ? await hooks()
+      : command === "agents"
+        ? await agentsMode()
       : command === "talk"
         ? await talkMode()
         : command === "talk-ui"

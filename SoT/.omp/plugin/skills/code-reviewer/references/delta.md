@@ -34,8 +34,9 @@ Every finding line in it is a previous finding.
    previous round missed it.
 4. Report a new finding only when no previous finding covers it.
 
-Some hunks can repair findings of a self-review that the dispatch does not
-supply. Review them like every other hunk.
+The manager runs its self-review and commits its fixes before round 1, so the
+delta hunks repair findings of the previous round. Review a hunk that repairs
+no listed finding like every other hunk.
 
 ## Output
 

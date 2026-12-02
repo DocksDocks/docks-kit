@@ -9,7 +9,7 @@ Before writing system-prompt content that references a library / framework / ext
 </constraint>
 
 <constraint>
-A task subagent gets no `AGENTS.md` context file and no conversation history. The body names every source the agent needs: `autoload-skills` in the frontmatter, a `skill://<name>/references/<file>.md` read, or an explicit file read. A rule that lives only in `AGENTS.md` does not reach the agent.
+A task subagent gets no `AGENTS.md` context file and no conversation history. The body names every source the agent needs: `autoloadSkills` in the frontmatter, a `skill://<name>/references/<file>.md` read, or an explicit file read. A rule that lives only in `AGENTS.md` does not reach the agent.
 </constraint>
 
 ## Agent frontmatter
@@ -20,7 +20,7 @@ name: api-reviewer                     # string, kebab-case, equal to the file n
 description: "Use when reviewing checkout route changes … Not for …"   # string, 3rd person, ≤1024 chars
 tools: read, grep, glob                # omp tool names; omit the key for the default tool set
 spawns: scout                          # only for an agent that delegates; names the agents it may spawn
-autoload-skills: api-context           # skills loaded into the agent before its first prompt
+autoloadSkills: api-context            # skills loaded into the agent before its first prompt
 thinking-level: medium                 # optional
 ---
 ```
@@ -31,7 +31,7 @@ thinking-level: medium                 # optional
 | `description` | Required string. omp marks a non-string value invalid and skips the file |
 | `tools` | omp tool names (`read`, `grep`, `glob`, `bash`, `edit`, `write`, `web_search`, `task`, …), minimal. Omit the key for the default set. omp adds MCP, extension, and custom tools to every explicit list, so a list is not a hard sandbox |
 | `spawns` | The child agents of a delegating agent (`*`, a list, or one name). With `spawns` and an explicit `tools` list, omp adds `task` while the depth allows it. Nested delegation stops at `task.maxRecursionDepth` (default 2) |
-| `autoload-skills` | Phase 3 skill names. Unknown names are ignored, so a misspelled name fails silently |
+| `autoloadSkills` | Phase 3 skill names. Unknown names are ignored, so a misspelled name fails silently |
 | `thinking-level` | Optional. Omit it unless the role needs a set effort |
 
 Do not emit these keys:

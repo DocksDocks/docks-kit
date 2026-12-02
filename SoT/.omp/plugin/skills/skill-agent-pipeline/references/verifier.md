@@ -30,13 +30,13 @@ Per-finding reproduction is mandatory. Before any finding lands in the `#### Iss
 | `description` | a YAML string, ≤1024 chars, 3rd person, specific; starts `Use when` and has a `Not for` clause |
 | `tools` | omp tool names only, minimal; or omitted for the default set. The report states that omp adds MCP, extension, and custom tools to an explicit list |
 | `spawns` | present only on an agent that delegates, and then it names its child agents; a nested delegation chain fits inside `task.maxRecursionDepth` (default 2) |
-| Skill sources | the body names each source it needs (`autoload-skills`, a `skill://<name>/…` read, or an explicit file read); no rule that depends on `AGENTS.md`, which a subagent does not get |
+| Skill sources | the body names each source it needs (`autoloadSkills`, a `skill://<name>/…` read, or an explicit file read); no rule that depends on `AGENTS.md`, which a subagent does not get |
 | Forbidden keys | no `model` (a user pin goes to `task.agentModelOverrides.<agent>`), no `maxTurns`, no `disallowedTools` |
 | Body | system prompt <200 lines; no scope overlaps with another agent |
 
 ## Cross-layer integrity (critical)
 
-Every skill path (`<skills-dir>/…` or `skill://<name>/…`) and every `autoload-skills` name referenced by a Phase 5 agent MUST exist in the Phase 3 Skills Plan. `<skills-dir>` is the directory `skills-builder.md` writes to. Split→two skills or merged→sibling: flag for path update. Path neither on disk nor proposed: **hard fail**, regenerate Phase 5.
+Every skill path (`<skills-dir>/…` or `skill://<name>/…`) and every `autoloadSkills` name referenced by a Phase 5 agent MUST exist in the Phase 3 Skills Plan. omp also reads the `autoloadSkills` key in kebab case, so check the names of that spelling too. `<skills-dir>` is the directory `skills-builder.md` writes to. Split→two skills or merged→sibling: flag for path update. Path neither on disk nor proposed: **hard fail**, regenerate Phase 5.
 
 ## Replaced-skill sentinel
 
