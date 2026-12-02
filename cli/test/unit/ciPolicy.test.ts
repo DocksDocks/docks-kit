@@ -87,8 +87,10 @@ describe("on-demand CI", () => {
     for (const result of ["skipped", "failure"]) {
       expect(decide({ ...results, request: { result } })).toBe(1);
     }
-    const { portable: _portable, ...incomplete } = results;
-    expect(decide(incomplete)).toBe(1);
+    for (const id of producerIds()) {
+      const { [id]: _omitted, ...incomplete } = results;
+      expect(decide(incomplete), `without ${id}`).toBe(1);
+    }
     for (const result of ["failure", "skipped", "cancelled"]) {
       expect(decide({ ...results, portable: { result } })).toBe(1);
     }

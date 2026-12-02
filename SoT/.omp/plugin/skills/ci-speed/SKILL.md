@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "27fcfdb987b8561ce98f3a0b3e0b0067eff5c9a9ce15cdf175c62833505a8eec"
+  content_hash: "14291a1550adc55543db4637b61521c75af414ab457af7cb3dde7591421f2513"
 ---
 
 # CI Speed
@@ -82,7 +82,7 @@ The gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggre
 3. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs, at that head and base. Record both SHAs. The gate runs the workflow file of the test merge commit, so an unreviewed change runs as the gate. For a pull request from a fork, also check the [fork settings](references/github-actions.md#fork-pull-requests).
 4. Confirm that the head and the base still match the review. Then a maintainer with push access marks the pull request ready: `gh pr ready <pr>`. This also requests code owner reviews.
 5. Verify before the merge: the ready event and its actor, the run event, attempt, and actors, each job result, the tested merge commit and its parents, and the `Full CI` check that GitHub evaluates. Follow [references/github-actions.md](references/github-actions.md#verify-a-gate-result).
-6. To retry after a failure, a push, or a base update, start again at step 1. By default, never re-run the gate: a re-run keeps the first authorization and earlier job results, so `Full CI` fails on every attempt after the first. For the owner opt-in, read [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs).
+6. After a push or a base update, always start again at step 1. After a failure, start again at step 1 too, and never re-run the gate: a re-run keeps the first authorization and earlier job results, so the default `Full CI` fails on every attempt after the first. The one exception is a repository whose owner opted in, when every failed job of the run failed outside the candidate: follow [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs).
 7. Merge only when the merge box accepts that `Full CI` result on the current head. A local pass, a manual probe, an empty check list, a re-run without the opt-in, or an older run does not count.
 
 For diagnostics, use a `workflow_dispatch` workflow with one runner and one test filter. GitHub does not count its checks as required pull request checks, so it can never unlock a merge. Do not change release workflows for this gate.
@@ -236,7 +236,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 | Symptom | Cause | Fix |
 |---|---|---|
 | A push to a ready pull request starts no gate, and the merge box waits | Only `ready_for_review` starts the gate, and the strict rule needs a result on the current head | Convert to draft, update, review, and mark ready again, as in [Full CI gate](#full-ci-gate) |
-| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition. With the owner [opt-in](references/github-actions.md#re-runs-of-failed-jobs), re-run only the failed jobs; a full re-run always fails |
+| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition. With the owner [opt-in](references/github-actions.md#re-runs-of-failed-jobs), and only when every failed job of the run failed outside the candidate, re-run the failed jobs; a full re-run always fails |
 | The ready event runs no tests | The pull request author or another user without push access marked it ready | A maintainer converts it to draft and marks it ready |
 | The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |

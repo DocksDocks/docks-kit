@@ -43,11 +43,15 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
   --jq '.jobs[] | .name as $j | .steps[] | select(.completed_at != null)
         | [$j, .number, .name, ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv'
 
-# Last 10 successful gate runs of one workflow (TSV: run_id, job, queue_s, run_s)
-for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -s success -L 10 --json databaseId -q '.[].databaseId'); do
-  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100" \
+# Last 10 gate runs whose attempt 1 succeeded, timed on attempt 1 (TSV: run_id, job, queue_s, run_s).
+# A later attempt copies the jobs that passed with their first times, so never mix it in.
+n=0
+for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -s success -L 50 --json databaseId -q '.[].databaseId'); do
+  test "$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion)" = success || continue
+  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100" \
     --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name,
       ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
+  n=$((n + 1)); test "$n" -lt 10 || break
 done
 
 # Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s)
