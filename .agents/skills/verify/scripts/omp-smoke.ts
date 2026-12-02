@@ -2043,15 +2043,28 @@ const AGENTS_SETUP: InstallSetup = {
 };
 
 /**
- * The text of a Markdown file after its frontmatter, trimmed, with LF line ends as omp sends it; null when the
- * file does not exist.
+ * The text of a Markdown file after its frontmatter, trimmed, with LF line ends as omp's frontmatter reader makes
+ * them (`\r\n` and a lone `\r`); the closing `---` can end the file. A file that cannot be read, such as a missing
+ * file or a folder, gives the problem instead.
  */
-function markdownBody(file: string): string | null {
-  if (!existsSync(file)) return null;
-  return readFileSync(file, "utf8")
-    .replace(/\r\n/g, "\n")
-    .replace(/^---\n[\s\S]*?\n---\n/, "")
+function markdownBody(file: string, label: string): { readonly body: string } | { readonly problem: string } {
+  let source: string;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch (error) {
+    const code = isObject(error) ? error["code"] : undefined;
+    return {
+      problem:
+        code === "ENOENT"
+          ? `the ${label} file ${file} does not exist`
+          : `the ${label} file ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const body = source
+    .replace(/\r\n?/g, "\n")
+    .replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "")
     .trim();
+  return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
 }
 
 /** The expected agent body and skill body of one required agent, or the problem that stops its check. */
@@ -2062,23 +2075,19 @@ interface AgentExpectation {
   readonly problem: string;
 }
 
-/** Reads the agent file and the skill file of `agent` in the plugin `root`; a missing or empty file is a problem. */
+/**
+ * Reads the agent file and the skill file of `agent` in the plugin `root`. A file that is missing, unreadable, or
+ * without a body is a problem of this agent only.
+ */
 function agentExpectation(root: string, agent: string): AgentExpectation {
-  const agentFile = join(root, "agents", `${agent}.md`);
-  const skillFile = join(root, "skills", agent, "SKILL.md");
-  const body = markdownBody(agentFile);
-  const skill = markdownBody(skillFile);
-  const problem =
-    body === null
-      ? `the agent file ${agentFile} does not exist`
-      : body === ""
-        ? `the agent file ${agentFile} has no body`
-        : skill === null
-          ? `the skill file ${skillFile} does not exist`
-          : skill === ""
-            ? `the skill file ${skillFile} has no body`
-            : "";
-  return { agent, body: body ?? "", skill: skill ?? "", problem };
+  const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
+  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill");
+  return {
+    agent,
+    body: "body" in body ? body.body : "",
+    skill: "body" in skill ? skill.body : "",
+    problem: "problem" in body ? body.problem : "problem" in skill ? skill.problem : "",
+  };
 }
 
 /** The function object of the tool `name` that a request offers, or undefined. */

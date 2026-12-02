@@ -411,7 +411,9 @@ not by its number alone. Run `show <n>` for the status and verdicts, and
 confirm the plan target as the contract's Plan target says before any write.
 `code=pass` ends code review only when the trusted pass response of that round
 holds the `Landing:` line for the current reviewed head (the contract's Code
-pass); otherwise continue the code-review loop at that round.
+pass). Otherwise resume that round only when it reviewed the current head; when
+the head changed or cannot be established, run a fresh round on the current
+head.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head

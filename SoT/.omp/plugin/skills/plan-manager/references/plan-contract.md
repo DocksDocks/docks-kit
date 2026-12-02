@@ -534,9 +534,10 @@ evidence.
    check. List every open finding of that pass under Open findings in the run
    summary. It gets no follow-up issue.
 6. Every other pass does not land. A confirmed `HIGH` or `CRITICAL` finding
-   gets a fix and another round in every round. An open `MEDIUM` finding keeps
-   the loop open, except as item 5 says. Continue the loop as Repairs says: fix
-   each reproduced finding, reject the others with evidence, and review again.
+   gets a fix, and an open `MEDIUM` finding keeps the loop open, except as
+   item 5 says. Fix each reproduced finding as Repairs says and reject the
+   others with evidence. The next round follows the ceiling and the stall rule
+   of review loop item 5, like every round.
 
 The pass response of a pass that lands holds the line
 `Landing: Code pass item <i>, reviewed head <sha>`, where `<i>` is the item
@@ -545,8 +546,10 @@ reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass` and the trusted pass response of that round
 holds the `Landing:` line for the current reviewed head. A raw `code=pass`
-without that line, or with another head, continues the loop: apply Code pass
-to that round.
+without that line continues the loop. Apply Code pass to that round only when
+that round reviewed the current head. When the head changed after that round,
+or the run cannot establish which head the round reviewed, dispatch a fresh
+round on the current head as Code-review rounds says.
 
 A replay on the plugin's benchmark that applied the rule of item 4 to every
 LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
@@ -1093,8 +1096,12 @@ procedure complete the wait first: when it establishes the coverage and the
 result of every applicable check and commit status, all finished with no
 failure. A partial read, such as the check runs of the head alone, is no
 evidence, a check that stays unverified keeps the stop, and every merge gate
-stays as it is. A `none` state follows the rules of this section for checks
-that do not appear and for a repository without configured checks.
+stays as it is. A `none` state at the five-minute appearance cutoff moves the
+wait to the 60-minute finish cutoff of the same clock, and polling goes on,
+unless a separate proof shows that the repository has no configured checks: it
+has no workflow and no configured required check. Only that proof allows the
+rule for a repository without configured checks below. The poll shows progress
+only also here.
 
 A failed or cancelled check blocks the merge question until its fix passes code
 review. After you push the fix, update the body as Checklist says before you

@@ -757,45 +757,89 @@ const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 // A top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or single-quoted.
 const FRONTMATTER_KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#"'-][^:]*?|-[^\s:][^:]*?))[ \t]*:(?:[ \t]|$)/;
 // The key of a top-level frontmatter line, unquoted, or undefined for another line, such as an indented line of a
-// mapping.
+// mapping. A double-quoted key keeps its text when its escapes are not JSON escapes; checkCopiedFrontmatter then
+// catches a removed key that this reading missed.
 function frontmatterKey(line) {
   const match = FRONTMATTER_KEY.exec(line);
   if (!match) return undefined;
-  if (match[1] !== undefined) return match[1].replace(/\\(.)/g, '$1');
+  if (match[1] !== undefined) {
+    try {
+      return JSON.parse(`"${match[1]}"`);
+    } catch {
+      return match[1];
+    }
+  }
   return match[2] !== undefined ? match[2].replaceAll("''", "'") : match[3];
 }
 // The top-level entries of agent frontmatter lines, in order. An entry starts at a line with a key at the first
-// column and holds each later line that is indented, empty, or starts a block sequence item (`- item`), so an
-// entry holds the whole value of its key, also a block list.
+// column and holds each later line that is indented, empty, a comment, or starts a block sequence item (`- item`),
+// so an entry holds the whole value of its key, also a block list with a comment between its items.
 function frontmatterEntries(lines) {
   const entries = [];
   for (const line of lines) {
-    const continues = entries.length > 0 && /^(?:[ \t]|-(?:[ \t]|$)|$)/.test(line);
+    const continues = entries.length > 0 && /^(?:[ \t]|#|-(?:[ \t]|$)|$)/.test(line);
     if (continues) entries.at(-1).lines.push(line);
     else entries.push({ key: frontmatterKey(line), lines: [line] });
   }
   return entries;
 }
 
+// The frontmatter keys that renderAgent writes itself: the pins of the copy.
+const PINNED_KEYS = ['name', 'model', EFFORT_KEY];
+
+// Checks a copied frontmatter against its source with the Bun YAML parser, which reads keys as omp reads them: the
+// copy holds no removed key, also one with escapes in its quoted text, its pins read as `pins`, and each other entry
+// equals the entry of the source. The skill path rewrites of pluginRootText come after this check.
+function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
+  const parse = (text, label) => {
+    try {
+      return Bun.YAML.parse(text) ?? {};
+    } catch (error) {
+      throw new Error(`the ${label} frontmatter of the agent is not valid YAML: ${error.message}`, { cause: error });
+    }
+  };
+  const source = parse(sourceText, 'source');
+  const copy = parse(copyText, 'copied');
+  const left = Object.keys(copy).filter((key) => removed(key) && !PINNED_KEYS.includes(key));
+  if (left.length > 0) {
+    throw new Error(`the agent copy still holds the removed frontmatter key ${left.join(', ')}; write the key bare`);
+  }
+  const wrongPins = PINNED_KEYS.filter((key) => copy[key] !== pins[key]);
+  if (wrongPins.length > 0) throw new Error(`the agent copy does not pin ${wrongPins.join(', ')}`);
+  const kept = (fields) => Object.entries(fields).filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key));
+  const expected = Object.fromEntries(kept(source));
+  const actual = Object.fromEntries(kept(copy));
+  const changed = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].filter(
+    (key) => !Bun.deepEquals(expected[key], actual[key]),
+  );
+  if (changed.length > 0) throw new Error(`the agent copy changed the frontmatter entry ${changed.join(', ')}`);
+}
+
 // Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It removes every model and effort key
 // of the source (omp.mjs MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`,
 // the copy reads its skill from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and
 // each skill path names the plugin copy (pluginRootText). Each key goes with its whole value, and a quoted key counts
-// as the same key. The body stays byte for byte.
+// as the same key; checkCopiedFrontmatter proves both with the YAML parser. The body stays byte for byte.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const frontmatter = AGENT_FRONTMATTER.exec(source);
   if (!frontmatter) throw new Error('the agent file has no frontmatter');
+  const removed = (key) => MODEL_KEYS.includes(key) || (pluginRoot !== undefined && AUTOLOAD_KEYS.includes(key));
   const lines = frontmatterEntries(frontmatter[1].split('\n'))
-    .filter(({ key }) => !MODEL_KEYS.includes(key) && (pluginRoot === undefined || !AUTOLOAD_KEYS.includes(key)))
+    .filter(({ key }) => !removed(key))
     .flatMap((entry) => entry.lines);
   const nameAt = lines.findIndex((line) => line.startsWith('name:'));
   if (nameAt < 0) throw new Error('the agent frontmatter has no name');
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
   lines.splice(nameAt, 1, `name: ${name}`, `model: ${modelValue}`, `${EFFORT_KEY}: ${effort}`);
+  checkCopiedFrontmatter(frontmatter[1], lines.join('\n'), removed, { name, model, [EFFORT_KEY]: effort });
   const body = source.slice(frontmatter[0].length);
   const text = `---\n${lines.join('\n')}\n---\n${body}`;
   return pluginRoot === undefined ? text : pluginRootText(text, pluginRoot);
 }
+
+// The key of a bare top-level frontmatter line of a bundled agent. The bundled reader slices the value after the key,
+// so it accepts only this spelling and refuses a quoted key as a missing line.
+const bareFrontmatterKey = (line) => /^([\w-]+):/.exec(line)?.[1];
 
 // The source of a bundled agent for renderAgent, from the text of its vendored file `file` (see BUNDLED_AGENTS): its
 // TOOLS_KEY line without the tools of COMMAND_TOOLS, no SPAWNS_KEY line, and `STRUCTURED_KEY: true` after its name
@@ -806,9 +850,9 @@ function bundledSource(text, file) {
   if (!frontmatter) fail(`${file} has no frontmatter`);
   const lines = frontmatter[1]
     .split('\n')
-    .filter((line) => ![SPAWNS_KEY, STRUCTURED_KEY].includes(frontmatterKey(line)));
-  const toolsAt = lines.findIndex((line) => frontmatterKey(line) === TOOLS_KEY);
-  const nameAt = lines.findIndex((line) => frontmatterKey(line) === 'name');
+    .filter((line) => ![SPAWNS_KEY, STRUCTURED_KEY].includes(bareFrontmatterKey(line)));
+  const toolsAt = lines.findIndex((line) => bareFrontmatterKey(line) === TOOLS_KEY);
+  const nameAt = lines.findIndex((line) => bareFrontmatterKey(line) === 'name');
   if (toolsAt < 0 || nameAt < 0) fail(`${file} has no ${toolsAt < 0 ? TOOLS_KEY : 'name'} line in its frontmatter`);
   const tools = lines[toolsAt]
     .slice(TOOLS_KEY.length + 1)

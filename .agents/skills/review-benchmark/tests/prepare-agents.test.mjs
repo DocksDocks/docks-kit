@@ -31,6 +31,7 @@ import {
   loopRepo,
   MODEL,
   neutralScratch,
+  onBun,
   POLICY_ARMS,
   policyBlock,
   policyLoops,
@@ -289,10 +290,19 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
     ['---', `name: ${skill}`, 'description: Reviews.', ...keys, 'tools: read, glob, grep', '---', '']
       .concat([`Follow \`skill://${skill}/SKILL.md\`.`, ''])
       .join('\n');
-  // The baseline ref: a bare kebab key, a camelCase key with an indented block list, and a quoted effort key.
-  const atRef = (skill) => [`autoload-skills: ${skill}`, 'autoloadSkills:', `  - ${skill}`, '"thinkingLevel": low'];
-  // The work tree: a quoted camelCase key, a kebab key with a block list at the first column, and a bare effort key.
-  const inTree = (skill) => [`'autoloadSkills': ${skill}`, 'autoload-skills:', `- ${skill}`, 'thinkingLevel: low'];
+  // The baseline ref: a bare kebab key, a quoted camelCase key with an indented block list that has a comment between
+  // its items, and an effort key with a YAML escape in its quoted text.
+  const atRef = (skill) => [
+    `autoload-skills: ${skill}`,
+    '"autoloadSkills":',
+    `  - ${skill}`,
+    '# a comment between two items of the list',
+    `  - ${skill}`,
+    '"thinking\\u004cevel": low',
+  ];
+  // The work tree: a quoted camelCase key with a block list at the first column, a single-quoted kebab key, and a
+  // bare effort key.
+  const inTree = (skill) => ['"autoloadSkills":', `- ${skill}`, `'autoload-skills': ${skill}`, 'thinkingLevel: low'];
   for (const role of roles) {
     const skill = `${role}-reviewer`;
     put(repo, `${KIT_ROOT}/agents/${skill}.md`, agentText(skill, atRef(skill)));
@@ -336,11 +346,23 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
         );
         assert.equal(fields['thinking-level'], 'high', file);
         assert.equal(fields.tools, 'read, glob, grep', `${file} keeps the tools after a removed block list`);
-        assert.doesNotMatch(text, /^\s*- /m, `${file} keeps an item of a removed block list`);
+        assert.doesNotMatch(text, /^\s*- |^# a comment/m, `${file} keeps a line of a removed block list`);
         assert.ok(text.endsWith(`\n---\n\nFollow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.\n`), text);
       }
     }
   }
+});
+// Plan #315: a removed key in a quoted spelling that the line reader does not decode (a YAML `\x` escape) still reads
+// as the key in the YAML parser, so renderAgent refuses the copy instead of writing it.
+test('renderAgent refuses a copy that keeps a removed key in a spelling that the line reader misses', () => {
+  const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
+    .concat(['', 'Body.', ''])
+    .join('\n');
+  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [source, options]),
+    /the agent copy still holds the removed frontmatter key autoloadSkills/,
+  );
 });
 test('agents gives a fixer model in no tier family the tier null and refuses --fixer-tier for it', () => {
   const fixture = selfReviewAgents('project', { 'fixer-model': NO_TIER_MODEL });

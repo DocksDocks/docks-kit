@@ -35,6 +35,7 @@ import {
   MODEL,
   neutralScratch,
   noContract,
+  onBun,
   overlayFixture,
   PASS_ROUND,
   PLAN_BLOCK,
@@ -151,12 +152,11 @@ test('agents --variants writes an agent per variant and configuration from the p
       const agent = variantAgent(name, shas[ref], config);
       const text = readText(path.join(agentDir, `${agent}.md`));
       // The agent text at the ref, with the model and the effort of the configuration and the variant plugin root.
-      const rendered = prepare.renderAgent(atRef('agents/plan-reviewer.md'), {
-        name: agent,
-        model,
-        effort,
-        pluginRoot,
-      });
+      // renderAgent checks the copy with the Bun YAML parser, so it runs in a Bun child.
+      const { result: rendered } = onBun('prepare.mjs', 'renderAgent', [
+        atRef('agents/plan-reviewer.md'),
+        { name: agent, model, effort, pluginRoot },
+      ]);
       assert.equal(text, rendered);
       assert.ok(text.includes(`\`${pluginRoot}/skills/plan-reviewer/SKILL.md\``));
       // The copy reads the skill of its plugin root, not the installed skill.

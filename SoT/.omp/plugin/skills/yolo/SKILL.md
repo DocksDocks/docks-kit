@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "de786115adf45839d3075f13a592707bd309afc9ef927a2ecb3f7324f8d55645"
+  content_hash: "df2f621bda305e1168e6f25457136ecb1cac61f8695d6cbd94c0b744eb5c9007"
 ---
 
 # Yolo
@@ -266,11 +266,10 @@ trigger, follow the repository's documented request procedure instead.
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
 6. Request manual CI as above, then wait for checks as the contract says.
-   When the last poll is still pending at the 60-minute cutoff of the
-   contract's Checks and merge, or no poll was classified, report the last
-   known state or `unavailable`, ask no merge question, and leave the pull
-   request open, before any later step. If a check fails, fix it, rerun
-   acceptance, review again, and push.
+   Apply the 60-minute cutoff rule of the contract's Checks and merge before
+   any later step, with its one exception for a wait in which no poll was
+   classified; a pending result never qualifies. If a check fails, fix it,
+   rerun acceptance, review again, and push.
    Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
    with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request
