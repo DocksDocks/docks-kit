@@ -74,18 +74,23 @@ const userVersion = (db: DatabaseSync) =>
 
 /**
  * Run `use` inside `BEGIN IMMEDIATE`: commit after a success; roll back after
- * a failure or an interrupt, and keep the original failure. The begin, the
- * commit, and the rollback are not interrupted.
+ * a failure of `use` or of the commit, or an interrupt, and keep the original
+ * failure. The begin, the commit, and the rollback are not interrupted.
  */
 export const inTransaction = <A, E, R>(db: DatabaseSync, use: Effect.Effect<A, E, R>) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       yield* sqlite(() => db.exec("BEGIN IMMEDIATE"));
-      const exit = yield* Effect.exit(restore(use));
-      if (Exit.isSuccess(exit)) {
-        yield* sqlite(() => db.exec("COMMIT"));
-        return exit.value;
-      }
+      // A failed COMMIT, such as a deferred foreign key, can leave the transaction open.
+      const exit = yield* Effect.exit(
+        Effect.flatMap(restore(use), (value) =>
+          Effect.as(
+            sqlite(() => db.exec("COMMIT")),
+            value,
+          ),
+        ),
+      );
+      if (Exit.isSuccess(exit)) return exit.value;
       // SQLite can roll back by itself (for example on SQLITE_FULL); keep the original failure.
       yield* sqlite(() => db.exec("ROLLBACK")).pipe(Effect.ignore);
       return yield* exit;
@@ -148,12 +153,22 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
   }
 
   let migrated = false;
+  // The open and the chmod of a new kit.db are one acquire, which an interrupt
+  // does not split; a failed chmod closes the handle before it fails.
+  const open = sqlite(() => new DatabaseSync(file)).pipe(
+    Effect.tap((db) =>
+      secure && process.platform !== "win32"
+        ? // SQLite gives the -wal and -shm files the mode of the main file.
+          fs
+            .chmod(file, 0o600)
+            .pipe(Effect.onError(() => sqlite(() => db.close()).pipe(Effect.ignore)))
+        : Effect.void,
+    ),
+  );
   return yield* Effect.acquireUseRelease(
-    sqlite(() => new DatabaseSync(file)),
+    open,
     (db) =>
       Effect.gen(function* () {
-        // SQLite gives the -wal and -shm files the mode of the main file.
-        if (secure && process.platform !== "win32") yield* fs.chmod(file, 0o600);
         // busy_timeout first: the switch to WAL needs a lock.
         yield* sqlite(() =>
           db.exec(

@@ -159,28 +159,52 @@ on the host directly.
 
 ### Process service
 
-Every child of the engine and of the CLI commands starts through the process
+Every child of the engine, of `engine.ts`, of `kitHome.ts`, and of the
+commands `sync`, `update`, `tidy`, and `scratch` starts through the process
 service `exec.ts HostProcess` (`run(command, args, options)`, an Effect; the
-live layer is `HostProcess.layer`). No module calls `node:child_process` for a
-tool resolved by name, so the Windows shim invocation, its verbatim-arguments
-flag, and the absolute path of a resolved name stay together.
+live layer is `HostProcess.layer`). These modules do not call
+`node:child_process` for a tool resolved by name, so the Windows shim
+invocation, its verbatim-arguments flag, and the resolved path stay together.
+On Windows `run` resolves a name with `which` to an absolute, verified file; a
+relative PATH entry resolves against the current directory, and a bare name
+that resolves to a file directly in the current directory is refused. The
+agent docs, plan, and skill commands keep their own spawns.
 
-- `run` owns the child in its scope. An interrupt stops the child and waits
-  for it before a scope above it, such as a held lock, closes. A POSIX
+`run` owns the child in its scope and stops it in one of two ways:
+
+- Interrupt stop, also past the output budget (`maxOutputBytes`): the stop
+  waits before a scope above the child, such as a held lock, closes. A POSIX
   `"own"` child (the default) gets `SIGTERM` on its process group, then
-  `SIGKILL` on the group after `PROCESS_STOP_GRACE_MS`, and the stop waits
-  until the group is gone. A `"shared"` child, which keeps the terminal of
-  the CLI, gets `SIGTERM` alone. On Windows the stop kills the direct child
-  and waits for a `writer` child until its exit. A failed stop is
-  `ProcessStopFailed`. A deadline (`timeoutMs`) stops the child the same way
-  and gives the partial output with `timedOut`.
+  `SIGKILL` on the group after `PROCESS_STOP_GRACE_MS`, and the stop checks
+  the group with no deadline until it is gone; a member that the CLI cannot
+  signal (`EPERM`) keeps it waiting. A POSIX `"shared"` child, which keeps
+  the terminal of the CLI, gets `SIGTERM` alone, and the stop waits for its
+  exit. Past the output budget, the result is the output so far with
+  `ENOBUFS`, with no wait for a descendant that holds a pipe.
+- Deadline stop (`timeoutMs`): a POSIX `"own"` child gets `SIGKILL` on its
+  group once, with no grace period and no wait, and the result is the
+  partial output with `timedOut`. A POSIX `"shared"` child gets `SIGTERM`
+  alone, and the result comes after its exit, with its exit code.
+
+On Windows every stop kills the direct child through its handle, which pins
+its identity; no stop reaches its descendants. An interrupt stop waits for the
+exit of a `writer` child (the default) with no deadline; a deadline stop waits
+only when `waitAtDeadline` is true (default: `writer`). A read-only child
+(`writer: false`, such as a version probe) is not waited for: a live one is
+unreferenced, so the CLI can exit.
+
+- A failed stop fails `run` with `ProcessStopFailed`. `captureWithin` gives
+  `timed-out` for a failed bounded stop instead, so `toolchain check` prints
+  `unknown`.
 - An argument that the host cannot put on a command line fails `run` with
   the typed error `HostArgumentRefused`, and nothing is spawned. The service
   never exits the process: `refusalAsResult` folds the refusal into a failed
   result for a caller that records or warns, and `docks-kit update` and the
   update nudge of `docks-kit sync` print the text of the encoder and exit 2.
-- A SIGINT or SIGTERM interrupts the run (`signalGuard.ts recordSignal`); the
-  CLI exits with the recorded code after the stops and the finalizers. Only a
+- The public runner `cli/src/publicRun.ts` records a SIGINT or SIGTERM
+  around the whole command run (`signalGuard.ts recordSignal`), and the
+  runtime interrupts the run. The CLI exits with the recorded code after the
+  stops and the finalizers, also when a stop or a finalizer failed. Only a
   started mutation (`signalGuard.ts mutationRegion`) runs to its end.
 
 ### Verbosity plumbing

@@ -81,7 +81,7 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 |           |                                     set
 |           `-- runPipeline(omp)
 |               |-- ompSync(omp)                  ompSync.ts; a failure skips the summary; the
-|               |                                 Effect.onError handler of runPipeline
+|               |                                 Effect.catchCause handler of runPipeline
 |               |                                 prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only;
 |               |                                 the failure ends the run
 |               |-- "--- Sync complete ---" summary
@@ -95,17 +95,19 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 All engine code is Effect code (#296, #297, #298): the omp passes
 (`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`, `ompRemovals.ts`,
 `ompPaths.ts`, and `ompChild.ts`), the toolchain passes (`toolchain.ts`,
-`deps.ts`, and `bun.ts`), `home.ts`, `../kitHome.ts`, the logger, the atomic
-writer, the ledger (`failures.ts recordFailure`), and the process service
-(`exec.ts HostProcess`). The YAML merges `ompYaml.ts mergeOmpConfig` and
+`deps.ts`, and `bun.ts`), `../kitHome.ts`, the logger, the atomic writer,
+the ledger (`failures.ts recordFailure`), and the process service
+(`exec.ts HostProcess`). `home.ts engineHome` stays a plain function that
+returns the home folder. The YAML merges `ompYaml.ts mergeOmpConfig` and
 `mergeOmpModels` are not Effect passes: they are plain functions that return
 an `effect/Result` with an `OmpYamlInvalid` failure, and
 `ompFileDeploy.ts syncMergedYaml` converts that result with
 `Effect.fromResult`.
 
 An interrupt of a sync, in-process or from a SIGINT or SIGTERM, stops a
-running child through the process service and waits until the child and its
-group are gone. Each started mutation of a pass runs in
+running child through the process service: on POSIX the stop waits until the
+group of the child is gone, and on Windows until a writer child exited
+(`cli/src/engine-native/DESIGN.md` § Process service). Each started mutation of a pass runs in
 `signalGuard.ts mutationRegion`, which is uninterruptible, so it settles
 first. The scope keeps the sync lock and the folder locks until then. The
 Bun bootstrap runs interruptibly: an interrupt stops its probe or its

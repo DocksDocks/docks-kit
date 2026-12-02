@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1523"
+      lines: "1-1524"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-586"
     - path: cli/src/engine-native/kitLock.ts
@@ -16,13 +16,13 @@ metadata:
     - path: cli/src/engine-native/scratch.ts
       lines: "1-237"
     - path: cli/src/commands/tidy.ts
-      lines: "1-192"
+      lines: "1-190"
     - path: cli/src/commands/scratch.ts
       lines: "1-77"
     - path: SoT/.omp/plugin/extensions/hygiene.ts
       lines: "1-2291"
     - path: cli/test/unit/tidy.test.ts
-      lines: "1-1859"
+      lines: "1-1891"
     - path: cli/test/unit/kitLock.test.ts
       lines: "1-342"
     - path: cli/test/unit/tidyReport.test.ts
@@ -144,7 +144,7 @@ Probe: `bunx vitest run cli/test/unit/tidy.test.ts -t "removes the merged idle w
 
 Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "containers first, then the worktree"` asserts the order, the `--host` prefix, and no git `--force`. `bunx vitest run cli/test/unit/tidy.test.ts -t "prints the held line and plans nothing while another run holds the lock"` asserts step 1. `bunx vitest run cli/test/unit/tidy.test.ts -t "releases the lock before the report runs"` asserts step 6.
 
-Signals: `tidyCommand` runs with `signalGuard.ts recordSignal(PUBLIC_SIGNAL_EXIT_CODES)`, so a SIGINT or SIGTERM interrupts the run, and the `teardown` of `main.ts` exits 130 after every finalizer. The actions of `applyTidy` run interruptibly: an interrupt stops a running `git`, `docker`, or `du` call through the process service (`exec.ts HostProcess`), which sends `SIGTERM` and waits for the child, and the next action does not start. Each `process.kill` stop and each scratch removal is one step with its line (`mutationRegion`), so an interrupt comes only between two steps. After the actions, also after an interrupt or a failure, one `mutationRegion` rotates and appends `tidy.log` with the lines of the finished steps and prints them, inside the apply lock. The lock goes after that region. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "at the recheck of the second scratch entry"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "at the log rotation"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`.
+Signals: the public runner (`cli/src/publicRun.ts runPublicMain`) records a SIGINT or SIGTERM around the whole `tidy` run, the runtime interrupts the run, and the CLI exits 130 after every finalizer. The actions of `applyTidy` run interruptibly: an interrupt stops a running `git` or `docker` call of the apply through the process service (`exec.ts HostProcess`; `cli/src/engine-native/DESIGN.md` § Process service gives the stop per platform), and the next action does not start. Each `process.kill` stop and each scratch removal is one step with its line (`mutationRegion`), and a successful `docker rm` records its line before the network cleanup, so an interrupt comes only after the line of a finished step. After the actions, also after an interrupt or a failure, one `mutationRegion` rotates and appends `tidy.log` with the lines of the finished steps and prints them, inside the apply lock; the lock goes after that region. `--report` runs after the apply lock is released: an interrupt there stops its `du` and other reads (read-only children, which Windows does not wait for), and the report prints nothing more. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "at the recheck of the second scratch entry"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "at the log rotation"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "during its network cleanup"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while a du of --report waits"`.
 
 ### Temporary-path removal
 

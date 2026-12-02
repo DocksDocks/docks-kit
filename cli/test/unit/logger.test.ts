@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Cause, Deferred, Effect, Exit, Fiber, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -597,5 +598,137 @@ describe("closed downstream reader", () => {
       message: "EIO: stream closed",
       cause: failure,
     });
+  });
+});
+
+describe("logger stream failures", () => {
+  /** A stream that keeps each write callback until the test calls it. */
+  const gated = () => {
+    const callbacks: Array<(error?: Error | null) => void> = [];
+    const writes: Array<string> = [];
+    const stream = Object.assign(new EventEmitter(), {
+      write: (chunk: string, callback?: (error?: Error | null) => void) => {
+        writes.push(chunk);
+        if (callback !== undefined) callbacks.push(callback);
+        return true;
+      },
+    });
+    return { stream, callbacks, writes };
+  };
+
+  it("stops a durable write at a synchronous erase error, before the line", () => {
+    const eraseFailure = new Error("progress closed");
+    const lines: Array<string> = [];
+    const progress = {
+      write: (chunk: string) => {
+        if (chunk === "\r\x1b[2K") throw eraseFailure;
+        return true;
+      },
+    };
+    const logger = makeLogger({ progress, stderr: (chunk) => lines.push(chunk) });
+
+    now(logger.progress("working"));
+    expect(Effect.runSync(Effect.flip(logger.warn("after")))).toMatchObject({
+      _tag: "LoggerWriteFailed",
+      message: "progress closed",
+    });
+    expect(lines).toEqual([]);
+  });
+
+  it("opens no section buffer when the erase of withExclusive fails", async () => {
+    let failOnce = true;
+    const lines: Array<string> = [];
+    const progress = {
+      write: (chunk: string) => {
+        if (chunk === "\r\x1b[2K" && failOnce) {
+          failOnce = false;
+          throw new Error("progress closed");
+        }
+        return true;
+      },
+    };
+    const logger = makeLogger({ progress, stderr: (chunk) => lines.push(chunk) });
+    let ran = false;
+
+    const exit = await Effect.runPromise(
+      logger.withTerminal("Syncing...", (lease) =>
+        Effect.exit(
+          lease.withExclusive(
+            Effect.sync(() => {
+              ran = true;
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(ran).toBe(false);
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+      _tag: "LoggerWriteFailed",
+      message: "progress closed",
+    });
+
+    // A later durable write goes to its sink, not into a buffer that nobody flushes.
+    now(logger.warn("printed"));
+    expect(lines).toEqual(["\x1b[1;33m[warn]\x1b[0m printed\n"]);
+  });
+
+  it("reports the earliest asynchronous error of all streams", async () => {
+    const stdout = gated();
+    const stderr = gated();
+    // stderr is the first stream of the logger; stdout fails first.
+    const logger = makeLogger({ stderr: stderr.stream, stdout: stdout.stream });
+    now(logger.warn("w"));
+    now(logger.echo("e"));
+
+    stdout.callbacks.shift()?.(new Error("stdout failed"));
+    stderr.callbacks.shift()?.(new Error("stderr failed"));
+
+    expect(await Effect.runPromise(Effect.flip(logger.settle))).toMatchObject({
+      message: "stdout failed",
+    });
+  });
+
+  it("ends the lease and erases the progress line after a recorded error of another stream", async () => {
+    const stdout = gated();
+    const progressWrites: Array<string> = [];
+    const logger = makeLogger({
+      stdout: stdout.stream,
+      stderr: () => {},
+      progress: (chunk) => progressWrites.push(chunk),
+    });
+
+    const exit = await Effect.runPromiseExit(
+      logger.withTerminal("Syncing...", () =>
+        Effect.andThen(
+          logger.echo("row"),
+          Effect.sync(() => stdout.callbacks.shift()?.(new Error("stdout failed"))),
+        ),
+      ),
+    );
+
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+      message: "stdout failed",
+    });
+    expect(progressWrites.at(-1)).toBe("\r\x1b[2K");
+    // The lease is gone: a new acquire does not get LeaseHeld, only the recorded error.
+    const again = await Effect.runPromiseExit(logger.withTerminal("again", () => Effect.void));
+    expect(Exit.isFailure(again) && Cause.squash(again.cause)).toMatchObject({
+      _tag: "LoggerWriteFailed",
+    });
+  });
+
+  it("settles after a stream that starts a write while settle waits on another", async () => {
+    const stdout = gated();
+    const stderr = gated();
+    const logger = makeLogger({ stderr: stderr.stream, stdout: stdout.stream });
+    now(logger.echo("first"));
+
+    const settling = Effect.runPromise(logger.settle);
+    now(logger.warn("second"));
+    stdout.callbacks.shift()?.(null);
+    stderr.callbacks.shift()?.(null);
+
+    const outcome = await Promise.race([settling.then(() => "settled"), sleep(1_000, "waiting")]);
+    expect(outcome).toBe("settled");
   });
 });

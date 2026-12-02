@@ -1722,6 +1722,38 @@ esac`,
       );
 
       it(
+        "prints and logs a finished docker rm of --apply when a SIGTERM comes during its network cleanup",
+        async () => {
+          const fixture = makeFixture();
+          writeProcessStubs(fixture);
+          const worktreeRoot = join(fixture.home, ".local", "share", "agent-worktrees");
+          mkdirSync(worktreeRoot, { recursive: true });
+          const gone = join(worktreeRoot, "repo", "gone-app");
+          const runner = writeWaitingRunner(fixture);
+          writeShStub(
+            fixture,
+            "docker",
+            `case "$*" in
+  "context inspect"*) printf '%s\\n' ${shQuote(LOCAL_ENDPOINT)} ;;
+  *" ps "*) printf 'c-gone\\texited\\tproj-gone\\t%s\\n' ${shQuote(gone)} ;;
+esac`,
+            `case "$*" in *" network ls "*) exec ${shQuote(process.execPath)} ${shQuote(runner)} network-wait "$@" ;; esac`,
+          );
+
+          const run = launchTidy(fixture, ["--apply"]);
+          await signalRequested(fixture, run);
+          await stopAcknowledged(fixture, run, "network-wait");
+
+          expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          const removed = `removed 1 container of proj-gone in ${gone}`;
+          expect(run.stdout()).toContain(removed);
+          expect(readFileSync(tidyLogPath(fixture.home), "utf8")).toContain(removed);
+          await removeFixtureAfterRecord(fixture, "network-wait");
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      it(
         "removes the scratch entry of --apply --report, then exits 130 on one SIGTERM while a du of the report waits",
         async () => {
           const fixture = makeFixture();

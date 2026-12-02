@@ -1,10 +1,19 @@
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createInterface } from "node:readline";
-import { Effect, Exit, Fiber } from "effect";
+import { Cause, Effect, Exit, Fiber } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureWithin,
@@ -127,6 +136,46 @@ describe("HostProcess host resolution", () => {
     });
     // A refused argument spawns nothing.
     expect(childProcess.spawn).not.toHaveBeenCalled();
+  });
+
+  it("hands a Windows host the absolute path of a tool that a relative PATH entry finds", async () => {
+    const folder = mkdtempSync(join(process.cwd(), ".docks-exec-which-"));
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(join(folder, "docks-kit-probe.exe"), "");
+      process.env["PATH"] = relative(process.cwd(), folder);
+      vi.mocked(childProcess.spawn).mockClear();
+
+      await Effect.runPromise(run("docks-kit-probe", [], { host: hostOs("windows") }));
+
+      expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(
+        join(folder, "docks-kit-probe.exe"),
+      );
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a bare name that a PATH entry finds in the current directory", async () => {
+    const name = `docks-kit-probe-${crypto.randomUUID()}`;
+    const file = join(process.cwd(), `${name}.exe`);
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(file, "");
+      process.env["PATH"] = ".";
+      vi.mocked(childProcess.spawn).mockClear();
+
+      const result = await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
+
+      expect(result.error?.message).toBe(`command not found on PATH: ${name}`);
+      expect(childProcess.spawn).not.toHaveBeenCalled();
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      unlinkSync(file);
+    }
   });
 
   it("hands a POSIX host's command through unchanged", async () => {
@@ -299,6 +348,40 @@ describe("HostProcess output budget", () => {
     expect(result.stdout.length).toBe(1024 * 1024);
   });
 
+  it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
+    const lifetime = TEST_TIMEOUT_MS * 2;
+    let grandchild = 0;
+    try {
+      const code = [
+        "const { spawn } = require('node:child_process');",
+        "const { writeFileSync } = require('node:fs');",
+        `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
+        `writeFileSync(${JSON.stringify(join(dir, "grandchild"))}, String(grandchild.pid));`,
+        "process.stdout.write('x'.repeat(1_153_434));",
+        `setTimeout(() => {}, ${lifetime});`,
+      ].join(" ");
+
+      // The grandchild keeps the stdout pipe open past the case timeout.
+      const result = await Effect.runPromise(
+        run(process.execPath, ["-e", code], {
+          stdio: ["ignore", "pipe", "pipe"],
+          group: "shared",
+          maxOutputBytes: 1024 * 1024,
+        }),
+      );
+      grandchild = Number(readFileSync(join(dir, "grandchild"), "utf8"));
+
+      expect(result.error).toMatchObject({ code: "ENOBUFS" });
+      expect(result.stdout.length).toBe(1024 * 1024);
+      // The stop of a "shared" child reaches the child alone.
+      expect(isRunning(grandchild)).toBe(true);
+    } finally {
+      stopFixtureProcess(grandchild);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a separate budget for each pipe", async () => {
     const result = await Effect.runPromise(
       run(
@@ -321,7 +404,12 @@ describe("HostProcess output budget", () => {
  * writes its pid into `dir` once its `SIGTERM` handler runs, and on `SIGTERM`
  * runs its handler code. The grandchild shares the stdout pipe of the leader.
  */
-const groupFixture = (dir: string, onLeaderTerm: string, onGrandchildTerm: string) => {
+const groupFixture = (
+  dir: string,
+  onLeaderTerm: string,
+  onGrandchildTerm: string,
+  leaderEnd?: string,
+) => {
   const lifetime = TEST_TIMEOUT_MS * 2;
   const grandchild = [
     "const { writeFileSync } = require('node:fs');",
@@ -337,7 +425,7 @@ const groupFixture = (dir: string, onLeaderTerm: string, onGrandchildTerm: strin
       `spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'] });`,
       `process.on('SIGTERM', () => { ${onLeaderTerm} });`,
       `writeFileSync(${JSON.stringify(join(dir, "leader"))}, String(process.pid));`,
-      `setTimeout(() => {}, ${lifetime});`,
+      leaderEnd ?? `setTimeout(() => {}, ${lifetime});`,
     ].join(" "),
   ];
 };
@@ -358,9 +446,9 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   });
 
   /** Start the fixture, wait until both processes run their handlers, and give the pids. */
-  const startGroup = async (onLeaderTerm: string, onGrandchildTerm: string) => {
+  const startGroup = async (onLeaderTerm: string, onGrandchildTerm: string, leaderEnd?: string) => {
     const fiber = Effect.runFork(
-      run(process.execPath, groupFixture(dir, onLeaderTerm, onGrandchildTerm), {
+      run(process.execPath, groupFixture(dir, onLeaderTerm, onGrandchildTerm, leaderEnd), {
         stdio: ["ignore", "pipe", "pipe"],
       }),
     );
@@ -390,16 +478,61 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
     expect(isRunning(grandchild)).toBe(false);
   });
 
-  it("waits for a grandchild that holds the pipes after the leader exited", async () => {
+  it("stops a grandchild that holds the pipes after the leader exited on its own", async () => {
+    vi.mocked(childProcess.spawn).mockClear();
+    const marker = join(dir, "grandchild-term");
     const { fiber, leader, grandchild } = await startGroup(
-      "process.exit(0);",
-      "setTimeout(() => process.exit(0), 600);",
+      "",
+      `writeFileSync(${JSON.stringify(marker)}, ''); setTimeout(() => process.exit(0), 300);`,
+      "setTimeout(() => process.exit(0), 100);",
     );
+    const call = vi.mocked(childProcess.spawn).mock.results[0];
+    if (call?.type !== "return") throw new Error("test leader did not start");
+    const child = call.value;
+    if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+    // The leader has exited, and its grandchild still holds the pipes of the run.
+    expect(isRunning(grandchild)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
 
     await Effect.runPromise(Fiber.interrupt(fiber));
 
+    // The stop reached the grandchild through the group, and waited until it ended.
+    expect(existsSync(marker)).toBe(true);
     expect(isRunning(leader)).toBe(false);
     expect(isRunning(grandchild)).toBe(false);
+  });
+
+  it("keeps the stop waiting while a member of the group that this process cannot signal runs", async () => {
+    const { fiber, leader } = await startGroup("", "");
+    const realKill = process.kill.bind(process);
+    let refuse = true;
+    // A member that this process cannot signal makes kill(-pgid) give EPERM.
+    const spy = vi
+      .spyOn(process, "kill")
+      .mockImplementation((pid: number, signal?: string | number): true => {
+        if (refuse && pid === -leader && signal !== 0) {
+          throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+        }
+        return realKill(pid, signal);
+      });
+    try {
+      let ended = false;
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+        ended = true;
+      });
+      await sleep(500);
+      expect(ended).toBe(false);
+      expect(groupRuns(leader)).toBe(true);
+
+      refuse = false;
+      realKill(-leader, "SIGKILL");
+      await interrupted;
+
+      const exit = await Effect.runPromise(Fiber.await(fiber));
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("sends SIGKILL to a group that ignores SIGTERM after the grace period", async () => {

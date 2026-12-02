@@ -123,15 +123,34 @@ export interface LoggerSinks {
 const isEpipe = (error: unknown): boolean =>
   typeof error === "object" && error !== null && "code" in error && error.code === "EPIPE";
 
-/** The write state of one stream: the first error that is not EPIPE, and the pending writes. */
+/** A recorded write error, with its place in the order of all recorded errors. */
+interface RecordedError {
+  readonly error: unknown;
+  readonly sequence: number;
+}
+
+/**
+ * The write state of one stream: the first asynchronous error that is not
+ * EPIPE, and the pending writes.
+ */
 interface StreamState {
-  failure: { readonly error: unknown } | undefined;
+  failure: RecordedError | undefined;
   pending: number;
   readonly idle: Set<() => void>;
 }
 
 /** One state per stream, so each stream gets one `error` listener for every logger. */
 const streamStates = new WeakMap<WritableStreamLike, StreamState>();
+
+/** The order of the recorded asynchronous errors of all streams. */
+let errorSequence = 0;
+
+/** Record `error` as the failure of `state`, unless it is EPIPE or the state has one. */
+const recordStreamError = (state: StreamState, error: unknown): void => {
+  if (isEpipe(error) || state.failure !== undefined) return;
+  errorSequence += 1;
+  state.failure = { error, sequence: errorSequence };
+};
 
 function streamState(stream: WritableStreamLike): StreamState {
   const known = streamStates.get(stream);
@@ -140,15 +159,14 @@ function streamState(stream: WritableStreamLike): StreamState {
   streamStates.set(stream, state);
   // A downstream reader may close the pipe early (`docks-kit toolchain check |
   // head`). That is a normal end of consumption, not a CLI failure.
-  stream.on?.("error", (error) => {
-    if (!isEpipe(error)) state.failure ??= { error };
-  });
+  stream.on?.("error", (error) => recordStreamError(state, error));
   return state;
 }
 
 /**
  * Write `chunk` to `stream`. A synchronous EPIPE is ignored, and another
- * synchronous error goes to `failed`; the write stays pending until its
+ * synchronous error goes to `failed` and gives false, so the caller stops
+ * before its next write or state change; the write stays pending until its
  * callback runs, which records an error that is not EPIPE.
  */
 function writeToStream(
@@ -156,20 +174,26 @@ function writeToStream(
   state: StreamState,
   chunk: string,
   failed: (error: unknown) => void,
-): void {
+): boolean {
   state.pending += 1;
   const settled = (error?: Error | null): void => {
     state.pending -= 1;
-    if (error !== undefined && error !== null && !isEpipe(error)) state.failure ??= { error };
+    if (error !== undefined && error !== null) recordStreamError(state, error);
     if (state.pending === 0) for (const idle of [...state.idle]) idle();
   };
   try {
     stream.write(chunk, settled);
+    return true;
   } catch (error) {
     state.pending -= 1;
-    if (!isEpipe(error)) failed(error);
+    if (isEpipe(error)) return true;
+    failed(error);
+    return false;
   }
 }
+
+/** A writer of one sink: false after a synchronous stream error that fails the call. */
+type SinkWriter = (chunk: string) => boolean;
 
 export function makeLogger(sinks: LoggerSinks): Logger {
   const streams: Array<{ readonly stream: WritableStreamLike; readonly state: StreamState }> = [];
@@ -180,8 +204,14 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     syncFailure = undefined;
     return failure;
   };
-  const writerOf = (sink: LoggerSink): ((chunk: string) => void) => {
-    if (typeof sink === "function") return sink;
+  const writerOf = (sink: LoggerSink): SinkWriter => {
+    // A function sink that throws ends the call at once (`write`).
+    if (typeof sink === "function") {
+      return (chunk) => {
+        sink(chunk);
+        return true;
+      };
+    }
     const state = streamState(sink);
     if (!streams.some((entry) => entry.stream === sink)) streams.push({ stream: sink, state });
     return (chunk) =>
@@ -202,54 +232,62 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   const exclusiveOwner = {};
   let recorded: LoggerWriteFailed | undefined;
 
-  /** The first recorded write error of this logger, as one `LoggerWriteFailed`. */
+  /**
+   * The first recorded write error of this logger, as one `LoggerWriteFailed`:
+   * the earliest asynchronous error of all its streams.
+   */
   const recordedFailure = (): LoggerWriteFailed | undefined => {
     if (recorded !== undefined) return recorded;
-    const failed = streams.find((entry) => entry.state.failure !== undefined)?.state.failure;
-    if (failed === undefined) return undefined;
-    recorded = new LoggerWriteFailed({ message: failureText(failed.error), cause: failed.error });
+    let first: RecordedError | undefined;
+    for (const { state } of streams) {
+      const failure = state.failure;
+      if (failure !== undefined && (first === undefined || failure.sequence < first.sequence)) {
+        first = failure;
+      }
+    }
+    if (first === undefined) return undefined;
+    recorded = new LoggerWriteFailed({ message: failureText(first.error), cause: first.error });
     return recorded;
   };
-  /** Run the sink writes of `body`; a sink that throws fails the call at once. */
+  /** Run the sink writes of `body`; a synchronous sink error fails the call at once. */
+  const runWrites = (body: () => void): Write =>
+    Effect.try({
+      try: body,
+      catch: (cause) => new LoggerWriteFailed({ message: failureText(cause), cause }),
+    }).pipe(
+      Effect.andThen(() => {
+        const failure = takeSyncFailure();
+        return failure === undefined
+          ? Effect.void
+          : Effect.fail(
+              new LoggerWriteFailed({ message: failureText(failure.error), cause: failure.error }),
+            );
+      }),
+    );
+  /** `runWrites`, after a check for a recorded write error, which fails the call first. */
   const write = (body: () => void): Write =>
     Effect.suspend(() => {
       const failed = recordedFailure();
-      if (failed !== undefined) return Effect.fail(failed);
-      return Effect.try({
-        try: body,
-        catch: (cause) => new LoggerWriteFailed({ message: failureText(cause), cause }),
-      }).pipe(
-        Effect.andThen(() => {
-          const failure = takeSyncFailure();
-          return failure === undefined
-            ? Effect.void
-            : Effect.fail(
-                new LoggerWriteFailed({
-                  message: failureText(failure.error),
-                  cause: failure.error,
-                }),
-              );
-        }),
-      );
+      return failed !== undefined ? Effect.fail(failed) : runWrites(body);
     });
 
-  const eraseProgress = (): void => {
-    if (!progressPending || progressWrite === undefined) return;
-    progressWrite("\r\x1b[2K");
+  /** Erase the progress line; false when the sink failed, with no state change. */
+  const eraseProgress = (): boolean => {
+    if (!progressPending || progressWrite === undefined) return true;
+    if (!progressWrite("\r\x1b[2K")) return false;
     progressPending = false;
+    return true;
   };
   const drawProgress = (message: string): void => {
     if (progressWrite === undefined) return;
-    progressWrite(`\r\x1b[2K\x1b[2m${message}\x1b[0m`);
-    progressPending = true;
+    if (progressWrite(`\r\x1b[2K\x1b[2m${message}\x1b[0m`)) progressPending = true;
   };
   const writeDurable = (durable: () => void): void => {
     if (bufferedWrites !== undefined) {
       bufferedWrites.push(durable);
       return;
     }
-    eraseProgress();
-    durable();
+    if (eraseProgress()) durable();
   };
   /** Run every buffered write; fail with the first sink error after all of them ran. */
   const flushDurable = (writes: Array<() => void>): Write =>
@@ -291,9 +329,9 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     ): Effect.Effect<A, E | LoggerWriteFailed, R> =>
       permit.withPermits(1)(
         Effect.acquireUseRelease(
+          // The buffer opens only after the erase succeeded.
           write(() => {
-            eraseProgress();
-            bufferedWrites ??= [];
+            if (eraseProgress()) bufferedWrites ??= [];
           }).pipe(Effect.as<ExclusiveSection>({ owner: exclusiveOwner, active: true })),
           (entered) =>
             Effect.flatMap(ExclusiveSections, (sections) =>
@@ -346,11 +384,22 @@ export function makeLogger(sinks: LoggerSinks): Logger {
               }),
           );
         }),
+      // The release ends the lease and tries the erase also after a recorded
+      // write error of another stream, then fails with that error.
       release: () =>
-        write(() => {
-          if (activeLease !== lease) return;
+        Effect.suspend(() => {
+          if (activeLease !== lease) return Effect.void;
           activeLease = undefined;
-          eraseProgress();
+          return runWrites(() => {
+            eraseProgress();
+          }).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                const failed = recordedFailure();
+                return failed === undefined ? Effect.void : Effect.fail(failed);
+              }),
+            ),
+          );
         }),
     };
     activeLease = lease;
@@ -388,20 +437,21 @@ export function makeLogger(sinks: LoggerSinks): Logger {
       const failed = recordedFailure();
       resume(failed === undefined ? Effect.void : Effect.fail(failed));
     };
-    const busy = streams.filter((entry) => entry.state.pending > 0);
-    if (busy.length === 0) {
+    if (!streams.some((entry) => entry.state.pending > 0)) {
       done();
       return;
     }
+    // Every stream of the logger, also one that starts a write while settle waits.
+    const unsubscribe = (): void => {
+      for (const entry of streams) entry.state.idle.delete(idle);
+    };
     const idle = (): void => {
       if (streams.some((entry) => entry.state.pending > 0)) return;
-      for (const entry of busy) entry.state.idle.delete(idle);
+      unsubscribe();
       done();
     };
-    for (const entry of busy) entry.state.idle.add(idle);
-    return Effect.sync(() => {
-      for (const entry of busy) entry.state.idle.delete(idle);
-    });
+    for (const entry of streams) entry.state.idle.add(idle);
+    return Effect.sync(unsubscribe);
   });
 
   return {
@@ -420,8 +470,7 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     warn: (msg) => write(() => writeDurable(() => errWrite(`\x1b[1;33m[warn]\x1b[0m ${msg}\n`))),
     err: (msg) =>
       write(() => {
-        eraseProgress();
-        errWrite(`\x1b[1;31m[err]\x1b[0m ${msg}\n`);
+        if (eraseProgress()) errWrite(`\x1b[1;31m[err]\x1b[0m ${msg}\n`);
       }),
     echo: (line) => write(() => writeDurable(() => outWrite(`${line}\n`))),
     withTerminal,

@@ -36,9 +36,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Fiber, FileSystem, Layer } from "effect";
+import { Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
@@ -249,6 +249,40 @@ describe("sync under the sync lock", () => {
 
         expect(records).toContain(heldLine(home));
         expect(snapshot(home)).toEqual(before);
+      });
+    });
+  });
+
+  it("ends an interrupted run with no wait for its writes to a stalled sink", async () => {
+    await withHome(async (home) => {
+      process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"] = "60000";
+      await holdingLock(home, async () => {
+        // A stream whose write callbacks stay pending, as a stalled terminal.
+        const pending: Array<() => void> = [];
+        const stalled = {
+          write: (_chunk: string, callback?: (error?: Error | null) => void) => {
+            if (callback !== undefined) pending.push(() => callback(null));
+            return true;
+          },
+        };
+        const services = makeEngineServices({
+          sinks: { stdout: stalled, stderr: stalled, progress: stalled },
+        });
+        Effect.runSync(services.logger.echo("before the run"));
+        const fiber = Effect.runFork(
+          runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
+        );
+        // The run waits at its lock poll; its earlier write stays pending.
+        await sleep(200);
+
+        const bound = Symbol("bound");
+        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+        expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
+
+        const exit = await Effect.runPromise(Fiber.await(fiber));
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        expect(pending.length).toBeGreaterThan(0);
+        for (const done of pending.splice(0)) done();
       });
     });
   });

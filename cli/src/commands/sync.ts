@@ -2,21 +2,26 @@ import { Command, Flag } from "effect/cli";
 import { Effect } from "effect";
 import { join } from "node:path";
 import { bail, engine } from "../engine";
-import { HostProcess } from "../engine-native/exec";
+import { HostProcess, SPAWN_SYNC_MAX_OUTPUT } from "../engine-native/exec";
 import { pathExists } from "../engine-native/fileText";
 import type { Logger } from "../engine-native/logger";
 import { kitHome } from "../kitHome";
 import { LoggerService } from "../services";
 
 /**
- * Best-effort update autodetection: nudge (never block, never fail) when the
- * kit checkout is behind its upstream. Silent on detached HEADs, no upstream,
- * no network, no git. git starts through the process service in the group of
- * the CLI (`"shared"`), so a Windows host never runs a `git.exe` from the
- * current directory and an interrupt stops git. The exit status of the fetch
- * decides, as with `spawnSync`: a fetch that the 4 s deadline stops but that
- * exits 0 still goes on to `rev-list`. A value that the host cannot encode
- * exits 2; a failed stop of git is a warning, and the sync goes on.
+ * Best-effort update autodetection: warn when the kit checkout is behind its
+ * upstream. Silent on detached HEADs, no upstream, no network, no git, and a
+ * `rev-list` output past `SPAWN_SYNC_MAX_OUTPUT`. git starts through the
+ * process service in the group of the CLI (`"shared"`), so a Windows host
+ * never runs a `git.exe` from the current directory and an interrupt stops
+ * git. The fetch has a 4 s deadline: on POSIX the deadline sends `SIGTERM`
+ * and waits for the exit of git; on Windows it kills git and does not wait.
+ * On an interrupt the fetch is a writer (it writes refs), so the stop waits
+ * for its exit on every host. The exit status of the fetch decides, as with
+ * `spawnSync`: a fetch that the deadline stops but that exits 0 still goes on
+ * to `rev-list`. Two cases are not best effort: a value that the host cannot
+ * encode exits 2, and a failed stop of git is a warning before the sync goes
+ * on.
  */
 export const updateNudge = Effect.fn("updateNudge")(
   function* (logger: Logger) {
@@ -27,14 +32,16 @@ export const updateNudge = Effect.fn("updateNudge")(
       stdio: "ignore",
       timeoutMs: 4000,
       group: "shared",
-      // At its deadline on Windows the fetch is not waited for: the nudge must not block the sync.
-      writer: false,
+      // Only at its deadline on Windows is the fetch not waited for: the nudge must not block the sync.
+      waitAtDeadline: false,
     });
     if (fetch.exitCode !== 0) return;
     const res = yield* hostProcess.run("git", ["-C", home, "rev-list", "--count", "HEAD..@{u}"], {
       stdio: ["ignore", "pipe", "ignore"],
       group: "shared",
       writer: false,
+      // An output past the budget gives ENOBUFS and no exit code 0: no warning.
+      maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
     });
     const behind = res.stdout.trim();
     if (res.exitCode === 0 && behind !== "" && behind !== "0") {

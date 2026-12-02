@@ -12,10 +12,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, FileSystem } from "effect";
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { kitDbFile, readCache, withKitDb, writeCache } from "../../src/engine-native/kitDb";
+import {
+  inTransaction,
+  kitDbFile,
+  readCache,
+  withKitDb,
+  writeCache,
+} from "../../src/engine-native/kitDb";
 
 /** Run `effect` on the real file system. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> =>
@@ -156,4 +162,65 @@ describe("kit store", () => {
     expect(await run(writeCache(home, "toolchain:bun", "1.4.5", NOW))).toBeUndefined();
     expect(statSync(kitDbFile(home)).isDirectory()).toBe(true);
   });
+});
+
+describe("kit store regions", () => {
+  it("rolls back a transaction whose COMMIT fails and keeps the commit error", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(
+        "PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+      );
+      // A deferred foreign key fails at COMMIT, and SQLite keeps the transaction open.
+      const exit = await Effect.runPromiseExit(
+        inTransaction(
+          db,
+          Effect.sync(() => db.exec("INSERT INTO child (parent) VALUES (7)")),
+        ),
+      );
+
+      expect(Exit.isFailure(exit) && exit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "KitDbFailed", message: expect.stringContaining("FOREIGN KEY") },
+      });
+      expect(db.prepare("SELECT count(*) AS n FROM child").get()?.["n"]).toBe(0);
+      // No transaction stays open on the handle.
+      expect(() => db.exec("BEGIN; ROLLBACK;")).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "sets mode 0600 on a new kit.db also when an interrupt comes during its chmod",
+    async () => {
+      const reached = Deferred.makeUnsafe<void>();
+      const gate = Deferred.makeUnsafe<void>();
+      const file = kitDbFile(home);
+      // The chmod of the new kit.db waits at a gate, so the interrupt comes inside it.
+      const gatedFiles = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            chmod: (path, mode) =>
+              path === file
+                ? Deferred.succeed(reached, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate)),
+                    Effect.andThen(real.chmod(path, mode)),
+                  )
+                : real.chmod(path, mode),
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const fiber = Effect.runFork(
+        writeCache(home, "toolchain:bun", "1.4.5", NOW).pipe(Effect.provide(gatedFiles)),
+      );
+      await Effect.runPromise(Deferred.await(reached));
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+      await Effect.runPromise(Deferred.succeed(gate, undefined));
+      await interrupted;
+
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    },
+  );
 });

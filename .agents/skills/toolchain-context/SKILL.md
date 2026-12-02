@@ -12,7 +12,7 @@ metadata:
     - path: cli/src/engine-native/toolchain.ts
       lines: "1-289"
     - path: cli/src/engine-native/bun.ts
-      lines: "1-231"
+      lines: "1-233"
     - path: cli/src/engine-native/deps.ts
       lines: "1-262"
     - path: cli/src/engine-native/kitDb.ts
@@ -37,8 +37,10 @@ The toolchain passes are Effects (#298): `present`, `installedVersion`,
 dependency methods `probe`, `version`, and `path` of `services.ts
 DependencyManager`. Their calls into the process service (`exec.ts
 HostProcess`), `home.ts`, `kitDb.ts`, and the logger are Effects too (#297),
-with typed errors: a failed stop of a probe is `ProcessStopFailed`, and
-`kitDb.ts` fails with `KitDbTooNew` or `KitDbFailed`, which `readCache` reads
+with typed errors. A bounded version probe whose stop fails reads as no
+version, because `captureWithin` gives `timed-out` (`toolchain check` prints
+`unknown`); only a failed interrupt stop of a child is `ProcessStopFailed`
+(`cli/src/engine-native/DESIGN.md` § Process service). `kitDb.ts` fails with `KitDbTooNew` or `KitDbFailed`, which `readCache` reads
 as a cache miss and `writeCache` ignores. `field`, `isNewer`, and
 `belowFloor` stay plain functions.
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 import { Command, CliOutput } from "effect/cli";
-import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Layer } from "effect";
-import { defaultTeardown, type Teardown } from "effect/Runtime";
 import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
@@ -15,6 +14,7 @@ import {
   recordedSignalCode,
   recordSignal,
 } from "./engine-native/signalGuard";
+import { runPublicMain } from "./publicRun";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
@@ -34,16 +34,6 @@ const kitFormatter: CliOutput.Formatter = {
     defaultFormatter.formatHelpDoc(
       doc.usage === ROOT_USAGE ? { ...doc, usage: `${TIER_USAGE}\n  ${ROOT_USAGE}` } : doc,
     ),
-};
-
-/**
- * The exit of a public run: the code of a recorded signal, after every
- * finalizer, also when a finalizer failed after the signal; else the default.
- */
-const signalTeardown: Teardown = (exit, onExit) => {
-  const signalled = recordedSignalCode();
-  if (signalled !== undefined) onExit(signalled);
-  else defaultTeardown(exit, onExit);
 };
 
 // Harness-private raw channel:
@@ -98,5 +88,5 @@ Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pip
       CliOutput.layer(kitFormatter),
     ),
   ),
-  (program) => BunRuntime.runMain(program, { teardown: signalTeardown }),
+  runPublicMain,
 );

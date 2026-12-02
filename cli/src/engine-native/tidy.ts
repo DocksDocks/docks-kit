@@ -1484,8 +1484,9 @@ const applyActions = Effect.fnUntraced(function* (
       failed(actionSubject(action), firstLine(result));
       continue;
     }
-    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
+    // The containers are gone: the line comes before the network cleanup, which an interrupt can stop.
     done("removed", actionSubject(action));
+    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
   }
 
   const scratch = (yield* agentRoots(inputs)).scratchRoot;

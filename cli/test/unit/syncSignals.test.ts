@@ -31,7 +31,7 @@
  * short supervisor shutdown bound, waits until the supervisor, the CLI or its
  * stand-in, and the stubs have ended, and then removes its root.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -39,6 +39,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -703,6 +704,40 @@ describe.skipIf(process.platform === "win32")(
       releaseKitLock(lock);
       return true;
     };
+    /**
+     * Run a competing `docks-kit sync` to its end, with one lock try
+     * (`DOCKS_KIT_SYNC_LOCK_WAIT_MS=0`), the golden stubs, and `env` over a
+     * home of its own named `name` in the root. The case waits for it; it
+     * signals nothing.
+     */
+    const competingSync = (fixture: Fixture, name: string, env: Record<string, string>) => {
+      const home = join(fixture.root, `competitor-${name}`);
+      const stubs = join(fixture.root, `competitor-stubs-${name}`);
+      mkdirSync(home, { recursive: true });
+      mkdirSync(stubs, { recursive: true });
+      makeStubDir({}, { nativeHost: true, dir: stubs });
+      const result = spawnSync(BUN_RUNTIME, ["--no-env-file", resolve(cliEntry()), "sync"], {
+        cwd: fixture.work,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          PATH: stubs,
+          LC_ALL: "C",
+          TERM: "dumb",
+          BUN_INSTALL_CACHE_DIR: fixture.bunCache,
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
+          DOCKS_KIT_SYNC_LOCK_WAIT_MS: "0",
+          ...env,
+        },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { code: result.status, output: `${result.stdout}${result.stderr}` };
+    };
+    /** The held line of a sync that finds the lock `path` held. */
+    const heldAt = (path: string) =>
+      `another docks-kit sync holds ${path}; run sync again after it ends`;
+
     /** A data root at `$XDG_DATA_HOME/omp` that exists before the sync, apart from the agent folder. */
     const xdgDataRoot = (fixture: Fixture) => {
       const xdg = join(fixture.root, "xdg");
@@ -728,10 +763,35 @@ describe.skipIf(process.platform === "win32")(
           // The CLI stops its child with a catchable signal; the child acknowledges it.
           const stopped = join(waiting.folder, "stopped");
           await waitForMarker(waiting, stopped, deadline);
-          // While the child shuts down, a same-home sync and syncs of other homes find each lock held.
-          expect(lockFree(locks.home)).toBe(false);
-          expect(lockFree(locks.agent)).toBe(false);
-          expect(lockFree(locks.data)).toBe(false);
+
+          // While the child shuts down, each competitor finds its own lock held: a
+          // same-home sync the home lock, a sync of another home that shares the
+          // agent folder the agent-folder lock, and a sync of another home that
+          // shares the data root the data-root lock.
+          const agentFolder = join(fixture.home, ".omp", "agent");
+          const competitors = {
+            home: () =>
+              competingSync(fixture, "same", {
+                HOME: fixture.home,
+                USERPROFILE: fixture.home,
+                ...env,
+              }),
+            agent: () => competingSync(fixture, "agent", { PI_CODING_AGENT_DIR: agentFolder }),
+            data: () => competingSync(fixture, "data", env),
+          };
+          const held = {
+            home: heldAt(locks.home),
+            agent: heldAt(folderSyncLockPath(realpathSync.native(agentFolder))),
+            data: heldAt(folderSyncLockPath(realpathSync.native(dataRoot))),
+          };
+          for (const name of ["home", "agent", "data"] as const) {
+            const refused = competitors[name]();
+            expect(refused.code, refused.output).toBe(1);
+            expect(refused.output).toContain(held[name]);
+            for (const other of ["home", "agent", "data"] as const) {
+              if (other !== name) expect(refused.output).not.toContain(held[other]);
+            }
+          }
 
           writeFileSync(join(waiting.folder, "barrier"), "");
           expect(
@@ -740,11 +800,12 @@ describe.skipIf(process.platform === "win32")(
             ),
           ).toBe(`exit code ${code}, signal null`);
           expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
-          expect([lockFree(locks.home), lockFree(locks.agent), lockFree(locks.data)]).toEqual([
-            true,
-            true,
-            true,
-          ]);
+
+          // After the shutdown, each competitor takes its lock and runs to its end.
+          for (const name of ["home", "agent", "data"] as const) {
+            const later = competitors[name]();
+            expect(later.code, later.output).toBe(0);
+          }
         },
         CASE_TIMEOUT_MS,
       );
@@ -872,6 +933,33 @@ describe.skipIf(process.platform === "win32")(
         CASE_TIMEOUT_MS,
       );
     }
+
+    it(
+      "exits 130 on a SIGTERM that comes before the engine starts, also when the logger finalizer fails",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const fixture = makeFixture();
+        const run = launch(
+          fixture,
+          [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY, "sync"],
+          {},
+          (folder) => ({
+            SIGNAL_ENTRY_BEFORE_ENGINE: "1",
+            SIGNAL_ENTRY_SLEEP_MARKER: join(folder, "ready"),
+          }),
+        );
+        await waitForMarker(run, join(run.folder, "ready"), deadline);
+
+        // The signal comes in the sleep before the engine, as in the update nudge of sync.
+        requestSignal(run, "SIGTERM");
+
+        // A record inside the engine only would miss it, and the failing finalizer would give 1.
+        expect(
+          described(await endingWithin(run, Math.min(EXIT_BOUND_MS, deadline - performance.now()))),
+        ).toBe("exit code 130, signal null");
+      },
+      CASE_TIMEOUT_MS,
+    );
 
     it(
       "keeps the ticket and the root when a stub cannot publish its exit record",

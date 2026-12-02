@@ -4,7 +4,6 @@ import { runEngineNative, type EngineFailure } from "./engine-native";
 import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
 import { targetForHost } from "./engine-native/os/targets";
-import { PUBLIC_SIGNAL_EXIT_CODES, recordSignal } from "./engine-native/signalGuard";
 
 /**
  * The single seam between the typed CLI and EngineNative. Engine execution
@@ -68,13 +67,8 @@ export const engine = (args: ReadonlyArray<string>) =>
     if (bashEngineRequested()) {
       return yield* bail(bashRemovedMessage, 2);
     }
-    // A signal interrupts the run through `BunRuntime.runMain`; the recorded code is the exit code.
-    const code = yield* Effect.scoped(
-      Effect.andThen(
-        recordSignal(PUBLIC_SIGNAL_EXIT_CODES),
-        runEngineNative(args, { envGlobals: false }),
-      ),
-    ).pipe(
+    // A signal interrupts the run; `publicRun.ts` exits with the recorded code.
+    const code = yield* runEngineNative(args, { envGlobals: false }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt

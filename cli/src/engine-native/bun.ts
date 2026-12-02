@@ -136,18 +136,20 @@ export const bunBootstrap = (
   ctx: Ctx,
   services: EngineServices,
 ): Effect.Effect<BunRuntimeState, BunBootstrapFailure, HostProcess> =>
-  Effect.suspend(() => {
-    const shared = ctx.bunRuntime;
-    if (shared !== undefined) return Deferred.await(shared);
-    // The check and the claim run in one synchronous step, so a second caller sees the claim.
-    const outcome = Deferred.makeUnsafe<BunRuntimeState, BunBootstrapFailure>();
-    ctx.bunRuntime = outcome;
-    return Effect.uninterruptibleMask((restore) =>
-      Effect.exit(restore(runBunBootstrap(ctx, services))).pipe(
+  // The check, the claim, and the completion run in the mask, so no interrupt
+  // comes between the claim and the start of the bootstrap.
+  Effect.uninterruptibleMask((restore) =>
+    Effect.suspend(() => {
+      const shared = ctx.bunRuntime;
+      if (shared !== undefined) return restore(Deferred.await(shared));
+      // The check and the claim run in one synchronous step, so a second caller sees the claim.
+      const outcome = Deferred.makeUnsafe<BunRuntimeState, BunBootstrapFailure>();
+      ctx.bunRuntime = outcome;
+      return Effect.exit(restore(runBunBootstrap(ctx, services))).pipe(
         Effect.flatMap((exit) => Effect.andThen(Deferred.done(outcome, exit), exit)),
-      ),
-    );
-  });
+      );
+    }),
+  );
 
 /**
  * The temporary installer folder for `use`. The folder is made before `use`

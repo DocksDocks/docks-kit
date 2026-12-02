@@ -12,6 +12,7 @@ import {
   ProcessStopFailed,
   type ProcessOptions,
   type ProcessResult,
+  SPAWN_SYNC_MAX_OUTPUT,
 } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
 
@@ -75,12 +76,18 @@ describe("sync update nudge", () => {
       {
         command: "git",
         args: ["-C", kitCheckout, "fetch", "--quiet"],
-        options: { stdio: "ignore", timeoutMs: 4000, group: "shared", writer: false },
+        // A writer on an interrupt; only its deadline stop on Windows does not wait.
+        options: { stdio: "ignore", timeoutMs: 4000, group: "shared", waitAtDeadline: false },
       },
       {
         command: "git",
         args: ["-C", kitCheckout, "rev-list", "--count", "HEAD..@{u}"],
-        options: { stdio: ["ignore", "pipe", "ignore"], group: "shared", writer: false },
+        options: {
+          stdio: ["ignore", "pipe", "ignore"],
+          group: "shared",
+          writer: false,
+          maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
+        },
       },
     ]);
   });
@@ -99,6 +106,19 @@ describe("sync update nudge", () => {
 
     expect(calls.map((call) => call.args[2])).toEqual(["fetch", "rev-list"]);
     expect(output).toContain("kit checkout is 2 commit(s) behind its upstream");
+  });
+
+  it("gives no warning for a rev-list output past its budget", async () => {
+    const overflow = Object.assign(new Error("spawn git ENOBUFS"), { code: "ENOBUFS" });
+
+    expect(
+      await runNudge(
+        recordingProcess(
+          [],
+          [gitResult(""), gitResult("7".repeat(64), { exitCode: null, error: overflow })],
+        ),
+      ),
+    ).toBe("");
   });
 
   it("prints the encoder's text and exits 2 for a refused argument", async () => {

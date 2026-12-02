@@ -89,8 +89,10 @@ the run with `PluginFileRemoveFailed`, and a failed folder removal with
 The calls of the passes into `atomicWrite.ts`, the process service
 (`exec.ts HostProcess`, through `ompChild.ts spawnOmp`), and the logger (also
 through `recordFailure` and `deps.warnMissing`) are Effects (#297), and so are
-the dependency probes (#298). An interrupt stops a running `omp` child and
-waits until its group is gone; a started write settles first
+the dependency probes (#298). An interrupt stops a running `omp` child as
+the process service says (`cli/src/engine-native/DESIGN.md` § Process
+service: on POSIX the stop waits until its group is gone, and on Windows until
+the `omp` child exited, not its descendants); a started write settles first
 (`signalGuard.ts mutationRegion`).
 Every text read that a comparison or a parser uses goes through
 `fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as

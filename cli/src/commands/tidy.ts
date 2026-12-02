@@ -10,7 +10,6 @@ import type { ProcessStopFailed } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { releaseKitLock, tryAcquireKitLock } from "../engine-native/kitLock";
 import { scratchRoot, tidyApplyLockPath } from "../engine-native/scratch";
-import { PUBLIC_SIGNAL_EXIT_CODES, recordSignal } from "../engine-native/signalGuard";
 import {
   actionSubject,
   actionVerb,
@@ -154,16 +153,15 @@ export const runTidy = Effect.fn("runTidy")(function* (
 });
 
 /**
- * Resolve the inputs and run tidy with the signal record (`recordSignal`): a
- * SIGINT or SIGTERM interrupts the run, which stops a running tool call, logs
- * and prints the finished apply steps, and exits 130. A typed
+ * Resolve the inputs and run tidy. A SIGINT or SIGTERM interrupts the run,
+ * which stops a running tool call and logs and prints the finished apply
+ * steps; the public runner (`publicRun.ts`) then exits 130. A typed
  * failure ends the command as a defect of its original cause (the Node error
  * of a failed file operation), so the runtime prints it and exits 1.
  */
 export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config) =>
   Effect.scoped(
     Effect.gen(function* () {
-      yield* recordSignal(PUBLIC_SIGNAL_EXIT_CODES);
       const host = yield* defaultTidyHost;
       const home = engineHome();
       let repository: string | undefined;

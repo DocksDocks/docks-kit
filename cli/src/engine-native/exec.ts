@@ -15,7 +15,7 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, extname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { Context, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema } from "effect";
 
@@ -117,6 +117,13 @@ export interface ProcessOptions {
    */
   readonly writer?: boolean;
   /**
+   * Windows only: whether the stop at the deadline (`timeoutMs`) waits for the
+   * exit of the child; `writer` when absent. False lets a writer whose
+   * deadline must not block the CLI (the nudge `git fetch`) resolve after the
+   * kill. An interrupt stop always follows `writer`.
+   */
+  readonly waitAtDeadline?: boolean;
+  /**
    * The output budget of each captured pipe. Output past it on one pipe stops
    * the child and gives the output so far with an `ENOBUFS` error. No budget
    * when absent.
@@ -172,6 +179,7 @@ interface RunningChild {
   readonly command: string;
   readonly group: "own" | "shared";
   readonly writer: boolean;
+  readonly waitAtDeadline: boolean;
   readonly stdout: CapturedPipe;
   readonly stderr: CapturedPipe;
   error: Error | undefined;
@@ -179,6 +187,8 @@ interface RunningChild {
   readonly exited: Deferred.Deferred<void>;
   /** Done at `close`, after the exit and the end of every pipe. */
   readonly closed: Deferred.Deferred<number | null>;
+  /** Done when the output of a pipe passed its budget. */
+  readonly overflowed: Deferred.Deferred<void>;
   /** True when the use of `run` gave its result, so the release has nothing to stop. */
   settled: boolean;
 }
@@ -217,7 +227,10 @@ const disposePipes = (running: RunningChild): void => {
 /**
  * Send `signal` to the POSIX group of an `"own"` child. The group id stays
  * reserved while a member runs, so it cannot name an unrelated process. Gives
- * false when the group is gone.
+ * false when the group is gone (`ESRCH`). `EPERM` means that a member runs
+ * that this process cannot signal: the group still runs, so the stop goes on
+ * and checks it until it is gone. Another error fails with
+ * `ProcessStopFailed`.
  */
 const signalGroup = (running: RunningChild, pid: number, signal: NodeJS.Signals | 0) =>
   Effect.try({
@@ -231,8 +244,7 @@ const signalGroup = (running: RunningChild, pid: number, signal: NodeJS.Signals 
     Effect.catchTag("ProcessStopFailed", (failed) =>
       errnoCode(failed.cause) === "ESRCH"
         ? Effect.succeed(false)
-        : // EPERM for the probe: a member runs that this process cannot signal.
-          signal === 0 && errnoCode(failed.cause) === "EPERM"
+        : errnoCode(failed.cause) === "EPERM"
           ? Effect.succeed(true)
           : Effect.fail(failed),
     ),
@@ -255,36 +267,38 @@ const pollGroupGone = (running: RunningChild, pid: number, times?: number) =>
  * Stop the POSIX group of an `"own"` child, whatever the state of its leader:
  * `SIGTERM`, up to `PROCESS_STOP_GRACE_MS` of checks, then `SIGKILL` and
  * checks with no deadline until no process of the group runs. `SIGKILL`
- * cannot be caught, and an orphan goes to a system process that reaps it.
+ * cannot be caught, and an orphan goes to a system process that reaps it. A
+ * member that this process cannot signal keeps the stop waiting until it
+ * ends, so no lock above the child goes while the group runs.
  */
 const stopGroup = (running: RunningChild, pid: number) =>
   Effect.gen(function* () {
     if (!(yield* groupRuns(running, pid))) return;
-    if (yield* signalGroup(running, pid, "SIGTERM")) {
-      const runs = yield* pollGroupGone(
-        running,
-        pid,
-        Math.ceil(PROCESS_STOP_GRACE_MS / PROCESS_GONE_POLL_MS),
-      );
-      if (!runs) return;
-      if (!(yield* signalGroup(running, pid, "SIGKILL"))) return;
-      yield* pollGroupGone(running, pid);
-    }
+    if (!(yield* signalGroup(running, pid, "SIGTERM"))) return;
+    const runs = yield* pollGroupGone(
+      running,
+      pid,
+      Math.ceil(PROCESS_STOP_GRACE_MS / PROCESS_GONE_POLL_MS),
+    );
+    if (!runs) return;
+    if (!(yield* signalGroup(running, pid, "SIGKILL"))) return;
+    yield* pollGroupGone(running, pid);
   });
 
 /**
- * The Windows stop, at a deadline or at an interrupt: kill the direct child
- * through its handle and close the pipe ends. A writer is then waited for
- * until its exit with no deadline, also when the kill failed. A read-only
- * child is not waited for: a live one is unreferenced, so the CLI can exit,
- * and a failed kill of a live one gives `ProcessStopFailed`.
+ * The Windows stop: kill the direct child through its handle and close the
+ * pipe ends. With `wait` (a writer at an interrupt, or at a deadline unless
+ * `waitAtDeadline` is false), the stop then waits for the exit of the child
+ * with no deadline, also when the kill failed. Without it, a live child is
+ * unreferenced, so the CLI can exit, and a failed kill of a live one gives
+ * `ProcessStopFailed`.
  */
-const stopOnWindows = (running: RunningChild) =>
+const stopOnWindows = (running: RunningChild, wait: boolean) =>
   Effect.gen(function* () {
     // The kill goes through the handle of the direct child, which pins its identity.
     const killed = childExited(running.child) || running.child.kill();
     disposePipes(running);
-    if (running.writer) return yield* Deferred.await(running.exited);
+    if (wait) return yield* Deferred.await(running.exited);
     if (childExited(running.child)) return;
     running.child.unref();
     if (!killed) {
@@ -297,13 +311,14 @@ const stopOnWindows = (running: RunningChild) =>
   });
 
 /**
- * The stop at an interrupt. A POSIX `"own"` child: the group stop, then the
- * exit of the direct child. A POSIX `"shared"` child: `SIGTERM` to the child
- * alone, then its exit. Windows: `stopOnWindows`.
+ * The stop at an interrupt or past the output budget. A POSIX `"own"` child:
+ * the group stop, then the exit of the direct child. A POSIX `"shared"`
+ * child: `SIGTERM` to the child alone, then its exit. Windows:
+ * `stopOnWindows`, which waits for a writer.
  */
 const stopChild = (running: RunningChild) =>
   Effect.gen(function* () {
-    if (WINDOWS_PROCESS) return yield* stopOnWindows(running);
+    if (WINDOWS_PROCESS) return yield* stopOnWindows(running, running.writer);
     const pid = running.child.pid;
     if (pid !== undefined && running.group === "own") {
       yield* stopGroup(running, pid);
@@ -321,13 +336,14 @@ const stopChild = (running: RunningChild) =>
  * `SIGKILL` to the group once, close the pipe ends, unreference the child,
  * and give the partial output at once, also when a process of the group still
  * holds a pipe. A POSIX `"shared"` child gets `SIGTERM` alone and gives its
- * exit code after its exit. Windows: `stopOnWindows`.
+ * exit code after its exit. Windows: `stopOnWindows`, which waits for the exit
+ * only when `waitAtDeadline` is true.
  */
 const atDeadline = (running: RunningChild) =>
   Effect.gen(function* () {
     const child = running.child;
     if (WINDOWS_PROCESS) {
-      yield* stopOnWindows(running);
+      yield* stopOnWindows(running, running.waitAtDeadline);
       return timedOutResult(running, null);
     }
     if (running.group === "shared") {
@@ -349,22 +365,16 @@ const atDeadline = (running: RunningChild) =>
     return timedOutResult(running, null);
   });
 
-/** Output past the budget of a pipe: record `ENOBUFS` and stop the child. */
+/**
+ * Output past the budget of a pipe: record `ENOBUFS` and end the wait of
+ * `awaitChild`, which stops the child and gives the output so far.
+ */
 const overflow = (running: RunningChild): void => {
   if (running.error !== undefined && errnoCode(running.error) === "ENOBUFS") return;
   running.error = Object.assign(new Error(`spawn ${running.command} ENOBUFS`), {
     code: "ENOBUFS",
   });
-  const pid = running.child.pid;
-  if (!WINDOWS_PROCESS && running.group === "own" && pid !== undefined) {
-    try {
-      process.kill(-pid, "SIGTERM");
-      return;
-    } catch {
-      // The group is gone; signal the child alone.
-    }
-  }
-  running.child.kill("SIGTERM");
+  Deferred.doneUnsafe(running.overflowed, Effect.void);
 };
 
 const capturePipe = (
@@ -405,16 +415,19 @@ const startChild = (
     ...(group === "own" && !WINDOWS_PROCESS ? { detached: true } : {}),
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   });
+  const writer = options.writer ?? true;
   const running: RunningChild = {
     child,
     command,
     group,
-    writer: options.writer ?? true,
+    writer,
+    waitAtDeadline: options.waitAtDeadline ?? writer,
     stdout: { chunks: [], bytes: 0 },
     stderr: { chunks: [], bytes: 0 },
     error: undefined,
     exited: Deferred.makeUnsafe<void>(),
     closed: Deferred.makeUnsafe<number | null>(),
+    overflowed: Deferred.makeUnsafe<void>(),
     settled: false,
   };
   child.once("exit", () => {
@@ -447,16 +460,28 @@ const start = (command: string, invocation: Invocation, options: ProcessOptions)
     }
   });
 
-/** The use of `run`: the result after `close`, or the deadline result. */
+/**
+ * The use of `run`: the result after `close`, the deadline result, or, past
+ * the output budget, the output so far with `ENOBUFS` after the stop of the
+ * child (`stopChild`), with no wait for a process that still holds a pipe.
+ */
 const awaitChild = (running: RunningChild, timeoutMs: number | undefined) =>
   Effect.gen(function* () {
-    const closed =
+    const ended = Effect.raceFirst(
+      Effect.map(Deferred.await(running.closed), (code) => ({ kind: "closed", code }) as const),
+      Effect.as(Deferred.await(running.overflowed), { kind: "overflowed" } as const),
+    );
+    const outcome =
       timeoutMs === undefined
-        ? Option.some(yield* Deferred.await(running.closed))
-        : yield* Deferred.await(running.closed).pipe(Effect.timeoutOption(timeoutMs));
-    const result = Option.isSome(closed)
-      ? resultOf(running, closed.value)
-      : yield* atDeadline(running);
+        ? Option.some(yield* ended)
+        : yield* ended.pipe(Effect.timeoutOption(timeoutMs));
+    let result: ProcessResult;
+    if (Option.isNone(outcome)) result = yield* atDeadline(running);
+    else if (outcome.value.kind === "closed") result = resultOf(running, outcome.value.code);
+    else {
+      yield* stopChild(running);
+      result = resultOf(running, running.child.exitCode);
+    }
     running.settled = true;
     return result;
   });
@@ -477,7 +502,9 @@ const runHostProcess = (
   Effect.suspend((): Effect.Effect<ProcessResult, HostArgumentRefused | ProcessStopFailed> => {
     const host = options.host ?? hostOs();
     const resolvesSuffixes = host.executableSuffixes.some((suffix) => suffix !== "");
-    const executablePath = resolvesSuffixes ? which(command, host.executableSuffixes) : command;
+    const executablePath = resolvesSuffixes
+      ? hostExecutable(command, host.executableSuffixes)
+      : command;
     // Never hand a pathless name to a host that resolves suffixes: CreateProcess
     // searches the current directory of the parent before the system one.
     if (executablePath === "") return Effect.succeed(notFound(command));
@@ -577,6 +604,23 @@ function windowsPathEntries(path: string): Array<string> {
   }
   entries.push(entry);
   return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+}
+
+/**
+ * The executable that a host with suffixes (Windows) runs for `command`: the
+ * `which` result as an absolute path. A relative PATH entry resolves against
+ * the current directory, and a bare name that resolves to a file directly in
+ * the current directory is refused (""), as CreateProcess would find it there
+ * first. A command with a folder part is the choice of the caller.
+ */
+function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
+  const found = which(command, suffixes);
+  if (found === "") return "";
+  const absolute = resolve(found);
+  const bareName = !command.includes("/") && !command.includes("\\");
+  const sameFolder = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+  if (bareName && sameFolder(dirname(absolute), resolve("."))) return "";
+  return absolute;
 }
 
 /** `command -v` — resolve an executable name on PATH. */
