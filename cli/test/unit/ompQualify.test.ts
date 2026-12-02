@@ -1,8 +1,9 @@
 /**
  * `cli/scripts/omp-qualify.ts` on stub `omp` executables: each broken output must give its named result and exit
- * code, and no broken check may print `PASS`. The stubs are POSIX shell scripts in a temporary folder of the test.
- * The command runs with HOME set to that folder, so the scratch folders that the checkout launcher makes for each
- * check stay out of the real home. No case needs an installed omp, the network, or a credential.
+ * code, and no broken check may print `PASS`. The stubs are POSIX shell scripts in a temporary folder of the test;
+ * each stub logs its own calls, so a case can assert which omp commands ran. The command runs with HOME set to that
+ * folder, so the scratch folders that the checkout launcher makes for each check stay out of the real home. No case
+ * needs an installed omp, the network, or a credential.
  *
  * The command and the checkout launcher are POSIX-only: on Windows the command exits 2 with the line
  * `omp-qualify.ts runs on Linux and macOS only`, and that is the only case that runs there.
@@ -12,6 +13,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -41,6 +43,8 @@ const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
  * gate one case can take tens of seconds, so every case has this ceiling.
  */
 const CASE_TIMEOUT_MS = 120_000;
+/** The exit status of the `bun` stub when the command asks it to install packages. */
+const INSTALL_REFUSED = 97;
 
 interface Run {
   readonly code: number | null;
@@ -56,7 +60,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 let stubCount = 0;
 
-/** Writes one executable POSIX shell script into the temporary folder and returns its path. */
+/** Writes one executable POSIX shell script into its own folder of the temporary folder and returns its path. */
 function writeExecutable(name: string, body: string): string {
   stubCount += 1;
   const folder = join(root, `${String(stubCount)}-${name}`);
@@ -67,33 +71,63 @@ function writeExecutable(name: string, body: string): string {
   return path;
 }
 
-/** The lines of a stub omp: each call appends its arguments to `log`, and each command gets its shell code. */
-function stubOmp(
-  log: string,
-  commands: { version?: string; config?: string; ttsr?: string; models?: string },
-): string {
-  return writeExecutable(
-    "omp",
+/** The call log of a stub omp, beside the stub. */
+function callLog(stub: string): string {
+  return join(dirname(stub), "calls.log");
+}
+
+/** The calls that a stub omp logged, one line of arguments per call. */
+function ompCalls(stub: string): string[] {
+  const log = callLog(stub);
+  return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+}
+
+/**
+ * A stub omp: each call appends its arguments to its own call log, and each command gets its shell code. With
+ * `ttsrInput`, each `ttsr` call appends its standard input to that file.
+ */
+function stubOmp(commands: {
+  version?: string;
+  config?: string;
+  ttsr?: string;
+  models?: string;
+  ttsrInput?: string;
+}): string {
+  stubCount += 1;
+  const folder = join(root, `${String(stubCount)}-omp`);
+  mkdirSync(folder, { recursive: true });
+  const stub = join(folder, "omp");
+  const input =
+    commands.ttsrInput === undefined
+      ? "cat > /dev/null"
+      : `cat >> ${shellQuote(commands.ttsrInput)}`;
+  writeFileSync(
+    stub,
     [
-      `printf '%s\\n' "$*" >> '${log}'`,
+      "#!/bin/sh",
+      `printf '%s\\n' "$*" >> ${shellQuote(callLog(stub))}`,
       'case "$1" in',
       `  --version) ${commands.version ?? "echo omp/9.9.9"} ;;`,
       `  config) ${commands.config ?? "echo '{}'"} ;;`,
-      `  ttsr) cat > /dev/null; ${commands.ttsr ?? "echo '{}'"} ;;`,
+      `  ttsr) ${input}; ${commands.ttsr ?? "echo '{}'"} ;;`,
       `  models) ${commands.models ?? `echo '{"models":[]}'`} ;;`,
       "  *) exit 0 ;;",
       "esac",
+      "",
     ].join("\n"),
   );
+  chmodSync(stub, 0o755);
+  return stub;
 }
 
-/** Where the command runs: the script of a checkout copy, and a folder first on PATH. */
+/** Where the command runs: the script of a checkout copy, a folder first on PATH, and the report path. */
 interface QualifyOptions {
   readonly script?: string;
   readonly pathFirst?: string;
+  readonly reportPath?: string;
 }
 
-/** Runs the command with `--report` on the stub and returns the exit code, the printed lines, and the report. */
+/** Runs the command with `--report` and returns the exit code, the printed lines, and the report. */
 function qualify(
   omp: string,
   extra: readonly string[],
@@ -101,7 +135,7 @@ function qualify(
   options: QualifyOptions = {},
 ): Run {
   stubCount += 1;
-  const reportPath = join(root, `report-${String(stubCount)}.json`);
+  const reportPath = options.reportPath ?? join(root, `report-${String(stubCount)}.json`);
   const path = [options.pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
   const result = spawnSync(
     BUN_RUNTIME,
@@ -131,14 +165,19 @@ function qualify(
 }
 
 /**
- * A folder that holds only a `bun` stub, which appends its arguments to `log` and then runs the real Bun, so the
- * checkout launcher still works. Put it first on PATH to see each Bun command that the command starts.
+ * A folder that holds only a `bun` stub, which appends its arguments to `log`. It refuses an install (exit
+ * `INSTALL_REFUSED`) without running Bun, and runs the real Bun for every other command, so the checkout launcher
+ * still works. Put it first on PATH to see each Bun command that the command starts.
  */
 function bunLogger(log: string): string {
   return dirname(
     writeExecutable(
       "bun",
-      `printf '%s\\n' "$*" >> ${shellQuote(log)}\nexec ${shellQuote(BUN_RUNTIME)} "$@"`,
+      [
+        `printf '%s\\n' "$*" >> ${shellQuote(log)}`,
+        `case " $* " in *" install "*) echo 'bun stub: install refused' >&2; exit ${String(INSTALL_REFUSED)} ;; esac`,
+        `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
+      ].join("\n"),
     ),
   );
 }
@@ -149,24 +188,23 @@ function bunCalls(log: string): string[] {
 }
 
 /**
- * A copy of the checkout files that git lists (tracked and untracked, not ignored), without `skip`, with the
- * `node_modules` of the checkout linked. Returns the folder of the copy.
+ * A copy of the tracked checkout files (`git ls-files`) with each file of `replace` replaced by its text, or left
+ * out when the text is null, and the `node_modules` of the checkout linked. Returns the folder of the copy.
  */
-function checkoutCopy(skip: string): string {
+function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
   stubCount += 1;
   const copy = join(root, `${String(stubCount)}-checkout`);
-  const listed = spawnSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: REPO_DIR, encoding: "utf8" },
-  );
+  const listed = spawnSync("git", ["ls-files", "-z"], { cwd: REPO_DIR, encoding: "utf8" });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  for (const file of new Set(listed.stdout.split("\0").filter(Boolean))) {
+  for (const file of listed.stdout.split("\0").filter(Boolean)) {
     const source = join(REPO_DIR, file);
-    if (file === skip || !existsSync(source) || !statSync(source).isFile()) continue;
-    mkdirSync(dirname(join(copy, file)), { recursive: true });
-    copyFileSync(source, join(copy, file));
-    chmodSync(join(copy, file), statSync(source).mode & 0o777);
+    const target = join(copy, file);
+    if (replace[file] === null || !existsSync(source) || !statSync(source).isFile()) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    const text = replace[file];
+    if (text === undefined) copyFileSync(source, target);
+    else writeFileSync(target, text);
+    chmodSync(target, statSync(source).mode & 0o777);
   }
   symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"));
   return copy;
@@ -189,6 +227,20 @@ function expectSummary(run: Run, line: string, code: number): void {
   expect(run.code).toBe(code);
 }
 
+/** The per-selector results of the catalog check in the report. */
+function selectorResults(run: Run): Record<string, { status: string; reason: string }> {
+  const details = check(run, "catalog")["details"];
+  const selectors = details !== undefined && isObject(details) ? details["selectors"] : undefined;
+  const results: Record<string, { status: string; reason: string }> = {};
+  for (const item of Array.isArray(selectors) ? selectors : []) {
+    if (!isObject(item)) continue;
+    const { selector, status, reason } = item;
+    if (typeof selector === "string" && typeof status === "string" && typeof reason === "string")
+      results[selector] = { status, reason };
+  }
+  return results;
+}
+
 describe.skipIf(!WINDOWS)("omp-qualify on Windows", () => {
   it("exits 2 with its platform line", () => {
     const result = spawnSync(BUN_RUNTIME, [SCRIPT, "--omp", "omp", "--omp-version", "9.9.9"], {
@@ -203,10 +255,29 @@ describe.skipIf(WINDOWS)(
   `omp-qualify on stubs (Windows prints "${PLATFORM_LINE}")`,
   { timeout: CASE_TIMEOUT_MS },
   () => {
-    const log = join(root, "omp.log");
+    it("exits 2 with a usage line and runs no omp command without --omp-version", () => {
+      const stub = stubOmp({});
+      const result = spawnSync(BUN_RUNTIME, [SCRIPT, "--omp", stub], {
+        cwd: REPO_DIR,
+        encoding: "utf8",
+        env: { ...process.env, HOME: home },
+      });
+      expect(result.stdout).toContain("usage: bun cli/scripts/omp-qualify.ts");
+      expect(result.status).toBe(2);
+      expect(ompCalls(stub)).toEqual([]);
+    });
 
-    it("reports another version as invalid and runs no other check", () => {
-      const run = qualify(stubOmp(log, { version: "echo omp/1.0.0" }), []);
+    it("exits 2 and runs no omp command when --checks names a check twice", () => {
+      const stub = stubOmp({});
+      const run = qualify(stub, ["--checks", "config,config"]);
+      expect(run.lines).toContain("--checks names config more than once");
+      expect(run.code).toBe(2);
+      expect(ompCalls(stub)).toEqual([]);
+    });
+
+    it("reports another version as invalid and runs only --version", () => {
+      const stub = stubOmp({ version: "echo omp/1.0.0" });
+      const run = qualify(stub, []);
       expectSummary(run, "INVALID version", 1);
       expect(
         run.lines.filter((line) => /^(PASS|MISMATCH|INVALID|UNAVAILABLE) /.test(line)),
@@ -215,25 +286,41 @@ describe.skipIf(WINDOWS)(
         expected: "omp/9.9.9",
         observed: "omp/1.0.0",
       });
+      expect(ompCalls(stub)).toEqual(["--version"]);
     });
 
-    it("reports a prerelease version as invalid", () => {
-      const run = qualify(stubOmp(log, { version: "echo omp/19.4.1-rc.1" }), [], "19.4.1");
+    it("reports a prerelease version as invalid and runs only --version", () => {
+      const stub = stubOmp({ version: "echo omp/19.4.1-rc.1" });
+      const run = qualify(stub, [], "19.4.1");
       expectSummary(run, "INVALID version", 1);
       expect(check(run, "version")["details"]).toMatchObject({
         expected: "omp/19.4.1",
         observed: "omp/19.4.1-rc.1",
       });
+      expect(ompCalls(stub)).toEqual(["--version"]);
+    });
+
+    it("writes the report as a private file and replaces a link at its path without following it", () => {
+      const target = join(root, "link-target.txt");
+      writeFileSync(target, "kept\n");
+      const reportPath = join(root, "linked-report.json");
+      symlinkSync(target, reportPath);
+      const run = qualify(stubOmp({ version: "echo omp/1.0.0" }), [], "9.9.9", { reportPath });
+      expect(run.code).toBe(1);
+      expect(readFileSync(target, "utf8")).toBe("kept\n");
+      expect(lstatSync(reportPath).isFile()).toBe(true);
+      expect(statSync(reportPath).mode & 0o777).toBe(0o600);
+      expect(check(run, "version")["result"]).toBe("invalid");
     });
 
     it("reports a malformed config listing as invalid", () => {
-      const run = qualify(stubOmp(log, { config: "echo 'not json'" }), ["--checks", "config"]);
+      const run = qualify(stubOmp({ config: "echo 'not json'" }), ["--checks", "config"]);
       expectSummary(run, "INVALID config", 1);
       expect(check(run, "config")["reason"]).toMatch(/without a setting listing/);
     });
 
     it("reports a listing without a SoT key as a mismatch", () => {
-      const run = qualify(stubOmp(log, { config: "echo '{}'" }), ["--checks", "config"]);
+      const run = qualify(stubOmp({ config: "echo '{}'" }), ["--checks", "config"]);
       expectSummary(run, "MISMATCH config", 1);
       expect(JSON.stringify(check(run, "config")["details"])).toContain(
         '"key":"modelRoles.default","sot":',
@@ -241,19 +328,32 @@ describe.skipIf(WINDOWS)(
       expect(JSON.stringify(check(run, "config")["details"])).toContain('"reason":"no setting id"');
     });
 
-    it("reports empty ttsr test output as invalid", () => {
-      const run = qualify(stubOmp(log, { ttsr: "true" }), ["--checks", "rules"]);
+    it("reports empty ttsr test output as invalid, and passes each case in its own layout", () => {
+      const input = join(root, "ttsr-input.txt");
+      const run = qualify(stubOmp({ ttsr: "true", ttsrInput: input }), ["--checks", "rules"]);
       expectSummary(run, "INVALID rules", 1);
       expect(check(run, "rules")["reason"]).toMatch(/printed no valid report/);
+      // The pretty cases of the shared trigger cases reach `ttsr test` with their newline and indent.
+      expect(readFileSync(input, "utf8")).toContain('{\n  "');
     });
 
     it("reports discovery output without a kit rule as a mismatch", () => {
-      const run = qualify(stubOmp(log, { ttsr: `echo '{"triggered":[],"notTriggered":[]}'` }), [
+      const run = qualify(stubOmp({ ttsr: `echo '{"triggered":[],"notTriggered":[]}'` }), [
         "--checks",
         "discovery",
       ]);
       expectSummary(run, "MISMATCH discovery", 1);
       expect(check(run, "discovery")["counts"]).toMatchObject({ differences: 12 });
+    });
+
+    it("reports a rule that both lists of a report name as invalid", () => {
+      const entry = `{"name":"file-removal","sourceProvider":"omp-plugins"}`;
+      const run = qualify(
+        stubOmp({ ttsr: `echo '{"triggered":[${entry}],"notTriggered":[${entry}]}'` }),
+        ["--checks", "discovery"],
+      );
+      expectSummary(run, "INVALID discovery", 1);
+      expect(check(run, "discovery")["counts"]).toMatchObject({ invalid: 12 });
     });
 
     it("reports a models.yml error that only the shipped files cause as config-rejected", () => {
@@ -262,13 +362,13 @@ describe.skipIf(WINDOWS)(
         "echo 'Warning: models.yml validation failed' >&2; fi;",
         `echo '{"models":[]}'`,
       ].join(" ");
-      const run = qualify(stubOmp(log, { models }), ["--checks", "catalog"]);
+      const run = qualify(stubOmp({ models }), ["--checks", "catalog"]);
       expectSummary(run, "MISMATCH catalog", 1);
       expect(check(run, "catalog")["reason"]).toBe("config-rejected");
     });
 
     it("reports a models --json failure in both homes as invalid, not as config-rejected", () => {
-      const run = qualify(stubOmp(log, { models: "echo 'auth storage failed' >&2; exit 1" }), [
+      const run = qualify(stubOmp({ models: "echo 'auth storage failed' >&2; exit 1" }), [
         "--checks",
         "catalog",
       ]);
@@ -278,20 +378,59 @@ describe.skipIf(WINDOWS)(
     });
 
     it("reports an empty catalog as unavailable with exit 3", () => {
-      const run = qualify(stubOmp(log, {}), ["--checks", "catalog"]);
+      const run = qualify(stubOmp({}), ["--checks", "catalog"]);
       expectSummary(run, "UNAVAILABLE catalog", 3);
       expect(JSON.stringify(check(run, "catalog")["details"])).toContain("missing login");
     });
 
+    it("classifies each selector against the catalog rows of its provider", () => {
+      const rows = {
+        models: [
+          {
+            provider: "anthropic",
+            id: "claude-opus-5-5",
+            thinking: ["low", "medium", "high", "xhigh", "max"],
+          },
+          { provider: "openai-codex", id: "gpt-6.2-sol", thinking: ["low", "medium"] },
+        ],
+      };
+      const run = qualify(stubOmp({ models: `echo '${JSON.stringify(rows)}'` }), [
+        "--checks",
+        "catalog",
+      ]);
+      expectSummary(run, "MISMATCH catalog", 1);
+      const results = selectorResults(run);
+      expect(results["anthropic/claude-opus-5-5:high"]?.status).toBe("exact");
+      expect(results["openai-codex/gpt-6.2-sol:medium"]?.status).toBe("exact");
+      expect(results["anthropic/claude-fable-5-2:medium"]).toEqual({
+        status: "mismatch",
+        reason: "the provider has rows, but not this id",
+      });
+      expect(results["openai-codex/gpt-6.2-sol:high"]?.status).toBe("mismatch");
+      expect(results["openai-codex/gpt-6.2-sol:high"]?.reason).toMatch(/lacks high/);
+    });
+
     it("reports approval as invalid without an install when cli/sdk-check/bun.lock is missing", () => {
-      const copy = checkoutCopy("cli/sdk-check/bun.lock");
+      const copy = checkoutCopy({ "cli/sdk-check/bun.lock": null });
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
-      const run = qualify(stubOmp(log, {}), ["--checks", "approval"], "9.9.9", {
+      const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
         pathFirst: bunLogger(bunLog),
       });
       expectSummary(run, "INVALID approval", 1);
       expect(check(run, "approval")["reason"]).toMatch(/bun\.lock is missing/);
+      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+    });
+
+    it("reports approval as invalid without an install when the SDK manifest pins no version", () => {
+      const copy = checkoutCopy({ "cli/sdk-check/package.json": "{}\n" });
+      const bunLog = join(root, `bun-${String(stubCount)}.log`);
+      const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        pathFirst: bunLogger(bunLog),
+      });
+      expectSummary(run, "INVALID approval", 1);
+      expect(check(run, "approval")["reason"]).toMatch(/does not pin/);
       expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
     });
 
@@ -309,7 +448,7 @@ describe.skipIf(WINDOWS)(
       stubCount += 1;
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
       const run = qualify(
-        stubOmp(log, { version: "echo omp/19.2.1" }),
+        stubOmp({ version: "echo omp/19.2.1" }),
         ["--checks", "approval"],
         "19.2.1",
         { pathFirst: bunLogger(bunLog) },

@@ -68,18 +68,28 @@ lookup prints `lookup failed: <reason>` and the command still exits 0.
 
 Run this command from a checkout on Linux or macOS before a plan raises the
 omp `verified` pin. It tests one omp release binary against the kit and needs
-no login, no model call, and no live omp home:
+no login, no model call, and no live omp home.
+
+The gate runs the binary, so check the checksum first. Download the release
+asset and run the chained command of the Pin bump section of
+`.agents/skills/verify/SKILL.md`: it runs the binary only after the checksum
+of that exact asset matched. Then run the gate on that file:
 
 ```text
 bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>]
   [--no-talk] [--report <file>]
 ```
 
-Check `version` runs first: the trimmed output of `<binary> --version` must
-equal `omp/<x.y.z>` exactly, so a prerelease such as `omp/<x.y.z>-rc.1` fails.
-When it fails, no other check runs. `--checks` selects a comma-separated
-subset of the other checks. Each check runs omp in a disposable home in a
-scratch folder that the checkout launcher `./docks-kit` creates and removes.
+`--omp` is a filesystem path, which the gate resolves once; the gate never
+looks up omp on `PATH`. Check `version` runs first: the trimmed output of
+`<binary> --version` must equal `omp/<x.y.z>` exactly, so a prerelease such
+as `omp/<x.y.z>-rc.1` fails. When it fails, no other check runs. `--checks`
+selects a comma-separated subset of the other checks; a check named twice is
+a usage error. Each check runs omp in a disposable home in a scratch folder
+that the checkout launcher `./docks-kit` creates and removes, also after a
+setup error, SIGINT, or SIGTERM. The `rules` and `discovery` checks start no
+new case after 20 minutes, and the cases that did not start make the check
+`invalid`.
 
 | Check | What it compares |
 |-------|------------------|
@@ -94,8 +104,10 @@ The command prints one summary line per check (`PASS`, `MISMATCH`,
 `UNAVAILABLE`, or `INVALID`, the check name, and its counts) and
 `launcher ./docks-kit <version>`. Printed text shows the checkout, scratch,
 and home paths as `<checkout>`, `<scratch>`, and `<home>`. The `--report`
-file keeps full paths, each detail, and an `effective` map of setting id to
-value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
+file (mode 0600, written under a new name and then renamed into place, so a
+link at its path is replaced, not followed) keeps full paths, each detail,
+the error text of each failed program, and an `effective` map of setting id
+to value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
 or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
 pass.

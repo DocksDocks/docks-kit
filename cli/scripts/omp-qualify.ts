@@ -4,15 +4,19 @@
  *   bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk]
  *     [--report <file>]
  *
- * Check `version` runs first and needs `<binary> --version` to print `omp/<x.y.z>`; when it fails, no other check
- * runs. `--checks` selects a comma-separated subset of `config`, `rules`, `discovery`, `catalog`, `approval`, and
- * `smoke`. Each check runs omp in a disposable home in a scratch folder that the checkout launcher `./docks-kit`
- * creates and removes, with the environment of verify flow V6, and decodes each output once into `pass`,
- * `mismatch`, `unavailable`, or `invalid` (missing, malformed, or unexpected output).
+ * Run it only on a binary whose checksum already matched (the Pin bump procedure of `.agents/skills/verify/SKILL.md`):
+ * the gate runs the binary. `--omp` is a filesystem path, resolved once; the gate never searches PATH for omp.
+ *
+ * Check `version` runs first and needs the trimmed `<binary> --version` output to equal `omp/<x.y.z>`; when it fails,
+ * no other check runs. `--checks` selects a comma-separated subset of `config`, `rules`, `discovery`, `catalog`,
+ * `approval`, and `smoke`, each at most once. Each check runs omp in a disposable home in a scratch folder that the
+ * checkout launcher `./docks-kit` creates and removes, also after a setup error, SIGINT, or SIGTERM, with the
+ * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
+ * (missing, malformed, or unexpected output).
  *
  * The command prints one summary line per check (`PASS`, `MISMATCH`, `UNAVAILABLE`, or `INVALID`, the check name,
  * and its counts) and `launcher ./docks-kit <version>`. Printed text shows the checkout, scratch, and home paths as
- * `<checkout>`, `<scratch>`, and `<home>`; the `--report` file keeps the full paths, each detail, and the
+ * `<checkout>`, `<scratch>`, and `<home>`; the `--report` file (mode 0600) keeps the full paths, each detail, and the
  * `effective` map of setting id to value. Exit 0 when every check passes, 1 on a mismatch or an invalid result,
  * 2 on a usage error or on Windows, and 3 when every other check passes and one or more are unavailable.
  */
@@ -21,10 +25,22 @@ if (process.platform === "win32") {
   process.exit(2);
 }
 
-import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parse } from "yaml";
 
@@ -49,8 +65,8 @@ const launcher = join(repo, "docks-kit");
 const smokeScript = join(repo, ".agents", "skills", "verify", "scripts", "omp-smoke.ts");
 const rulesDir = join(repo, "SoT", ".omp", "plugin", "rules");
 const pluginDir = join(repo, "SoT", ".omp", "plugin");
-const sotConfigText = readFileSync(join(repo, "SoT", ".omp", "config.yml"), "utf8");
-const sotModelsText = readFileSync(join(repo, "SoT", ".omp", "models.yml"), "utf8");
+/** The real path of the checkout; each source file that the gate reads or stages must resolve inside it. */
+const realRepo = realpathSync(repo);
 /** The SDK approval check of the checkout, which the `approval` check runs in a staged copy. */
 const SDK_CHECK_DIR = join("cli", "sdk-check");
 /** The files that the stage of the `approval` check holds, relative to the checkout; nothing else is copied. */
@@ -74,8 +90,16 @@ const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
 const COMMAND_TIMEOUT_MS = 120_000;
 /** The smoke modes of V6 can each take minutes on a slow host. */
 const SMOKE_TIMEOUT_MS = 1_800_000;
+/** After a deadline, a process group gets this long to end after SIGTERM before SIGKILL. */
+const GRACE_MS = 5_000;
+/** A smoke mode removes its scratch folders on SIGTERM, so it gets more time before SIGKILL. */
+const SMOKE_GRACE_MS = 30_000;
+/** After its exit, a process gets this long to close its output pipes; a descendant can keep them open. */
+const DRAIN_MS = 2_000;
 /** At most this many `ttsr test` processes run at a time. */
 const RULE_PARALLELISM = 8;
+/** No new `ttsr test` case of the `rules` or `discovery` check starts after this time; the rest count as not run. */
+const RULE_BATCH_TIMEOUT_MS = 1_200_000;
 /** The `sourceProvider` of a rule from a linked plugin in the `ttsr test` report. */
 const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
 /** A model selector: `provider/id` with an optional thinking level. */
@@ -110,15 +134,15 @@ if (ompOption === undefined || expectedVersion === undefined)
   usage("give both --omp and --omp-version");
 if (!/^\d+\.\d+\.\d+$/.test(expectedVersion))
   usage(`--omp-version ${expectedVersion} is not x.y.z`);
-const selected: ReadonlyArray<(typeof CHECKS)[number]> =
-  parsed.checks === undefined
-    ? CHECKS
-    : parsed.checks.split(",").map((name) => {
-        const check = CHECKS.find((known) => known === name.trim());
-        if (check === undefined) usage(`unknown check ${name}`);
-        return check;
-      });
-const omp = ompOption.includes("/") ? resolve(ompOption) : ompOption;
+const selected: Array<(typeof CHECKS)[number]> = [];
+for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",")) {
+  const check = CHECKS.find((known) => known === name.trim());
+  if (check === undefined) usage(`unknown check ${name}`);
+  if (selected.includes(check)) usage(`--checks names ${check} more than once`);
+  selected.push(check);
+}
+/** The candidate binary, resolved once as a filesystem path; a bare name is a file in the current folder. */
+const omp = resolve(ompOption);
 
 // ---------- processes and disposable homes ----------
 
@@ -128,25 +152,69 @@ interface RunResult {
   readonly stderr: string;
 }
 
-/** Runs one program to its exit; the exit code is `timeout` when the deadline killed it. */
+/** The running child processes; each one leads its own process group. */
+const activeChildren = new Set<ChildProcess>();
+/** The scratch folders that exist now; the run removes each one, also after SIGINT or SIGTERM. */
+const activeFolders = new Set<string>();
+
+/** Sends `signal` to the process group of `child`, which reaches the processes that it started. */
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // The group already ended.
+  }
+}
+
+/**
+ * Runs one program to its exit in its own process group; the exit code is `timeout` when the deadline ended it.
+ * At the deadline the group gets SIGTERM, then SIGKILL after `graceMs`. The result settles at the close of the
+ * output pipes, or `DRAIN_MS` after the exit when a descendant keeps a pipe open; that descendant then gets SIGKILL.
+ */
 function runProgram(
   program: string,
   argv: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdin?: string;
+    timeoutMs?: number;
+    graceMs?: number;
+  },
 ): Promise<RunResult> {
   const { promise, resolve: done } = Promise.withResolvers<RunResult>();
   const child = spawn(program, argv, {
     cwd: options.cwd,
     env: options.env,
+    detached: true,
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
+  activeChildren.add(child);
   let stdout = "";
   let stderr = "";
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill("SIGKILL");
-  }, options.timeoutMs ?? COMMAND_TIMEOUT_MS);
+  let settled = false;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const settle = (code: number | null): void => {
+    if (settled) return;
+    settled = true;
+    for (const timer of timers) clearTimeout(timer);
+    activeChildren.delete(child);
+    done({ code: timedOut ? "timeout" : code, stdout, stderr });
+  };
+  timers.push(
+    setTimeout(() => {
+      timedOut = true;
+      signalGroup(child, "SIGTERM");
+      timers.push(
+        setTimeout(() => {
+          signalGroup(child, "SIGKILL");
+          timers.push(setTimeout(() => settle(null), DRAIN_MS));
+        }, options.graceMs ?? GRACE_MS),
+      );
+    }, options.timeoutMs ?? COMMAND_TIMEOUT_MS),
+  );
   child.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
   });
@@ -155,11 +223,17 @@ function runProgram(
   });
   child.on("error", (error) => {
     stderr += String(error);
+    timers.push(setTimeout(() => settle(null), DRAIN_MS));
   });
-  child.on("close", (code) => {
-    clearTimeout(timer);
-    done({ code: timedOut ? "timeout" : code, stdout, stderr });
+  child.on("exit", (code) => {
+    timers.push(
+      setTimeout(() => {
+        signalGroup(child, "SIGKILL");
+        settle(code);
+      }, DRAIN_MS),
+    );
   });
+  child.on("close", (code) => settle(code));
   // A program can exit before it reads its input; the decoder then judges its output, so the broken pipe is no error.
   child.stdin?.on("error", () => undefined);
   child.stdin?.end(options.stdin);
@@ -168,6 +242,51 @@ function runProgram(
 
 /** The scratch folders that the run created, for the redaction of printed text. */
 const scratchRoots = new Set<string>();
+
+/** Removes a scratch folder with `./docks-kit scratch remove`; returns the problem, or an empty text. */
+function removeScratch(folder: string): string {
+  const removed = spawnSync(launcher, ["scratch", "remove", folder], { encoding: "utf8" });
+  if (removed.status === 0 && !existsSync(folder)) {
+    activeFolders.delete(folder);
+    return "";
+  }
+  return (removed.stderr || String(removed.error ?? `exit ${String(removed.status)}`)).trim();
+}
+
+/** Resolves after the exit of `child`, or at once when it already exited. */
+function exited(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  const { promise, resolve: done } = Promise.withResolvers<void>();
+  child.once("exit", () => done());
+  return promise;
+}
+
+/**
+ * On SIGINT or SIGTERM: stop each running child process group (SIGTERM, then SIGKILL once each child exited or after
+ * `SMOKE_GRACE_MS`, so a smoke mode can remove its own folders), then remove each scratch folder of the run through
+ * the checkout launcher, and exit with 130 or 143.
+ */
+let stopping = false;
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    const children = [...activeChildren];
+    for (const child of children) signalGroup(child, "SIGTERM");
+    const grace = new Promise<void>((done) => setTimeout(done, SMOKE_GRACE_MS));
+    void Promise.race([Promise.all(children.map(exited)), grace]).then(() => {
+      for (const child of children) signalGroup(child, "SIGKILL");
+      for (const folder of [...activeFolders]) {
+        const problem = removeScratch(folder);
+        if (problem) console.error(`could not remove the scratch folder ${folder}: ${problem}`);
+      }
+      process.exit(code);
+    });
+  });
+}
 
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
 interface Home {
@@ -180,6 +299,7 @@ interface Home {
 
 /**
  * Runs `body` in a disposable home that `./docks-kit scratch new` creates and `./docks-kit scratch remove` removes.
+ * The run owns the folder as soon as it exists, so a setup error, an error of `body`, or a signal still removes it.
  * A folder that stays makes the check invalid.
  */
 async function withHome(
@@ -190,55 +310,76 @@ async function withHome(
     encoding: "utf8",
   });
   const folder = created.stdout?.trim().split("\n").pop();
-  if (created.status !== 0 || !folder || !existsSync(folder))
+  if (!folder || !existsSync(folder))
     return invalid(`./docks-kit scratch new failed: ${created.stderr || String(created.error)}`);
+  activeFolders.add(folder);
   scratchRoots.add(dirname(folder));
-  const homeDir = join(folder, "home");
-  const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
-  const workDir = join(folder, "work");
-  for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
-    mkdirSync(dir, { recursive: true });
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
-      env[key] = value;
-  }
-  Object.assign(env, {
-    HOME: homeDir,
-    PI_CONFIG_DIR: CONFIG_DIR_NAME,
-    XDG_STATE_HOME: join(folder, "state"),
-    TMPDIR: join(folder, "tmp"),
-  });
-  const home: Home = {
-    folder,
-    agentDir,
-    workDir,
-    env,
-    omp: (argv, stdin) =>
-      runProgram(omp, argv, { cwd: workDir, env, ...(stdin === undefined ? {} : { stdin }) }),
-  };
   let outcome: CheckOutcome;
   try {
-    outcome = await body(home);
+    if (created.status !== 0)
+      throw new Error(`./docks-kit scratch new exited ${String(created.status)}`);
+    const homeDir = join(folder, "home");
+    const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
+    const workDir = join(folder, "work");
+    for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
+      mkdirSync(dir, { recursive: true });
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
+        env[key] = value;
+    }
+    Object.assign(env, {
+      HOME: homeDir,
+      PI_CONFIG_DIR: CONFIG_DIR_NAME,
+      XDG_STATE_HOME: join(folder, "state"),
+      TMPDIR: join(folder, "tmp"),
+    });
+    outcome = await body({
+      folder,
+      agentDir,
+      workDir,
+      env,
+      omp: (argv, stdin) =>
+        runProgram(omp, argv, { cwd: workDir, env, ...(stdin === undefined ? {} : { stdin }) }),
+    });
   } catch (error) {
     outcome = invalid(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const removed = spawnSync(launcher, ["scratch", "remove", folder], { encoding: "utf8" });
-  if (removed.status !== 0 || existsSync(folder))
+  const problem = removeScratch(folder);
+  if (problem)
     return {
       ...outcome,
       result: "invalid",
       reason: `could not remove the scratch folder ${folder}`,
+      details: { outcome: outcome.details, removal: problem },
     };
   return outcome;
 }
 
+/**
+ * The real path of the checkout file `relativePath`. It must resolve to a regular file inside the checkout, so a
+ * linked source cannot bring in bytes from elsewhere.
+ */
+function checkoutFile(relativePath: string): string {
+  const real = realpathSync(join(repo, relativePath));
+  const inside = relative(realRepo, real);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+    throw new Error(`${relativePath} resolves outside the checkout`);
+  if (!statSync(real).isFile()) throw new Error(`${relativePath} is not a regular file`);
+  return real;
+}
+
+/** The text of a shipped SoT file under `SoT/.omp/`. */
+function shippedText(name: "config.yml" | "models.yml"): string {
+  return readFileSync(checkoutFile(join("SoT", ".omp", name)), "utf8");
+}
+
 /** Writes the shipped `config.yml` and `models.yml` text into the agent folder, as a first sync does. */
 function writeShippedFiles(home: Home): void {
-  writeFileSync(join(home.agentDir, "config.yml"), sotConfigText);
-  writeFileSync(join(home.agentDir, "models.yml"), sotModelsText);
+  writeFileSync(join(home.agentDir, "config.yml"), shippedText("config.yml"));
+  writeFileSync(join(home.agentDir, "models.yml"), shippedText("models.yml"));
 }
 
 // ---------- outcomes ----------
@@ -266,7 +407,7 @@ async function versionCheck(): Promise<CheckOutcome> {
     const run = await home.omp(["--version"]);
     const observed = run.stdout.trim();
     const expected = `omp/${expectedVersion}`;
-    const details = { expected, observed, exit: run.code };
+    const details = { expected, observed, exit: run.code, stderr: run.stderr };
     return run.code === 0 && observed === expected
       ? { result: "pass", counts: {}, details }
       : invalid(
@@ -374,7 +515,7 @@ async function configCheck(): Promise<CheckOutcome> {
         .filter(([, entry]) => "value" in entry)
         .map(([id, entry]) => [id, entry["value"]]),
     );
-    const { compared, differences } = compareConfig(listing, parse(sotConfigText));
+    const { compared, differences } = compareConfig(listing, parse(shippedText("config.yml")));
     return {
       result: differences.length === 0 ? "pass" : "mismatch",
       counts: { compared, differences: differences.length },
@@ -396,6 +537,7 @@ interface TtsrEntry {
   readonly path: Json | undefined;
 }
 
+/** The report of `ttsr test --json`, or undefined for malformed output or a rule that both lists name. */
 function decodeTtsr(text: string): TtsrReport | undefined {
   const value = parseJson(text);
   if (value === undefined || !isObject(value)) return undefined;
@@ -410,9 +552,11 @@ function decodeTtsr(text: string): TtsrReport | undefined {
   };
   const triggered = entries(value["triggered"]);
   const notTriggered = entries(value["notTriggered"]);
-  return triggered === undefined || notTriggered === undefined
-    ? undefined
-    : { triggered, notTriggered };
+  if (triggered === undefined || notTriggered === undefined) return undefined;
+  const contradicted = triggered.some((entry) =>
+    notTriggered.some((other) => other.name === entry.name),
+  );
+  return contradicted ? undefined : { triggered, notTriggered };
 }
 
 interface RuleCall {
@@ -436,17 +580,23 @@ function ttsrArgv(call: TriggerToolCall, rule: string | undefined): string[] {
   ];
 }
 
-/** Runs `work` on each item with at most `limit` items at a time, and keeps the order of the results. */
+/**
+ * Runs `work` on each item with at most `limit` items at a time, and keeps the order of the results. No item starts
+ * after `deadline` (a `Date.now()` value); the result of an item that did not start is undefined.
+ */
 async function pooled<T, R>(
   items: readonly T[],
   limit: number,
+  deadline: number,
   work: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length });
+): Promise<Array<R | undefined>> {
+  const results: Array<R | undefined> = Array.from({ length: items.length });
   let next = 0;
   const worker = async (): Promise<void> => {
-    for (let index = next++; index < items.length; index = next++)
+    while (next < items.length && Date.now() < deadline) {
+      const index = next++;
       results[index] = await work(items[index]!);
+    }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
@@ -467,41 +617,67 @@ function ruleCalls(): RuleCall[] {
   });
 }
 
-async function rulesCheck(): Promise<CheckOutcome> {
-  return withHome("rules", async (home) => {
-    const calls = ruleCalls();
-    const outcomes = await pooled(calls, RULE_PARALLELISM, async (item) => {
-      const text = toolArgumentText({ ...item.call, layout: "compact" });
-      const run = await home.omp(ttsrArgv(item.call, item.rule), text);
-      const report = run.code === 0 ? decodeTtsr(run.stdout) : undefined;
-      if (report === undefined)
-        return {
-          ...item,
-          text,
-          status: "invalid" as const,
-          output: firstLine(run.stdout || run.stderr),
-          exit: run.code,
-        };
-      const listed = report[item.expect].some((entry) => entry.name === item.rule);
-      return { ...item, text, status: listed ? ("pass" as const) : ("mismatch" as const) };
-    });
-    const invalidRuns = outcomes.filter((outcome) => outcome.status === "invalid");
-    const differences = outcomes.filter((outcome) => outcome.status === "mismatch");
-    const counts = {
-      calls: calls.length,
-      differences: differences.length,
-      invalid: invalidRuns.length,
-    };
-    const details = { invalid: invalidRuns, differences };
-    if (invalidRuns.length > 0)
+/**
+ * Runs `ttsr test` on each call, `--rule <file>` of its rule when `withRule` is set, and judges each valid report
+ * with `judge`. Each call keeps its own layout (`toolArgumentText` gives the compact layout by default). A run
+ * without a valid report, or a call that did not start before the batch deadline, makes the check invalid.
+ */
+async function ttsrBatch(
+  home: Home,
+  calls: readonly RuleCall[],
+  withRule: boolean,
+  judge: (item: RuleCall, report: TtsrReport) => { pass: boolean; entry?: TtsrEntry },
+): Promise<CheckOutcome> {
+  const deadline = Date.now() + RULE_BATCH_TIMEOUT_MS;
+  const outcomes = await pooled(calls, RULE_PARALLELISM, deadline, async (item) => {
+    const text = toolArgumentText(item.call);
+    const run = await home.omp(ttsrArgv(item.call, withRule ? item.rule : undefined), text);
+    const report = run.code === 0 ? decodeTtsr(run.stdout) : undefined;
+    if (report === undefined)
       return {
-        result: "invalid",
-        counts,
-        reason: `${invalidRuns.length} ttsr test run(s) printed no valid report`,
-        details,
+        ...item,
+        text,
+        status: "invalid" as const,
+        output: firstLine(run.stdout || run.stderr),
+        exit: run.code,
       };
-    return { result: differences.length === 0 ? "pass" : "mismatch", counts, details };
+    const { pass, entry } = judge(item, report);
+    return { ...item, text, entry, status: pass ? ("pass" as const) : ("mismatch" as const) };
   });
+  const notRun = calls.filter((_, index) => outcomes[index] === undefined);
+  const ran = outcomes.filter((outcome) => outcome !== undefined);
+  const invalidRuns = ran.filter((outcome) => outcome.status === "invalid");
+  const differences = ran.filter((outcome) => outcome.status === "mismatch");
+  const counts = {
+    calls: calls.length,
+    differences: differences.length,
+    invalid: invalidRuns.length,
+    ...(notRun.length > 0 ? { notrun: notRun.length } : {}),
+  };
+  const details = { invalid: invalidRuns, differences, notRun };
+  if (notRun.length > 0)
+    return {
+      result: "invalid",
+      counts,
+      reason: `${notRun.length} case(s) did not start before the batch deadline`,
+      details,
+    };
+  if (invalidRuns.length > 0)
+    return {
+      result: "invalid",
+      counts,
+      reason: `${invalidRuns.length} ttsr test run(s) printed no valid report`,
+      details,
+    };
+  return { result: differences.length === 0 ? "pass" : "mismatch", counts, details };
+}
+
+async function rulesCheck(): Promise<CheckOutcome> {
+  return withHome("rules", (home) =>
+    ttsrBatch(home, ruleCalls(), true, (item, report) => ({
+      pass: report[item.expect].some((entry) => entry.name === item.rule),
+    })),
+  );
 }
 
 async function discoveryCheck(): Promise<CheckOutcome> {
@@ -511,8 +687,9 @@ async function discoveryCheck(): Promise<CheckOutcome> {
     if (link.code !== 0)
       return invalid(
         `plugin link exited ${String(link.code)}: ${firstLine(link.stderr || link.stdout)}`,
+        { stderr: link.stderr },
       );
-    const calls = TRIGGER_RULE_NAMES.flatMap((rule) => {
+    const calls = TRIGGER_RULE_NAMES.flatMap((rule): RuleCall[] => {
       const cases = CASES[rule];
       const wrong = [...cases.wrong.flatMap(shellCalls), ...(cases.wrongCalls ?? [])][0];
       const correct = [...cases.correct.flatMap(shellCalls), ...(cases.correctCalls ?? [])][0];
@@ -523,45 +700,13 @@ async function discoveryCheck(): Promise<CheckOutcome> {
           : [{ rule, expect: "notTriggered" as const, call: correct }]),
       ];
     });
-    const outcomes = await pooled(calls, RULE_PARALLELISM, async (item) => {
-      const text = toolArgumentText({ ...item.call, layout: "compact" });
-      const run = await home.omp(ttsrArgv(item.call, undefined), text);
-      const report = run.code === 0 ? decodeTtsr(run.stdout) : undefined;
-      if (report === undefined)
-        return {
-          ...item,
-          text,
-          status: "invalid" as const,
-          output: firstLine(run.stdout || run.stderr),
-          exit: run.code,
-        };
+    return ttsrBatch(home, calls, false, (item, report) => {
       const entry = report[item.expect].find((listed) => listed.name === item.rule);
       return {
-        ...item,
-        text,
-        entry,
-        status:
-          entry !== undefined && entry.sourceProvider === PLUGIN_SOURCE_PROVIDER
-            ? ("pass" as const)
-            : ("mismatch" as const),
+        pass: entry !== undefined && entry.sourceProvider === PLUGIN_SOURCE_PROVIDER,
+        ...(entry === undefined ? {} : { entry }),
       };
     });
-    const invalidRuns = outcomes.filter((outcome) => outcome.status === "invalid");
-    const differences = outcomes.filter((outcome) => outcome.status === "mismatch");
-    const counts = {
-      calls: calls.length,
-      differences: differences.length,
-      invalid: invalidRuns.length,
-    };
-    const details = { invalid: invalidRuns, differences };
-    if (invalidRuns.length > 0)
-      return {
-        result: "invalid",
-        counts,
-        reason: `${invalidRuns.length} ttsr test run(s) printed no valid report`,
-        details,
-      };
-    return { result: differences.length === 0 ? "pass" : "mismatch", counts, details };
   });
 }
 
@@ -592,16 +737,19 @@ function decodeCatalog(text: string): CatalogRow[] | undefined {
   return rows;
 }
 
-/** Each selector of SoT `modelRoles` and `retry.fallbackChains`, without `web/` entries, once. */
+/**
+ * Each selector of SoT `modelRoles` and `retry.fallbackChains`, without `web/` entries, once. An empty list means
+ * that the shipped inventory is missing or malformed.
+ */
 function requiredSelectors(): string[] {
-  const sot: Json = parse(sotConfigText);
+  const sot: Json = parse(shippedText("config.yml"));
   const selectors: string[] = [];
   if (!isObject(sot)) return selectors;
   const roles = sot["modelRoles"];
-  if (isObject(roles))
+  if (roles !== undefined && isObject(roles))
     for (const value of Object.values(roles)) if (typeof value === "string") selectors.push(value);
   const retry = sot["retry"];
-  const chains = isObject(retry) ? retry["fallbackChains"] : undefined;
+  const chains = retry !== undefined && isObject(retry) ? retry["fallbackChains"] : undefined;
   if (chains !== undefined && isObject(chains))
     for (const chain of Object.values(chains))
       if (Array.isArray(chain))
@@ -648,7 +796,13 @@ async function catalogCheck(): Promise<CheckOutcome> {
         reason: "config-rejected",
         details: { ...base, reason: "config-rejected", lines: rejectedLines },
       };
-    const selectors = requiredSelectors().map((selector) => {
+    const required = requiredSelectors();
+    if (required.length === 0)
+      return invalid(
+        "the shipped config.yml names no model selector in modelRoles or retry.fallbackChains",
+        base,
+      );
+    const selectors = required.map((selector) => {
       const match = SELECTOR.exec(selector);
       const [, provider = "", id = "", level] = match ?? [];
       const providerRows = rows.filter((row) => row.provider === provider);
@@ -694,22 +848,33 @@ async function catalogCheck(): Promise<CheckOutcome> {
 async function approvalCheck(): Promise<CheckOutcome> {
   if (!existsSync(join(repo, SDK_CHECK_DIR, "bun.lock")))
     return invalid("cli/sdk-check/bun.lock is missing, so no install ran");
-  const manifest = parseJson(readFileSync(join(repo, SDK_CHECK_DIR, "package.json"), "utf8"));
-  const devDependencies =
-    manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
-  const pinned =
-    devDependencies !== undefined && isObject(devDependencies) ? devDependencies[SDK] : undefined;
+  let sources: string[];
+  let pinned: Json | undefined;
+  try {
+    sources = SDK_STAGE_FILES.map(checkoutFile);
+    const manifest = parseJson(readFileSync(checkoutFile(SDK_STAGE_FILES[0]!), "utf8"));
+    const devDependencies =
+      manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
+    pinned =
+      devDependencies !== undefined && isObject(devDependencies) ? devDependencies[SDK] : undefined;
+  } catch (error) {
+    return invalid(
+      `the SDK check files cannot be staged: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (typeof pinned !== "string")
+    return invalid(`cli/sdk-check/package.json does not pin ${SDK} as a version text`);
   if (pinned !== expectedVersion)
     return {
       result: "unavailable",
       counts: {},
-      reason: `the SDK check pins ${SDK} ${String(pinned)}, not ${expectedVersion}`,
+      reason: `the SDK check pins ${SDK} ${pinned}, not ${expectedVersion}`,
     };
   return withHome("approval", async (home) => {
     const stage = join(home.folder, "checkout");
-    for (const file of SDK_STAGE_FILES) {
+    for (const [index, file] of SDK_STAGE_FILES.entries()) {
       mkdirSync(dirname(join(stage, file)), { recursive: true });
-      copyFileSync(join(repo, file), join(stage, file));
+      copyFileSync(sources[index]!, join(stage, file));
     }
     const sdkHome = join(home.folder, "sdk-home");
     mkdirSync(sdkHome);
@@ -746,6 +911,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     status: Result;
     exit?: RunResult["code"];
     failures?: string[];
+    stderr?: string;
   }> = [];
   for (const mode of SMOKE_MODES) {
     if (parsed["no-talk"] === true && TALK_MODES.includes(mode)) {
@@ -755,7 +921,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     const run = await runProgram(
       process.execPath,
       [smokeScript, ...(mode === "load" ? [] : [mode]), "--repo", repo, "--omp", omp],
-      { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS },
+      { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS },
     );
     const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
     modes.push({
@@ -763,6 +929,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
       status: run.code === 0 ? "pass" : run.code === 1 ? "mismatch" : "invalid",
       exit: run.code,
       failures,
+      stderr: run.stderr,
     });
   }
   const count = (status: Result): number => modes.filter((item) => item.status === status).length;
@@ -830,23 +997,34 @@ const exitCode = results.some((result) => result === "mismatch" || result === "i
     ? 3
     : 0;
 if (parsed.report !== undefined) {
+  // A private file (mode 0600) under a fresh name, then a rename: the report never follows a link at its path.
   const reportPath = resolve(parsed.report);
   mkdirSync(dirname(reportPath), { recursive: true });
-  writeFileSync(
-    reportPath,
-    `${JSON.stringify(
-      {
-        omp,
-        ompVersion: expectedVersion,
-        launcher: { path: launcher, version: launcherVersion },
-        checks: Object.fromEntries(outcomes),
-        effective,
-        globalLayer,
-        exitCode,
-      },
-      null,
-      2,
-    )}\n`,
+  const temporary = join(
+    dirname(reportPath),
+    `.${basename(reportPath)}.${String(process.pid)}.tmp`,
   );
+  const descriptor = openSync(temporary, "wx", 0o600);
+  try {
+    writeSync(
+      descriptor,
+      `${JSON.stringify(
+        {
+          omp,
+          ompVersion: expectedVersion,
+          launcher: { path: launcher, version: launcherVersion },
+          checks: Object.fromEntries(outcomes),
+          effective,
+          globalLayer,
+          exitCode,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } finally {
+    closeSync(descriptor);
+  }
+  renameSync(temporary, reportPath);
 }
 process.exit(exitCode);

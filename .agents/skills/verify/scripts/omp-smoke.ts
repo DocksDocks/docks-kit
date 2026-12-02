@@ -363,17 +363,20 @@ interface Isolation {
  * their `~/.cache/docks-kit` files there; PI_CONFIG_DIR names the isolated config root under it; XDG_STATE_HOME
  * is a scratch folder, so the verify-gate writes no line into the user log; TMPDIR is a scratch folder;
  * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder. PATH starts
- * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher.
+ * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher; without a parent
+ * PATH, the system default search path (`DEFAULT_PATH`) follows it.
  * Each environment that a mode derives from this one keeps these variables.
  */
 const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
+/** The default search path of `confstr(_CS_PATH)` on macOS and on Linux, which a process without PATH uses. */
+const DEFAULT_PATH = process.platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/bin:/usr/bin";
 function isolatedEnv(isolation: Isolation): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
       env[key] = value;
   }
-  env["PATH"] = [isolation.bin, env["PATH"]].filter((part) => part !== undefined).join(delimiter);
+  env["PATH"] = `${isolation.bin}${delimiter}${env["PATH"] ?? DEFAULT_PATH}`;
   env["HOME"] = isolation.home;
   env["PI_CONFIG_DIR"] = CONFIG_DIR_NAME;
   env["XDG_STATE_HOME"] = isolation.stateHome;
