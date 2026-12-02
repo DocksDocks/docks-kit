@@ -763,9 +763,9 @@ describe("applyTidy", () => {
 
     expect(outcome.lines).toEqual([`removed scratch ${entry}`]);
     expect(readFileSync(`${log}.1`, "utf8")).toBe(old);
-    expect(readFileSync(log, "utf8")).toMatch(
-      new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\S+ removed scratch ${RegExp.escape(entry)}\\n$`),
-    );
+    const written = readFileSync(log, "utf8");
+    expect(written).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ /);
+    expect(written.replace(/^\S+ /, "")).toBe(`removed scratch ${entry}\n`);
   });
 
   it("keeps a scratch entry that became active after the plan, with its keep line", async () => {
@@ -1209,9 +1209,9 @@ describe("spawned docks-kit tidy", () => {
       expect(await run.ended).toEqual({ code: 0, signal: null });
       if (POSIX) {
         const caches = reportSection(run.stdout(), "Package and tool caches");
-        expect(caches).toContainEqual(
-          expect.stringMatching(new RegExp(`^\\d+\\.\\d (MB|GB) {2}${RegExp.escape(npm)}$`)),
-        );
+        const npmLines = caches.filter((line) => line.endsWith(`  ${npm}`));
+        expect(npmLines).toHaveLength(1);
+        expect(npmLines[0]!.slice(0, -`  ${npm}`.length)).toMatch(/^\d+\.\d (MB|GB)$/);
         expect(caches).toContain("hint: npm cache verify");
       } else {
         expect(reportSection(run.stdout(), "Report")).toContain(
