@@ -185,13 +185,20 @@ interface RunningChild {
   error: Error | undefined;
   /** Done at the `exit` of the direct child, or at a spawn failure. */
   readonly exited: Deferred.Deferred<void>;
-  /** Done at `close`, after the exit and the end of every pipe. */
-  readonly closed: Deferred.Deferred<number | null>;
-  /** Done when the output of a pipe passed its budget. */
-  readonly overflowed: Deferred.Deferred<void>;
+  /**
+   * Done at `close`, after the exit and the end of every pipe, with its exit
+   * code, or before it when the output of a pipe passed its budget; the first
+   * of the two wins.
+   */
+  readonly ended: Deferred.Deferred<Ended>;
   /** True when the use of `run` gave its result, so the release has nothing to stop. */
   settled: boolean;
 }
+
+/** The end of the wait of `awaitChild`: the `close` of the child, or an output past its budget. */
+type Ended =
+  | { readonly kind: "closed"; readonly code: number | null }
+  | { readonly kind: "overflowed" };
 
 /** The acquire of `run`: a started child, or a spawn that failed at once. */
 type Started =
@@ -374,7 +381,7 @@ const overflow = (running: RunningChild): void => {
   running.error = Object.assign(new Error(`spawn ${running.command} ENOBUFS`), {
     code: "ENOBUFS",
   });
-  Deferred.doneUnsafe(running.overflowed, Effect.void);
+  Deferred.doneUnsafe(running.ended, Effect.succeed({ kind: "overflowed" }));
 };
 
 const capturePipe = (
@@ -426,8 +433,7 @@ const startChild = (
     stderr: { chunks: [], bytes: 0 },
     error: undefined,
     exited: Deferred.makeUnsafe<void>(),
-    closed: Deferred.makeUnsafe<number | null>(),
-    overflowed: Deferred.makeUnsafe<void>(),
+    ended: Deferred.makeUnsafe<Ended>(),
     settled: false,
   };
   child.once("exit", () => {
@@ -440,7 +446,7 @@ const startChild = (
   });
   child.once("close", (exitCode: number | null) => {
     Deferred.doneUnsafe(running.exited, Effect.void);
-    Deferred.doneUnsafe(running.closed, Effect.succeed(exitCode));
+    Deferred.doneUnsafe(running.ended, Effect.succeed({ kind: "closed", code: exitCode }));
   });
   capturePipe(running, child.stdout, running.stdout, options.maxOutputBytes);
   capturePipe(running, child.stderr, running.stderr, options.maxOutputBytes);
@@ -461,25 +467,36 @@ const start = (command: string, invocation: Invocation, options: ProcessOptions)
   });
 
 /**
+ * A stop of the use (`atDeadline`, or `stopChild` past the budget) that
+ * fails leaves the child to its policy: the release does not stop it again
+ * with the interrupt policy. An interrupt during the stop still does.
+ */
+const settledOnFailure = <A, E>(stop: Effect.Effect<A, E>, running: RunningChild) =>
+  stop.pipe(
+    Effect.tapError(() =>
+      Effect.sync(() => {
+        running.settled = true;
+      }),
+    ),
+  );
+
+/**
  * The use of `run`: the result after `close`, the deadline result, or, past
  * the output budget, the output so far with `ENOBUFS` after the stop of the
  * child (`stopChild`), with no wait for a process that still holds a pipe.
  */
 const awaitChild = (running: RunningChild, timeoutMs: number | undefined) =>
   Effect.gen(function* () {
-    const ended = Effect.raceFirst(
-      Effect.map(Deferred.await(running.closed), (code) => ({ kind: "closed", code }) as const),
-      Effect.as(Deferred.await(running.overflowed), { kind: "overflowed" } as const),
-    );
+    const ended = Deferred.await(running.ended);
     const outcome =
       timeoutMs === undefined
         ? Option.some(yield* ended)
         : yield* ended.pipe(Effect.timeoutOption(timeoutMs));
     let result: ProcessResult;
-    if (Option.isNone(outcome)) result = yield* atDeadline(running);
+    if (Option.isNone(outcome)) result = yield* settledOnFailure(atDeadline(running), running);
     else if (outcome.value.kind === "closed") result = resultOf(running, outcome.value.code);
     else {
-      yield* stopChild(running);
+      yield* settledOnFailure(stopChild(running), running);
       result = resultOf(running, running.child.exitCode);
     }
     running.settled = true;
@@ -614,13 +631,15 @@ function windowsPathEntries(path: string): Array<string> {
  * first. A command with a folder part is the choice of the caller.
  */
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
-  const found = which(command, suffixes);
-  if (found === "") return "";
-  const absolute = resolve(found);
   const bareName = !command.includes("/") && !command.includes("\\");
-  const sameFolder = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
-  if (bareName && sameFolder(dirname(absolute), resolve("."))) return "";
-  return absolute;
+  const current = resolve(".").toLowerCase();
+  // A hit directly in the current directory is skipped, and the search goes on.
+  const found = findExecutable(
+    command,
+    suffixes,
+    (candidate) => !bareName || dirname(resolve(candidate)).toLowerCase() !== current,
+  );
+  return found === "" ? "" : resolve(found);
 }
 
 /** `command -v` — resolve an executable name on PATH. */
@@ -628,10 +647,19 @@ export function which(
   name: string,
   suffixes: ReadonlyArray<string> = hostOs().executableSuffixes,
 ): string {
+  return findExecutable(name, suffixes, () => true);
+}
+
+/** `which`, which also skips each executable candidate that `accepts` refuses. */
+function findExecutable(
+  name: string,
+  suffixes: ReadonlyArray<string>,
+  accepts: (candidate: string) => boolean,
+): string {
   const runnableCandidate = (base: string): string => {
     for (const suffix of suffixes) {
       const candidate = `${base}${suffix}`;
-      if (isExecutable(candidate, suffixes)) return candidate;
+      if (isExecutable(candidate, suffixes) && accepts(candidate)) return candidate;
     }
     return "";
   };

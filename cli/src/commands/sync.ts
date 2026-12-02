@@ -43,8 +43,10 @@ export const updateNudge = Effect.fn("updateNudge")(
       // An output past the budget gives ENOBUFS and no exit code 0: no warning.
       maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
     });
+    // An output past the budget carries ENOBUFS, also with exit code 0: no count.
+    if (res.error !== undefined || res.exitCode !== 0) return;
     const behind = res.stdout.trim();
-    if (res.exitCode === 0 && behind !== "" && behind !== "0") {
+    if (behind !== "" && behind !== "0") {
       yield* logger.warn(
         `kit checkout is ${behind} commit(s) behind its upstream — run: docks-kit update`,
       );

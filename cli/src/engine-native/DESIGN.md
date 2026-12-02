@@ -165,10 +165,11 @@ service `exec.ts HostProcess` (`run(command, args, options)`, an Effect; the
 live layer is `HostProcess.layer`). These modules do not call
 `node:child_process` for a tool resolved by name, so the Windows shim
 invocation, its verbatim-arguments flag, and the resolved path stay together.
-On Windows `run` resolves a name with `which` to an absolute, verified file; a
-relative PATH entry resolves against the current directory, and a bare name
-that resolves to a file directly in the current directory is refused. The
-agent docs, plan, and skill commands keep their own spawns.
+On Windows `run` resolves a name on PATH to an absolute, verified file; a
+relative PATH entry resolves against the current directory. A hit of a bare
+name directly in the current directory is skipped, and the search goes on to
+the next PATH entry; with no other hit, the name is refused. The agent docs,
+plan, and skill commands keep their own spawns.
 
 `run` owns the child in its scope and stops it in one of two ways:
 
@@ -185,6 +186,13 @@ agent docs, plan, and skill commands keep their own spawns.
   group once, with no grace period and no wait, and the result is the
   partial output with `timedOut`. A POSIX `"shared"` child gets `SIGTERM`
   alone, and the result comes after its exit, with its exit code.
+
+POSIX gives no stable handle for a process group: a stop works on the group
+ID of the child. The ID stays reserved while a member of the group runs, and
+the stop ends at the first `ESRCH` from its check, so it sends no later
+signal to that ID. Between the exit of the last member and the next check or
+signal, the operating system can give the ID to a new group; the stop does
+not guard that window (known limit).
 
 On Windows every stop kills the direct child through its handle, which pins
 its identity; no stop reaches its descendants. An interrupt stop waits for the

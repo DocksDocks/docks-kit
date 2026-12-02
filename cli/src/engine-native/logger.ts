@@ -390,15 +390,16 @@ export function makeLogger(sinks: LoggerSinks): Logger {
         Effect.suspend(() => {
           if (activeLease !== lease) return Effect.void;
           activeLease = undefined;
-          return runWrites(() => {
-            eraseProgress();
-          }).pipe(
-            Effect.andThen(
-              Effect.suspend(() => {
-                const failed = recordedFailure();
-                return failed === undefined ? Effect.void : Effect.fail(failed);
-              }),
-            ),
+          // A recorded asynchronous error comes first, also when the erase fails too.
+          return Effect.exit(
+            runWrites(() => {
+              eraseProgress();
+            }),
+          ).pipe(
+            Effect.flatMap((erased) => {
+              const failed = recordedFailure();
+              return failed === undefined ? erased : Effect.fail(failed);
+            }),
           );
         }),
     };

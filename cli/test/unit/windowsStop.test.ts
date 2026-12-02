@@ -12,7 +12,7 @@ import * as childProcess from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Fiber, Layer } from "effect";
@@ -22,8 +22,8 @@ import { updateNudge } from "../../src/commands/sync";
 import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
 import { HostProcess, type ProcessOptions } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
-import { makeEngineServices } from "../../src/engine-native/services";
-import { runEngine } from "../lib/engineRun";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { makeStubDir } from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 // Every launch function records its calls, so a case can show that no taskkill.exe ran.
@@ -62,17 +62,20 @@ const { spawn: realSpawn } = await vi.importActual<typeof childProcess>("node:ch
 /** The arguments of a child that runs until a stop ends it, past every bound of a case. */
 const WAITS = ["-e", `setTimeout(() => {}, ${TEST_TIMEOUT_MS * 2})`];
 
-/** One child of a case: the real process, and the release of its held events. */
+/** One child of a case: the real process, and the releases of its held events. */
 interface Controlled {
   readonly child: childProcess.ChildProcess;
-  readonly release: () => void;
+  /** Give the held `exit` notification, and let later ones pass. */
+  readonly releaseExit: () => void;
+  /** Give the held `close` notification, and let later ones pass. */
+  readonly releaseClose: () => void;
 }
 
 /**
  * Replace the next spawn that `matches` with a real waiting child, or, with
  * `keepCommand`, run the spawn as asked. With `holdExit`, its `exit` and
- * `close` events wait until `release`, and later ones pass; with `killFails`,
- * its `kill` gives false and kills nothing.
+ * `close` events each wait until their own release; with `killFails`, its
+ * `kill` gives false and kills nothing.
  */
 function controlNextSpawn(
   matches: (args: ReadonlyArray<unknown>) => boolean,
@@ -82,7 +85,7 @@ function controlNextSpawn(
     readonly keepCommand?: boolean;
   },
 ): Promise<Controlled> {
-  const { promise, resolve } = Promise.withResolvers<Controlled>();
+  const { promise, resolve: started } = Promise.withResolvers<Controlled>();
   let taken = false;
   vi.mocked(childProcess.spawn).mockImplementation(((...args: Parameters<typeof realSpawn>) => {
     if (taken || !matches(args)) return realSpawn(...args);
@@ -93,36 +96,87 @@ function controlNextSpawn(
       options.keepCommand === true
         ? realSpawn(...args)
         : realSpawn(process.execPath, WAITS, { stdio: spawnOptions.stdio ?? "ignore" });
-    const held: Array<() => void> = [];
-    let released = false;
-    if (options.holdExit === true) {
-      const emit = child.emit.bind(child);
-      child.emit = ((event: string, ...rest: Array<unknown>) => {
-        if (released || (event !== "exit" && event !== "close")) return emit(event, ...rest);
-        held.push(() => emit(event, ...rest));
-        return true;
-      }) as typeof child.emit;
-    }
+    const held = { exit: [] as Array<() => void>, close: [] as Array<() => void> };
+    const released = { exit: options.holdExit !== true, close: options.holdExit !== true };
+    const emit = child.emit.bind(child);
+    child.emit = ((event: string, ...rest: Array<unknown>) => {
+      if ((event !== "exit" && event !== "close") || released[event]) return emit(event, ...rest);
+      held[event].push(() => emit(event, ...rest));
+      return true;
+    }) as typeof child.emit;
     if (options.killFails === true) child.kill = () => false;
-    const release = (): void => {
-      released = true;
-      for (const emit of held.splice(0)) emit();
+    const releaseOf = (event: "exit" | "close") => (): void => {
+      released[event] = true;
+      for (const notify of held[event].splice(0)) notify();
     };
-    resolve({ child, release });
+    started({ child, releaseExit: releaseOf("exit"), releaseClose: releaseOf("close") });
     return child;
   }) as typeof childProcess.spawn);
   return promise;
 }
 
-/** End a child of a case that its stop did not end. */
-function endChild(child: childProcess.ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+/** End a process of a case that its stop did not end. */
+function endProcess(pid: number | undefined): void {
+  if (pid === undefined || pid <= 0) return;
   try {
-    process.kill(child.pid);
+    process.kill(pid);
   } catch {
-    // The child has ended meanwhile.
+    // The process has ended meanwhile.
   }
 }
+
+/** End a child of a case that its stop did not end. */
+function endChild(child: childProcess.ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  endProcess(child.pid);
+}
+
+/** Whether the process `pid` runs; reading it sends no signal. */
+function processRuns(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The `jq` stub of the public probe case: `jq --version` waits until the file
+ * that `PROBE_RELEASE` names exists, with a hard lifetime.
+ */
+const WAITING_JQ = `if (args[0] === "--version") {
+  const { existsSync } = await import("node:fs")
+  setTimeout(() => process.exit(1), ${TEST_TIMEOUT_MS * 2})
+  setInterval(() => {
+    if (existsSync(process.env["PROBE_RELEASE"])) process.exit(0)
+  }, 50)
+  await new Promise(() => {})
+}`;
+
+/**
+ * A preload of the public CLI: the kill of the `jq` probe gives false and
+ * kills nothing, its pid goes to the file that `PROBE_PID_RECORD` names, and
+ * the 60 s probe deadline (`VERSION_PROBE_LIMIT_MS`) becomes 500 ms. It
+ * patches the module object before any ESM import of `node:child_process`.
+ */
+const PROBE_KILL_FAILS_PRELOAD = `import { createRequire } from "node:module"
+const require = createRequire(import.meta.url)
+const childProcess = require("node:child_process")
+const { writeFileSync } = require("node:fs")
+const spawn = childProcess.spawn
+childProcess.spawn = function (command, args, options) {
+  const child = spawn.call(this, command, args, options)
+  if (/(^|[\\\\/" ])jq(\\.cmd|\\.exe)?($|[" ])/i.test([command, ...(args ?? [])].join(" "))) {
+    child.kill = () => false
+    writeFileSync(process.env["PROBE_PID_RECORD"], String(child.pid))
+  }
+  return child
+}
+const setTimeoutOf = globalThis.setTimeout
+globalThis.setTimeout = (callback, ms, ...rest) =>
+  setTimeoutOf(callback, ms === ${VERSION_PROBE_LIMIT_MS} ? 500 : ms, ...rest)
+`;
 
 /** Whether the interrupt `pending` is still waiting after `ms` milliseconds. */
 async function stillWaiting(pending: Promise<unknown>, ms: number): Promise<boolean> {
@@ -142,7 +196,6 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   afterEach(() => {
     vi.mocked(childProcess.spawn).mockReset();
     vi.mocked(childProcess.spawn).mockImplementation(realSpawn);
-    vi.useRealTimers();
     vi.unstubAllEnvs();
     for (const child of children.splice(0)) endChild(child);
     rmSync(folder, { recursive: true, force: true });
@@ -197,10 +250,17 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
           writer: false,
         }),
       );
-      const { child, release } = await controlled;
+      const { child, releaseExit, releaseClose } = await controlled;
       children.push(child);
+      let descendant = 0;
       try {
-        expect(await result).toStrictEqual({
+        // The case owns the descendant before it waits for the result.
+        await vi.waitFor(() => expect(readFileSync(descendantPid, "utf8")).not.toBe(""), {
+          timeout: TEST_TIMEOUT_MS / 2,
+        });
+        descendant = Number(readFileSync(descendantPid, "utf8"));
+        const late = Symbol("late");
+        expect(await Promise.race([result, sleep(TEST_TIMEOUT_MS / 2, late)])).toStrictEqual({
           exitCode: null,
           timedOut: true,
           stdout: "partial\n",
@@ -208,17 +268,12 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         });
         // Only after the deadline result does the case give the exit notification.
         const exited = once(child, "exit");
-        release();
+        releaseExit();
         await exited;
       } finally {
-        const pid = Number(readFileSync(descendantPid, "utf8"));
-        if (pid > 0) {
-          try {
-            process.kill(pid);
-          } catch {
-            // The descendant has ended meanwhile.
-          }
-        }
+        releaseExit();
+        releaseClose();
+        endProcess(descendant);
       }
     },
     TEST_TIMEOUT_MS,
@@ -233,15 +288,20 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
           hostProcess.run(process.execPath, WAITS, { stdio: ["ignore", "pipe", "pipe"] }),
         ).pipe(Effect.provide(HostProcess.layer)),
       );
-      const { child, release } = await controlled;
+      const { child, releaseExit, releaseClose } = await controlled;
       children.push(child);
+      try {
+        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+        // The kill ends the process; its exit notification waits.
+        expect(await stillWaiting(interrupted, 500)).toBe(true);
 
-      const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-      // The kill ends the process; its exit notification waits.
-      expect(await stillWaiting(interrupted, 500)).toBe(true);
-
-      release();
-      await interrupted;
+        // The exit alone ends the scope; the close stays held.
+        releaseExit();
+        expect(await stillWaiting(interrupted, TEST_TIMEOUT_MS / 2)).toBe(false);
+      } finally {
+        releaseExit();
+        releaseClose();
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -269,50 +329,113 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
           Effect.provide(Layer.mergeAll(BunServices.layer, HostProcess.layer)),
         ),
       );
-      const { child, release } = await controlled;
+      const { child, releaseExit, releaseClose } = await controlled;
       children.push(child);
+      try {
+        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+        // On an interrupt the fetch is a writer: the stop waits for its exit.
+        expect(await stillWaiting(interrupted, 500)).toBe(true);
 
-      const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-      // On an interrupt the fetch is a writer: the stop waits for its exit.
-      expect(await stillWaiting(interrupted, 500)).toBe(true);
-
-      release();
-      await interrupted;
+        // The exit alone ends the scope; the close stays held.
+        releaseExit();
+        expect(await stillWaiting(interrupted, TEST_TIMEOUT_MS / 2)).toBe(false);
+      } finally {
+        releaseExit();
+        releaseClose();
+      }
     },
     TEST_TIMEOUT_MS,
   );
 
   it(
-    "prints unknown in the toolchain check for a probe whose kill fails at its deadline, while the probe runs",
+    "warns and goes on when the deadline kill of the nudge git fetch fails, while the fetch runs",
     async () => {
+      const kit = join(folder, "kit");
+      mkdirSync(join(kit, ".git"), { recursive: true });
+      writeFileSync(join(kit, "package.json"), '{ "name": "docks-kit" }\n');
       const bin = join(folder, "bin");
       mkdirSync(bin);
-      writeFileSync(join(bin, "jq.exe"), "");
+      writeFileSync(join(bin, "git.exe"), "");
+      vi.stubEnv("DOCKS_KIT_HOME", kit);
       vi.stubEnv("PATH", bin);
+
       const controlled = controlNextSpawn(
-        (args) => String(args[0]).toLowerCase().endsWith("jq.exe"),
+        (args) => (args[1] as ReadonlyArray<string> | undefined)?.includes("fetch") === true,
         { killFails: true },
       );
-      const stdout: Array<string> = [];
-      const services = makeEngineServices({
-        sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
+      const warnings: Array<string> = [];
+      const logger = makeLogger({
+        stderr: (chunk) => void warnings.push(chunk),
+        progress: () => {},
       });
-      // The fake clock moves with the real one; the case moves it past the probe deadline.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-
-      const code = runEngine(["toolchain", "check"], services);
+      const nudge = Effect.runPromise(
+        updateNudge(logger).pipe(
+          Effect.provide(Layer.mergeAll(BunServices.layer, HostProcess.layer)),
+        ),
+      );
       const { child } = await controlled;
       children.push(child);
-      vi.advanceTimersByTime(VERSION_PROBE_LIMIT_MS);
 
-      expect(await code).toBe(0);
-      const jq = stdout
-        .join("")
-        .split("\n")
-        .find((line) => line.startsWith("jq "));
-      expect(jq?.trim().split(/\s+/).at(-1)).toBe("unknown");
-      // The kill failed: the probe still runs, and the CLI did not wait for it.
-      expect(child.exitCode === null && child.signalCode === null).toBe(true);
+      // The 4 s deadline kill fails; the nudge warns and ends with no wait for the fetch.
+      expect(await stillWaiting(nudge, TEST_TIMEOUT_MS / 2)).toBe(false);
+      expect(warnings.join("")).toContain("cannot stop git");
+      expect(child.pid !== undefined && processRuns(child.pid)).toBe(true);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "prints unknown and exits 0 in the public toolchain check while a probe whose kill failed runs",
+    async () => {
+      mkdirSync(join(folder, "bin"));
+      const stubs = makeStubDir({ jq: WAITING_JQ }, { nativeHost: true, dir: join(folder, "bin") });
+      const home = join(folder, "home");
+      mkdirSync(home);
+      const preload = join(folder, "probe-kill-fails.mjs");
+      writeFileSync(preload, PROBE_KILL_FAILS_PRELOAD);
+      const probePid = join(folder, "probe.pid");
+      const release = join(folder, "probe-release");
+      const cli = realSpawn(
+        BUN_RUNTIME,
+        ["--no-env-file", "--preload", preload, resolve(cliEntry()), "toolchain", "check"],
+        {
+          cwd: folder,
+          env: {
+            ...process.env,
+            HOME: home,
+            USERPROFILE: home,
+            PATH: stubs,
+            PROBE_PID_RECORD: probePid,
+            PROBE_RELEASE: release,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      cli.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      const closed = once(cli, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+      let probe = 0;
+      try {
+        const late = Symbol("late");
+        const ending = await Promise.race([closed, sleep(TEST_TIMEOUT_MS - 5_000, late)]);
+        if (ending === late) throw new Error("the CLI did not exit while its probe runs");
+        probe = Number(readFileSync(probePid, "utf8"));
+
+        expect(ending[0]).toBe(0);
+        const jq = stdout.split("\n").find((line) => line.startsWith("jq "));
+        expect(jq?.trim().split(/\s+/).at(-1)).toBe("unknown");
+        // The CLI exited while the probe whose kill failed still runs.
+        expect(processRuns(probe)).toBe(true);
+      } finally {
+        endProcess(cli.exitCode === null ? cli.pid : undefined);
+        // The release file ends the probe; the case waits until it is gone.
+        writeFileSync(release, "");
+        if (probe > 0) {
+          await vi.waitFor(() => expect(processRuns(probe)).toBe(false), { timeout: 10_000 });
+        }
+      }
     },
     TEST_TIMEOUT_MS,
   );

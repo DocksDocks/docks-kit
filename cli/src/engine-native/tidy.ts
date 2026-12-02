@@ -1361,7 +1361,7 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
   ProcessStopFailed | PlatformError,
   FileSystem.FileSystem
 > {
-  const outcome: ApplyOutcome = { lines: [], failures: 0 };
+  const outcome: ApplyOutcome = { lines: [], failures: 0, unfinished: undefined };
   yield* applyActions(plan, inputs, host, outcome).pipe(
     Effect.onExit(() => mutationRegion(logAndPrint(inputs, host, outcome))),
   );
@@ -1372,6 +1372,12 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
 interface ApplyOutcome {
   readonly lines: Array<string>;
   failures: number;
+  /**
+   * The line of a finished first step of a compound action (the containers of
+   * a worktree), which the log step adds when the action stops before its own
+   * line.
+   */
+  unfinished: string | undefined;
 }
 
 /** Append the lines of the apply to `tidy.log`, then print them; a log failure is one failed line. */
@@ -1380,6 +1386,8 @@ const logAndPrint = Effect.fnUntraced(function* (
   host: TidyHost,
   outcome: ApplyOutcome,
 ) {
+  if (outcome.unfinished !== undefined) outcome.lines.push(outcome.unfinished);
+  outcome.unfinished = undefined;
   // Every failure and defect of the log is one failed line.
   const logFailure = yield* Effect.suspend(() =>
     appendLog(tidyLogPath(inputs.home), outcome.lines, host.now()),
@@ -1452,10 +1460,13 @@ const applyActions = Effect.fnUntraced(function* (
         failed(subject, `docker rm: ${firstLine(removed)}`);
         continue;
       }
+      // The containers are gone; when the action stops before its own line, the log step reports them.
+      outcome.unfinished = `removed ${plural(action.containerIds.length, "container")} of worktree ${action.path}`;
       yield* removeProjectNetworks(action.projects, runDocker);
     }
     touched.add(action.repo);
     const result = yield* host.git(["-C", action.repo, "worktree", "remove", "--", action.path]);
+    outcome.unfinished = undefined;
     if (result.code === 0) done("removed", subject);
     else failed(subject, firstLine(result));
   }

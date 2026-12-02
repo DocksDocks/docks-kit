@@ -31,7 +31,7 @@
  * short supervisor shutdown bound, waits until the supervisor, the CLI or its
  * stand-in, and the stubs have ended, and then removes its root.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -139,7 +139,10 @@ const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
       writeFileSync(process.env["${STOPPED_FILE}"], String(process.pid))
       // A watch, not a delay: the stub waits at the barrier that the test opens.
       setInterval(() => {
-        if (existsSync(process.env["${BARRIER_FILE}"])) process.exit(0)
+        if (!existsSync(process.env["${BARRIER_FILE}"])) return
+        // The record that the stub saw the barrier before it ended.
+        writeFileSync(\`\${process.env["${BARRIER_FILE}"]}.seen\`, String(process.pid))
+        process.exit(0)
       }, 20)
     })
   }
@@ -705,35 +708,105 @@ describe.skipIf(process.platform === "win32")(
       return true;
     };
     /**
-     * Run a competing `docks-kit sync` to its end, with one lock try
-     * (`DOCKS_KIT_SYNC_LOCK_WAIT_MS=0`), the golden stubs, and `env` over a
-     * home of its own named `name` in the root. The case waits for it; it
-     * signals nothing.
+     * The preload of a competing sync: it records that the process is ready,
+     * then holds the entry until the go file exists, so the competitor starts
+     * its sync at once when the case opens it. It ends the process after its
+     * lifetime, so a competitor that waits cannot outlive the case; it signals
+     * nothing.
      */
-    const competingSync = (fixture: Fixture, name: string, env: Record<string, string>) => {
+    const COMPETITOR_PRELOAD = `import { existsSync, writeFileSync } from "node:fs"
+import { setTimeout as sleep } from "node:timers/promises"
+setTimeout(() => process.exit(97), Number(process.env["COMPETITOR_LIFETIME_MS"])).unref()
+writeFileSync(process.env["COMPETITOR_READY"], String(process.pid))
+while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
+`;
+
+    /** A competing sync: its readiness marker and its ending, with its output. */
+    interface Competitor {
+      readonly ready: string;
+      readonly ended: Promise<{ readonly code: number | null; readonly output: string }>;
+    }
+
+    /**
+     * Start a competing `docks-kit sync` with one lock try
+     * (`DOCKS_KIT_SYNC_LOCK_WAIT_MS=0`), the golden stubs, and `env` over a
+     * home of its own named `name` in the root. It waits in its preload until
+     * the file `go` exists and ends at the deadline of the case at the latest.
+     */
+    const startCompetitor = (
+      fixture: Fixture,
+      name: string,
+      env: Record<string, string>,
+      go: string,
+      deadline: number,
+    ): Competitor => {
       const home = join(fixture.root, `competitor-${name}`);
       const stubs = join(fixture.root, `competitor-stubs-${name}`);
+      const ready = join(fixture.root, `competitor-ready-${name}-${String(performance.now())}`);
+      const preload = join(fixture.root, "competitor-preload.mjs");
       mkdirSync(home, { recursive: true });
-      mkdirSync(stubs, { recursive: true });
-      makeStubDir({}, { nativeHost: true, dir: stubs });
-      const result = spawnSync(BUN_RUNTIME, ["--no-env-file", resolve(cliEntry()), "sync"], {
-        cwd: fixture.work,
-        env: {
-          HOME: home,
-          USERPROFILE: home,
-          PATH: stubs,
-          LC_ALL: "C",
-          TERM: "dumb",
-          BUN_INSTALL_CACHE_DIR: fixture.bunCache,
-          BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
-          DOCKS_KIT_SYNC_LOCK_WAIT_MS: "0",
-          ...env,
+      if (!existsSync(stubs)) {
+        mkdirSync(stubs, { recursive: true });
+        makeStubDir({}, { nativeHost: true, dir: stubs });
+      }
+      writeFileSync(preload, COMPETITOR_PRELOAD);
+      const child = spawn(
+        BUN_RUNTIME,
+        ["--no-env-file", "--preload", preload, resolve(cliEntry()), "sync"],
+        {
+          cwd: fixture.work,
+          env: {
+            HOME: home,
+            USERPROFILE: home,
+            PATH: stubs,
+            LC_ALL: "C",
+            TERM: "dumb",
+            BUN_INSTALL_CACHE_DIR: fixture.bunCache,
+            BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
+            DOCKS_KIT_SYNC_LOCK_WAIT_MS: "0",
+            COMPETITOR_READY: ready,
+            COMPETITOR_GO: go,
+            COMPETITOR_LIFETIME_MS: String(Math.max(1, Math.floor(deadline - performance.now()))),
+            ...env,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
         },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
+      );
+      let output = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        output += chunk;
       });
-      return { code: result.status, output: `${result.stdout}${result.stderr}` };
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        output += chunk;
+      });
+      const { promise, resolve: ended } = Promise.withResolvers<{
+        readonly code: number | null;
+        readonly output: string;
+      }>();
+      child.once("close", (code) => ended({ code, output }));
+      child.once("error", (error) => ended({ code: null, output: String(error) }));
+      return { ready, ended: promise };
     };
+
+    /** The endings of `competitors`, or a failure when one runs past `deadline`. */
+    const competitorEndings = async (
+      competitors: ReadonlyArray<Competitor>,
+      deadline: number,
+    ): Promise<Array<{ readonly code: number | null; readonly output: string }>> => {
+      const late = Symbol("late");
+      const endings = await Promise.race([
+        Promise.all(competitors.map((competitor) => competitor.ended)),
+        sleep(Math.max(0, deadline - performance.now()), late),
+      ]);
+      if (endings === late) throw new Error("a competing sync did not end before the deadline");
+      return endings;
+    };
+
+    /** Wait until each competitor is ready in its preload; fail at `deadline`. */
+    const competitorsReady = async (competitors: ReadonlyArray<Competitor>, deadline: number) => {
+      for (const competitor of competitors) await fileAppears(competitor.ready, deadline);
+    };
+
     /** The held line of a sync that finds the lock `path` held. */
     const heldAt = (path: string) =>
       `another docks-kit sync holds ${path}; run sync again after it ends`;
@@ -759,6 +832,26 @@ describe.skipIf(process.platform === "win32")(
           const waiting = launchSync(channel, fixture, { omp: WAITING_OMP }, { cliEnv: env });
           await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
 
+          const agentFolder = join(fixture.home, ".omp", "agent");
+          const names = ["home", "agent", "data"] as const;
+          const competitorEnv = {
+            home: { HOME: fixture.home, USERPROFILE: fixture.home, ...env },
+            agent: { PI_CODING_AGENT_DIR: agentFolder },
+            data: env,
+          };
+          const held = {
+            home: heldAt(locks.home),
+            agent: heldAt(folderSyncLockPath(realpathSync.native(agentFolder))),
+            data: heldAt(folderSyncLockPath(realpathSync.native(dataRoot))),
+          };
+
+          // The competitors start before the shutdown and wait in their preload.
+          const firstGo = join(fixture.root, "competitors-go-1");
+          const first = names.map((name) =>
+            startCompetitor(fixture, name, competitorEnv[name], firstGo, deadline),
+          );
+          await competitorsReady(first, deadline);
+
           requestSignal(waiting, "SIGTERM");
           // The CLI stops its child with a catchable signal; the child acknowledges it.
           const stopped = join(waiting.folder, "stopped");
@@ -768,43 +861,38 @@ describe.skipIf(process.platform === "win32")(
           // same-home sync the home lock, a sync of another home that shares the
           // agent folder the agent-folder lock, and a sync of another home that
           // shares the data root the data-root lock.
-          const agentFolder = join(fixture.home, ".omp", "agent");
-          const competitors = {
-            home: () =>
-              competingSync(fixture, "same", {
-                HOME: fixture.home,
-                USERPROFILE: fixture.home,
-                ...env,
-              }),
-            agent: () => competingSync(fixture, "agent", { PI_CODING_AGENT_DIR: agentFolder }),
-            data: () => competingSync(fixture, "data", env),
-          };
-          const held = {
-            home: heldAt(locks.home),
-            agent: heldAt(folderSyncLockPath(realpathSync.native(agentFolder))),
-            data: heldAt(folderSyncLockPath(realpathSync.native(dataRoot))),
-          };
-          for (const name of ["home", "agent", "data"] as const) {
-            const refused = competitors[name]();
+          writeFileSync(firstGo, "");
+          const refusals = await competitorEndings(first, deadline);
+          names.forEach((name, index) => {
+            const refused = refusals[index]!;
             expect(refused.code, refused.output).toBe(1);
             expect(refused.output).toContain(held[name]);
-            for (const other of ["home", "agent", "data"] as const) {
+            for (const other of names) {
               if (other !== name) expect(refused.output).not.toContain(held[other]);
             }
-          }
+          });
 
-          writeFileSync(join(waiting.folder, "barrier"), "");
+          const barrier = join(waiting.folder, "barrier");
+          writeFileSync(barrier, "");
           expect(
             described(
               await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
             ),
           ).toBe(`exit code ${code}, signal null`);
+          // The child ended at the barrier, not through the kill after the grace period.
+          expect(existsSync(`${barrier}.seen`)).toBe(true);
           expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
 
-          // After the shutdown, each competitor takes its lock and runs to its end.
-          for (const name of ["home", "agent", "data"] as const) {
-            const later = competitors[name]();
-            expect(later.code, later.output).toBe(0);
+          // After the shutdown, each competitor in turn takes its lock and runs to its end;
+          // they share folders, so they run one after the other.
+          const laterGo = join(fixture.root, "competitors-go-2");
+          writeFileSync(laterGo, "");
+          for (const name of names) {
+            const [ending] = await competitorEndings(
+              [startCompetitor(fixture, name, competitorEnv[name], laterGo, deadline)],
+              deadline,
+            );
+            expect(ending?.code, ending?.output).toBe(0);
           }
         },
         CASE_TIMEOUT_MS,

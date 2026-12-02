@@ -158,6 +158,28 @@ describe("HostProcess host resolution", () => {
     }
   });
 
+  it("goes on past a current-directory hit to a later PATH entry of a Windows host", async () => {
+    const name = `docks-kit-probe-${crypto.randomUUID()}`;
+    const inCurrent = join(process.cwd(), `${name}.exe`);
+    const folder = mkdtempSync(join(tmpdir(), "docks-exec-which-"));
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(inCurrent, "");
+      writeFileSync(join(folder, `${name}.exe`), "");
+      process.env["PATH"] = `.;${folder}`;
+      vi.mocked(childProcess.spawn).mockClear();
+
+      await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
+
+      expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(join(folder, `${name}.exe`));
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      unlinkSync(inCurrent);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a bare name that a PATH entry finds in the current directory", async () => {
     const name = `docks-kit-probe-${crypto.randomUUID()}`;
     const file = join(process.cwd(), `${name}.exe`);
@@ -352,6 +374,7 @@ describe("HostProcess output budget", () => {
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
     const lifetime = TEST_TIMEOUT_MS * 2;
     let grandchild = 0;
+    let child: childProcess.ChildProcess | undefined;
     try {
       const code = [
         "const { spawn } = require('node:child_process');",
@@ -362,21 +385,33 @@ describe("HostProcess output budget", () => {
         `setTimeout(() => {}, ${lifetime});`,
       ].join(" ");
 
+      vi.mocked(childProcess.spawn).mockClear();
       // The grandchild keeps the stdout pipe open past the case timeout.
-      const result = await Effect.runPromise(
+      const pending = Effect.runPromise(
         run(process.execPath, ["-e", code], {
           stdio: ["ignore", "pipe", "pipe"],
           group: "shared",
           maxOutputBytes: 1024 * 1024,
         }),
       );
+      const call = vi.mocked(childProcess.spawn).mock.results[0];
+      if (call?.type !== "return") throw new Error("test child did not start");
+      child = call.value;
+      // The case owns the grandchild before it waits for the result.
+      await vi.waitFor(() => expect(existsSync(join(dir, "grandchild"))).toBe(true), {
+        timeout: TEST_TIMEOUT_MS / 2,
+      });
       grandchild = Number(readFileSync(join(dir, "grandchild"), "utf8"));
+      const bound = Symbol("bound");
+      const result = await Promise.race([pending, sleep(TEST_TIMEOUT_MS / 2, bound)]);
+      if (result === bound) throw new Error("the result waited for the pipe of the grandchild");
 
       expect(result.error).toMatchObject({ code: "ENOBUFS" });
       expect(result.stdout.length).toBe(1024 * 1024);
       // The stop of a "shared" child reaches the child alone.
       expect(isRunning(grandchild)).toBe(true);
     } finally {
+      if (child?.pid !== undefined) stopFixtureProcess(child.pid);
       stopFixtureProcess(grandchild);
       rmSync(dir, { recursive: true, force: true });
     }

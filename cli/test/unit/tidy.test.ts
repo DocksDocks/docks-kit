@@ -20,7 +20,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Deferred, Effect, FileSystem, Option, type Scope } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Option, type Scope } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
@@ -999,6 +999,43 @@ describe("applyTidy", () => {
     expect(outcome.failures).toBe(0);
     expect(outcome.lines).toEqual([`kept scratch ${entry}: active 0 h ago`]);
     expect(existsSync(entry)).toBe(true);
+  });
+
+  it("logs and prints the removed containers of a worktree when an interrupt comes during their network cleanup", async () => {
+    const base = stubHost();
+    const reached = Deferred.makeUnsafe<void>();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        args[2] === "network" && args[3] === "ls"
+          ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+          : base.docker(args),
+    };
+    const tidyPlan = await plan(inputs, host);
+    const onlyMerged: TidyPlan = {
+      ...tidyPlan,
+      actions: tidyPlan.actions.filter(
+        (action) => action.kind === "remove-worktree" && action.path === sandbox.worktrees.merged,
+      ),
+    };
+    expect(onlyMerged.actions).toHaveLength(1);
+    const printed: Array<string> = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void printed.push(String(line)));
+    try {
+      const fiber = Effect.runFork(
+        applyTidy(onlyMerged, inputs, host).pipe(Effect.provide(BunServices.layer)),
+      );
+      await Effect.runPromise(Deferred.await(reached));
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    } finally {
+      vi.mocked(console.log).mockRestore();
+    }
+
+    const line = `removed 1 container of worktree ${sandbox.worktrees.merged}`;
+    expect(printed).toContain(line);
+    expect(readFileSync(tidyLogPath(sandbox.home), "utf8")).toContain(line);
+    // The worktree step did not run, so the worktree stays.
+    expect(existsSync(sandbox.worktrees.merged)).toBe(true);
   });
 
   it("performs the plan: containers first, then the worktree, and only the selected PID", async () => {

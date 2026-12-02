@@ -688,6 +688,37 @@ describe("logger stream failures", () => {
     });
   });
 
+  it("keeps the recorded error of another stream when the erase of the release also fails", async () => {
+    const stdout = gated();
+    let eraseFails = false;
+    const logger = makeLogger({
+      stdout: stdout.stream,
+      stderr: () => {},
+      progress: (chunk) => {
+        if (eraseFails && chunk === "\r\x1b[2K") throw new Error("progress closed");
+      },
+    });
+
+    const exit = await Effect.runPromiseExit(
+      logger.withTerminal("Syncing...", (lease) =>
+        logger.echo("row").pipe(
+          // The redraw leaves a progress line that the release must erase.
+          Effect.andThen(lease.update("Syncing again...")),
+          Effect.andThen(
+            Effect.sync(() => {
+              eraseFails = true;
+              stdout.callbacks.shift()?.(new Error("stdout failed"));
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+      message: "stdout failed",
+    });
+  });
+
   it("ends the lease and erases the progress line after a recorded error of another stream", async () => {
     const stdout = gated();
     const progressWrites: Array<string> = [];

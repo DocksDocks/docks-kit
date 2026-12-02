@@ -36,8 +36,9 @@ The toolchain passes are Effects (#298): `present`, `installedVersion`,
 `report`, `latestUpstream`, `outdatedReport`, and `bunBootstrap`, and also the
 dependency methods `probe`, `version`, and `path` of `services.ts
 DependencyManager`. Their calls into the process service (`exec.ts
-HostProcess`), `home.ts`, `kitDb.ts`, and the logger are Effects too (#297),
-with typed errors. A bounded version probe whose stop fails reads as no
+HostProcess`), `kitDb.ts`, and the logger are Effects too (#297), with typed
+errors; `home.ts engineHome` stays a plain function that returns the home
+folder. A bounded version probe whose stop fails reads as no
 version, because `captureWithin` gives `timed-out` (`toolchain check` prints
 `unknown`); only a failed interrupt stop of a child is `ProcessStopFailed`
 (`cli/src/engine-native/DESIGN.md` § Process service). `kitDb.ts` fails with `KitDbTooNew` or `KitDbFailed`, which `readCache` reads

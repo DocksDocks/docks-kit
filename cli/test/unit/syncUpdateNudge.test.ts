@@ -108,18 +108,21 @@ describe("sync update nudge", () => {
     expect(output).toContain("kit checkout is 2 commit(s) behind its upstream");
   });
 
-  it("gives no warning for a rev-list output past its budget", async () => {
-    const overflow = Object.assign(new Error("spawn git ENOBUFS"), { code: "ENOBUFS" });
+  it.each([null, 0])(
+    "gives no warning for a rev-list output past its budget, with exit code %s",
+    async (exitCode) => {
+      const overflow = Object.assign(new Error("spawn git ENOBUFS"), { code: "ENOBUFS" });
 
-    expect(
-      await runNudge(
-        recordingProcess(
-          [],
-          [gitResult(""), gitResult("7".repeat(64), { exitCode: null, error: overflow })],
+      expect(
+        await runNudge(
+          recordingProcess(
+            [],
+            [gitResult(""), gitResult("7".repeat(64), { exitCode, error: overflow })],
+          ),
         ),
-      ),
-    ).toBe("");
-  });
+      ).toBe("");
+    },
+  );
 
   it("prints the encoder's text and exits 2 for a refused argument", async () => {
     const refusal =

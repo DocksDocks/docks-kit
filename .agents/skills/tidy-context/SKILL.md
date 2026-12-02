@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1524"
+      lines: "1-1535"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-586"
     - path: cli/src/engine-native/kitLock.ts
@@ -22,7 +22,7 @@ metadata:
     - path: SoT/.omp/plugin/extensions/hygiene.ts
       lines: "1-2291"
     - path: cli/test/unit/tidy.test.ts
-      lines: "1-1891"
+      lines: "1-1928"
     - path: cli/test/unit/kitLock.test.ts
       lines: "1-342"
     - path: cli/test/unit/tidyReport.test.ts

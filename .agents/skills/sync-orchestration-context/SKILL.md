@@ -28,7 +28,7 @@ metadata:
     - path: cli/src/payload.ts
       lines: "1-19"
     - path: cli/src/commands/sync.ts
-      lines: "1-91"
+      lines: "1-93"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/commands/update.ts

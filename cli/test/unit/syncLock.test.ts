@@ -38,7 +38,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
@@ -253,37 +253,46 @@ describe("sync under the sync lock", () => {
     });
   });
 
-  it("ends an interrupted run with no wait for its writes to a stalled sink", async () => {
-    await withHome(async (home) => {
-      process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"] = "60000";
-      await holdingLock(home, async () => {
-        // A stream whose write callbacks stay pending, as a stalled terminal.
-        const pending: Array<() => void> = [];
-        const stalled = {
-          write: (_chunk: string, callback?: (error?: Error | null) => void) => {
-            if (callback !== undefined) pending.push(() => callback(null));
-            return true;
-          },
-        };
-        const services = makeEngineServices({
-          sinks: { stdout: stalled, stderr: stalled, progress: stalled },
-        });
-        Effect.runSync(services.logger.echo("before the run"));
-        const fiber = Effect.runFork(
-          runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
-        );
-        // The run waits at its lock poll; its earlier write stays pending.
-        await sleep(200);
-
-        const bound = Symbol("bound");
-        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-        expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
-
-        const exit = await Effect.runPromise(Fiber.await(fiber));
-        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-        expect(pending.length).toBeGreaterThan(0);
-        for (const done of pending.splice(0)) done();
+  it("ends an interrupted run with no wait for the stalled progress draw of its lease", async () => {
+    await withHome(async () => {
+      // A progress stream whose write callbacks stay pending, as a stalled terminal.
+      const pending: Array<() => void> = [];
+      const draws: Array<string> = [];
+      const stalled = {
+        write: (chunk: string, callback?: (error?: Error | null) => void) => {
+          draws.push(chunk);
+          if (callback !== undefined) pending.push(() => callback(null));
+          return true;
+        },
+      };
+      // Every child of the run waits, so the pipeline holds its lease until the interrupt.
+      const started = Deferred.makeUnsafe<void>();
+      const waiting = HostProcess.of({
+        run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
       });
+      const services = makeEngineServices({
+        sinks: { progress: stalled, stdout: () => {}, stderr: () => {} },
+        process: waiting,
+      });
+      const fiber = Effect.runFork(
+        runEngineNative(["sync"]).pipe(
+          Effect.provide(engineLayer(services, Layer.succeed(HostProcess, waiting))),
+        ),
+      );
+      await Effect.runPromise(Deferred.await(started));
+      // The lease drew its progress line, and that write is still pending.
+      expect(draws.some((chunk) => chunk.includes("Syncing omp..."))).toBe(true);
+      expect(pending.length).toBeGreaterThan(0);
+
+      const bound = Symbol("bound");
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+      expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
+
+      const exit = await Effect.runPromise(Fiber.await(fiber));
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      // The run ended while the draw of the lease still waits for its callback.
+      expect(pending.length).toBeGreaterThan(0);
+      for (const done of pending.splice(0)) done();
     });
   });
 
