@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "8b182731b93ff5e904721ee936ba96f3ef54ee2d582f02a31f786f85e439785a"
+  content_hash: "8cfdaec299904ca05d59e70af9ba4b844002b7610f31f81c742836ef87c0a496"
 ---
 
 # Skills & Agents Pipeline
@@ -17,7 +17,7 @@ Single-agent sequential. Execute the phases IN ORDER, in THIS context. Before ru
 </constraint>
 
 <constraint>
-One agent format: omp task agents. Phases 4a/4b/5 draft each logical agent as `.omp/agents/<name>.md` with omp frontmatter (`references/agents-builder.md`). omp discovers project agents only in `.omp/agents/` and skips `.claude/agents/`, so Phases 0 and 1 report each `.claude/agents/*.md` as legacy and route it to `agent-first-setup` (`convert-agent`). This pipeline does not read `.codex`. An agent that delegates names its child agents in `spawns`; omp stops nested delegation at `task.maxRecursionDepth` (default 2).
+One agent format: omp task agents. Phases 4a/4b/5 draft each logical agent as `.omp/agents/<name>.md` with omp frontmatter (`references/agents-builder.md`). omp discovers project agents only in `.omp/agents/` and skips `.claude/agents/`, so Phases 0 and 1 report each `.claude/agents/*.md` as legacy and route it to `agent-first-setup` (`convert-agent`). This pipeline does not read `.codex`. An agent that delegates names its child agents in `spawns`. omp counts subagent generations from the session: N generations need `task.maxRecursionDepth` above N minus 1, or `-1` for no limit, and `0` turns subagents off. omp 19.4 and later default to 1, so only the main session spawns. A profile, an overlay, or a project config can change the value, so confirm it for the launch.
 </constraint>
 
 <constraint>
@@ -136,7 +136,7 @@ Any `LOST SECTION` / `NET SHRINK` line ⇒ restore from `/tmp/skill.before`, loc
 |---|---|---|
 | Reading an explicit agent `tools` list as a hard sandbox | omp adds MCP, extension, and custom tools to every explicit list, so the agent can still call them | Give the agent the smallest omp tool list, and state the extra tools in the report; do not promise a read-only agent from `tools` alone |
 | An agent body that relies on `AGENTS.md` or the chat history | A task subagent gets no `AGENTS.md` context file and no conversation history, so it works without the project rules | Name every source in the body: `autoloadSkills`, a `skill://<name>/references/<file>.md` read, or an explicit file read |
-| A delegating agent with an explicit `tools` list and no `spawns` | Without `task` in `tools`, the agent cannot delegate. With `task` in `tools`, omp sets `spawns: *`, so the agent may spawn any agent | List the child agents in `spawns` to limit the scope; omp then adds `task` while the depth allows it. Nested delegation stops at `task.maxRecursionDepth` (default 2) |
+| A delegating agent with an explicit `tools` list and no `spawns` | Without `task` in `tools`, the agent cannot delegate. With `task` in `tools`, omp sets `spawns: *`, so the agent may spawn any agent | List the child agents in `spawns` to limit the scope; omp then adds `task` while the depth allows it. Nested delegation needs `task.maxRecursionDepth` above the number of generations minus 1 (default 1; `-1` removes the limit; confirm the value of the launch) |
 | An agent named like a bundled agent (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) | The project agent replaces the bundled one for every spawn in the project | Pick another name unless the override is the goal, and state the override in the report |
 | Counting `.claude/agents/*.md` files as live agents | omp skips `.claude/agents/`, so those agents never run | Report them as legacy in Phases 0 and 1 and route them to `agent-first-setup` (`convert-agent`) |
 | A pre-existing skill's description exceeds 1024 chars | It breaks the agentskills.io specification cap, and a loader that validates against the specification rejects the skill | Phase 2a flags it `rewrite-description`; Phase 6 hard-fails until fixed |

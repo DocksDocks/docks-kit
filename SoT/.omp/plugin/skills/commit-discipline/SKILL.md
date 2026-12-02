@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "41bcc086939987e9ceb284ae868dd00b1e52098c615a0674d35a366f5850c5b1"
+  content_hash: "77e859d9d8ca2c63dbd5d0a323d4045eb7f074e63bb98cc8403068bdb14c029b"
 ---
 
 # Commit & PR Discipline
@@ -162,7 +162,12 @@ line for that command with `allowed_after_denials`, and starts the count again. 
 expires, so the cycle starts again at the first denial.
 When a check fails, for example because the gate cannot write its state folder, or runs past its deadline, the gate allows
 the command. It can then write no log line and count no denial, so a missing log line does not prove a trailer.
-`off` turns the gate off.
+`off` turns off the trailer check only.
+
+In each mode, `off` included, the gate also refuses a `bash` call with a `name` that is not blank when a command word of
+the call matches its tool-command rule: an active tool name of the session other than a few excluded names, or one of a
+few names that it checks also when the session does not list them. Start a service with a shell command, and run tool
+commands without `name`.
 
 ## Fixup / autosquash — clean up before review, not after
 

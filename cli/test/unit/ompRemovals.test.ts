@@ -178,6 +178,14 @@ describe("retired omp config keys", () => {
     expect(parse(readFileSync(file, "utf8"))).toEqual({ theme: { dark: "nord" } });
   });
 
+  // omp 19.4 defaults task.maxRecursionDepth to 1, so a deployed 2 allows nested delegation.
+  it("keeps a deployed task.maxRecursionDepth: 2", async () => {
+    const { file, root } = deployConfig("task:\n  maxRecursionDepth: 2\n");
+
+    expect(await prune(testCtx(root), file, false)).toBe(0);
+    expect(parse(readFileSync(file, "utf8"))).toEqual({ task: { maxRecursionDepth: 2 } });
+  });
+
   it("prunes an outright-retired key at a value the kit never shipped", async () => {
     const { file, root } = deployConfig(
       "providers:\n  webSearchOrder:\n    - brave\n  webSearchTimeoutSeconds: 45\n",

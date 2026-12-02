@@ -31,7 +31,7 @@ interface DryRunCaseGolden {
   readonly output: string;
 }
 
-const FIXTURES = ["home-fresh", "home-drift"];
+const FIXTURES = ["home-fresh", "home-drift", "home-retired-depth"];
 const COMMANDS: Array<Array<string>> = [["sync", "--dry-run"]];
 
 /**

@@ -1,5 +1,49 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.4: the omp pins move to 19.4.1
+
+### Changed
+
+- `SoT/toolchain.json`: the omp floor and the verified pin are now both
+  19.4.1. On omp 19.4.1, every model selector of the kit roles is an exact
+  catalog row, every setting of `SoT/.omp/config.yml` loads with its SoT
+  value, and each bash approval case of the kit gives its recorded decision.
+  On an older omp, `docks-kit toolchain check` shows `below-floor`; update
+  omp with `omp update`, or through the manager that owns the install, such
+  as Tern.
+- The `skill-agent-pipeline` skill states the depth rule of omp 19.4: N
+  generations of subagents need `task.maxRecursionDepth` above N minus 1, or
+  `-1`, and `0` turns subagents off. omp 19.4 and later default to 1, so only
+  the main session spawns; confirm the value of the launch.
+- The SDK check package `cli/sdk-check` pins `@oh-my-pi/pi-coding-agent`,
+  `@oh-my-pi/omptype`, and `@oh-my-pi/pi-ai` at 19.4.1. Its tree gets zod
+  4.6.7, so the zod override for GHSA-mrhx-c7xc-m3w5 is gone.
+- The kit's tests no longer port the omp approval code. `bun run check:sdk`
+  checks the approval outcome of each bash approval case of the kit against
+  the pinned omp SDK.
+- The review benchmark renders the bundled omp agents from the v19.4.1
+  copies, which are byte-identical to v19.2.1. Its omp transcript fixtures
+  are captured again on omp 19.4.1 with the new `scripts/capture.mjs`, which
+  runs the release binary against a local fake model in an isolated state,
+  with no network and the checkout read-only, so a capture needs no model
+  credential.
+- The `verify-gate` extension refuses a bash call with a `name` when a
+  command word of the call matches its tool-command rule: an active tool name
+  of the session other than a few excluded names, or one of a few names that
+  it checks also when the session does not list them. It does so in each gate
+  mode, and its reason says to run tool commands without `name`.
+
+### Fixed
+
+- The `verify-gate` and `hygiene` extensions ignore the `cwd` field that the
+  bash tool of omp 19.3 and later no longer has: each command starts in the
+  session folder, and a leading `cd` still moves the folder.
+- Sync keeps a deployed `task.maxRecursionDepth: 2`. Each sync since 0.22.22
+  pruned it as a retired kit value, but omp 19.4 lowered the default to 1, so
+  a 2 now allows nested delegation.
+- The `agents` mode of the omp smoke passes on the omp floor; it failed on
+  omp 19.2.1 (DocksDocks/docks-kit#322).
+
 ## 2026-12-02 - docks-kit 0.33.3: re-runs of failed jobs in the manual full CI gate
 
 A job that got no runner or lost its runner can now run again on the same

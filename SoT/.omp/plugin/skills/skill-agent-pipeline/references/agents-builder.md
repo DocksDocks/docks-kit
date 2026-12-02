@@ -30,7 +30,7 @@ thinking-level: medium                 # optional
 | `name` | Required string, kebab-case, ≤64 chars, equal to the file name. omp refuses `main` and `sub` (reserved) and skips the file. A bundled name (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) replaces the bundled agent; use one only when the override is the goal |
 | `description` | Required string. omp marks a non-string value invalid and skips the file |
 | `tools` | omp tool names (`read`, `grep`, `glob`, `bash`, `edit`, `write`, `web_search`, `task`, …), minimal. Omit the key for the default set. omp adds MCP, extension, and custom tools to every explicit list, so a list is not a hard sandbox |
-| `spawns` | The child agents of a delegating agent (`*`, a list, or one name). With `spawns` and an explicit `tools` list, omp adds `task` while the depth allows it. Nested delegation stops at `task.maxRecursionDepth` (default 2) |
+| `spawns` | The child agents of a delegating agent (`*`, a list, or one name). With `spawns` and an explicit `tools` list, omp adds `task` while the depth allows it. Nested delegation needs `task.maxRecursionDepth` above the number of generations minus 1 (default 1; `-1` removes the limit; confirm the value of the launch) |
 | `autoloadSkills` | Phase 3 skill names. Unknown names are ignored, so a misspelled name fails silently |
 | `thinking-level` | Optional. Omit it unless the role needs a set effort |
 

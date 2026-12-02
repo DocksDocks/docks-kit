@@ -1600,6 +1600,8 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
 // ---------- hooks ----------
 
 const GATE_REASON = "no Verified: trailer";
+/** The refusal of the verify-gate for a named service that runs the `tidy_report` tool command. */
+const SERVICE_REASON = "verify-gate: a named service cannot run the tool command `tidy_report`.";
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
 const NUDGE_PREFIX = "Edited files inside context-tree node(s)";
 /** The new file that the real `write` tool creates inside the `scripts` node, and its content. */
@@ -2116,6 +2118,30 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         : `the result does not name the removed folder: ${short(removed.text)}`,
     );
 
+  // A named service whose line is a tool command of the session: the verify-gate refuses the bash call in
+  // each gate mode, so the `off` session shows that the refusal does not depend on the trailer check.
+  const service = await session("service-tool-command", {
+    mode: "off",
+    turns: [
+      [
+        {
+          id: "service-tool-command",
+          name: "bash",
+          arguments: { command: "tidy_report", name: "smoke-report" },
+        },
+      ],
+    ],
+  });
+  const serviceCall = callOutcome(service.messages, "service-tool-command");
+  if (!serviceCall) check("service-tool-command-refused", "no tool result in the event stream");
+  else
+    check(
+      "service-tool-command-refused",
+      serviceCall.isError && serviceCall.text.includes(SERVICE_REASON)
+        ? null
+        : `the call was not refused with the named-service reason: ${short(serviceCall.text)}`,
+    );
+
   const warnings = countWarnings(
     [],
     run.results,
@@ -2142,9 +2168,11 @@ const AGENT_ANSWER = "agent smoke done";
 const TASK_TOOL = "task";
 /**
  * The `agents` mode turns off background task execution, so each `task` call waits for its subagent before the
- * parent session goes on. omp 19.2.1 runs a spawn as a background job only "When `async.enabled` is on"
- * (https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/task/index.ts#L670-L671), and its
- * print mode does not wait for background jobs, so a fast parent could end a subagent before its first request.
+ * parent session goes on, whatever print mode does with background jobs. With `async.enabled` off, omp 19.4.1
+ * still blocks each `task` call until each spawn ends
+ * (https://github.com/can1357/oh-my-pi/blob/v19.4.1/packages/coding-agent/src/task/index.ts#L697-L700). Since
+ * 19.3.0, `-p` also waits for background jobs unless `async.printWake` is `false`; the setting keeps the spawns
+ * off the job scheduler, so the mode checks the blocking path.
  */
 const AGENTS_SETUP: InstallSetup = {
   ...DEFAULT_SETUP,

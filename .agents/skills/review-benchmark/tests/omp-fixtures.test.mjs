@@ -1,23 +1,27 @@
 // The omp transcript fixtures of tests/fixtures/omp/ are real transcripts of the omp releases that SoT/toolchain.json
-// pins, redacted with scripts/redact.mjs. The tests read them with the transcript readers of score.mjs, so an omp
-// release that moves a record or a field that score.mjs reads fails here, and a raised omp `verified` pin fails until
-// the fixtures are captured again with that release:
+// pins, written by the release binary against the local fake model of scripts/capture.mjs (provider `capture`, no
+// service tier) and redacted with scripts/redact.mjs. The tests read them with the transcript readers of score.mjs, so
+// an omp release that moves a record or a field that score.mjs reads fails here, and a raised omp `verified` pin fails
+// until the fixtures are captured again with that release:
 // - ProbeC1LowR1Full.jsonl and ProbeC1LowR1Manager1.jsonl: the reviewer and the manager of a probe run (`prepare.mjs
-//   probe`) with agents of `prepare.mjs agents` (frontmatter model and effort, tier overrides), omp 19.2.1;
-// - CodeReview253Fixture.jsonl: a code-reviewer task agent with reads of skill:// URIs, of local paths with a column
-//   cut, and a middle cut of a long read, omp 19.2.1;
-// - PinRaise192/PinRaise192.NestedFixtureScout.jsonl: a nested dispatch with a failed tool call and `model_usage`
-//   side calls, omp 19.2.1;
-// - FailProbeFlex.jsonl: the probe reviewer of the configuration low-flex (`review-bench-candidate-code-low-flex`,
-//   model gpt-6.1-terra, effort low, tier override flex) whose pinned requests failed (`stopReason: "error"`, no
-//   served tier): the codex API refused the tier, omp wrote a retry-fallback model_change to gpt-6.2-sol, whose
-//   request failed too, and then a second one to claude-opus-5-5, which served the reply, omp 19.2.1;
+//   probe`) with agents of `prepare.mjs agents` (frontmatter model and effort), omp 19.4.1;
+// - CodeReviewFixture.jsonl: a code-reviewer task agent with reads of skill:// URIs, of a local path with a column
+//   cut, of a range that stopped at the byte limit, and of a file that stopped at the line limit, omp 19.4.1; omp 19.4
+//   pages a file read at a line boundary, so no read of it has a middle cut;
+// - PinRaise194/PinRaise194.NestedFixtureScout.jsonl: a nested dispatch with a failed tool call and `model_usage`
+//   side calls of `find`, omp 19.4.1;
+// - FailProbe.jsonl: an agent pinned to capture/fail-a whose pinned requests failed (`stopReason: "error"`): the
+//   provider refused the model with HTTP 400, omp wrote a retry-fallback model_change to capture/fail-b, whose request
+//   failed too, and then a second one to capture/ok, which served the reply, omp 19.4.1;
 // - main-session.jsonl: a whole main session of `omp -p` with two prompts (two user messages), one `task` dispatch
-//   whose label is a `model_usage` side call, and one `find` call that wrote two `model_usage` side-call records, the
-//   session that dispatched FailProbeFlex.jsonl, omp 19.2.1.
+//   whose label is a `model_usage` side call, and one `find` call whose judge requests wrote `model_usage` side-call
+//   records, the session that dispatched FailProbe.jsonl, omp 19.4.1.
 // The synthetic test 'a failed request without a served tier stays out of the model and tier checks and keeps its
 // time' adds the case that the failed-request fixture does not show: a message that stopped on an error with a
-// served tier.
+// served tier. The synthetic test 'transcripts counts the head and tail of a middle cut as read and not the lines
+// between' adds the middle cut of a read result (`headRange` and `tailRange`), which omp 19.4 does not write for a
+// file read but score.mjs still reads. Each fixture also passes the record check of its kind in
+// scripts/fixture-records.mjs, which capture.mjs runs before it writes a transcript.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +43,13 @@ import {
   transcriptSession,
 } from '../scripts/score.mjs';
 import {
+  FIXTURE_CHECKOUT,
+  FIXTURE_KINDS,
+  FIXTURE_SCRATCH,
+  pathRootProblems,
+  recordProblems,
+} from '../scripts/fixture-records.mjs';
+import {
   CODE_KNOWN,
   CONFIGS,
   judgedArm,
@@ -52,16 +63,24 @@ import {
 } from './helpers.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'omp');
-// The fake home folder of scripts/redact.mjs, and the checkout and the plugin root of the captures under it.
-const HOME = '/fixture-home';
-const CHECKOUT = `${HOME}/projects/docks-kit`;
-// The plugin root of the probe agents: `prepare.mjs agents` ran in the checkout that dispatched the probe.
+// The fixed roots of scripts/redact.mjs (scripts/fixture-records.mjs): the checkout and the scratch root of the
+// capture, with the project in the scratch root.
+const CHECKOUT = FIXTURE_CHECKOUT;
+const ROOT = FIXTURE_SCRATCH;
+const PROJECT = `${ROOT}/project`;
+// The plugin root of the probe agents: `prepare.mjs agents` ran with the checkout that the capture read.
 const PROBE_PLUGIN = `${CHECKOUT}/SoT/.omp/plugin`;
-const TERRA = 'openai-codex/gpt-6.1-terra';
-const SOL = 'openai-codex/gpt-6.1-sol';
-const SOL62 = 'openai-codex/gpt-6.2-sol';
-const LUNA = 'openai-codex/gpt-6-luna';
-const OPUS = 'anthropic/claude-opus-5-5';
+// The models of the fake provider of scripts/capture.mjs.
+const REVIEW = 'capture/review';
+const MANAGER = 'capture/manager';
+const REVIEWER = 'capture/reviewer';
+const SCOUT = 'capture/scout';
+const MAIN = 'capture/main';
+const TINY = 'capture/tiny';
+const JUDGE = 'capture/judge';
+const FAIL_A = 'capture/fail-a';
+const FAIL_B = 'capture/fail-b';
+const OK = 'capture/ok';
 
 // Each fixture file, relative to FIXTURES.
 const fixtureFiles = () =>
@@ -99,21 +118,105 @@ const lastReply = (text) =>
 
 test('the fixture folder holds the six redacted omp transcripts and no private path', () => {
   assert.deepEqual(fixtureFiles(), [
-    'CodeReview253Fixture.jsonl',
-    'FailProbeFlex.jsonl',
-    'PinRaise192/PinRaise192.NestedFixtureScout.jsonl',
+    'CodeReviewFixture.jsonl',
+    'FailProbe.jsonl',
+    'PinRaise194/PinRaise194.NestedFixtureScout.jsonl',
     'ProbeC1LowR1Full.jsonl',
     'ProbeC1LowR1Manager1.jsonl',
     'main-session.jsonl',
   ]);
   for (const file of fixtureFiles()) {
     const text = fixtureText(file);
-    assert.doesNotMatch(text, /\/home\/|\/Users\//, `${file} names a home folder that redact.mjs did not move`);
+    // No home folder that redact.mjs did not move, and each path under the fake home folder is under the fixed
+    // checkout or scratch root (the path check that capture.mjs runs on its redacted copies).
+    assert.deepEqual(pathRootProblems(text), [], `${file} has a path outside the fixed roots`);
     for (const entry of records(text)) {
       assert.equal(typeof entry.type, 'string', `${file} has a record without a type`);
       if (entry.type === 'credential_pin') assert.equal(entry.hash, 'redacted', `${file} keeps a credential hash`);
     }
   }
+});
+
+test('the path check names a home folder and a path outside the fixed roots', () => {
+  assert.deepEqual(pathRootProblems(`{"cwd":"${PROJECT}","path":"${CHECKOUT}/a"}`), []);
+  assert.deepEqual(pathRootProblems('{"cwd":"/home/someone/x"}'), ['a home folder that redact.mjs did not move']);
+  assert.deepEqual(pathRootProblems('{"cwd":"/fixture-home/.cache/x","path":"/fixture-home/checkout2/y"}'), [
+    'the paths under /fixture-home/.cache, /fixture-home/checkout2, not the checkout or the scratch root',
+  ]);
+});
+
+test('each fixture has the records of its kind that capture.mjs checks', () => {
+  assert.deepEqual(Object.keys(FIXTURE_KINDS).sort(), fixtureFiles());
+  for (const [file, kind] of Object.entries(FIXTURE_KINDS)) {
+    assert.deepEqual(recordProblems(kind, records(fixtureText(file))), [], `${file} misses a record of ${kind}`);
+  }
+});
+
+test('the record check names a missing probe reply, read cut, fallback reply, and second user message', () => {
+  const without = (file, drop) => records(fixtureText(file)).filter((entry) => !drop(entry));
+  const message = (role, matches = () => true) => (entry) =>
+    entry.type === 'message' && entry.message.role === role && matches(entry.message);
+  assert.deepEqual(recordProblems('probe', without('ProbeC1LowR1Full.jsonl', message('assistant'))), ['no reply `ready`']);
+  assert.deepEqual(
+    recordProblems(
+      'code-reviewer',
+      without('CodeReviewFixture.jsonl', message('toolResult', (result) => result.details?.meta?.truncation?.totalLines === 4000)),
+    ),
+    ['no truncation record of the read of end.txt'],
+  );
+  // The cut of long.diff must be at the byte limit; the same cut at the line limit is not the byte cut.
+  const lineCut = records(fixtureText('CodeReviewFixture.jsonl')).map((entry) => {
+    const truncation = entry.message?.details?.meta?.truncation;
+    if (truncation?.totalLines !== 1521) return entry;
+    const meta = { ...entry.message.details.meta, truncation: { ...truncation, truncatedBy: 'lines' } };
+    return { ...entry, message: { ...entry.message, details: { ...entry.message.details, meta } } };
+  });
+  assert.deepEqual(recordProblems('code-reviewer', lineCut), [
+    'no truncation record at the byte limit of the read of long.diff',
+  ]);
+  // A copy of the fixture `file` whose read calls that `drop` selects have no path argument.
+  const withoutPath = (file, drop) =>
+    records(fixtureText(file)).map((entry) => {
+      if (entry.message?.role !== 'assistant') return entry;
+      const content = entry.message.content.map((part) =>
+        part.type === 'toolCall' && drop(String(part.arguments?.path))
+          ? { ...part, arguments: { ...part.arguments, path: undefined } }
+          : part,
+      );
+      return { ...entry, message: { ...entry.message, content } };
+    });
+  // The read call of the byte cut must name long.diff under the scratch root.
+  assert.deepEqual(
+    recordProblems('code-reviewer', withoutPath('CodeReviewFixture.jsonl', (target) => target.includes('long.diff'))),
+    ['no read call of long.diff with a path under /fixture-home/scratch/'],
+  );
+  // The read call of the probe reviewer must name a path under the checkout.
+  assert.deepEqual(
+    recordProblems('probe', withoutPath('ProbeC1LowR1Full.jsonl', (target) => target.endsWith('/SKILL.md'))),
+    ['a read call probe-read without a path under /fixture-home/checkout/'],
+  );
+  const failed = recordProblems('failed-request', without('FailProbe.jsonl', message('assistant', (reply) => reply.model === 'ok')));
+  assert.equal(
+    failed[0],
+    `not the assistant messages ${FAIL_A} error, ${FAIL_B} error, ${OK} stop (it has ${FAIL_A} error, ${FAIL_B} error)`,
+  );
+  // The reply of the last fallback model must be complete and have text.
+  const withReply = (change) =>
+    records(fixtureText('FailProbe.jsonl')).map((entry) =>
+      message('assistant', (reply) => reply.model === 'ok')(entry) ? { ...entry, message: change(entry.message) } : entry,
+    );
+  assert.deepEqual(recordProblems('failed-request', withReply((reply) => ({ ...reply, stopReason: 'length' }))), [
+    `not the assistant messages ${FAIL_A} error, ${FAIL_B} error, ${OK} stop (it has ${FAIL_A} error, ${FAIL_B} error, ${OK} length)`,
+  ]);
+  assert.deepEqual(recordProblems('failed-request', withReply((reply) => ({ ...reply, content: [] }))), [
+    'no text in the last assistant message',
+  ]);
+  const session = records(fixtureText('main-session.jsonl'));
+  const second = session.filter(message('user'))[1];
+  assert.deepEqual(
+    recordProblems('main-session', session.filter((entry) => entry !== second)),
+    ['not two user messages'],
+  );
 });
 
 test('each fixture was written by an omp release that is not below the omp verified pin of SoT/toolchain.json', () => {
@@ -143,14 +246,14 @@ test('the shape check names a renamed thinking level field and a retyped usage f
     () => checkTranscriptShape(transcriptEntries(renamed, 'renamed.jsonl'), 'renamed.jsonl'),
     /^Error: renamed\.jsonl does not have the transcript shape of scripts\/omp\.mjs: thinking_level_change\.thinkingLevel is missing\./,
   );
-  const retyped = text.replace('"usage":{"input":6803,"output":100,', '"usage":{"input":6803,"output":"100",');
+  const retyped = text.replace('"usage":{"input":100,"output":10,', '"usage":{"input":100,"output":"10",');
   assert.notEqual(retyped, text);
   assert.throws(
     () => checkTranscriptShape(transcriptEntries(retyped, 'retyped.jsonl'), 'retyped.jsonl'),
     /: assistant\.message\.usage\.output is of type string, not number\./,
   );
   // Records of two omp versions in one transcript stop the check too.
-  const mixed = text.replace('"runtime":{"version":"19.2.1"}', '"runtime":{"version":"19.2.2"}');
+  const mixed = text.replace('"runtime":{"version":"19.4.1"}', '"runtime":{"version":"19.4.2"}');
   assert.throws(
     () => checkTranscriptShape(transcriptEntries(mixed, 'mixed.jsonl'), 'mixed.jsonl'),
     /its records name more than one omp version/,
@@ -175,23 +278,24 @@ test('the shape check names a missing and a retyped runtime.version of the recor
   );
 });
 
-test('the probe reviewer fixture gives the pinned model, effort, and tier, the tokens of omp, and the reply text', () => {
+test('the probe reviewer fixture gives the pinned model and effort, the tokens of omp, and the reply text', () => {
   const file = 'ProbeC1LowR1Full.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  const timing = parseTranscript(entries, file, TERRA);
-  assert.deepEqual(timing, { seconds: 6.6, tokens: 17212 });
-  assert.equal(timing.tokens, totalTokens(text, TERRA));
-  const pinned = { model: TERRA, effort: 'low', servedTier: 'default' };
+  const timing = parseTranscript(entries, file, REVIEW);
+  assert.deepEqual(timing, { seconds: 0, tokens: 220 });
+  assert.equal(timing.tokens, totalTokens(text, REVIEW));
+  // The fake provider is in no tier family, so the agent has no tier override and no message a served tier.
+  const pinned = { model: REVIEW, effort: 'low', servedTier: null };
   assert.deepEqual(transcriptFacts(entries), {
-    requestedTier: 'default',
+    requestedTier: null,
     messages: [pinned, pinned],
     sideCalls: [],
-    ompVersion: '19.2.1',
+    ompVersion: '19.4.1',
     toolCalls: [{ name: 'read', path: `${PROBE_PLUGIN}/skills/code-reviewer/SKILL.md` }],
   });
   assert.deepEqual(transcriptSession(entries), {
-    cwd: CHECKOUT,
+    cwd: PROJECT,
     pluginRoots: [PROBE_PLUGIN],
     agentFiles: [],
     skillRoots: [],
@@ -217,101 +321,108 @@ test('the probe manager fixture gives the manager setting and its reply text', (
   const file = 'ProbeC1LowR1Manager1.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, SOL), { seconds: 4.2, tokens: 5794 });
-  assert.equal(parseTranscript(entries, file, SOL).tokens, totalTokens(text, SOL));
+  assert.deepEqual(parseTranscript(entries, file, MANAGER), { seconds: 0, tokens: 110 });
+  assert.equal(parseTranscript(entries, file, MANAGER).tokens, totalTokens(text, MANAGER));
   assert.deepEqual(transcriptFacts(entries), {
-    requestedTier: 'priority',
-    messages: [{ model: SOL, effort: 'high', servedTier: 'priority' }],
+    requestedTier: null,
+    messages: [{ model: MANAGER, effort: 'high', servedTier: null }],
     sideCalls: [],
-    ompVersion: '19.2.1',
+    ompVersion: '19.4.1',
   });
   assert.deepEqual(lastReply(text), ['ready']);
-  assert.deepEqual(transcriptSession(entries), { cwd: CHECKOUT, pluginRoots: [], agentFiles: [], skillRoots: [] });
+  assert.deepEqual(transcriptSession(entries), { cwd: PROJECT, pluginRoots: [], agentFiles: [], skillRoots: [] });
 });
 
 test('the failed-request fixture keeps both failed requests out of the model and tier checks and shows the fallbacks', () => {
-  const file = 'FailProbeFlex.jsonl';
+  const file = 'FailProbe.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
   checkTranscriptShape(entries, file);
-  // The codex API refused the tier flex of the agent. omp then wrote a retry-fallback model_change to another model,
-  // with its own thinking level, and the request of that model stopped on the same error with no served tier. A
-  // second fallback to an Anthropic model served the reply. The facts show the fallbacks in the models of the
-  // messages, and the requested tier of the family of the last model: the session asks for an OpenAI tier only.
-  const config = { name: 'low-flex', model: TERRA, effort: 'low', tier: 'flex' };
+  // The provider refused the pinned model of the agent with HTTP 400. omp then wrote a retry-fallback model_change to
+  // the next model of the fallback chain, whose request stopped on the same error. A second fallback served the
+  // reply. The facts show the fallbacks in the models of the messages.
+  const config = { name: 'high', model: FAIL_A, effort: 'high', tier: null };
   assert.deepEqual(transcriptFacts(entries), {
     requestedTier: null,
     messages: [
-      { model: TERRA, effort: 'high', servedTier: null, failed: true },
-      { model: SOL62, effort: 'high', servedTier: null, failed: true },
-      { model: OPUS, effort: 'high', servedTier: null },
+      { model: FAIL_A, effort: 'high', servedTier: null, failed: true },
+      { model: FAIL_B, effort: 'high', servedTier: null, failed: true },
+      { model: OK, effort: 'high', servedTier: null },
     ],
     sideCalls: [],
-    ompVersion: '19.2.1',
+    ompVersion: '19.4.1',
   });
   assert.deepEqual(
     records(text)
       .filter((entry) => entry.type === 'model_change' && entry.role === 'fallback')
       .map((entry) => entry.model),
-    [SOL62, OPUS],
+    [FAIL_B, OK],
   );
-  // The time of the failed requests is real wall time, also of the fallback model; no message of the configured
-  // model has tokens.
-  assert.deepEqual(parseTranscript(entries, file, TERRA), { seconds: 0.6, tokens: 0 });
-  // Neither failed request counts as a message of another model or of another served tier: only the served message
-  // of the second fallback model makes the run invalid, by its model and its effort.
-  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[]], [transcriptEntry(text, TERRA)]);
+  // The time of the failed requests is real wall time; no message of the configured model has tokens.
+  assert.deepEqual(parseTranscript(entries, file, FAIL_A), { seconds: 0, tokens: 0 });
+  // Neither failed request counts as a message of another model: only the served message of the second fallback
+  // model makes the run invalid, by its model.
+  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[]], [transcriptEntry(text, FAIL_A)]);
   for (const meta of Object.values(fixture.metas)) meta.config = config;
   assert.deepEqual(
     scoreRuns(fixture).runs.map((run) => run.invalid),
-    [['correctness: model anthropic/claude-opus-5-5, not openai-codex/gpt-6.1-terra', 'correctness: effort high, not low']],
+    [[`correctness: model ${OK}, not ${FAIL_A}`]],
   );
 });
 
-test('the code-reviewer fixture records its reads, the column cut, and a middle cut with head and tail ranges', () => {
-  const file = 'CodeReview253Fixture.jsonl';
+test('the code-reviewer fixture records its reads, their results, the column cut, and the byte and line cuts', () => {
+  const file = 'CodeReviewFixture.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, SOL62), { seconds: 151.3, tokens: 1818193 });
-  assert.equal(parseTranscript(entries, file, SOL62).tokens, totalTokens(text, SOL62));
+  assert.deepEqual(parseTranscript(entries, file, REVIEWER), { seconds: 0.1, tokens: 660 });
+  assert.equal(parseTranscript(entries, file, REVIEWER).tokens, totalTokens(text, REVIEWER));
   const facts = transcriptFacts(entries);
-  assert.equal(facts.requestedTier, 'priority');
+  assert.equal(facts.requestedTier, null);
   assert.deepEqual(
     [...new Set(facts.messages.map((message) => JSON.stringify(message)))],
-    [JSON.stringify({ model: SOL62, effort: 'high', servedTier: 'priority' })],
+    [JSON.stringify({ model: REVIEWER, effort: 'high', servedTier: null })],
   );
-  assert.equal(facts.toolCalls.length, 96);
-  const paths = facts.toolCalls.map((call) => call.path);
-  for (const uri of ['skill://code-reviewer/SKILL.md', 'skill://unslop']) assert.ok(paths.includes(uri), uri);
-  assert.ok(paths.includes(`${CHECKOUT}/.git/docks-review/code-review-253-fixture.diff`));
-  const details = records(text)
-    .filter((entry) => entry.type === 'message' && entry.message.role === 'toolResult')
-    .map((entry) => entry.message.details);
-  // A read with a line longer than the column limit records the limit (score.mjs resultLines).
-  assert.ok(details.some((detail) => Number.isInteger(detail?.meta?.limits?.columnTruncated?.maxColumn)));
-  // A middle cut of omp 19 shows its head and tail ranges, while its line numbers cover the whole file. The test below
-  // checks that the read coverage of score.mjs counts the ranges.
-  const middle = details.find((detail) => detail?.meta?.truncation?.headRange);
   assert.deepEqual(
-    [middle.meta.truncation.headRange, middle.meta.truncation.tailRange],
+    facts.toolCalls.map((call) => call.path),
     [
-      { start: 1, end: 348 },
-      { start: 1158, end: 1522 },
+      'skill://code-reviewer/SKILL.md',
+      'skill://unslop',
+      `${PROJECT}/wide.txt`,
+      `${PROJECT}/long.diff:1-1521`,
+      `${PROJECT}/end.txt`,
     ],
   );
-  const numbers = middle.displayContent.lineNumbers;
-  assert.deepEqual([numbers.length, numbers[0], numbers.at(-1)], [1521, 1, 1521]);
-  // A read of a file by an end cut gives its shown range.
-  assert.ok(details.some((detail) => Number.isInteger(detail?.meta?.truncation?.shownRange?.start)));
+  // The two skill:// reads ran: each has a result that is not an error.
+  const messages = records(text)
+    .filter((entry) => entry.type === 'message')
+    .map((entry) => entry.message);
+  for (const uri of ['skill://code-reviewer/SKILL.md', 'skill://unslop']) {
+    const call = messages
+      .filter((message) => message.role === 'assistant')
+      .flatMap((message) => message.content)
+      .find((part) => part.type === 'toolCall' && part.arguments?.path === uri);
+    const result = messages.find((message) => message.role === 'toolResult' && message.toolCallId === call?.id);
+    assert.ok(result, `${uri} has a tool result`);
+    assert.equal(result.isError, false, `the read of ${uri} failed`);
+  }
+  const details = messages.filter((message) => message.role === 'toolResult').map((message) => message.details);
+  // A read with a line longer than the column limit records the limit (score.mjs resultLines).
+  assert.ok(details.some((detail) => Number.isInteger(detail?.meta?.limits?.columnTruncated?.maxColumn)));
+  // omp 19.4 stops a read at a line boundary: the range of the long file stopped at the byte limit, and the long
+  // file at the line limit. Each cut records its shown range; no read has a middle cut.
+  assert.deepEqual(
+    details.map((detail) => detail?.meta?.truncation?.shownRange).filter(Boolean),
+    [
+      { start: 1, end: 377 },
+      { start: 1, end: 300 },
+    ],
+  );
+  assert.ok(details.every((detail) => detail?.meta?.truncation?.headRange === undefined));
 });
 
-test('transcripts counts the head and tail of the recorded middle cut as read and not the 809 lines between', () => {
-  const file = 'CodeReview253Fixture.jsonl';
-  // The recorded tail ends at 1522. The scorer clips it to the synthetic diff's last line, 1521.
-  const middle = records(fixtureText(file))
-    .filter((entry) => entry.type === 'message' && entry.message.role === 'toolResult')
-    .map((entry) => entry.message.details)
-    .find((detail) => detail?.meta?.truncation?.headRange);
+// A workspace with a case code-7 whose full.diff has 1521 lines, and a function that gives the diffCoverage that
+// transcripts gives the full reviewer of the case after the reads `reads`, each [path, details of its tool result].
+function diffCoverage() {
   const root = scratch();
   const ws = path.join(root, 'ws');
   const sessions = path.join(root, 'sessions');
@@ -322,8 +433,6 @@ test('transcripts counts the head and tail of the recorded middle cut as read an
   put(caseDir, 'full.diff', Array.from({ length: 1521 }, (_, index) => `+line ${index + 1}\n`).join(''));
   put(runDir, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
   const dispatch = dispatchName('code-7', 'C1-low', 'run-1', 'full');
-  // The diffCoverage that transcripts gives the full reviewer, whose own diff is full.diff, after the reads `reads`,
-  // each [path, details of its tool result].
   const coverage = (...reads) => {
     put(runDir, 'meta.json', { config: CONFIGS.low });
     const calls = reads.map(([target]) => ['read', { path: target }]);
@@ -332,17 +441,39 @@ test('transcripts counts the head and tail of the recorded middle cut as read an
     assert.deepEqual(transcriptsCommand(ws, sessions), [dispatch]);
     return readJson(path.join(runDir, 'meta.json')).reviewers.full.diffCoverage;
   };
-  // The head 1-348 and the tail 1158-1521 count, 712 lines; a scorer that took the line numbers would give 1.
+  return { fullDiff, coverage };
+}
+
+test('transcripts counts the shown range of the recorded byte cut as read and not the lines after it', () => {
+  const cut = records(fixtureText('CodeReviewFixture.jsonl'))
+    .filter((entry) => entry.type === 'message' && entry.message.role === 'toolResult')
+    .map((entry) => entry.message.details)
+    .find((detail) => detail?.meta?.truncation?.totalLines === 1521);
+  const { fullDiff, coverage } = diffCoverage();
+  // The read of all 1521 lines stopped at line 377: only lines 1-377 count.
+  assert.equal(coverage([`${fullDiff}:1-1521`, cut]), 377 / 1521);
+  // The read from the next offset adds the rest.
+  assert.equal(coverage([`${fullDiff}:1-1521`, cut], [`${fullDiff}:378-1521`, { totalLines: 1521 }]), 1);
+});
+
+test('transcripts counts the head and tail of a middle cut as read and not the lines between', () => {
+  // A middle cut shows the head 1-348 and the tail 1158-1522, and its line numbers cover the whole file. The tail
+  // ends after the last line of the diff, so the scorer clips it to 1521.
+  const middle = {
+    totalLines: 1521,
+    meta: { truncation: { headRange: { start: 1, end: 348 }, tailRange: { start: 1158, end: 1522 }, totalLines: 1521 } },
+    displayContent: { lineNumbers: Array.from({ length: 1521 }, (_, index) => index + 1) },
+  };
+  const { fullDiff, coverage } = diffCoverage();
+  // The head and the tail count, 712 lines; a scorer that took the line numbers would give 1.
   assert.equal(coverage([fullDiff, middle]), 712 / 1521);
-  // A read of lines 349-1157 alone adds exactly the 809 lines that the middle cut left out, so the cut counted none of
-  // them.
-  assert.equal(coverage([`${fullDiff}:349-1157`, { totalLines: 1521 }]), 809 / 1521);
+  // A read of lines 349-1157 adds exactly the 809 lines that the cut left out, so the cut counted none of them.
   assert.equal(coverage([fullDiff, middle], [`${fullDiff}:349-1157`, { totalLines: 1521 }]), 1);
 });
 
 test('the nested dispatch fixture is picked by its child name and keeps its side calls out of the tokens', () => {
   const files = fixtureFiles().map((file) => path.join(FIXTURES, file));
-  const nested = path.join(FIXTURES, 'PinRaise192', 'PinRaise192.NestedFixtureScout.jsonl');
+  const nested = path.join(FIXTURES, 'PinRaise194', 'PinRaise194.NestedFixtureScout.jsonl');
   assert.equal(
     pickTranscript(files, 'NestedFixtureScout', () => true),
     nested,
@@ -350,60 +481,51 @@ test('the nested dispatch fixture is picked by its child name and keeps its side
   const text = fs.readFileSync(nested, 'utf8');
   const file = path.basename(nested);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, LUNA), { seconds: 6.7, tokens: 24116 });
-  assert.equal(parseTranscript(entries, file, LUNA).tokens, totalTokens(text, LUNA));
+  assert.deepEqual(parseTranscript(entries, file, SCOUT), { seconds: 0, tokens: 440 });
+  assert.equal(parseTranscript(entries, file, SCOUT).tokens, totalTokens(text, SCOUT));
   const facts = transcriptFacts(entries);
-  assert.equal(facts.requestedTier, 'priority');
+  assert.equal(facts.requestedTier, null);
   assert.deepEqual(
     [...new Set(facts.messages.map((message) => JSON.stringify(message)))],
-    [JSON.stringify({ model: LUNA, effort: 'medium', servedTier: 'priority' })],
+    [JSON.stringify({ model: SCOUT, effort: 'medium', servedTier: null })],
   );
-  assert.equal(facts.ompVersion, '19.2.1');
-  assert.ok(facts.sideCalls.every((call) => call.model === 'openrouter/typesafe/jev-1.14'));
-  assert.deepEqual(
-    facts.sideCalls.map((call) => call.purpose),
-    ['find', 'find', 'find', 'find'],
-  );
+  assert.equal(facts.ompVersion, '19.4.1');
+  // Each judge request of the `find` call wrote one side-call record of the judge model.
+  assert.equal(facts.sideCalls.length, 15);
+  assert.ok(facts.sideCalls.every((call) => call.model === JUDGE && call.purpose === 'find'));
   // The side calls do not count: the tokens above are the sum of the assistant messages only.
   assert.equal(
     facts.sideCalls.reduce((sum, call) => sum + call.tokens, 0),
-    22098,
+    1650,
   );
   // A call that omp did not run has an error result: the read of a file that does not exist.
   assert.deepEqual(
     facts.toolCalls.filter((call) => call.error).map((call) => call.path),
-    [`${CHECKOUT}/cli/src/engine-native/no-such-file.ts`],
+    [`${PROJECT}/no-such-file.txt`],
   );
-  assert.equal(transcriptSession(entries).cwd, CHECKOUT);
+  assert.equal(transcriptSession(entries).cwd, PROJECT);
 });
 
-test('the main-session fixture is revived by two user messages and has one find call with two records', () => {
+test('the main-session fixture is revived by two user messages and has one task label and one find call', () => {
   const file = 'main-session.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, OPUS), { seconds: 10.8, tokens: 95747 });
-  assert.equal(parseTranscript(entries, file, OPUS).tokens, totalTokens(text, OPUS));
+  assert.deepEqual(parseTranscript(entries, file, MAIN), { seconds: 0.3, tokens: 440 });
+  assert.equal(parseTranscript(entries, file, MAIN).tokens, totalTokens(text, MAIN));
   const facts = transcriptFacts(entries);
   // A transcript with more than one user message is revived: this one holds two prompts.
   assert.equal(facts.revived, true);
   assert.equal(facts.requestedTier, null);
-  // One `task` dispatch wrote the task-label side call, and one `find` call wrote the two `find` records.
+  // One `task` dispatch wrote the task-label side call, and one `find` call wrote the judge side calls.
   assert.deepEqual(
     facts.toolCalls.filter((call) => call.name === 'task' || call.name === 'find').map((call) => call.name),
     ['task', 'find'],
   );
   assert.deepEqual(
     facts.sideCalls.map((call) => [call.model, call.purpose]),
-    [
-      [LUNA, 'task-label'],
-      ['openrouter/typesafe/jev-1.14', 'find'],
-      ['openrouter/typesafe/jev-1.14', 'find'],
-    ],
+    [[TINY, 'task-label'], ...Array.from({ length: 15 }, () => [JUDGE, 'find'])],
   );
-  assert.deepEqual(
-    facts.sideCalls.map((call) => call.tokens),
-    [302, 1400, 2498],
-  );
+  assert.ok(facts.sideCalls.every((call) => call.tokens === 110));
 });
 
 test('transcripts reads the probe fixtures into the probe workspace with the configuration of the probe', () => {
@@ -411,8 +533,8 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   const ws = path.join(root, 'ws');
   const project = path.join(root, 'project');
   const sessions = path.join(root, 'sessions');
-  const config = { name: 'low', model: TERRA, effort: 'low', tier: 'default' };
-  const manager = { model: SOL, effort: 'high', tier: 'priority' };
+  const config = { name: 'low', model: REVIEW, effort: 'low', tier: null };
+  const manager = { model: MANAGER, effort: 'high', tier: null };
   put(project, '.omp/agents/review-bench-configs.json', { configs: [config], manager });
   // The probe runs the omp version check first; this runner answers it as the omp that wrote the fixtures.
   const run = (args) => {
@@ -420,9 +542,9 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
     return { status: 0, stdout: `omp/${VERIFIED_OMP}\n`, stderr: '' };
   };
   prepare.prepareProbe({ out: ws, project }, REPO_ROOT, { run });
-  // The captures ran in the probe workspace <checkout>/.git/docks-review/bench-253-probe/probe: the fixtures name it
-  // under the fake home folder, so the test moves it to this workspace.
-  const captured = `${CHECKOUT}/.git/docks-review/bench-253-probe/probe`;
+  // The capture ran the probe in the workspace <scratch root>/probe-ws: the fixtures name it under the fake home
+  // folder, so the test moves it to this workspace.
+  const captured = `${ROOT}/probe-ws`;
   for (const name of ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1']) {
     put(sessions, `${name}.jsonl`, fixtureText(`${name}.jsonl`).replaceAll(captured, ws));
   }
@@ -431,7 +553,7 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   assert.deepEqual(transcriptsCommand(ws, sessions).sort(), ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1']);
   const meta = readJson(path.join(runDir, 'meta.json'));
   const reviewer = meta.reviewers.full;
-  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [6.6, 17212, '19.2.1']);
+  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0, 220, '19.4.1']);
   // The transcript shows the configuration of the probe at every message.
   assert.equal(reviewer.requestedTier, config.tier);
   for (const message of reviewer.messages) {
@@ -441,6 +563,6 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   // The reviewer read the skill of its own plugin root only.
   assert.deepEqual(reviewer.readScope, { outside: [] });
   const managerEntry = meta.manager.agents['manager-1'];
-  assert.deepEqual([managerEntry.requestedTier, managerEntry.ompVersion], [manager.tier, '19.2.1']);
+  assert.deepEqual([managerEntry.requestedTier, managerEntry.ompVersion], [manager.tier, '19.4.1']);
   assert.deepEqual(managerEntry.messages, [{ model: manager.model, effort: manager.effort, servedTier: manager.tier }]);
 });
