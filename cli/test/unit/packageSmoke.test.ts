@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { startTimeWithinLimit } from "../../scripts/package-smoke";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  consumerSdkScopeFolders,
+  installedPackageDirs,
+  sdkBoundaryFindings,
+  sdkDeclarations,
+  startTimeWithinLimit,
+} from "../../scripts/package-smoke";
+import { tempDir } from "../lib/extensions/harness";
 
 // Medians measured by `smoke:package` on Linux x64 with Bun 1.4.4: the
 // installed bin, the installed cli/src/main.ts, and `bun -e 0`.
@@ -24,5 +33,139 @@ describe("start-time gate", () => {
 
   it("fails a bundle that saves less than half of the source's own start", () => {
     expect(startTimeWithinLimit({ bundle: 100, source: 162, bun: 12 })).toBe(false);
+  });
+});
+
+describe("omp SDK boundary", () => {
+  const CLEAN = {
+    packedManifest: {
+      name: "docks-kit",
+      dependencies: { effect: "4.1.7" },
+      devDependencies: { "@types/bun": "1.4.5" },
+    },
+    tarballMembers: ["package/package.json", "package/cli/dist/docks-kit.js", "package/cli/src/"],
+    consumerSdkScopes: [],
+    consumerPackages: [
+      { path: "node_modules/effect", name: "effect" },
+      { path: "node_modules/@effect/platform-bun", name: "@effect/platform-bun" },
+    ],
+  } as const;
+
+  it("passes a package and an install without the SDK or its check folder", () => {
+    expect(sdkBoundaryFindings(CLEAN)).toEqual([]);
+  });
+
+  it.each(["dependencies", "optionalDependencies", "peerDependencies"] as const)(
+    "fails an @oh-my-pi package in the packed %s",
+    (section) => {
+      const packedManifest = {
+        ...CLEAN.packedManifest,
+        [section]: { effect: "4.1.7", "@oh-my-pi/pi-coding-agent": "19.2.1" },
+      };
+      expect(sdkBoundaryFindings({ ...CLEAN, packedManifest })).toEqual([
+        `${section} names @oh-my-pi/pi-coding-agent`,
+      ]);
+    },
+  );
+
+  it.each(["npm:@oh-my-pi/pi-wire@19.2.1", "npm:@oh-my-pi/omptype"])(
+    "fails a packed npm alias whose target is %s",
+    (range) => {
+      const packedManifest = {
+        ...CLEAN.packedManifest,
+        optionalDependencies: { "omp-wire": range },
+      };
+      expect(sdkBoundaryFindings({ ...CLEAN, packedManifest })).toEqual([
+        `optionalDependencies aliases omp-wire to ${range}`,
+      ]);
+    },
+  );
+
+  it("fails a tarball entry below cli/sdk-check", () => {
+    const tarballMembers = [...CLEAN.tarballMembers, "package/cli/sdk-check/witness.ts"];
+    expect(sdkBoundaryFindings({ ...CLEAN, tarballMembers })).toEqual([
+      "package/cli/sdk-check/witness.ts",
+    ]);
+  });
+
+  it("fails an @oh-my-pi folder in the consumer install", () => {
+    const consumerPackages = [
+      ...CLEAN.consumerPackages,
+      { path: "node_modules/@oh-my-pi/pi-ai", name: "@oh-my-pi/pi-ai" },
+    ];
+    const consumerSdkScopes = ["node_modules/@oh-my-pi"];
+    expect(sdkBoundaryFindings({ ...CLEAN, consumerSdkScopes, consumerPackages })).toEqual([
+      "the consumer has node_modules/@oh-my-pi",
+      "the consumer installs @oh-my-pi/pi-ai at node_modules/@oh-my-pi/pi-ai",
+    ]);
+  });
+
+  it("fails a nested @oh-my-pi scope whose package has an alias manifest name", () => {
+    const consumerPackages = [
+      ...CLEAN.consumerPackages,
+      { path: "node_modules/effect/node_modules/@oh-my-pi/wire", name: "omp-wire" },
+    ];
+    const consumerSdkScopes = ["node_modules/effect/node_modules/@oh-my-pi"];
+    expect(sdkBoundaryFindings({ ...CLEAN, consumerSdkScopes, consumerPackages })).toEqual([
+      "the consumer has node_modules/effect/node_modules/@oh-my-pi",
+    ]);
+  });
+
+  it("fails an installed @oh-my-pi package under an alias folder by its manifest name", () => {
+    const consumerPackages = [
+      ...CLEAN.consumerPackages,
+      { path: "node_modules/omp-wire", name: "@oh-my-pi/omptype" },
+    ];
+    expect(sdkBoundaryFindings({ ...CLEAN, consumerPackages })).toEqual([
+      "the consumer installs @oh-my-pi/omptype at node_modules/omp-wire",
+    ]);
+  });
+});
+
+describe("SDK declarations", () => {
+  it("names an @oh-my-pi key and an npm alias to an @oh-my-pi package in the given sections", () => {
+    const manifest = {
+      dependencies: { effect: "4.1.7", wire: "npm:@oh-my-pi/pi-wire@19.2.1" },
+      devDependencies: { "@oh-my-pi/pi-ai": "19.2.1", vitest: "npm:vitest@5.1.2" },
+      peerDependencies: { "@oh-my-pi/pi-tui": "19.2.1" },
+    };
+    expect(sdkDeclarations(manifest, ["dependencies", "devDependencies"])).toEqual([
+      "dependencies aliases wire to npm:@oh-my-pi/pi-wire@19.2.1",
+      "devDependencies names @oh-my-pi/pi-ai",
+    ]);
+  });
+});
+
+describe("SDK scope folders of a consumer install", () => {
+  /** A consumer folder with one manifest for each installed package path. */
+  function consumer(packages: Readonly<Record<string, string>>): string {
+    const dir = tempDir("package-smoke-consumer-");
+    for (const [path, name] of Object.entries(packages)) {
+      mkdirSync(join(dir, path), { recursive: true });
+      writeFileSync(join(dir, path, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+    }
+    return dir;
+  }
+
+  it("finds an @oh-my-pi scope at the root and below a nested package", () => {
+    const dir = consumer({
+      "node_modules/effect": "effect",
+      "node_modules/effect/node_modules/@oh-my-pi/wire": "omp-wire",
+      "node_modules/@oh-my-pi/pi-ai": "@oh-my-pi/pi-ai",
+    });
+    const packageDirs = installedPackageDirs(join(dir, "node_modules"));
+    expect([...consumerSdkScopeFolders(dir, packageDirs)].sort()).toEqual([
+      "node_modules/@oh-my-pi",
+      "node_modules/effect/node_modules/@oh-my-pi",
+    ]);
+  });
+
+  it("finds no scope in an install without @oh-my-pi folders", () => {
+    const dir = consumer({
+      "node_modules/effect": "effect",
+      "node_modules/effect/node_modules/@effect/platform-bun": "@effect/platform-bun",
+    });
+    const packageDirs = installedPackageDirs(join(dir, "node_modules"));
+    expect(consumerSdkScopeFolders(dir, packageDirs)).toEqual([]);
   });
 });

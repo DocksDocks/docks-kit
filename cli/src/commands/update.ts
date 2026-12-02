@@ -1,11 +1,10 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
-import type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { kitHome } from "../kitHome";
-import { p, spawnHost } from "../engine-native/exec";
+import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { hostOs, type HostOs } from "../engine-native/os";
 
 const noSync = Flag.Boolean("no-sync").pipe(
@@ -13,32 +12,46 @@ const noSync = Flag.Boolean("no-sync").pipe(
   Flag.withDefault(false),
 );
 
-/** The host spawn of an update. Tests pass a recorder to observe the children. */
-type UpdateSpawn = (
-  command: string,
-  args: ReadonlyArray<string>,
-  overrides?: SpawnSyncOptions,
-) => SpawnSyncReturns<string>;
+/**
+ * One child of an update. It keeps the group, the session, and the terminal
+ * of the CLI (`"shared"`), so `git pull` can still prompt for credentials, and
+ * an interrupt sends it `SIGTERM` and waits for its exit, as `spawnSync` did.
+ * Each captured pipe has the `spawnSync` budget. A value that this host
+ * cannot encode prints the encoder's text and exits 2. Tests provide a
+ * recording `HostProcess` layer to observe the children.
+ */
+const runChild = (command: string, args: ReadonlyArray<string>, options: ProcessOptions = {}) =>
+  Effect.gen(function* () {
+    const hostProcess = yield* HostProcess;
+    return yield* hostProcess
+      .run(command, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        ...options,
+        group: "shared",
+        maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
+      })
+      .pipe(Effect.catchTag("HostArgumentRefused", (refused) => bail(refused.message, 2)));
+  });
 
-const git = (
-  spawn: UpdateSpawn,
-  home: string,
-  args: Array<string>,
-): { ok: boolean; out: string } => {
-  const res = spawn("git", ["-C", home, ...args]);
-  return {
-    ok: res.error === undefined && res.status === 0,
-    out: `${res.stdout ?? ""}${res.stderr ?? ""}`.trim(),
-  };
-};
+/** `git -C <home> <args>`; only `git pull` writes, the other calls only read. */
+const git = (home: string, args: Array<string>, writer = false) =>
+  runChild("git", ["-C", home, ...args], { writer }).pipe(
+    Effect.map((res) => ({
+      ok: res.error === undefined && res.exitCode === 0,
+      out: `${res.stdout}${res.stderr}`.trim(),
+    })),
+  );
 
 /** Spawn the freshly-updated code — the running process still has the old
  * version loaded, so the chained sync must be a new process. */
-const chainSync = (spawn: UpdateSpawn, args: Array<string>): Effect.Effect<void> =>
-  Effect.sync(() => {
-    const res = spawn(process.execPath, args, { stdio: "inherit" });
-    if (res.error !== undefined || res.status !== 0) process.exit(res.status ?? 1);
-  });
+const chainSync = (args: Array<string>) =>
+  runChild(process.execPath, args, { stdio: "inherit" }).pipe(
+    Effect.flatMap((res) =>
+      res.error !== undefined || res.exitCode !== 0
+        ? Effect.sync(() => process.exit(res.exitCode ?? 1))
+        : Effect.void,
+    ),
+  );
 
 type PackageBinEntry =
   | { readonly ok: true; readonly entry: string }
@@ -96,18 +109,19 @@ interface PackageRootCapture {
   readonly error?: Error;
 }
 
-type CapturePackageRoot = (command: string, args: ReadonlyArray<string>) => PackageRootCapture;
+type CapturePackageRoot<E, R> = (
+  command: string,
+  args: ReadonlyArray<string>,
+) => Effect.Effect<PackageRootCapture, E, R>;
 
-const capturePackageRoot =
-  (spawn: UpdateSpawn): CapturePackageRoot =>
-  (command, args) => {
-    const res = spawn(command, args);
-    return {
-      status: res.status,
-      stdout: res.stdout ?? "",
+const capturePackageRoot = (command: string, args: ReadonlyArray<string>) =>
+  runChild(command, args, { writer: false }).pipe(
+    Effect.map((res): PackageRootCapture => ({
+      status: res.exitCode,
+      stdout: res.stdout,
       ...(res.error === undefined ? {} : { error: res.error }),
-    };
-  };
+    })),
+  );
 
 /**
  * The comparison key of a host path. Windows reports paths with backslashes
@@ -148,12 +162,12 @@ export type GlobalPackageHome =
   | { readonly ok: true; readonly home: string }
   | { readonly ok: false; readonly diagnostic: string };
 
-export const resolveGlobalPackageHome = (
+export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
   manager: PackageManager,
-  capture: CapturePackageRoot = capturePackageRoot(spawnHost),
-): GlobalPackageHome => {
+  capture: CapturePackageRoot<E, R>,
+): Effect.fn.Return<GlobalPackageHome, E, R> {
   const commandArgs = manager === "bun" ? ["pm", "-g", "ls"] : ["root", "-g"];
-  const result = capture(manager, commandArgs);
+  const result = yield* capture(manager, commandArgs);
   if (result.error !== undefined || result.status !== 0) {
     const detail =
       result.error !== undefined
@@ -183,7 +197,7 @@ export const resolveGlobalPackageHome = (
   return globalDir === undefined || globalDir === ""
     ? { ok: false, diagnostic: "bun pm -g ls did not report its global package root" }
     : { ok: true, home: p(globalDir, "node_modules", "docks-kit") };
-};
+});
 
 export const packageUpdateResult = (
   before: string,
@@ -203,19 +217,21 @@ export const packageUpdateResult = (
   return { alreadyCurrent: false, message: `Updated ${before} -> ${after}.` };
 };
 
-export const updateCheckout = (home: string, skipSync: boolean, spawn: UpdateSpawn = spawnHost) =>
+export const updateCheckout = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
-    if (spawn("git", ["--version"], { stdio: "ignore" }).status !== 0) {
+    const version = yield* runChild("git", ["--version"], { stdio: "ignore", writer: false });
+    if (version.exitCode !== 0) {
       return yield* bail("git not found - cannot update the kit checkout");
     }
-    const dirty = git(spawn, home, ["status", "--porcelain"]);
+    // `--no-optional-locks`: the check writes no index, as the tidy git calls.
+    const dirty = yield* git(home, ["--no-optional-locks", "status", "--porcelain"]);
     if (!dirty.ok) return yield* bail(`git status failed in ${home}: ${dirty.out}`);
     if (dirty.out !== "") {
       return yield* bail(
         `kit checkout ${home} has local changes - commit or stash them, then re-run docks-kit update`,
       );
     }
-    const upstream = git(spawn, home, [
+    const upstream = yield* git(home, [
       "rev-parse",
       "--abbrev-ref",
       "--symbolic-full-name",
@@ -226,28 +242,28 @@ export const updateCheckout = (home: string, skipSync: boolean, spawn: UpdateSpa
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
-    const before = git(spawn, home, ["rev-parse", "HEAD"]).out;
-    const pull = git(spawn, home, ["pull", "--ff-only"]);
+    const before = (yield* git(home, ["rev-parse", "HEAD"])).out;
+    const pull = yield* git(home, ["pull", "--ff-only"], true);
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
-    const after = git(spawn, home, ["rev-parse", "HEAD"]).out;
+    const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
     // A current kit still syncs: the sync repairs drift of the deployed files
     // and of the kit plugin link.
     const changed = before !== after;
     if (changed) {
-      const count = git(spawn, home, ["rev-list", "--count", `${before}..${after}`]).out;
+      const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
         `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${count} commit(s) from ${upstream.out}).`,
       );
 
-      const touched = git(spawn, home, ["diff", "--name-only", before, after]).out.split("\n");
+      const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
         // The launcher may run a Bun that is not on PATH, so reuse the running one.
-        const res = spawn(process.execPath, ["install", "--frozen-lockfile"], {
+        const res = yield* runChild(process.execPath, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
         });
-        if (res.error !== undefined || res.status !== 0) {
+        if (res.error !== undefined || res.exitCode !== 0) {
           return yield* bail(
             `dependencies changed but 'bun install --frozen-lockfile' failed - fix the error, then run 'bun install --frozen-lockfile' in ${home} and docks-kit sync`,
             1,
@@ -270,10 +286,10 @@ export const updateCheckout = (home: string, skipSync: boolean, spawn: UpdateSpa
         : "Syncing to deliver plugin and config updates...",
     );
     // The source, also when the checkout holds a stale ignored bundle.
-    return yield* chainSync(spawn, [join(home, "cli", "src", "main.ts"), "sync"]);
+    return yield* chainSync([join(home, "cli", "src", "main.ts"), "sync"]);
   });
 
-export const updatePackage = (home: string, skipSync: boolean, spawn: UpdateSpawn = spawnHost) =>
+export const updatePackage = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
     const manager = packageManagerForHome(home);
     const beforeVersion = readPackageVersion(home);
@@ -283,12 +299,12 @@ export const updatePackage = (home: string, skipSync: boolean, spawn: UpdateSpaw
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
         : ["install", "-g", "--prefer-online", "docks-kit@latest"];
-    const res = spawn(manager, updateArgs, { stdio: "inherit" });
-    if (res.error !== undefined || res.status !== 0) {
+    const res = yield* runChild(manager, updateArgs, { stdio: "inherit" });
+    if (res.error !== undefined || res.exitCode !== 0) {
       return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
     }
 
-    const updated = resolveGlobalPackageHome(manager, capturePackageRoot(spawn));
+    const updated = yield* resolveGlobalPackageHome(manager, capturePackageRoot);
     if (!updated.ok) {
       return yield* bail(
         `global package update completed, but the updated package root could not be resolved: ${updated.diagnostic}`,
@@ -319,12 +335,17 @@ export const updatePackage = (home: string, skipSync: boolean, spawn: UpdateSpaw
         ? "Syncing to deliver plugin and config updates..."
         : "Kit updated - running sync with the new version...",
     );
-    return yield* chainSync(spawn, [bin.entry, "sync"]);
+    return yield* chainSync([bin.entry, "sync"]);
   });
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
   Effect.gen(function* () {
-    const home = kitHome();
+    // A refused kit home ends the command with its diagnostic, as the thrown error did.
+    const home = yield* kitHome().pipe(
+      Effect.catchTag("KitHomeInvalid", (invalid) =>
+        Effect.die(new Error(invalid.message, { cause: invalid.cause })),
+      ),
+    );
     if (existsSync(p(home, ".git"))) {
       return yield* updateCheckout(home, config.noSync);
     }

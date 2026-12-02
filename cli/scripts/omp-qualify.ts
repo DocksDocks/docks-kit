@@ -1,8 +1,8 @@
 /**
  * Qualify an omp release binary against the kit without credentials, before a plan raises the verified pin.
  *
- *   bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--bwrap <path>]
- *     [--checks <list>] [--no-talk] [--report <file>]
+ *   bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk]
+ *     [--report <file>]
  *
  * Check `version` runs first and needs `<binary> --version` to print `omp/<x.y.z>`; when it fails, no other check
  * runs. `--checks` selects a comma-separated subset of `config`, `rules`, `discovery`, `catalog`, `approval`, and
@@ -22,19 +22,15 @@ if (process.platform === "win32") {
 }
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parse } from "yaml";
 
-import {
-  approvalCountsText,
-  type ApprovalResult,
-  readApprovalOutput,
-} from "../../.agents/skills/verify/scripts/smokeApproval.ts";
 import { isObject, type Json, parseJson } from "../src/engine-native/jq.ts";
 import type { JsonObject } from "../src/engine-native/sharedTypes";
+import { approvalResult, SDK } from "./sdk-check.ts";
 import { CASES, shellCalls } from "../test/lib/ompTriggerCases.ts";
 import {
   TRIGGER_RULE_NAMES,
@@ -43,7 +39,7 @@ import {
 } from "../test/lib/ompTriggerRules.ts";
 
 const USAGE =
-  "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--bwrap <path>] [--checks <list>] [--no-talk] [--report <file>]";
+  "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
 const CHECKS = ["config", "rules", "discovery", "catalog", "approval", "smoke"] as const;
 type CheckName = "version" | (typeof CHECKS)[number];
 type Result = "pass" | "mismatch" | "unavailable" | "invalid";
@@ -55,6 +51,21 @@ const rulesDir = join(repo, "SoT", ".omp", "plugin", "rules");
 const pluginDir = join(repo, "SoT", ".omp", "plugin");
 const sotConfigText = readFileSync(join(repo, "SoT", ".omp", "config.yml"), "utf8");
 const sotModelsText = readFileSync(join(repo, "SoT", ".omp", "models.yml"), "utf8");
+/** The SDK approval check of the checkout, which the `approval` check runs in a staged copy. */
+const SDK_CHECK_DIR = join("cli", "sdk-check");
+/** The files that the stage of the `approval` check holds, relative to the checkout; nothing else is copied. */
+const SDK_STAGE_FILES = [
+  join(SDK_CHECK_DIR, "package.json"),
+  join(SDK_CHECK_DIR, "bun.lock"),
+  join(SDK_CHECK_DIR, "tsconfig.json"),
+  join(SDK_CHECK_DIR, "approval-check.ts"),
+  join(SDK_CHECK_DIR, "approval-cases.ts"),
+  join("SoT", ".omp", "config.yml"),
+];
+/** The variables that the Bun processes of the `approval` check get from the environment, beside `HOME`. */
+const SDK_ENV_ALLOWLIST = ["PATH", "LANG", "TERM"];
+/** The count line of the SDK approval check. */
+const APPROVAL_COUNT = /^approval: (\d+) cases, (\d+) differences$/;
 
 /** The config root name below each disposable home; omp joins PI_CONFIG_DIR to HOME. */
 const CONFIG_DIR_NAME = ".omp-qualify";
@@ -84,7 +95,6 @@ const parsed = (() => {
       options: {
         omp: { type: "string" },
         "omp-version": { type: "string" },
-        bwrap: { type: "string" },
         checks: { type: "string" },
         "no-talk": { type: "boolean" },
         report: { type: "string" },
@@ -110,7 +120,6 @@ const selected: ReadonlyArray<(typeof CHECKS)[number]> =
         return check;
       });
 const omp = ompOption.includes("/") ? resolve(ompOption) : ompOption;
-const bwrap = parsed.bwrap === undefined ? undefined : resolve(parsed.bwrap);
 
 // ---------- processes and disposable homes ----------
 
@@ -675,59 +684,59 @@ async function catalogCheck(): Promise<CheckOutcome> {
 
 // ---------- approval and smoke ----------
 
+/**
+ * Runs the SDK approval check of this checkout (`cli/sdk-check/approval-check.ts`) in a staged copy. A checkout
+ * without `cli/sdk-check/bun.lock` is invalid, and an SDK pin other than `--omp-version` is unavailable; neither
+ * starts an install. The stage holds only `SDK_STAGE_FILES`, so no registry configuration of the checkout applies,
+ * and the Bun processes get only the allowlisted variables and an empty home folder.
+ */
 async function approvalCheck(): Promise<CheckOutcome> {
-  if (bwrap === undefined)
+  if (!existsSync(join(repo, SDK_CHECK_DIR, "bun.lock")))
+    return invalid("cli/sdk-check/bun.lock is missing, so no install ran");
+  const manifest = parseJson(readFileSync(join(repo, SDK_CHECK_DIR, "package.json"), "utf8"));
+  const devDependencies =
+    manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
+  const pinned =
+    devDependencies !== undefined && isObject(devDependencies) ? devDependencies[SDK] : undefined;
+  if (pinned !== expectedVersion)
     return {
       result: "unavailable",
       counts: {},
-      reason: "no --bwrap <path> was given, so no case runs",
+      reason: `the SDK check pins ${SDK} ${String(pinned)}, not ${expectedVersion}`,
     };
-  const run = await runProgram(
-    process.execPath,
-    [smokeScript, "approval", "--repo", repo, "--omp", omp, "--bwrap", bwrap],
-    { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS },
-  );
-  const lines = run.stdout.split("\n");
-  const output = readApprovalOutput(lines);
-  const [only, ...more] = output.results;
-  const result: ApprovalResult | undefined = more.length === 0 ? only : undefined;
-  const verdictLine =
-    lines.find((line) => / approval(?::|$)/.test(line) && !line.startsWith("approval-")) ?? "";
-  const counts = result === undefined ? {} : { ...result.counts };
-  const details = {
-    exit: run.code,
-    ready: output.ready,
-    verdict: verdictLine,
-    result,
-    stdout: run.stdout,
-    stderr: run.stderr,
-  };
-  if (run.code === 4)
-    return {
-      result: "invalid",
-      counts,
-      reason: `the approval mode exited 4: ${verdictLine}`,
-      details,
-    };
-  if (
-    result !== undefined &&
-    result.counts.unrecognized === 0 &&
-    result.counts.differences === 0 &&
-    run.code === 0
-  )
-    return result.mountedEvidence === "unavailable"
-      ? { result: "unavailable", counts, reason: "mounted evidence unavailable", details }
-      : { result: "pass", counts, details };
-  if (output.ready && result !== undefined && result.counts.differences > 0 && run.code === 1)
-    return { result: "mismatch", counts, reason: approvalCountsText(result), details };
-  if (run.code === 3 && !output.ready)
-    return { result: "unavailable", counts, reason: verdictLine, details };
-  return {
-    result: "invalid",
-    counts,
-    reason: `the approval mode exited ${String(run.code)}: ${verdictLine}`,
-    details,
-  };
+  return withHome("approval", async (home) => {
+    const stage = join(home.folder, "checkout");
+    for (const file of SDK_STAGE_FILES) {
+      mkdirSync(dirname(join(stage, file)), { recursive: true });
+      copyFileSync(join(repo, file), join(stage, file));
+    }
+    const sdkHome = join(home.folder, "sdk-home");
+    mkdirSync(sdkHome);
+    const env: NodeJS.ProcessEnv = { HOME: sdkHome };
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && (SDK_ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
+        env[key] = value;
+    }
+    const cwd = join(stage, SDK_CHECK_DIR);
+    const install = await runProgram("bun", ["install", "--no-env-file", "--frozen-lockfile"], {
+      cwd,
+      env,
+    });
+    if (install.code !== 0)
+      return invalid(`bun install of the locked SDK check exited ${String(install.code)}`, {
+        install,
+      });
+    const check = await runProgram("bun", ["--no-env-file", "approval-check.ts"], { cwd, env });
+    const { ok, line } = approvalResult(check.code === 0, check.stdout);
+    const count = APPROVAL_COUNT.exec(line);
+    const details = { exit: check.code, stdout: check.stdout, stderr: check.stderr };
+    if (count === null)
+      return invalid(`the SDK approval check printed no valid count line: ${line}`, details);
+    const counts = { cases: Number(count[1]), differences: Number(count[2]) };
+    if (ok) return { result: "pass", counts, details };
+    if (counts.differences > 0) return { result: "mismatch", counts, reason: line, details };
+    return invalid(`the SDK approval check exited ${String(check.code)}: ${line}`, details);
+  });
 }
 
 async function smokeCheck(): Promise<CheckOutcome> {

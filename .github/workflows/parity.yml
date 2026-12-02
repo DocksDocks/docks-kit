@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 jobs:
+  # Checks push access of github.actor and of a different triggering actor. A re-run
+  # carries forward the result of each job it does not select; the gate accepts only success.
   request:
-    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -32,7 +33,6 @@ jobs:
   # Workflow lint runs once on its pinned Linux actionlint artifact.
   lint:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -58,7 +58,6 @@ jobs:
 
   portable:
     needs: request
-    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +79,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bun audit
+          bun audit --cwd cli/sdk-check
           bun run --parallel lint format:check check:types check:generated
+      # The SDK check package has its own lockfile, so it has its own cache,
+      # keyed by that lockfile; the root cache key does not change with it.
+      - name: Restore the SDK check cache
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-sdk-check-cache
+          key: ${{ runner.os }}-bun-1.4.5-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-1.4.5-sdk-check-
+      - name: SDK check
+        if: runner.os == 'Linux'
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-sdk-check-cache
+        run: bun run check:sdk
       - name: macOS static checks
         if: runner.os == 'macOS'
         run: bun run --parallel typecheck check:generated
@@ -98,7 +113,6 @@ jobs:
   # file lists together equal the unsharded list, and the test counts add up.
   portable-windows-unit:
     needs: request
-    if: github.run_attempt == '1'
     name: portable (windows-2025) unit ${{ matrix.shard }}/2
     permissions:
       contents: read
@@ -130,7 +144,6 @@ jobs:
   # shards.
   portable-windows-checks:
     needs: request
-    if: github.run_attempt == '1'
     name: portable (windows-2025) checks
     permissions:
       contents: read
@@ -203,14 +216,12 @@ jobs:
         run: |
           const jobs = JSON.parse(process.env.RESULTS);
           const required = ['request', 'lint', 'portable', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
-          if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
-              !required.every(id => jobs[id]?.result === 'success') ||
+          if (!required.every(id => jobs[id]?.result === 'success') ||
               !Object.values(jobs).every(job => job.result === 'success')) process.exit(1);
 
   # Snapshot lane keeps Linux-canonical goldens and their prove-red checks.
   golden-dryrun:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -261,7 +272,6 @@ jobs:
 
   golden-mutation:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest

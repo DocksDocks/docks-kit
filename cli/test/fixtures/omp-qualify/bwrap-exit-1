@@ -1,5 +1,0 @@
-#!/usr/bin/env bun
-// A fake bwrap that fails before it starts the inner command: it prints nothing and exits 1, as bwrap does when
-// the host forbids unprivileged user namespaces. The `approval` mode of omp-smoke.ts must report
-// `UNAVAILABLE approval` and exit 3.
-process.exit(1);

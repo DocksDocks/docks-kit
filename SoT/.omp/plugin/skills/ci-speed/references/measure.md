@@ -43,12 +43,21 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
   --jq '.jobs[] | .name as $j | .steps[] | select(.completed_at != null)
         | [$j, .number, .name, ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv'
 
-# Last 10 successful gate runs of one workflow (TSV: run_id, job, queue_s, run_s)
-for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -s success -L 10 --json databaseId -q '.[].databaseId'); do
-  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100" \
-    --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name,
-      ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
+# Last 10 gate runs whose attempt 1 succeeded, timed on attempt 1 (TSV: run_id, job, queue_s, run_s).
+# Select by attempt 1, not by the latest conclusion: a later attempt can be pending or failed, and
+# a re-run carries forward the result and first times of each job that it does not select, so never mix it in.
+# Only a run with a successful, complete read counts; a failed or partial read counts as a read error.
+n=0 errors=0
+for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -L 100 --json databaseId -q '.[].databaseId'); do
+  if ! c=$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion); then errors=$((errors + 1)); continue; fi
+  test "$c" = success || continue
+  if ! pages=$(gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100") ||
+    ! jq -e '([.[].jobs[]] | length) == .[0].total_count' <<<"$pages" >/dev/null; then errors=$((errors + 1)); continue; fi
+  jq -r --arg id "$id" '.[].jobs[] | select(.completed_at != null) | [$id, .name,
+    ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv' <<<"$pages"
+  n=$((n + 1)); test "$n" -lt 10 || break
 done
+echo "sample: $n runs (target 10); failed or partial reads: $errors" >&2
 
 # Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s)
 for id in $(gh run list -R OWNER/REPO -w ci.yml -L 50 --json databaseId -q '.[].databaseId'); do
@@ -111,7 +120,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 
 ## Failures, timeouts, and cold runs
 
-- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, a re-run fails by design, so time attempt 1 only.
+- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, time attempt 1 only, because a re-run carries forward the result and the first start time of each job that it does not select.
 - A timeout is a failure, not a fast pass. In observed runs, a job that reached `timeout-minutes` reported `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout.
 - Example: one portable test job exceeded its 3-minute limit in 20 of 65 attempts. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
 - Report cold and warm runs apart. A run is cold after a cache key change, on a new runner image, or when its pull request has no cache yet. Gate runs are rare, so many restore from the base branch only.

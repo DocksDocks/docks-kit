@@ -71,8 +71,8 @@ omp `verified` pin. It tests one omp release binary against the kit and needs
 no login, no model call, and no live omp home:
 
 ```text
-bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--bwrap <path>]
-  [--checks <list>] [--no-talk] [--report <file>]
+bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>]
+  [--no-talk] [--report <file>]
 ```
 
 Check `version` runs first: `<binary> --version` must print `omp/<x.y.z>`.
@@ -86,7 +86,7 @@ scratch folder that the checkout launcher `./docks-kit` creates and removes.
 | `rules` | Each trigger case of `cli/test/lib/ompTriggerCases.ts` through `ttsr test --rule` of its rule file. |
 | `discovery` | The first wrong and the first correct case of each rule through `ttsr test` without `--rule`, with the kit plugin linked: each kit rule must come from the linked plugin. |
 | `catalog` | `models --json` in an empty control home, then with the shipped `config.yml` and `models.yml`, for each selector of `modelRoles` and `retry.fallbackChains` (no `web/` entries). |
-| `approval` | The `approval` mode of verify flow V6: the guard cases of `cli/test/lib/ompGuardCases.ts` in a bubblewrap sandbox. Without `--bwrap`, the check is unavailable and no case runs. |
+| `approval` | The SDK approval check of `cli/sdk-check/` (`approval-check.ts` on the cases of `approval-cases.ts`, as `bun run check:sdk` runs it). The gate copies only `cli/sdk-check/package.json`, `bun.lock`, `tsconfig.json`, `approval-check.ts`, `approval-cases.ts`, and `SoT/.omp/config.yml` of this checkout into a scratch folder, then runs `bun install --no-env-file --frozen-lockfile` and `bun --no-env-file approval-check.ts` there with an empty home folder. A checkout without `cli/sdk-check/bun.lock` is `invalid`, and an SDK pin other than `--omp-version` is `unavailable`; neither starts an install. |
 | `smoke` | The V6 load, `hooks`, `agents`, `talk`, and `talk-ui` modes. `--no-talk` makes the two talk modes unavailable. |
 
 The command prints one summary line per check (`PASS`, `MISMATCH`,
@@ -99,9 +99,10 @@ or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
 pass.
 
-The `approval` check needs bubblewrap (`bwrap`) on a Linux host that permits
-unprivileged user namespaces and Unix sockets. On macOS, and on a Linux host
-without them, the check reports `UNAVAILABLE approval`.
+The `approval` check covers the SDK package of the release that
+`cli/sdk-check/package.json` pins, not the compiled binary, and its install
+needs the npm registry. For another release, the check reports
+`UNAVAILABLE approval`.
 
 The catalog check runs without credentials, so a home without logins has no
 `anthropic` or `openai-codex` rows: those selectors are `unavailable`, and the

@@ -36,29 +36,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Fiber, FileSystem } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it, vi } from "vitest";
-import type * as ExecModule from "../../src/engine-native/exec";
-
-/** The `omp` spawns of a sync, recorded while a test sets the array; else every spawn runs. */
-const spawned = vi.hoisted(() => ({
-  omp: undefined as Array<{ args: Array<string>; env: NodeJS.ProcessEnv | undefined }> | undefined,
-}));
-vi.mock("../../src/engine-native/exec", async () => {
-  const actual = await vi.importActual<typeof ExecModule>("../../src/engine-native/exec");
-  const spawnProcess: typeof actual.spawnProcess = async (cmd, args, options) => {
-    if (cmd !== "omp" || spawned.omp === undefined) return actual.spawnProcess(cmd, args, options);
-    spawned.omp.push({ args: [...args], env: options?.env });
-    return { exitCode: 0, stdout: "", stderr: "" };
-  };
-  return { ...actual, spawnProcess };
-});
-
+import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
-import { p } from "../../src/engine-native/exec";
+import { HostProcess, liveHostProcess, p } from "../../src/engine-native/exec";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { ompPaths } from "../../src/engine-native/ompPaths";
 import { kitCacheDir } from "../../src/engine-native/scratch";
@@ -71,6 +55,24 @@ import {
 import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
 import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
+
+/** The `omp` children of one sync, with the environment that each one got. */
+type OmpSpawns = Array<{ args: Array<string>; env: NodeJS.ProcessEnv | undefined }>;
+
+/** A process service that records each `omp` child in `spawned` and runs every other child. */
+const recordingOmp = (spawned: OmpSpawns): Layer.Layer<HostProcess> =>
+  Layer.succeed(
+    HostProcess,
+    HostProcess.of({
+      run: (command, args, options) =>
+        command === "omp"
+          ? Effect.sync(() => {
+              spawned.push({ args: [...args], env: options?.env });
+              return { exitCode: 0, stdout: "", stderr: "" };
+            })
+          : liveHostProcess.run(command, args, options),
+    }),
+  );
 
 const WAIT_MS = "100";
 const UNKNOWN_ARG_ERROR = "Unknown arg: --bogus";
@@ -118,11 +120,11 @@ function recordingServices(records: Array<string>): EngineServices {
   const base = makeEngineServices();
   const logger: Logger = {
     ...base.logger,
-    change: (message) => void records.push(message),
-    verbose: () => {},
-    warn: (message) => void records.push(message),
-    err: (message) => void records.push(message),
-    echo: (message) => void records.push(message),
+    change: (message) => Effect.sync(() => void records.push(message)),
+    verbose: () => Effect.void,
+    warn: (message) => Effect.sync(() => void records.push(message)),
+    err: (message) => Effect.sync(() => void records.push(message)),
+    echo: (message) => Effect.sync(() => void records.push(message)),
   };
   const bun = "/opt/stub/bin/bun";
   return {
@@ -130,7 +132,7 @@ function recordingServices(records: Array<string>): EngineServices {
     logger,
     deps: makeDependencyManager(base.platform, {
       commandExists: (name) => name === "bun",
-      capture: async () => "",
+      capture: () => Effect.succeed(""),
       which: (name) => (name === "bun" ? bun : ""),
     }),
   };
@@ -148,12 +150,12 @@ function ompServices(records: Array<string>, beforePipelines: () => void): Engin
     ...base,
     logger: {
       ...base.logger,
-      acquireTerminal: (message) =>
-        Effect.sync(beforePipelines).pipe(Effect.andThen(base.logger.acquireTerminal(message))),
+      withTerminal: (message, use) =>
+        Effect.sync(beforePipelines).pipe(Effect.andThen(base.logger.withTerminal(message, use))),
     },
     deps: makeDependencyManager(base.platform, {
       commandExists: (name) => Object.hasOwn(present, name),
-      capture: async () => "",
+      capture: () => Effect.succeed(""),
       which: (name) => (Object.hasOwn(present, name) ? `/opt/stub/bin/${name}` : ""),
     }),
   };
@@ -248,6 +250,78 @@ describe("sync under the sync lock", () => {
         expect(records).toContain(heldLine(home));
         expect(snapshot(home)).toEqual(before);
       });
+    });
+  });
+
+  it("ends an interrupted run with no wait for the stalled progress draw of its lease", async () => {
+    await withHome(async () => {
+      // A progress stream whose write callbacks stay pending, as a stalled terminal.
+      const pending: Array<() => void> = [];
+      const draws: Array<string> = [];
+      // Once the cleanup starts, every write completes at once, also one that comes later.
+      let draining = false;
+      const stalled = {
+        write: (chunk: string, callback?: (error?: Error | null) => void) => {
+          draws.push(chunk);
+          if (callback === undefined) return true;
+          if (draining) queueMicrotask(() => callback(null));
+          else pending.push(() => callback(null));
+          return true;
+        },
+      };
+      // The `omp` child of the plugin pass waits, so the pipeline holds its lease until the
+      // interrupt; every other child answers at once.
+      const ompStarted = Deferred.makeUnsafe<void>();
+      const waiting = HostProcess.of({
+        run: (command) =>
+          command === "omp"
+            ? Deferred.succeed(ompStarted, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
+      });
+      // The dependency fixture of this file: Bun, omp, and git are present on every runner.
+      const present: Record<string, true> = { bun: true, omp: true, git: true };
+      const base = makeEngineServices({
+        sinks: { progress: stalled, stdout: () => {}, stderr: () => {} },
+        process: waiting,
+      });
+      const services: EngineServices = {
+        ...base,
+        deps: makeDependencyManager(base.platform, {
+          commandExists: (name) => Object.hasOwn(present, name),
+          capture: () => Effect.succeed(""),
+          which: (name) => (Object.hasOwn(present, name) ? `/opt/stub/bin/${name}` : ""),
+        }),
+      };
+      const fiber = Effect.runFork(
+        runEngineNative(["sync"]).pipe(
+          Effect.provide(engineLayer(services, Layer.succeed(HostProcess, waiting))),
+        ),
+      );
+      const bound = Symbol("bound");
+      try {
+        // The run reaches the omp child, or the case fails at once when the run ends first.
+        const reached = await Promise.race([
+          Effect.runPromise(Deferred.await(ompStarted)).then(() => "omp" as const),
+          Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+          sleep(3_000, bound),
+        ]);
+        expect(reached).toBe("omp");
+        // The lease drew its progress line, and that write is still pending.
+        expect(draws.some((chunk) => chunk.includes("Syncing omp..."))).toBe(true);
+        expect(pending.length).toBeGreaterThan(0);
+
+        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+        expect(await Promise.race([interrupted, sleep(3_000, bound)])).not.toBe(bound);
+
+        const exit = await Effect.runPromise(Fiber.await(fiber));
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        // The run ended while the draw of the lease still waits for its callback.
+        expect(pending.length).toBeGreaterThan(0);
+      } finally {
+        draining = true;
+        for (const done of pending.splice(0)) done();
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
+      }
     });
   });
 
@@ -533,41 +607,36 @@ describe("omp children of a sync", () => {
               profile === undefined
                 ? join(shared, "omp")
                 : join(shared, "omp", "profiles", profile);
-            spawned.omp = [];
+            const spawned: OmpSpawns = [];
+            // Another sync, for example one whose PI_CONFIG_DIR is the XDG
+            // candidate, creates it after this sync chose its locks.
+            const records: Array<string> = [];
+            const services = ompServices(records, () => mkdirSync(candidate, { recursive: true }));
 
-            try {
-              // Another sync, for example one whose PI_CONFIG_DIR is the XDG
-              // candidate, creates it after this sync chose its locks.
-              const records: Array<string> = [];
-              const services = ompServices(records, () =>
-                mkdirSync(candidate, { recursive: true }),
-              );
+            // A later omp process adopts the candidate and does not see the
+            // plugins of the locked root, so the sync must not report success.
+            expect(
+              await runEngine(["sync"], services, { hostProcess: recordingOmp(spawned) }),
+            ).toBe(1);
+            const moved = `omp data root moved to ${candidate} during the sync; run docks-kit sync again`;
+            expect(records).toContain(moved);
+            expect(records).toContain("--- Failures ---");
+            expect(records.slice(records.indexOf("--- Failures ---"))).toContain(`- ${moved}`);
 
-              // A later omp process adopts the candidate and does not see the
-              // plugins of the locked root, so the sync must not report success.
-              expect(await runEngine(["sync"], services)).toBe(1);
-              const moved = `omp data root moved to ${candidate} during the sync; run docks-kit sync again`;
-              expect(records).toContain(moved);
-              expect(records).toContain("--- Failures ---");
-              expect(records.slice(records.indexOf("--- Failures ---"))).toContain(`- ${moved}`);
-
-              expect(existsSync(join(configRoot, FOLDER_LOCK))).toBe(true);
-              expect(spawned.omp.length).toBeGreaterThan(0);
-              for (const { args, env } of spawned.omp) {
-                const childRoot = (
-                  await Effect.runPromise(
-                    ompPaths({ home, env: env ?? process.env, platform: process.platform }).pipe(
-                      Effect.provide(BunServices.layer),
-                    ),
-                  )
-                ).dataRoot;
-                expect({ args, childRoot }).toEqual({ args, childRoot: configRoot });
-              }
-              // The kit wrote nothing into the unlocked candidate.
-              expect(readdirSync(candidate)).toEqual([]);
-            } finally {
-              spawned.omp = undefined;
+            expect(existsSync(join(configRoot, FOLDER_LOCK))).toBe(true);
+            expect(spawned.length).toBeGreaterThan(0);
+            for (const { args, env } of spawned) {
+              const childRoot = (
+                await Effect.runPromise(
+                  ompPaths({ home, env: env ?? process.env, platform: process.platform }).pipe(
+                    Effect.provide(BunServices.layer),
+                  ),
+                )
+              ).dataRoot;
+              expect({ args, childRoot }).toEqual({ args, childRoot: configRoot });
             }
+            // The kit wrote nothing into the unlocked candidate.
+            expect(readdirSync(candidate)).toEqual([]);
           });
         });
       },
@@ -610,25 +679,26 @@ async function reachCheckpoint(
 }
 
 describe("interrupt of a sync", () => {
-  it("keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles", async () => {
+  it("keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap stops its probe", async () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
         process.env["PI_CODING_AGENT_DIR"] = shared;
         const entered = Promise.withResolvers<void>();
-        const bunPath = Promise.withResolvers<string>();
+        const stopped = Promise.withResolvers<void>();
         const base = recordingServices([]);
         const services: EngineServices = {
           ...base,
           deps: {
             ...base.deps,
-            // The Bun bootstrap, the first uninterruptible pass of the pipeline, waits here.
+            // The Bun bootstrap, the first pass of the pipeline, waits here on a
+            // probe that an interrupt stops; the stop ends when the test opens `stopped`.
             path: (id) =>
               id !== "bun"
                 ? base.deps.path(id)
-                : Effect.promise(() => {
-                    entered.resolve();
-                    return bunPath.promise;
-                  }),
+                : Effect.sync(() => entered.resolve()).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() => Effect.promise(() => stopped.promise)),
+                  ),
           },
         };
         const fiber = Effect.runFork(
@@ -654,7 +724,7 @@ describe("interrupt of a sync", () => {
           expect(probe(home)).toBe("held");
           for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("held");
 
-          bunPath.resolve("/opt/stub/bin/bun");
+          stopped.resolve();
           await interrupted;
           expect(probe(home)).toBe("acquired");
           for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("acquired");
@@ -662,7 +732,7 @@ describe("interrupt of a sync", () => {
           expect(existsSync(join(agentDir, "AGENTS.md"))).toBe(false);
         } finally {
           // A failed assertion must not leave the sync holding its locks during cleanup.
-          bunPath.resolve("/opt/stub/bin/bun");
+          stopped.resolve();
           await Effect.runPromise(Fiber.interrupt(fiber));
         }
       });

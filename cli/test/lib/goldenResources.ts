@@ -327,7 +327,7 @@ export function ompStubBody(
 ): string {
   const stores = { "": npm, ...profiles };
   return `if (args[0] === "--version") {
-  console.log("omp/19.2.1")
+  console.log("omp/19.4.1")
 } else if (args[0] === "plugin" && args[1] === "list") {
   const stores = ${JSON.stringify(stores)}
   const profile = process.env["OMP_PROFILE"] ?? process.env["PI_PROFILE"] ?? ""

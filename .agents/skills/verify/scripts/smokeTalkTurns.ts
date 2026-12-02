@@ -285,7 +285,7 @@ export function loadVerdict(requests: readonly JsonObject[], fixture: LoadFixtur
   return { agents, talkOffered, failures };
 }
 
-/** The heading of the resources that still exist in the stop reminder (`stopReminder` in `hygiene.ts`). */
+/** The heading of the resources that still exist in the stop reminder (`stopReminder` in `hygiene-core.ts`). */
 const STOP_HEADING = "These resources from this session still exist:";
 
 /** The temporary directory of the hooks fixture: its creating call and its path. */

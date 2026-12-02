@@ -16,8 +16,9 @@
  * When `SIGNAL_AT_CHMOD` holds `<SIGTERM|SIGINT>:<path>`, the first `fs.chmod`
  * of that path raises the signal on this process instead of running, and a
  * listener of that signal runs the chmod. The listener comes after the
- * listeners of the entry, so an entry that exits on the signal ends before the
- * chmod, and an entry that defers the exit lets the chmod run first.
+ * listeners of the entry, so an entry that exited at once on the signal would
+ * end before the chmod, and an entry whose mutation region waits for the
+ * chmod (`signalGuard.ts mutationRegion`) lets the chmod run first.
  */
 import type * as NodeFs from "node:fs";
 import type { Mode, NoParamCallback, PathLike } from "node:fs";

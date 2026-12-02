@@ -4,10 +4,9 @@
  * the environment. Code that is not Effect code yet reads and writes the same
  * plain `Ctx`, which the Effect code passes on.
  */
-import { Context, type Deferred, Effect, Schema } from "effect";
+import { Context, type Deferred, Effect } from "effect";
 
 import { kitHome } from "../kitHome";
-import { bridgeSync } from "./bridge";
 import type { BunBootstrapFailure, BunRuntimeState } from "./bun";
 import { engineHome } from "./home";
 import type { TerminalLease } from "./logger";
@@ -36,15 +35,6 @@ export class EngineContext extends Context.Service<EngineContext, Ctx>()(
   "docks-kit/EngineContext",
 ) {}
 
-/** `kitHome()` refused the kit home, for example an explicit `DOCKS_KIT_HOME` without a manifest. */
-export class KitHomeInvalid extends Schema.TaggedError<
-  KitHomeInvalid,
-  { readonly brand: unique symbol }
->()("KitHomeInvalid", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
-
 export interface CtxOptions {
   /**
    * True only on the harness-private native-raw channel: seed `Ctx` from the
@@ -64,14 +54,9 @@ export const makeCtx = Effect.fn("makeCtx")(function* (
   options: CtxOptions,
 ) {
   const env = process.env;
-  const home = yield* bridgeSync("engineHome", () => engineHome(env));
+  const home = engineHome(env);
   const globals: NodeJS.ProcessEnv = options.envGlobals ? env : {};
-  // kitHome() moves with #297; until then it is bridged, and its refusal is KitHomeInvalid.
-  const repoDir = yield* bridgeSync("kitHome", () => kitHome()).pipe(
-    Effect.mapError(
-      (failed) => new KitHomeInvalid({ message: failed.message, cause: failed.cause }),
-    ),
-  );
+  const repoDir = yield* kitHome();
   const ctx: Ctx = {
     repoDir,
     home,

@@ -12,7 +12,6 @@ import { Effect, FileSystem, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText, type PayloadPath } from "../payload";
 import { replaceFile } from "./atomicWrite";
-import { bridgeSync } from "./bridge";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import type { OmpYamlInvalid } from "./ompYaml";
@@ -65,18 +64,18 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   const content = payloadText(sourcePath);
 
   if (ctx.dryRun) {
-    yield* bridgeSync("logger", () => echo(`[dry-run] cp ${source} -> ${target}`));
+    yield* echo(`[dry-run] cp ${source} -> ${target}`);
     return;
   }
 
   if ((yield* pathExists(target)) && (yield* readTextKeepingBom(target)) === content) {
-    yield* bridgeSync("logger", () => verbose(alreadyMessage));
+    yield* verbose(alreadyMessage);
     return;
   }
   // Probe again: another writer can create or remove the file after the comparison probe.
   if (yield* pathExists(target)) yield* backupPrivateFile(target);
   yield* writePrivateFile(target, content);
-  yield* bridgeSync("logger", () => change(syncedMessage));
+  yield* change(syncedMessage);
   ctx.nextStepTriggers.ompRestart = true;
 });
 
@@ -98,11 +97,11 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
 
   if (!(yield* pathExists(target))) {
     if (ctx.dryRun) {
-      yield* bridgeSync("logger", () => echo(`[dry-run] cp ${source} -> ${target}`));
+      yield* echo(`[dry-run] cp ${source} -> ${target}`);
       return false;
     }
     yield* writePrivateFile(target, sotText);
-    yield* bridgeSync("logger", () => change(`omp ${name} installed`));
+    yield* change(`omp ${name} installed`);
     ctx.nextStepTriggers.ompRestart = true;
     return false;
   }
@@ -110,22 +109,18 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   const deployedText = yield* readTextKeepingBom(target);
   const merged = yield* Effect.fromResult(merge(sotText, deployedText));
   if (merged === deployedText) {
-    yield* bridgeSync("logger", () => verbose(`omp ${name} already in sync`));
+    yield* verbose(`omp ${name} already in sync`);
     return false;
   }
   if (ctx.dryRun) {
-    yield* bridgeSync("logger", () =>
-      echo(`[dry-run] merge ${source} -> ${target} (backup at ${target}.bak)`),
-    );
+    yield* echo(`[dry-run] merge ${source} -> ${target} (backup at ${target}.bak)`);
     return false;
   }
 
   yield* backupPrivateFile(target);
   // replaceFile writes through a symlinked config.yml or models.yml, so the link stays.
-  yield* mutationRegion(
-    bridgeSync("replaceFile", () => replaceFile(target, merged, { mode: 0o600 })),
-  );
-  yield* bridgeSync("logger", () => change(`omp ${name} merged (backup at ${name}.bak)`));
+  yield* replaceFile(target, merged, { mode: 0o600 });
+  yield* change(`omp ${name} merged (backup at ${name}.bak)`);
   ctx.nextStepTriggers.ompRestart = true;
   return true;
 });

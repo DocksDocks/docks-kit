@@ -26,7 +26,7 @@ import {
   type YAMLSeq,
 } from "yaml";
 
-import { failureText } from "./bridge";
+import { failureText } from "./errorText";
 
 /**
  * A YAML file of a merge or a prune cannot be read as a mapping, or the

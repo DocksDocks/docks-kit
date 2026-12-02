@@ -22,7 +22,7 @@ import {
   creationReminder,
   type HygieneResource,
   stopReminder,
-} from "../../../SoT/.omp/plugin/extensions/hygiene.ts";
+} from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import { replyHint, TRUST_LINE } from "../../talk/tool/format";
 
 /** The fixture prompts of the sender and of the peer (`SCRIPTED_PROMPT` and `SESSION_PROMPT` in `omp-smoke.ts`). */

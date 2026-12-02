@@ -12,11 +12,12 @@ import {
 import { basename, dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Ctx } from "../../src/engine-native";
 import type { ProbeResult } from "../../src/engine-native/deps";
 import { EngineContext } from "../../src/engine-native/engineCtx";
+import { HostProcess } from "../../src/engine-native/exec";
 import { modeToolchain } from "../../src/engine-native/modes";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
@@ -32,7 +33,7 @@ const runMode = (ctx: Ctx, args: ReadonlyArray<string>): Promise<number> =>
   Effect.runPromise(
     modeToolchain(args).pipe(
       Effect.provideService(EngineContext, ctx),
-      Effect.provide(BunServices.layer),
+      Effect.provide(Layer.mergeAll(BunServices.layer, HostProcess.layer)),
     ),
   );
 

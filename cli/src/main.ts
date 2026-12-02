@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { Command, CliOutput } from "effect/cli";
-import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Effect, Exit, Layer } from "effect";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Exit, Fiber, Layer } from "effect";
 import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
@@ -9,7 +9,12 @@ import { rootCommand, TIER_USAGE } from "./commands/root";
 import { engineFailureDetail } from "./engine";
 import { runEngineNative } from "./engine-native";
 import { OmpYamlReader } from "./engine-native/ompFastMode";
-import { exitOnSignal, RAW_SIGNAL_EXIT_CODES } from "./engine-native/signalGuard";
+import {
+  RAW_SIGNAL_EXIT_CODES,
+  recordedSignalCode,
+  recordSignal,
+} from "./engine-native/signalGuard";
+import { runPublicMain } from "./publicRun";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
@@ -40,21 +45,24 @@ const kitFormatter: CliOutput.Formatter = {
 if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   const rawArgs = process.argv.slice(2);
   const rawOperation = rawArgs.join(" ") || "default";
-  // The raw channel bypasses BunRuntime.runMain, which turns a signal into
-  // process.exit. Without a handler a signal ends the process without the
-  // `exit` event, and exec.ts then cannot end its bounded probes. The
-  // handlers of `exitOnSignal` go first, before the layers, and exit 130 on
-  // SIGINT and 143 on SIGTERM, after a started mutation settled.
-  const exit = await Effect.runPromiseExit(
+  // The raw channel bypasses BunRuntime.runMain, so its own signal listeners
+  // record the code (130 for SIGINT, 143 for SIGTERM) and interrupt the run:
+  // the process service stops each child and waits for it, and a started
+  // mutation settles. The process exits with the recorded code after the run.
+  const run = Effect.runFork(
     Effect.scoped(
       Effect.andThen(
-        exitOnSignal(RAW_SIGNAL_EXIT_CODES),
+        // The listener runs only after `runFork` gave the fiber.
+        recordSignal(RAW_SIGNAL_EXIT_CODES, () => Effect.runFork(Fiber.interrupt(run))),
         runEngineNative(rawArgs, { envGlobals: true }).pipe(
           Effect.provide(Layer.mergeAll(BunServices.layer, EngineServicesLive)),
         ),
       ),
     ),
   );
+  const exit = await Effect.runPromise(Fiber.await(run));
+  const signalled = recordedSignalCode();
+  if (signalled !== undefined) process.exit(signalled);
   if (Exit.isSuccess(exit)) process.exit(exit.value);
   process.stderr.write(
     `docks-kit raw operation '${rawOperation}' failed: ${engineFailureDetail(exit.cause)}\n`,
@@ -80,5 +88,5 @@ Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pip
       CliOutput.layer(kitFormatter),
     ),
   ),
-  BunRuntime.runMain,
+  runPublicMain,
 );

@@ -4,8 +4,8 @@ description: "Use when CI or test runs are slow or costly, or a pull request nee
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-30"
-  content_hash: "568e398563505c78a9426304f751c808fc23e715cf684cc8b9626f01e2241322"
+  updated: "2026-12-02"
+  content_hash: "0ec91af5dfa5ff47010d3cfa1b0f4283c076b0e99782bcd2f0e8bdaffd85f135"
 ---
 
 # CI Speed
@@ -15,7 +15,7 @@ This skill makes continuous integration (CI) runs faster and cheaper. It targets
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 <constraint>
-Full CI is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows and to the commands that CI runs at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule. A new head or a moved base makes the result stale. A re-run never counts: request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
+Full CI is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows and to the commands that CI runs at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule. A new head or a moved base makes the result stale. A re-run counts only in a repository whose owner opted in to re-runs of failed jobs; otherwise request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
 </constraint>
 
 <constraint>
@@ -82,8 +82,8 @@ The gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggre
 3. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs, at that head and base. Record both SHAs. The gate runs the workflow file of the test merge commit, so an unreviewed change runs as the gate. For a pull request from a fork, also check the [fork settings](references/github-actions.md#fork-pull-requests).
 4. Confirm that the head and the base still match the review. Then a maintainer with push access marks the pull request ready: `gh pr ready <pr>`. This also requests code owner reviews.
 5. Verify before the merge: the ready event and its actor, the run event, attempt, and actors, each job result, the tested merge commit and its parents, and the `Full CI` check that GitHub evaluates. Follow [references/github-actions.md](references/github-actions.md#verify-a-gate-result).
-6. To retry after a failure, a push, or a base update, start again at step 1. Never re-run the gate: a re-run keeps the first authorization and earlier job results, so `Full CI` fails on every attempt after the first.
-7. Merge only when the merge box accepts that `Full CI` result on the current head. A local pass, a manual probe, an empty check list, a re-run, or an older run does not count.
+6. After a push or a base update, always start again at step 1. After a failure, start again at step 1 too, and never re-run the gate: a re-run keeps the first authorization and earlier job results, so the default `Full CI` fails on every attempt after the first. The one exception is a repository whose owner opted in, when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs).
+7. Merge only when the merge box accepts that `Full CI` result on the current head. A local pass, a manual probe, an empty check list, a re-run without the opt-in, or an older run does not count.
 
 For diagnostics, use a `workflow_dispatch` workflow with one runner and one test filter. GitHub does not count its checks as required pull request checks, so it can never unlock a merge. Do not change release workflows for this gate.
 
@@ -160,7 +160,7 @@ Cache key ([dependency caching](https://docs.github.com/en/actions/reference/wor
 Required check ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks), [re-runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)):
 
 ```yaml
-# BAD: "Re-run failed jobs" runs test again under the first authorization of request.
+# BAD: without the opt-in, "Re-run failed jobs" runs test again under the first authorization of request.
 # The step passes when a job is missing from needs, skipped, or has no result.
   test:
     needs: request
@@ -236,7 +236,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 | Symptom | Cause | Fix |
 |---|---|---|
 | A push to a ready pull request starts no gate, and the merge box waits | Only `ready_for_review` starts the gate, and the strict rule needs a result on the current head | Convert to draft, update, review, and mark ready again, as in [Full CI gate](#full-ci-gate) |
-| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition |
+| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition. With the owner opt-in, re-run the failed jobs only when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs); prefer `--job` or `--failed`, because a full re-run runs every job again |
 | The ready event runs no tests | The pull request author or another user without push access marked it ready | A maintainer converts it to draft and marks it ready |
 | The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |

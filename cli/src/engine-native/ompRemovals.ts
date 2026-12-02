@@ -14,12 +14,10 @@ import { Effect } from "effect";
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
-import { bridgeSync } from "./bridge";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { backupPrivateFile } from "./ompFileDeploy";
 import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
-import { mutationRegion } from "./signalGuard";
 
 /** A retired leaf value: a scalar, or a sequence the kit shipped as one value. */
 type RetiredValue = string | number | boolean | ReadonlyArray<string>;
@@ -47,6 +45,10 @@ type RetiredValue = string | number | boolean | ReadonlyArray<string>;
  * - The 18 entries from `task.maxConcurrency` to `github.enabled`: overrides
  *   that the owner returned to the omp 19.0.0 defaults. Pruning one restores
  *   the omp default, for example `task.maxEffort` `max` instead of `xhigh`.
+ *
+ * `task.maxRecursionDepth: 2` is not listed. The kit shipped it until 0.22.22,
+ * when it equaled the omp default. omp 19.4 lowered the default to 1, so a
+ * deployed 2 now allows nested delegation, and sync keeps it.
  */
 export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> = [
   ["symbolPreset", "unicode"],
@@ -77,7 +79,6 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> 
   ["task.softRequestBudgetNotice", true],
   ["task.batch", true],
   ["task.enableEffort", false],
-  ["task.maxRecursionDepth", 2],
   ["modelRoles.advisor", "anthropic/claude-opus-5-5:medium"],
   ["providers.anthropic.serverSideFallback", false],
   ["providers.fetch", "auto"],
@@ -394,9 +395,7 @@ const pruneRetired = Effect.fnUntraced(function* (
   const doc = parseDocument(yield* readTextKeepingBom(file));
   const parseError = doc.errors[0];
   if (parseError !== undefined) {
-    yield* bridgeSync("logger", () =>
-      warn(`omp ${label} unreadable, retired entries not pruned: ${parseError.message}`),
-    );
+    yield* warn(`omp ${label} unreadable, retired entries not pruned: ${parseError.message}`);
     return 0;
   }
   const contents = doc.contents;
@@ -405,22 +404,20 @@ const pruneRetired = Effect.fnUntraced(function* (
   const pruned = pruners.flatMap((prune) => prune(contents));
 
   if (pruned.length === 0) {
-    yield* bridgeSync("logger", () => verbose(`omp ${label} carries no retired entries`));
+    yield* verbose(`omp ${label} carries no retired entries`);
     return 0;
   }
   if (ctx.dryRun) {
-    yield* bridgeSync("logger", () => echo(`[dry-run] prune ${file}: ${pruned.join(", ")}`));
+    yield* echo(`[dry-run] prune ${file}: ${pruned.join(", ")}`);
     return pruned.length;
   }
   if (!alreadyBackedUp) yield* backupPrivateFile(file);
   const text = yield* Effect.fromResult(yamlText(doc));
   // replaceFile writes through a symlinked file, so the link stays.
-  yield* mutationRegion(bridgeSync("replaceFile", () => replaceFile(file, text, { mode: 0o600 })));
+  yield* replaceFile(file, text, { mode: 0o600 });
   const backupNote = alreadyBackedUp ? "" : ` (backup at ${label}.bak)`;
-  yield* bridgeSync("logger", () =>
-    change(
-      `omp ${label} pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
-    ),
+  yield* change(
+    `omp ${label} pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
   );
   return pruned.length;
 });

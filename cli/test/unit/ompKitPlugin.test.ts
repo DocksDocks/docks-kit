@@ -22,6 +22,8 @@ import { kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugi
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
 import { kitHome } from "../../src/kitHome";
+
+const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
 import { payloadText } from "../../src/payload";
 import { TRIGGER_RULE_NAMES } from "../lib/ompTriggerRules";
 
@@ -43,11 +45,11 @@ function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<strin
       probe: vi.fn(() => Effect.succeed({ state: "missing" as const })),
       version: () => Effect.succeed(""),
       path: () => Effect.succeed(""),
-      warnMissing: () => {},
+      warnMissing: () => Effect.void,
     },
   };
   return {
-    repoDir: kitHome(),
+    repoDir: KIT_HOME,
     home,
     dryRun,
     verbose: false,
@@ -88,7 +90,7 @@ describe("omp kit plugin files", () => {
       "./extensions/talk.js",
     ]);
     // Each extension entry imports its core by a relative path, so the core must deploy beside it.
-    for (const file of ["verify-gate-core.ts", "context-tree-core.ts"]) {
+    for (const file of ["hygiene-core.ts", "verify-gate-core.ts", "context-tree-core.ts"]) {
       expect(existsSync(join(pluginDir, "extensions", file))).toBe(true);
     }
     for (const agent of ["code-reviewer", "plan-reviewer"]) {

@@ -1,5 +1,110 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.4: the omp pins move to 19.4.1
+
+### Changed
+
+- `SoT/toolchain.json`: the omp floor and the verified pin are now both
+  19.4.1. On omp 19.4.1, every model selector of the kit roles is an exact
+  catalog row, every setting of `SoT/.omp/config.yml` loads with its SoT
+  value, and each bash approval case of the kit gives its recorded decision.
+  On an older omp, `docks-kit toolchain check` shows `below-floor`; update
+  omp with `omp update`, or through the manager that owns the install, such
+  as Tern.
+- The `skill-agent-pipeline` skill states the depth rule of omp 19.4: N
+  generations of subagents need `task.maxRecursionDepth` above N minus 1, or
+  `-1`, and `0` turns subagents off. omp 19.4 and later default to 1, so only
+  the main session spawns; confirm the value of the launch.
+- The SDK check package `cli/sdk-check` pins `@oh-my-pi/pi-coding-agent`,
+  `@oh-my-pi/omptype`, and `@oh-my-pi/pi-ai` at 19.4.1. Its tree gets zod
+  4.6.7, so the zod override for GHSA-mrhx-c7xc-m3w5 is gone.
+- The kit's tests no longer port the omp approval code. `bun run check:sdk`
+  checks the approval outcome of each bash approval case of the kit against
+  the pinned omp SDK.
+- The review benchmark renders the bundled omp agents from the v19.4.1
+  copies, which are byte-identical to v19.2.1. Its omp transcript fixtures
+  are captured again on omp 19.4.1 with the new `scripts/capture.mjs`, which
+  runs the release binary against a local fake model in an isolated state,
+  with no network and the checkout read-only, so a capture needs no model
+  credential.
+- The `verify-gate` extension refuses a bash call with a `name` when a
+  command word of the call matches its tool-command rule: an active tool name
+  of the session other than a few excluded names, or one of a few names that
+  it checks also when the session does not list them. It does so in each gate
+  mode, and its reason says to run tool commands without `name`.
+
+### Fixed
+
+- The `verify-gate` and `hygiene` extensions ignore the `cwd` field that the
+  bash tool of omp 19.3 and later no longer has: each command starts in the
+  session folder, and a leading `cd` still moves the folder.
+- Sync keeps a deployed `task.maxRecursionDepth: 2`. Each sync since 0.22.22
+  pruned it as a retired kit value, but omp 19.4 lowered the default to 1, so
+  a 2 now allows nested delegation.
+- The `agents` mode of the omp smoke passes on the omp floor; it failed on
+  omp 19.2.1 (DocksDocks/docks-kit#322).
+
+## 2026-12-02 - docks-kit 0.33.3: re-runs of failed jobs in the manual full CI gate
+
+A job that got no runner or lost its runner can now run again on the same
+run, without a new request for every job (DocksDocks/docks-kit#323):
+
+- The `ci-speed` skill keeps the strict gate as the default. It documents an
+  opt-in for re-runs of failed jobs: the trade, the workflow change, who can
+  re-run, the `gh run rerun --job <databaseId>` and
+  `gh run rerun <run-id> --failed` commands, and the changed verification.
+- The plan contract and the `yolo` skill allow an infrastructure re-run when
+  the landing rules of the repository allow it. Each re-run counts as a fix
+  attempt of that check.
+- The `Full CI` gate of docks-kit accepts any attempt when `request` and
+  every other job passed. `request` checks push access of the initial actor
+  and of a different triggering actor each time it runs. A re-run carries
+  forward the result of each job that it does not select from the previous
+  attempt, and the landing check verifies the push access of the triggering
+  actor of every attempt. `Re-run all jobs` runs every job again and is slower.
+
+## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
+
+Ctrl-C or a SIGTERM during `docks-kit sync`, `docks-kit update`, or
+`docks-kit tidy` now stops the child that runs, such as `omp`, `git`,
+`docker`, `du`, or the Bun installer (DocksDocks/docks-kit#297):
+
+- On Linux and macOS, a child that runs in a process group of its own (`omp`,
+  the Bun installer, and the `git` and `docker` calls of tidy) gets SIGTERM on
+  its group, and SIGKILL on the group after three seconds when a process of
+  the group still runs. The CLI waits until the group is gone.
+- On Linux and macOS, a child that shares the terminal of the CLI (the `git`
+  and `bun` steps of `docks-kit update` and the update check of `sync`) gets
+  SIGTERM alone, and the CLI waits for it to exit, as before.
+- On Windows, the CLI ends the child and waits for it to exit when it writes
+  (`omp`, the Bun installer, the tidy apply calls, and the update steps that
+  write). It does not wait for a child that only reads, such as a version
+  check or a tidy report read, and it does not reach the processes that a
+  child started.
+
+The sync locks and the tidy apply lock stay held until those waits end, so a
+second sync waits or reports the held lock instead of running beside a child
+that still writes. A write that started, such as a deployed file and its
+mode, still finishes first. The exit code stays 130, also when the signal
+comes during the update check at the start of `sync`. Before, the CLI ended at
+once, and a child could keep running after the locks were released.
+
+`docks-kit tidy --apply` now stops at the next step after a signal, and it
+prints and logs to `tidy.log` every step that finished before the signal, a
+`docker rm` included. Before, it ended without the lines of the apply.
+
+Other changes:
+
+- On Windows the CLI runs a tool that a relative `PATH` entry finds by its full
+  path. It skips a tool that it finds in the current folder and goes on to the
+  next `PATH` entry.
+- The update check of `sync` stops a `git fetch` that does not end in four
+  seconds; on Windows it does not wait for that fetch then. It ignores a
+  `git rev-list` output larger than 1 MiB.
+- `docks-kit update` and the update check of `sync` print the reason and exit
+  2 for a path or an argument that a Windows command line cannot hold, as
+  before.
+
 ## 2026-12-02 - docks-kit 0.33.1: a code-review pass with only LOW findings lands from round 3
 
 The plan-manager, yolo, and ultra-yolo skills now follow one code-pass rule

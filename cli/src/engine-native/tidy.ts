@@ -8,17 +8,16 @@
  */
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { Cause, Effect, FileSystem, Option, Result, Schema, type Scope } from "effect";
+import { Cause, Console, Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
 import { errorMessage } from "./errorText";
-import { spawnProcess, type AsyncProcessResult } from "./exec";
+import { HostProcess, refusalAsResult, type ProcessResult, type ProcessStopFailed } from "./exec";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
 import { processExited } from "./processes";
 import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
-import { deferSignalExit, signalExitPoint } from "./signalGuard";
+import { mutationRegion } from "./signalGuard";
 import { runBounded } from "./syncConcurrency";
 
 export const HOUR_MS = 3_600_000;
@@ -55,8 +54,8 @@ class TidyCheckFailed extends Schema.TaggedError<
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-/** A failure of a tidy step: a check, or a bridged tool call. */
-export type TidyFailure = TidyCheckFailed | LegacyStepFailed;
+/** A failure of a tidy step: a check, or the failed stop of a tool call. */
+export type TidyFailure = TidyCheckFailed | ProcessStopFailed;
 
 function errorCode(cause: unknown): string | undefined {
   return cause instanceof Error && "code" in cause && typeof cause.code === "string"
@@ -64,7 +63,7 @@ function errorCode(cause: unknown): string | undefined {
     : undefined;
 }
 
-/** A typed failure of tidy or of its report: a check, a report section, or a bridged call. */
+/** A typed failure of tidy or of its report: a check, a report section, or a failed stop. */
 interface TaggedFailure {
   readonly _tag: string;
   readonly message: string;
@@ -73,15 +72,14 @@ interface TaggedFailure {
 
 /**
  * The text of the first failure or defect of `cause`, as `errorMessage` gave
- * it for the value that the Promise code threw: the message of a check or a
- * section, or of the value that a bridged call threw or rejected with.
+ * it for the value that the Promise code threw: the message of a check, a
+ * section, or a failed stop.
  */
 export function causeMessage(cause: Cause.Cause<TaggedFailure>): string {
   const reason = cause.reasons.find((entry) => !Cause.isInterruptReason(entry));
   if (reason === undefined) return errorMessage(undefined);
   if (!Cause.isFailReason(reason)) return errorMessage(reason.defect);
-  const error = reason.error;
-  return error._tag === "LegacyStepFailed" ? errorMessage(error.cause) : error.message;
+  return reason.error.message;
 }
 
 /** `cannot check <path>: <code>`, with the message when the error has no code. */
@@ -136,8 +134,11 @@ export interface ProcessRow {
   readonly cwd: string | undefined;
 }
 
-/** One tool call of the host; a bridged call fails when the spawn throws or rejects. */
-type ToolCall = Effect.Effect<TidyProcess, LegacyStepFailed>;
+/**
+ * One tool call of the host. An interrupt stops the child; the call fails when
+ * that stop fails.
+ */
+type ToolCall = Effect.Effect<TidyProcess, ProcessStopFailed>;
 
 export interface TidyHost {
   readonly git: (args: ReadonlyArray<string>) => ToolCall;
@@ -155,21 +156,30 @@ export interface TidyHost {
   /** `undefined` when the host cannot list processes with their working directories. */
   readonly processes: () => Effect.Effect<
     ReadonlyArray<ProcessRow> | undefined,
-    LegacyStepFailed,
+    ProcessStopFailed,
     FileSystem.FileSystem
   >;
   readonly now: () => number;
 }
 
-function isMissingCommand(result: AsyncProcessResult): boolean {
+function isMissingCommand(result: ProcessResult): boolean {
   const error = result.error;
   if (error === undefined) return false;
   return errorCode(error) === "ENOENT" || error.message.startsWith("command not found on PATH");
 }
 
-function runTool(command: string, args: ReadonlyArray<string>): ToolCall {
-  return bridgePromise(`run ${command}`, () =>
-    spawnProcess(command, args, { stdio: ["ignore", "pipe", "pipe"] }),
+/**
+ * Run `command` through `hostProcess`. A `writer` (a git or docker call, which
+ * the apply makes) is waited for after a Windows kill; a read-only call is not.
+ */
+function runTool(
+  hostProcess: HostProcess["Service"],
+  command: string,
+  args: ReadonlyArray<string>,
+  writer: boolean,
+): ToolCall {
+  return refusalAsResult(
+    hostProcess.run(command, args, { stdio: ["ignore", "pipe", "pipe"], writer }),
   ).pipe(
     Effect.map((result) => ({
       code: result.exitCode,
@@ -352,12 +362,15 @@ const readLinuxCwd = Effect.fnUntraced(function* (pid: number) {
   );
 });
 
-const linuxProcesses = Effect.fnUntraced(function* (uid: number) {
+const linuxProcesses = Effect.fnUntraced(function* (
+  hostProcess: HostProcess["Service"],
+  uid: number,
+) {
   const user = ["-u", String(uid)];
   const [fields, names] = yield* Effect.all(
     [
-      runTool("ps", [...user, "-o", "pid=,ppid=,etimes=,rss=,args="]),
-      runTool("ps", [...user, "-o", "pid=,comm="]),
+      runTool(hostProcess, "ps", [...user, "-o", "pid=,ppid=,etimes=,rss=,args="], false),
+      runTool(hostProcess, "ps", [...user, "-o", "pid=,comm="], false),
     ],
     { concurrency: "unbounded" },
   );
@@ -366,13 +379,16 @@ const linuxProcesses = Effect.fnUntraced(function* (uid: number) {
   return rows === undefined ? undefined : yield* resolveProcessCwds(rows, readLinuxCwd);
 });
 
-const darwinProcesses = Effect.fnUntraced(function* (uid: number) {
+const darwinProcesses = Effect.fnUntraced(function* (
+  hostProcess: HostProcess["Service"],
+  uid: number,
+) {
   const user = ["-x", "-U", String(uid)];
   const [fields, names, lsof] = yield* Effect.all(
     [
-      runTool("ps", [...user, "-o", "pid=,ppid=,etime=,rss=,args="]),
-      runTool("ps", [...user, "-o", "pid=,comm="]),
-      runTool("lsof", ["-nP", "-a", "-u", String(uid), "-d", "cwd", "-Fpn"]),
+      runTool(hostProcess, "ps", [...user, "-o", "pid=,ppid=,etime=,rss=,args="], false),
+      runTool(hostProcess, "ps", [...user, "-o", "pid=,comm="], false),
+      runTool(hostProcess, "lsof", ["-nP", "-a", "-u", String(uid), "-d", "cwd", "-Fpn"], false),
     ],
     { concurrency: "unbounded" },
   );
@@ -384,35 +400,44 @@ const darwinProcesses = Effect.fnUntraced(function* (uid: number) {
   return yield* resolveProcessCwds(rows, (pid) => {
     const cwd = cwds.get(pid);
     if (cwd !== undefined) return Effect.succeed<CwdProbe>({ kind: "cwd", path: cwd });
-    return bridgeSync("processExited", () => processExited(pid)).pipe(
+    return processExited(pid).pipe(
       Effect.map((exited): CwdProbe => (exited ? { kind: "exited" } : { kind: "unreadable" })),
     );
   });
 });
 
-function listProcesses(): Effect.Effect<
-  ReadonlyArray<ProcessRow> | undefined,
-  LegacyStepFailed,
-  FileSystem.FileSystem
-> {
+function listProcesses(
+  hostProcess: HostProcess["Service"],
+): Effect.Effect<ReadonlyArray<ProcessRow> | undefined, ProcessStopFailed, FileSystem.FileSystem> {
   const uid = process.getuid?.();
   if (uid === undefined) return Effect.undefined;
-  if (process.platform === "linux") return linuxProcesses(uid);
-  if (process.platform === "darwin") return darwinProcesses(uid);
+  if (process.platform === "linux") return linuxProcesses(hostProcess, uid);
+  if (process.platform === "darwin") return darwinProcesses(hostProcess, uid);
   return Effect.undefined;
 }
 
-export function defaultTidyHost(): TidyHost {
-  return {
-    git: (args) => runTool("git", args),
-    docker: (args) => runTool("docker", args),
+/**
+ * The live tidy host. It reads `HostProcess` once, so a tool call of the host
+ * has no requirement.
+ */
+export const defaultTidyHost = Effect.gen(function* () {
+  const hostProcess = yield* HostProcess;
+  const host: TidyHost = {
+    git: (args) => runTool(hostProcess, "git", args, true),
+    docker: (args) => runTool(hostProcess, "docker", args, true),
     dockerEndpoint: () =>
-      runTool("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]),
-    run: runTool,
-    processes: listProcesses,
+      runTool(
+        hostProcess,
+        "docker",
+        ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        false,
+      ),
+    run: (command, args) => runTool(hostProcess, command, args, false),
+    processes: () => listProcesses(hostProcess),
     now: () => Date.now(),
   };
-}
+  return host;
+});
 
 /** PIDs that adopt orphans: init (1) and each user `systemd` subreaper. */
 export function orphanParents(rows: ReadonlyArray<ProcessRow>): ReadonlySet<number> {
@@ -446,7 +471,7 @@ export type DockerAccess =
 /** Resolve the effective endpoint once per run; the plan carries it to the apply. */
 export const resolveDockerAccess = Effect.fnUntraced(function* (
   host: TidyHost,
-): Effect.fn.Return<DockerAccess, LegacyStepFailed> {
+): Effect.fn.Return<DockerAccess, ProcessStopFailed> {
   const result = yield* host.dockerEndpoint();
   if (result.missing) return { kind: "missing", reason: firstLine(result) };
   const endpoint = result.code === 0 ? result.stdout.trim() : "";
@@ -688,7 +713,7 @@ export const repositoryWorktrees = Effect.fnUntraced(function* (repo: string, ho
 export const listWorktreeCandidates = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
-): Effect.fn.Return<WorktreeListing, LegacyStepFailed, FileSystem.FileSystem> {
+): Effect.fn.Return<WorktreeListing, ProcessStopFailed, FileSystem.FileSystem> {
   if (inputs.repo !== undefined) {
     const entries = yield* repositoryWorktrees(inputs.repo, host);
     if (entries === undefined) {
@@ -713,7 +738,7 @@ export const listWorktreeCandidates = Effect.fnUntraced(function* (
 export const defaultBranchRef = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
-): Effect.fn.Return<string | undefined, LegacyStepFailed> {
+): Effect.fn.Return<string | undefined, ProcessStopFailed> {
   const symbolic = yield* host.git([
     "-C",
     directory,
@@ -751,7 +776,7 @@ interface GitLocation {
 const gitLocation = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
-): Effect.fn.Return<GitLocation | undefined, LegacyStepFailed, FileSystem.FileSystem> {
+): Effect.fn.Return<GitLocation | undefined, ProcessStopFailed, FileSystem.FileSystem> {
   const result = yield* host.git([
     "-C",
     directory,
@@ -1027,7 +1052,7 @@ const scratchEntryActivity = Effect.fnUntraced(function* (path: string) {
 export const planTidy = Effect.fn("planTidy")(function* (
   inputs: TidyInputs,
   host: TidyHost,
-): Effect.fn.Return<TidyPlan, LegacyStepFailed, FileSystem.FileSystem> {
+): Effect.fn.Return<TidyPlan, ProcessStopFailed, FileSystem.FileSystem> {
   const roots = yield* agentRoots(inputs);
   const notes: Array<string> = [...roots.notes];
   const kept: Array<TidyKept> = [];
@@ -1320,10 +1345,12 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
  * entries. Never `git worktree remove --force`. Every Docker call uses the
  * endpoint that the plan verified.
  *
- * It defers a signal exit for the rest of the scope of its caller
- * (`deferSignalExit`), so its plain steps, the log rotation and the log
- * append included, run to their end; only a `git` or `docker` call that waits
- * is a signal exit point (`signalExitPoint`), as the awaited tool calls were.
+ * The actions run interruptibly: an interrupt stops a running `git` or
+ * `docker` call through the process service; each `process.kill` stop and
+ * each scratch removal is one step that an interrupt does not split. After
+ * the actions, also after an interrupt or a failure, one mutation region
+ * rotates and appends `tidy.log` with the lines so far and prints them,
+ * inside the apply lock of the caller.
  */
 export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,
@@ -1331,44 +1358,92 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   { readonly failures: number; readonly lines: ReadonlyArray<string> },
-  LegacyStepFailed | PlatformError,
-  FileSystem.FileSystem | Scope.Scope
+  ProcessStopFailed | PlatformError,
+  FileSystem.FileSystem
 > {
-  yield* deferSignalExit;
+  const outcome: ApplyOutcome = { lines: [], failures: 0, unfinished: undefined };
+  yield* applyActions(plan, inputs, host, outcome).pipe(
+    Effect.onExit(() => mutationRegion(logAndPrint(inputs, host, outcome))),
+  );
+  return outcome;
+});
+
+/** The lines of an apply so far, and the count of its failed lines. */
+interface ApplyOutcome {
+  readonly lines: Array<string>;
+  failures: number;
+  /**
+   * The line of a finished first step of a compound action (the containers of
+   * a worktree), which the log step adds when the action stops before its own
+   * line.
+   */
+  unfinished: string | undefined;
+}
+
+/** Append the lines of the apply to `tidy.log`, then print them; a log failure is one failed line. */
+const logAndPrint = Effect.fnUntraced(function* (
+  inputs: TidyInputs,
+  host: TidyHost,
+  outcome: ApplyOutcome,
+) {
+  if (outcome.unfinished !== undefined) outcome.lines.push(outcome.unfinished);
+  outcome.unfinished = undefined;
+  // Every failure and defect of the log is one failed line.
+  const logFailure = yield* Effect.suspend(() =>
+    appendLog(tidyLogPath(inputs.home), outcome.lines, host.now()),
+  ).pipe(
+    Effect.as(undefined),
+    Effect.catchCause((cause) => Effect.succeed(causeMessage(cause))),
+  );
+  if (logFailure !== undefined) {
+    outcome.failures += 1;
+    outcome.lines.push(`failed log ${tidyLogPath(inputs.home)}: ${logFailure}`);
+  }
+  for (const line of outcome.lines) yield* Console.log(line);
+});
+
+const applyActions = Effect.fnUntraced(function* (
+  plan: TidyPlan,
+  inputs: TidyInputs,
+  host: TidyHost,
+  outcome: ApplyOutcome,
+) {
   yield* ensureDirectory(kitCacheDir(inputs.home));
-  const lines: Array<string> = [];
-  let failures = 0;
-  const done = (outcome: "removed" | "stopped", subject: string): void => {
-    lines.push(`${outcome} ${subject}`);
+  const lines = outcome.lines;
+  const done = (result: "removed" | "stopped", subject: string): void => {
+    lines.push(`${result} ${subject}`);
   };
   const failed = (subject: string, detail: string): void => {
-    failures += 1;
+    outcome.failures += 1;
     lines.push(`failed ${subject}: ${detail}`);
   };
   const byKind = <K extends TidyAction["kind"]>(kind: K) =>
     plan.actions.filter(
       (action): action is Extract<TidyAction, { kind: K }> => action.kind === kind,
     );
-  const git = (args: ReadonlyArray<string>) => signalExitPoint(host.git(args));
 
   for (const action of byKind("stop-process")) {
     const subject = actionSubject(action);
-    const sent = yield* Effect.result(
-      Effect.try({
-        try: () => process.kill(action.pid, "SIGTERM"),
-        catch: (cause) => new TidyCheckFailed({ message: errorMessage(cause), cause }),
-      }),
+    // The signal and its line are one step: an interrupt does not come between them.
+    yield* mutationRegion(
+      Effect.result(
+        Effect.try({
+          try: () => process.kill(action.pid, "SIGTERM"),
+          catch: (cause) => new TidyCheckFailed({ message: errorMessage(cause), cause }),
+        }),
+      ).pipe(
+        Effect.map((sent) => {
+          if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
+            done("stopped", subject);
+          } else {
+            failed(subject, sent.failure.message);
+          }
+        }),
+      ),
     );
-    if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
-      done("stopped", subject);
-    } else {
-      failed(subject, sent.failure.message);
-    }
   }
   // A container action without a verified local endpoint fails and changes nothing.
-  const verified = localDocker(host, plan.docker);
-  const runDocker: DockerRunner | undefined =
-    verified === undefined ? undefined : (args) => signalExitPoint(verified(args));
+  const runDocker = localDocker(host, plan.docker);
   const noDocker =
     plan.docker.kind === "missing" ? "docker unavailable" : notLocalMessage(plan.docker.endpoint);
 
@@ -1385,15 +1460,18 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
         failed(subject, `docker rm: ${firstLine(removed)}`);
         continue;
       }
+      // The containers are gone; when the action stops before its own line, the log step reports them.
+      outcome.unfinished = `removed ${plural(action.containerIds.length, "container")} of worktree ${action.path}`;
       yield* removeProjectNetworks(action.projects, runDocker);
     }
     touched.add(action.repo);
-    const result = yield* git(["-C", action.repo, "worktree", "remove", "--", action.path]);
+    const result = yield* host.git(["-C", action.repo, "worktree", "remove", "--", action.path]);
+    outcome.unfinished = undefined;
     if (result.code === 0) done("removed", subject);
     else failed(subject, firstLine(result));
   }
   for (const repo of touched) {
-    const result = yield* git(["-C", repo, "worktree", "prune"]);
+    const result = yield* host.git(["-C", repo, "worktree", "prune"]);
     if (result.code !== 0) failed(`worktree prune in ${repo}`, firstLine(result));
   }
 
@@ -1417,8 +1495,9 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       failed(actionSubject(action), firstLine(result));
       continue;
     }
-    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
+    // The containers are gone: the line comes before the network cleanup, which an interrupt can stop.
     done("removed", actionSubject(action));
+    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
   }
 
   const scratch = (yield* agentRoots(inputs)).scratchRoot;
@@ -1443,22 +1522,14 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }
-    const outcome = yield* bridgeSync("removeTemporaryPath", () =>
-      removeTemporaryPath(action.path, [scratch], inputs.home),
+    // The removal and its line are one step: an interrupt does not come between them.
+    yield* mutationRegion(
+      removeTemporaryPath(action.path, [scratch], inputs.home).pipe(
+        Effect.map((removal) => {
+          if (removal.kind === "removed") done("removed", subject);
+          else failed(subject, removal.reason);
+        }),
+      ),
     );
-    if (outcome.kind === "removed") done("removed", subject);
-    else failed(subject, outcome.reason);
   }
-
-  // Every failure and defect of the log, not an interruption, is one failed line.
-  const logFailure = yield* Effect.suspend(() =>
-    appendLog(tidyLogPath(inputs.home), lines, host.now()),
-  ).pipe(
-    Effect.as(undefined),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(causeMessage(cause)),
-    ),
-  );
-  if (logFailure !== undefined) failed(`log ${tidyLogPath(inputs.home)}`, logFailure);
-  return { failures, lines };
 });

@@ -1,3 +1,4 @@
+import { Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { hostOs, platformName } from "../../../src/engine-native/os";
 
@@ -12,7 +13,7 @@ describe("Darwin host OS", () => {
     expect(host.id).toBe("darwin");
     expect(host.toolchainOs).toBe("darwin");
     expect(host.executableSuffixes).toEqual([""]);
-    expect(host.invoke("/usr/local/bin/npm", ["-v"])).toEqual({
+    expect(Result.getOrThrow(host.invoke("/usr/local/bin/npm", ["-v"]))).toEqual({
       command: "/usr/local/bin/npm",
       args: ["-v"],
     });

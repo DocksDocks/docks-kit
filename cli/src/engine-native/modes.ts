@@ -56,11 +56,9 @@ export const modeToolchain = Effect.fn("modeToolchain")(function* (args: Readonl
     const floor = field("bun", "floor");
     const below = belowFloor(probed, floor);
     const label = probed === "" ? "version unknown" : probed;
-    yield* Effect.sync(() => {
-      if (below) warn(`bun ${probed} is below the kit floor ${floor}; run bun upgrade`);
-      else if (ctx.dryRun) echo(`[dry-run] bun present (${label})`);
-      else verbose(`bun present (${label})`);
-    });
+    if (below) yield* warn(`bun ${probed} is below the kit floor ${floor}; run bun upgrade`);
+    else if (ctx.dryRun) yield* echo(`[dry-run] bun present (${label})`);
+    else yield* verbose(`bun present (${label})`);
   }
   return 0;
 });
