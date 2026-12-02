@@ -12,8 +12,10 @@ run, without a new request for every job (DocksDocks/docks-kit#323):
 - The plan contract and the `yolo` skill allow an infrastructure re-run when
   the landing rules of the repository allow it. Each re-run counts as a fix
   attempt of that check.
-- The `Full CI` gate of docks-kit accepts a later attempt when `request`
-  passed on attempt 1 and every job passed. `Re-run all jobs` always fails.
+- The `Full CI` gate of docks-kit accepts any attempt when `request` and
+  every other job passed. `request` checks push access each time it runs, and
+  a re-run of failed jobs copies its earlier success. `Re-run all jobs` runs
+  every job again and is slower.
 
 ## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
 

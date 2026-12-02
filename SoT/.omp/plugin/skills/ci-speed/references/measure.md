@@ -45,7 +45,7 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
 
 # Last 10 gate runs whose attempt 1 succeeded, timed on attempt 1 (TSV: run_id, job, queue_s, run_s).
 # Select by attempt 1, not by the latest conclusion: a later attempt can be pending or failed, and
-# it copies the jobs that passed with their first times, so never mix it in.
+# a re-run of failed or selected jobs copies the jobs that passed with their first times, so never mix it in.
 # Only a run with a successful, complete read counts; a failed or partial read counts as a read error.
 n=0 errors=0
 for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -L 100 --json databaseId -q '.[].databaseId'); do
@@ -120,7 +120,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 
 ## Failures, timeouts, and cold runs
 
-- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, time attempt 1 only, because a later attempt copies the jobs that passed with their first start times.
+- Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, time attempt 1 only, because a re-run of failed or selected jobs copies the jobs that passed with their first start times.
 - A timeout is a failure, not a fast pass. In observed runs, a job that reached `timeout-minutes` reported `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout.
 - Example: one portable test job exceeded its 3-minute limit in 20 of 65 attempts. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
 - Report cold and warm runs apart. A run is cold after a cache key change, on a new runner image, or when its pull request has no cache yet. Gate runs are rare, so many restore from the base branch only.

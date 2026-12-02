@@ -8,10 +8,9 @@ permissions:
   contents: read
 
 jobs:
-  # Runs on attempt 1 only. A later attempt copies its success or skips it, and
-  # the gate requires success, so a re-run reuses the attempt-1 authorization.
+  # Checks push access of both actors each time it runs, also when a re-run
+  # selects it. A re-run of other jobs copies its earlier result.
   request:
-    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

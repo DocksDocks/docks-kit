@@ -59,11 +59,10 @@ describe("on-demand CI", () => {
     expect(ci.get("concurrency")).toBeUndefined();
   });
 
-  it("authorizes on attempt 1 only and runs every other job on every attempt", () => {
-    expect(ci.getIn(["jobs", "request", "if"])).toBe("github.run_attempt == '1'");
-    for (const id of producerIds().filter((key) => key !== "request")) {
-      expect(ci.getIn(["jobs", id, "if"])).toBeUndefined();
-      expect(ci.getIn(["jobs", id, "needs"])).toBe("request");
+  it("runs every job on every attempt with no attempt condition", () => {
+    for (const id of producerIds()) {
+      expect(ci.getIn(["jobs", id, "if"]), id).toBeUndefined();
+      if (id !== "request") expect(ci.getIn(["jobs", id, "needs"])).toBe("request");
     }
     expect(ci.getIn([...gate, "if"])).toBe("always()");
     expect(ci.getIn([...gate, "name"])).toBe("Full CI");
@@ -75,7 +74,7 @@ describe("on-demand CI", () => {
     expect(needs.items.map(String).sort()).toEqual(producerIds().sort());
   });
 
-  it("passes a later attempt only with the attempt-1 authorization and every job passed", () => {
+  it("passes any attempt only when every required job passed", () => {
     const path = [...gate, "steps", 0];
     const command = ci.getIn([...path, "run"]);
     expect(ci.getIn([...path, "shell"])).toBe("node {0}");

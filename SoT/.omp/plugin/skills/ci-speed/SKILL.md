@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "8a929f6dbe8926358011109611b4a7f7c7fcb9bb8c753a686c7564f91e3bd6e6"
+  content_hash: "3be76184d06000a4f2c0c95d56e74a4dee0c4bb6eda7f5034471ec72e422dce1"
 ---
 
 # CI Speed
@@ -236,7 +236,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 | Symptom | Cause | Fix |
 |---|---|---|
 | A push to a ready pull request starts no gate, and the merge box waits | Only `ready_for_review` starts the gate, and the strict rule needs a result on the current head | Convert to draft, update, review, and mark ready again, as in [Full CI gate](#full-ci-gate) |
-| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition. With the owner opt-in, re-run the failed jobs only when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs); a full re-run always fails |
+| `Full CI` fails on a re-run | Candidate jobs run on attempt 1 only, because a re-run keeps the first actor's rights and earlier results | Request again with a new ready transition. With the owner opt-in, re-run the failed jobs only when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs); prefer `--job` or `--failed`, because a full re-run runs every job again |
 | The ready event runs no tests | The pull request author or another user without push access marked it ready | A maintainer converts it to draft and marks it ready |
 | The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |
