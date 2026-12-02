@@ -8,22 +8,22 @@ metadata:
     - path: cli/src/commands/toolchain.ts
       lines: "1-72"
     - path: cli/src/engine-native/modes.ts
-      lines: "1-67"
+      lines: "1-66"
     - path: cli/src/engine-native/toolchain.ts
-      lines: "1-237"
+      lines: "1-295"
     - path: cli/src/engine-native/bun.ts
-      lines: "1-120"
+      lines: "1-219"
     - path: cli/src/engine-native/deps.ts
-      lines: "1-224"
+      lines: "1-246"
     - path: cli/src/engine-native/kitDb.ts
       lines: "1-177"
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-122"
+      lines: "1-152"
     - path: cli/src/engine-native/sharedTypes.d.ts
       lines: "1-12"
     - path: SoT/toolchain.json
       lines: "1-15"
-  updated: "2026-11-27"
+  updated: "2026-12-02"
 ---
 
 # Toolchain Verified-Version Floors
@@ -31,6 +31,14 @@ metadata:
 `SoT/toolchain.json` is data; `toolchain.ts` owns manifest field reads, version
 probes and comparison, and the doctor report table. `bun.ts bunBootstrap` owns
 the only managed install.
+
+The toolchain passes are Effects (#298): `present`, `installedVersion`,
+`report`, `latestUpstream`, `outdatedReport`, and `bunBootstrap`, and also the
+dependency methods `probe`, `version`, and `path` of `services.ts
+DependencyManager`. Their calls into `exec.ts`, `home.ts`, `kitDb.ts`, and the
+logger go through `bridge.ts bridgeSync` or `bridgePromise` until #297, so a
+throw or a rejection there is `LegacyStepFailed`. `field`, `isNewer`, and
+`belowFloor` stay plain functions.
 
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
@@ -88,14 +96,17 @@ verify: `bunx vitest run cli/test/unit/toolchain.test.ts -t "engine toolchain ve
 `toolchain outdated [--refresh]` runs `modeToolchain` -> `outdatedReport`.
 
 1. `outdatedReport` selects the manifest tools that have both `verified` and
-   `upstream`, in manifest order.
+   `upstream`, in manifest order. The lookups run at the same time
+   (`Effect.all`, unbounded concurrency). Each lookup recovers its own lookup
+   failure, so a failed lookup does not stop another lookup.
 2. `latestUpstream` reads the kit cache (`kitDb.ts readCache`, key
    `upstream:<tool>`, max age `toolchain.ts UPSTREAM_CACHE_MS`) unless
    `--refresh` is set.
 3. On a miss it reads the GitHub latest release tag of `upstream.github` with
    `tagPrefix` stripped (a tag without that prefix fails the lookup). GitHub
    is the only upstream source. `GITHUB_TOKEN` or `GH_TOKEN` adds a bearer
-   token.
+   token. The request and the body read run in one `Effect.tryPromise` under
+   one 8 s deadline (`AbortSignal.timeout`).
 4. Only a successful lookup is cached. A failure prints
    `lookup failed: <reason>` in the row, and the command still exits 0.
 5. `isNewer(latest, verified)` sets `newer`; anything else is `current`.
@@ -103,13 +114,15 @@ verify: `bunx vitest run cli/test/unit/toolchain.test.ts -t "engine toolchain ve
 The report never installs anything and never edits a pin. `toolchain check`
 stays offline.
 verify: `bunx vitest run cli/test/unit/toolchainOutdated.test.ts -t "toolchain outdated"`
-(failed lookup still exits 0; a transport failure is retried, not cached).
+(failed lookup still exits 0; a transport failure is retried, not cached; the
+`spawned CLI` case runs `toolchain outdated` with every proxy variable set to a
+local listener and proves that a fresh cache answers without a connection).
 
 ## Managed Install
 
 | Tool | Owner | Notes |
 |------|-------|-------|
-| `bun` | `bun.ts bunBootstrap, per-engine-run memo` | Resolves an existing Bun or download-then-runs the pinned installer once per EngineNative invocation; every caller shares the memoized result: `modes.ts modeToolchain` (`toolchain ensure bun`) and `ompSync.ts ompSync` (Bun bootstrap before the omp file deploys). |
+| `bun` | `bun.ts bunBootstrap, per-engine-run memo` | Resolves an existing Bun or download-then-runs the pinned installer once per EngineNative invocation. The first call keeps the outcome in a run-owned `Deferred` (`Ctx.bunRuntime`). Each later or concurrent call of the same run waits for that outcome without interruption; each engine run has its own. The bootstrap runs as one uninterruptible region: it makes the temporary folder, runs the installer, and deletes the folder. When it cannot make or delete the folder, the run fails with `BunInstallFolderFailed` and the message of the file system error, in place of the installer outcome. Callers: `modes.ts modeToolchain` (`toolchain ensure bun`) and `ompSync.ts ompSync` (Bun bootstrap before the omp file deploys). |
 
 verify: `grep -rn 'bunBootstrap(' cli/src/engine-native` lists the callers;
 `bunx vitest run cli/test/unit/bun.test.ts -t "per-run Bun bootstrap"`.

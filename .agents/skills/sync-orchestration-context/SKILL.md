@@ -50,11 +50,11 @@ metadata:
     - path: cli/src/engine-native/parseHelp.ts
       lines: "1-31"
     - path: cli/src/engine-native/modes.ts
-      lines: "1-69"
+      lines: "1-66"
     - path: cli/src/engine-native/ompSync.ts
       lines: "1-151"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-436"
+      lines: "1-434"
     - path: cli/src/engine-native/bun.ts
       lines: "1-120"
     - path: cli/src/engine-native/toolchain.ts
@@ -222,18 +222,20 @@ writing sync runs `lockedSync` in one lock scope (see § Sync Lock):
 Each call into a module that a later child of plan #290 moves runs through
 `bridge.ts bridgeSync` or `bridgePromise`, so an interrupt waits until that
 step settles (`references/dispatch-flow.md`). The omp passes are Effect code
-(#296): only their calls into the logger, `atomicWrite.ts`, `exec.ts`, and
-the dependency probes are bridged. The bridge text of a failure is
-`bridge.ts failureText`, which never coerces the thrown value. `kitHome()`
-(`cli/src/kitHome.ts`, #297) is bridged the same way, and `makeCtx` maps its
-`LegacyStepFailed` to `KitHomeInvalid` with the original message and cause.
-A failed `FileSystem` operation of a pass fails the run with its
-`PlatformError`, a YAML merge or prune with `OmpYamlInvalid`, and a removal of
-the kit plugin prune with `PluginFileRemoveFailed` or
-`PluginFolderRemoveFailed`; `engine.ts engineFailureDetail` prints the
-message of the Node error or of the YAML failure, as the bridge did. An
-existence probe, the marketplace registry read, and the removal of the retired
-upgrade log do not fail the run (`omp-sync-context`).
+(#296): only their calls into the logger, `atomicWrite.ts`, and `exec.ts` are
+bridged. The toolchain passes and the dependency probes are Effect code too
+(#298), and the Bun bootstrap runs as one uninterruptible region. The bridge
+text of a failure is `bridge.ts failureText`, which never coerces the thrown
+value. `kitHome()` (`cli/src/kitHome.ts`, #297) is bridged the same way, and
+`makeCtx` maps its `LegacyStepFailed` to `KitHomeInvalid` with the original
+message and cause. A failed `FileSystem` operation of a pass fails the run
+with its `PlatformError`, a YAML merge or prune with `OmpYamlInvalid`, a
+removal of the kit plugin prune with `PluginFileRemoveFailed` or
+`PluginFolderRemoveFailed`, and the temporary installer folder of the Bun
+bootstrap with `BunInstallFolderFailed`; `engine.ts engineFailureDetail`
+prints the message of the Node error or of the YAML failure, as the bridge
+did. An existence probe, the marketplace registry read, and the removal of
+the retired upgrade log do not fail the run (`omp-sync-context`).
 
 While an engine run is active, a SIGINT or SIGTERM ends the process at once,
 as before the Effect seam, because a bridged pass cannot stop its `omp` or

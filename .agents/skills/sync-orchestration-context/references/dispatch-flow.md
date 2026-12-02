@@ -93,9 +93,8 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 ```
 
 Each call from this Effect code into a module that a later child of plan
-#290 moves (`bun.ts`, `toolchain.ts`, `home.ts`, `../kitHome.ts`, and the
-logger, the atomic writer, the `exec.ts` spawns, and the dependency probes
-that the omp passes call) goes through `bridge.ts bridgeSync` or
+#290 moves (`home.ts`, `../kitHome.ts`, the logger, the atomic writer, and
+the `exec.ts` spawns) goes through `bridge.ts bridgeSync` or
 `bridgePromise`. A bridged step runs without interruption, so an interrupt
 of a sync waits until it settles, and the scope keeps the sync lock and the
 folder locks until then; a throw or a rejection is `LegacyStepFailed`.
@@ -110,14 +109,18 @@ and `ompFileDeploy.ts syncMergedYaml` converts that result with
 `deferSignalExit`. The ledger stays a plain append (`failures.ts
 recordFailure`); the plugin pass and `ompSync` call it through `bridgeSync`
 until #297, because its warning goes through the logger.
+The toolchain passes are Effect code since #298 and are not bridged:
+`toolchain.ts`, `deps.ts` (the dependency probes), and `bun.ts` (not bridged).
+The Bun bootstrap runs as one uninterruptible region, so an interrupt of a
+sync also waits until it ends.
 (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted bridged pass settles"`)
 
 `ompSync` owns its step order. Read the function body, not a copy here
 (verify: `sed -n '/^export const ompSync/,/^});/p' cli/src/engine-native/ompSync.ts`).
 The order rules that matter:
 
-- `ompSync` starts with `bun.ts bunBootstrap`, which is memoized on
-  `ctx.bunRuntime` for the engine run.
+- `ompSync` starts with `bun.ts bunBootstrap`. The run-owned `Deferred`
+  `ctx.bunRuntime` keeps its outcome, so the engine run bootstraps Bun once.
 - A writing sync runs under the sync lock and the folder locks, so two syncs
   never run the read-modify-write of one file at the same time. `SKILL.md`
   § Sync Lock owns the lock rules.
