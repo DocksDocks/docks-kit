@@ -1,12 +1,15 @@
 /**
- * EngineNative run context: the shared `Ctx` shape plus its construction from
- * the environment. Split from index.ts, which re-exports the public surface
- * so existing import paths keep working.
+ * EngineNative run context: the shared `Ctx` shape, the `EngineContext`
+ * service that carries it through the Effect code, and its construction from
+ * the environment. Code that is not Effect code yet reads and writes the same
+ * plain `Ctx`, which the Effect code passes on.
  */
-import { engineHome } from "./ompSession";
-import type { TerminalLease } from "./logger";
-import type { BunRuntimeState } from "./bun";
+import { Context, type Deferred, Effect } from "effect";
+
 import { kitHome } from "../kitHome";
+import type { BunBootstrapFailure, BunRuntimeState } from "./bun";
+import { engineHome } from "./home";
+import type { TerminalLease } from "./logger";
 import type { EngineServices } from "./services";
 
 export interface Ctx {
@@ -17,7 +20,8 @@ export interface Ctx {
   /** Injected capability seam (logger/deps/platform) — see services.ts. */
   readonly services: EngineServices;
   terminalLease?: TerminalLease;
-  bunRuntime?: Promise<BunRuntimeState>;
+  /** The Bun bootstrap outcome of this run; the first `bun.ts bunBootstrap` call creates it. */
+  bunRuntime?: Deferred.Deferred<BunRuntimeState, BunBootstrapFailure>;
   /** Per-run next-step triggers (Output Policy): advice prints only when its trigger changed or --verbose. */
   readonly nextStepTriggers: {
     ompRestart: boolean;
@@ -25,6 +29,11 @@ export interface Ctx {
   /** Harness-CLI operations that failed this run; a non-empty list fails the sync. */
   readonly failures: Array<string>;
 }
+
+/** The run context of one engine operation. */
+export class EngineContext extends Context.Service<EngineContext, Ctx>()(
+  "docks-kit/EngineContext",
+) {}
 
 export interface CtxOptions {
   /**
@@ -40,12 +49,16 @@ export interface CtxOptions {
  * Build the run context. HOME applies on every path;
  * the env globals apply only when `options.envGlobals` is true.
  */
-export function makeCtx(services: EngineServices, options: CtxOptions): Ctx {
+export const makeCtx = Effect.fn("makeCtx")(function* (
+  services: EngineServices,
+  options: CtxOptions,
+) {
   const env = process.env;
   const home = engineHome(env);
   const globals: NodeJS.ProcessEnv = options.envGlobals ? env : {};
-  return {
-    repoDir: kitHome(),
+  const repoDir = yield* kitHome();
+  const ctx: Ctx = {
+    repoDir,
     home,
     dryRun: globals["DRY_RUN"] === "1",
     verbose: globals["DOCKS_KIT_VERBOSE"] === "1",
@@ -55,4 +68,5 @@ export function makeCtx(services: EngineServices, options: CtxOptions): Ctx {
     },
     failures: [],
   };
-}
+  return ctx;
+});

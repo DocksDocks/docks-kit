@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "29c91d7b337d4330332939b12bfccaa89e32076258d4fb3e2ff69579ce2b56f6"
+  updated: "2026-12-02"
+  content_hash: "b8711ed28622e20cac038bd74fc9aad56d8ca3fde29c789c9a17c6ae5f5cb8f5"
 ---
 
 # Plan Manager
@@ -33,11 +33,14 @@ Deliver the durable solution that the contract defines.
 Ask in-session immediately before running a non-local Effect step. Persisted
 intent is not permission. If confirmation is unavailable, block the step and
 plan with a reason. The settled mode covers routine issue publication and
-linked-branch landing work. Every merge needs a fresh `Merge now` answer. A
+linked-branch landing work. Every merge needs a fresh `Merge now` answer,
+except the merge that the contract's Ultra-yolo runs section allows. A
 production cleanup in the contract's Teardown needs its own in-session question.
 A grant in the contract's Delegated decisions answers none of these questions.
 In a yolo run, the contract's Yolo runs section replaces every question in this
-skill except the merge and production cleanup questions.
+skill except the merge and production cleanup questions. In an ultra-yolo run,
+its Ultra-yolo runs section also replaces the merge question while every gate
+of that section holds.
 </constraint>
 
 ## Resolve the helper
@@ -139,7 +142,9 @@ Verification Results hold real acceptance results.
 ### 6. Code review
 
 Run the contract's review loop with `code-reviewer`. The contract's Code-review
-rounds section picks the mode of each round and names its inputs. Before each
+rounds section picks the mode of each round and names its inputs. Before round
+1, run the practices Self-review in code review: it commits its fixes and
+posts the `Self-review` comment before you build the round 1 diffs. Before each
 round, commit the candidate on the linked branch, as that section says. Then
 build the full diff in the review scratch directory. It holds every change
 since the merge base with the default branch. Build it for every round, because
@@ -170,12 +175,14 @@ folder, or when a link on it has a target outside the tree or more than 40
 links away. The folder's `MANIFEST` lists each checked path as `copied <path>`
 or `absent <path>`. When git or the command fails, the block writes no
 `MANIFEST`, prints an error, and exits with a non-zero status. Then do not
-dispatch the round; a failed read is not an absent file:
+dispatch the round; a failed read is not an absent file. Each run of the block
+makes a new folder with `mktemp -d` and removes nothing. A failed run leaves a
+folder without `MANIFEST`, which Teardown's worktree removal clears, so name
+the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
-inst="$scratch/code-review-<n>-round-<k>-base-instructions"
 prev="<previous-reviewed-head or empty>"
-rm -rf "$inst" && mkdir -p "$inst" && (
+inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
   { git diff --name-only --no-renames -z "$base" &&
       { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev"; } &&
@@ -200,7 +207,7 @@ rm -rf "$inst" && mkdir -p "$inst" && (
     esac
   done > "$inst/MANIFEST.part"
 ) && mv "$inst/MANIFEST.part" "$inst/MANIFEST" ||
-  { echo "base instructions: a read failed; $inst has no MANIFEST" >&2; false; }
+  { echo "base instructions: a read failed; ${inst:-the folder} has no MANIFEST" >&2; false; }
 ```
 
 Name the folder in every dispatch, because the reviewer reads instruction files
@@ -217,15 +224,18 @@ run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Post one comment per round: the blocks of the
 round, then the manager response to the previous round, as the contract's
 review loop says. Write the reviewer's repair record and rejection files from
-that response. While round 1 runs, run the practices Self-review in code
-review. While any round runs, do the practices Work during a round. Follow the
-practices Delegated work for each dispatch of a round and of its repairs.
+that response. Record the models of each round in the `Models` list of its
+manager response, from the runtime records that the contract names. While any
+round runs, do the practices Work during a round. Follow the practices
+Delegated work for each dispatch of a round and of its repairs.
 
-Before the next round, fix or reject every finding of the round, as the
-contract's Repairs says. A pass can carry MEDIUM and LOW findings. The posted
-comment is their record; do not change reviewed bytes for them. When a finding
-returns after a repair, redesign the fix yourself and ask the user only in the
-cases that item 5 of the contract's review loop names.
+After each code pass, apply the contract's Code pass: it decides whether the
+pass lands. A pass that lands changes no reviewed byte, and its pass response
+follows it as its own comment, as the contract's review loop says. Before the
+next round, fix or reject every finding of the round, as the contract's
+Repairs says. When a finding returns after a repair, redesign the fix yourself
+and ask the user only in the cases that item 5 of the contract's review loop
+names.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
@@ -244,11 +254,13 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`.
+Done when: `show <n>` reports `code=pass`, and the trusted pass response of
+that round holds the `Landing:` line of the contract's Code pass for the
+current reviewed head.
 
 ## Landing and reporting
 
-After code review passes, follow the contract's Landing and archive proof:
+After the code pass lands, follow the contract's Landing and archive proof:
 commit and push the reviewed bytes, open or update the pull request, wait for
 checks, ask afresh for `Merge now` or `Leave pull request open`, and merge only
 on `Merge now`. Write the description from `references/run-summary.md`, as the

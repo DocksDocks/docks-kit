@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
@@ -19,6 +22,8 @@ import { kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugi
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
 import { kitHome } from "../../src/kitHome";
+
+const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
 import { payloadText } from "../../src/payload";
 import { TRIGGER_RULE_NAMES } from "../lib/ompTriggerRules";
 
@@ -37,15 +42,14 @@ function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<strin
     platform: makePlatform("linux"),
     deps: {
       spec: (id) => DEPENDENCIES[id],
-      probe: vi.fn(() => ({ state: "missing" as const })),
-      version: async () => "",
-      versionReading: async () => ({ kind: "version" as const, value: "" }),
-      path: async () => "",
-      warnMissing: () => {},
+      probe: vi.fn(() => Effect.succeed({ state: "missing" as const })),
+      version: () => Effect.succeed(""),
+      path: () => Effect.succeed(""),
+      warnMissing: () => Effect.void,
     },
   };
   return {
-    repoDir: kitHome(),
+    repoDir: KIT_HOME,
     home,
     dryRun,
     verbose: false,
@@ -61,10 +65,15 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+/** Run the kit plugin pass of `ctx` on the real file system. */
+function syncPluginFiles(ctx: Ctx): Promise<void> {
+  return Effect.runPromise(syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer)));
+}
+
 describe("omp kit plugin files", () => {
-  it("writes the plugin package with the kit version and private modes", () => {
+  it("writes the plugin package with the kit version and private modes", async () => {
     const ctx = testCtx();
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     const pluginDir = kitPluginDir(ctx.home);
     const manifest = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")) as {
@@ -81,7 +90,7 @@ describe("omp kit plugin files", () => {
       "./extensions/talk.js",
     ]);
     // Each extension entry imports its core by a relative path, so the core must deploy beside it.
-    for (const file of ["verify-gate-core.ts", "context-tree-core.ts"]) {
+    for (const file of ["hygiene-core.ts", "verify-gate-core.ts", "context-tree-core.ts"]) {
       expect(existsSync(join(pluginDir, "extensions", file))).toBe(true);
     }
     for (const agent of ["code-reviewer", "plan-reviewer"]) {
@@ -103,18 +112,21 @@ describe("omp kit plugin files", () => {
     expect(ctx.nextStepTriggers.ompRestart).toBe(true);
   });
 
-  it.skipIf(process.platform === "win32")("keeps files at 0600 and directories at 0700", () => {
-    const ctx = testCtx();
-    syncKitPlugin(ctx);
+  it.skipIf(process.platform === "win32")(
+    "keeps files at 0600 and directories at 0700",
+    async () => {
+      const ctx = testCtx();
+      await syncPluginFiles(ctx);
 
-    const pluginDir = kitPluginDir(ctx.home);
-    expect(statSync(pluginDir).mode & 0o777).toBe(0o700);
-    expect(statSync(join(pluginDir, "extensions")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(pluginDir, "package.json")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(pluginDir, "extensions", "hygiene.ts")).mode & 0o777).toBe(0o600);
-  });
+      const pluginDir = kitPluginDir(ctx.home);
+      expect(statSync(pluginDir).mode & 0o777).toBe(0o700);
+      expect(statSync(join(pluginDir, "extensions")).mode & 0o777).toBe(0o700);
+      expect(statSync(join(pluginDir, "package.json")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(pluginDir, "extensions", "hygiene.ts")).mode & 0o777).toBe(0o600);
+    },
+  );
 
-  it("removes stale files and empty directories from the plugin directory", () => {
+  it("removes stale files and empty directories from the plugin directory", async () => {
     const ctx = testCtx();
     const pluginDir = kitPluginDir(ctx.home);
     mkdirSync(join(pluginDir, "extensions"), { recursive: true });
@@ -122,31 +134,68 @@ describe("omp kit plugin files", () => {
     mkdirSync(join(pluginDir, "retired", "nested"), { recursive: true });
     writeFileSync(join(pluginDir, "retired", "nested", "file.md"), "old\n");
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(existsSync(join(pluginDir, "extensions", "old.ts"))).toBe(false);
     expect(existsSync(join(pluginDir, "retired"))).toBe(false);
     expect(existsSync(join(pluginDir, "extensions", "hygiene.ts"))).toBe(true);
   });
 
-  it("changes nothing on a second run", () => {
+  // A read-only folder refuses the unlink; root and Windows ignore the mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails with the Node error of a stale file that the prune cannot remove",
+    async () => {
+      const ctx = testCtx();
+      const retired = join(kitPluginDir(ctx.home), "retired");
+      mkdirSync(retired, { recursive: true });
+      const stale = join(retired, "old.md");
+      writeFileSync(stale, "old\n");
+      chmodSync(retired, 0o500);
+      try {
+        const exit = await Effect.runPromiseExit(
+          syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer)),
+        );
+
+        expect(exit).toMatchObject({
+          _tag: "Failure",
+          cause: {
+            reasons: [
+              {
+                _tag: "Fail",
+                error: {
+                  _tag: "PluginFileRemoveFailed",
+                  path: stale,
+                  message: `EACCES: permission denied, unlink '${stale}'`,
+                },
+              },
+            ],
+          },
+        });
+        expect(existsSync(stale)).toBe(true);
+      } finally {
+        chmodSync(retired, 0o700);
+      }
+    },
+  );
+
+  it("changes nothing on a second run", async () => {
     const ctx = testCtx();
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
     ctx.nextStepTriggers.ompRestart = false;
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(ctx.nextStepTriggers.ompRestart).toBe(false);
   });
 
-  it("names the kit plugin version change when the deployed version differs", () => {
+  it("names the kit plugin version change when the deployed version differs", async () => {
     const stderr: Array<string> = [];
     const ctx = testCtx(false, [], stderr);
     const pluginDir = kitPluginDir(ctx.home);
     mkdirSync(pluginDir, { recursive: true });
     writeFileSync(join(pluginDir, "package.json"), '{ "version": "0.0.1" }\n');
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(stderr.join("")).toContain(
       `omp kit plugin files synced (docks-kit-omp 0.0.1 -> ${GENERATED_PACKAGE_VERSION})`,
@@ -155,7 +204,7 @@ describe("omp kit plugin files", () => {
 
   it.skipIf(process.platform === "win32")(
     "replaces a changed file with a new file, not in place, and keeps mode 0600",
-    () => {
+    async () => {
       const ctx = testCtx();
       const pluginDir = kitPluginDir(ctx.home);
       const target = join(pluginDir, "extensions", "hygiene.ts");
@@ -163,7 +212,7 @@ describe("omp kit plugin files", () => {
       writeFileSync(target, "old\n", { mode: 0o600 });
       const before = statSync(target).ino;
 
-      syncKitPlugin(ctx);
+      await syncPluginFiles(ctx);
 
       expect(readFileSync(target, "utf8")).toBe(
         payloadText("SoT/.omp/plugin/extensions/hygiene.ts"),
@@ -173,10 +222,10 @@ describe("omp kit plugin files", () => {
     },
   );
 
-  it("previews the plugin folder in one dry-run line and writes nothing", () => {
+  it("previews the plugin folder in one dry-run line and writes nothing", async () => {
     const stdout: Array<string> = [];
     const ctx = testCtx(true, stdout);
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     const pluginDir = kitPluginDir(ctx.home);
     const lines = stdout.join("").split("\n");

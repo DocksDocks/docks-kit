@@ -18,7 +18,6 @@ const REGISTERED_SUBCOMMANDS = [
   "update",
   "toolchain",
   "docs",
-  "omp",
   "scratch",
   "tidy",
   "plan",
@@ -171,6 +170,30 @@ describe("argument validation", () => {
     });
   });
 
+  it.each([[["--fast"]], [["--ultrafast"]]] as const)(
+    "accepts the root tier flag %j without a subcommand",
+    (input) => {
+      expect(prepareArgv(input)).toEqual({ kind: "accept", args: input });
+    },
+  );
+
+  it.each([
+    [["--fast", "--ultrafast"], "Pass either --fast or --ultrafast, not both"],
+    [["--fast", "--ultrafast", "--help"], "Pass either --fast or --ultrafast, not both"],
+    [["--ultrafast", "--version", "--fast"], "Pass either --fast or --ultrafast, not both"],
+    [
+      ["--fast", "--wizard"],
+      "--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly",
+    ],
+    [["--fast", "false"], "flag --fast does not take a value"],
+    [["--ultrafast", "no"], "flag --ultrafast does not take a value"],
+  ] as const)(
+    "refuses %j before Effect runs a global action or reads a subcommand",
+    (input, message) => {
+      expect(prepareArgv(input)).toEqual({ kind: "reject", message, exitCode: 2 });
+    },
+  );
+
   it.each([
     [
       "rejects an unknown subcommand before blaming one of its flags",
@@ -258,50 +281,6 @@ describe("argument validation", () => {
       message: `flag ${flag} was given more than once`,
       exitCode: 2,
     });
-  });
-});
-
-describe("omp passthrough boundary", () => {
-  it.each([
-    [
-      "forwards a short flag tail behind an injected delimiter",
-      ["omp", "-p", "hi"],
-      ["omp", "--", "-p", "hi"],
-    ],
-    [
-      "keeps a declared value flag and its value before the boundary",
-      ["omp", "--model", "x", "-p", "hi"],
-      ["omp", "--model", "x", "--", "-p", "hi"],
-    ],
-    [
-      "starts the tail at a positional message",
-      ["omp", "fix the bug"],
-      ["omp", "--", "fix the bug"],
-    ],
-    [
-      "preserves an explicit delimiter before an omp flag sharing the launcher's name",
-      ["omp", "--", "--model", "upstream"],
-      ["omp", "--", "--model", "upstream"],
-    ],
-    ["leaves a lone picker flag unchanged", ["omp", "--pick"], ["omp", "--pick"]],
-    ["leaves help unchanged", ["omp", "--help"], ["omp", "--help"]],
-    [
-      "forwards an undeclared long flag and its value",
-      ["omp", "--mode", "json", "-p", "hi"],
-      ["omp", "--", "--mode", "json", "-p", "hi"],
-    ],
-    [
-      "forwards omp's own --models without confusing it with --model",
-      ["omp", "--models", "a,b"],
-      ["omp", "--", "--models", "a,b"],
-    ],
-    [
-      "skips a global option value before locating the omp passthrough",
-      ["--log-level", "debug", "omp", "-p", "hi"],
-      ["--log-level", "debug", "omp", "--", "-p", "hi"],
-    ],
-  ] as const)("%s", (_name, input, args) => {
-    expect(prepareArgv(input)).toEqual({ kind: "accept", args });
   });
 });
 

@@ -16,6 +16,10 @@
  *   hooks      Drive the verify-gate, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
+ *   agents     Run one `omp -p` session in which the fake model calls `task` once for each agent of
+ *              `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent
+ *              must hold the body of `skill://<agent>/SKILL.md` of the linked plugin (`autoloadSkills`). Prints
+ *              `ok <name>` or `FAIL <name>: <reason>`.
  *   talk       Link a copy of the plugin, start one omp as an RPC peer and drive a second omp in print mode, both
  *              with `tools.commands` off. The fake model scripts the `talk` calls of each session. Prints
  *              `ok <name>` or `FAIL <name>: <reason>`.
@@ -27,7 +31,7 @@
  *
  * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command.
  *
- * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|talk|talk-ui] [--repo <path>] [--omp <binary>]
+ * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -48,6 +52,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
@@ -150,6 +155,7 @@ const REQUIRED_SKILLS = [
   "tdd-workflow",
   "test-coverage",
   "type-safety-discipline",
+  "ultra-yolo",
   "workspace-hygiene",
   "write-skill",
   "yolo",
@@ -182,7 +188,7 @@ const REAL_GATE_LOG = join(
   "docks",
   "verify-gate.jsonl",
 );
-const COMMANDS = ["hooks", "talk", "talk-ui"];
+const COMMANDS = ["hooks", "agents", "talk", "talk-ui"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
  * it for each registry scan (`scanInChild`); a user does not run it.
@@ -219,10 +225,9 @@ const command = positionals[0] ?? null;
 const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
-  (!scanChild &&
-    (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
+  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
 ) {
-  console.log("usage: omp-smoke.ts [hooks|talk|talk-ui] [--repo <path>] [--omp <binary>]");
+  console.log("usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]");
   process.exit(args.help === true ? 0 : 2);
 }
 // omp resolves the home folder from HOME only on Linux and macOS. On Windows the scratch home would not
@@ -414,9 +419,15 @@ function runOmp(
 
 // ---------- fake model ----------
 
-type Turn = readonly ToolCall[] | ((request: JsonObject) => readonly ToolCall[]);
+/** One call of a fake model answer. A `task` call needs JSON arguments, such as its list of tasks. */
+interface ModelCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: JsonObject;
+}
+type Turn = readonly ModelCall[] | ((request: JsonObject) => readonly ModelCall[]);
 /** The answer of the fake model to one request: tool calls, or a text; an empty list is a plain "ok" answer. */
-type Answer = readonly ToolCall[] | string;
+type Answer = readonly ModelCall[] | string;
 interface Script {
   turns: readonly Turn[];
   /**
@@ -572,11 +583,15 @@ function mtimeOf(file: string): number | null {
  * The real omp roots that can hold the registry: the base config root, the XDG data root when one is set,
  * and the config and data roots of the active omp profile, which the kit resolves the same way (`ompPaths`).
  */
-function realRegistryRoots(): string[] {
+async function realRegistryRoots(): Promise<string[]> {
   const roots = [join(homedir(), process.env["PI_CONFIG_DIR"] || ".omp")];
   const dataHome = process.env["XDG_DATA_HOME"];
   if (dataHome) roots.push(join(dataHome, "omp"));
-  const active = ompPaths({ home: homedir(), env: process.env, platform: process.platform });
+  const active = await Effect.runPromise(
+    ompPaths({ home: homedir(), env: process.env, platform: process.platform }).pipe(
+      Effect.provide(BunServices.layer),
+    ),
+  );
   roots.push(active.configRoot, active.dataRoot);
   return [...new Set(roots)];
 }
@@ -590,8 +605,8 @@ interface RealState {
  * A snapshot of the real state: the modification times of the real omp registry files, and the size of the
  * real verify-gate log, so that the check reads only the lines that come after it.
  */
-function realStateSnapshot(): RealState {
-  const files = realRegistryRoots().flatMap((root) =>
+async function realStateSnapshot(): Promise<RealState> {
+  const files = (await realRegistryRoots()).flatMap((root) =>
     REAL_REGISTRY_FILES.map((file) => join(root, file)),
   );
   return {
@@ -911,7 +926,8 @@ function registrationOf(value: unknown): Registration | undefined {
   const processId = value["processId"];
   const cwd = text(value["cwd"]);
   const sessionId = value["sessionId"];
-  if (typeof processId !== "number" || !Number.isInteger(processId) || processId <= 0) return undefined;
+  if (typeof processId !== "number" || !Number.isInteger(processId) || processId <= 0)
+    return undefined;
   if (cwd === undefined || cwd === "") return undefined;
   if (sessionId !== undefined && typeof sessionId !== "string") return undefined;
   return { processId, cwd, sessionId };
@@ -924,7 +940,9 @@ function registrationOf(value: unknown): Registration | undefined {
  * not a finite time within the deadline from now, a final scan without registrations, or a registration that has
  * no valid shape.
  */
-function scanProgram(request: JsonObject): Effect.Effect<JsonObject, never, TalkPosixSystem> | undefined {
+function scanProgram(
+  request: JsonObject,
+): Effect.Effect<JsonObject, never, TalkPosixSystem> | undefined {
   const defaultFolder = text(request["defaultFolder"]);
   const stopAt = request["stopAt"];
   if (defaultFolder === undefined || typeof stopAt !== "number" || !Number.isFinite(stopAt))
@@ -935,16 +953,15 @@ function scanProgram(request: JsonObject): Effect.Effect<JsonObject, never, Talk
     const registration = registrationOf(request["registration"]);
     if (privateFolder === undefined || registration === undefined) return undefined;
     return attributionPolls(privateFolder, defaultFolder, registration, stopAt).pipe(
-      Effect.map(
-        (attribution): JsonObject =>
-          attribution === undefined
-            ? { kind: "attribution", status: "none" }
-            : {
-                kind: "attribution",
-                status: "done",
-                problem: attribution.problem,
-                instanceId: attribution.instanceId ?? null,
-              },
+      Effect.map((attribution): JsonObject =>
+        attribution === undefined
+          ? { kind: "attribution", status: "none" }
+          : {
+              kind: "attribution",
+              status: "done",
+              problem: attribution.problem,
+              instanceId: attribution.instanceId ?? null,
+            },
       ),
     );
   }
@@ -1048,9 +1065,13 @@ function scanInChild<T>(
   // the `exit` event, and `close` only decodes the output of a child that exited 0.
   child.on("exit", (code, signal) => {
     if (signal !== null)
-      settle({ failure: `ended early: the scan child stopped on ${signal} before it gave a result` });
+      settle({
+        failure: `ended early: the scan child stopped on ${signal} before it gave a result`,
+      });
     else if (code !== 0)
-      settle({ failure: `ended early: the scan child exited with code ${code} before it gave a result` });
+      settle({
+        failure: `ended early: the scan child exited with code ${code} before it gave a result`,
+      });
   });
   child.on("close", (code, signal) => {
     if (code !== 0 || signal !== null) return;
@@ -1192,7 +1213,9 @@ function printSessionRegistry(
     beforeTimeoutKill: () => checks?.timeout() ?? Promise.resolve(""),
     problem: async () => {
       run.script.registry = undefined;
-      return checks === undefined ? `${label}: the omp session did not start` : checks.problem(label);
+      return checks === undefined
+        ? `${label}: the omp session did not start`
+        : checks.problem(label);
     },
   };
 }
@@ -1365,16 +1388,18 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     registry: privateRegistry(failures),
   };
   const workDir = join(scratch, "work");
+  // The folders are private (0700) whatever the umask, as a real home is: `docks-kit scratch remove`
+  // refuses a path below a folder that another user can change, so the hygiene tools need this.
   for (const dir of [
     join(isolation.stateDir, "agent"),
     isolation.stateHome,
     isolation.tmpDir,
     workDir,
   ])
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A fresh stamp: the `hygiene.ts` session-start sweep (`docks-kit tidy --apply`) is not due, so it does not start.
   const stamp = join(home, ".cache", ...SWEEP_STAMP);
-  mkdirSync(dirname(stamp), { recursive: true });
+  mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
   writeFileSync(stamp, "");
   const env = isolatedEnv(isolation);
 
@@ -1486,7 +1511,7 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
     return { lines: [`FAIL plugin folder ${pluginDir} does not exist`], registry: null };
   const failures: string[] = [];
   const name = manifestName(failures);
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const run = await install(failures);
   const skillList = parseJson(
     (await run.omp(["skill", "list", "--json"])).stdout,
@@ -1577,6 +1602,9 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
 const GATE_REASON = "no Verified: trailer";
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
 const NUDGE_PREFIX = "Edited files inside context-tree node(s)";
+/** The new file that the real `write` tool creates inside the `scripts` node, and its content. */
+const NUDGE_WRITE_FILE = "scripts/added.mjs";
+const NUDGE_WRITE_CONTENT = "export const added = true;\n";
 const BARE_COMMIT = "git commit -m 'docs: fix typo'";
 const BARE_SUBJECT = "docs: fix typo";
 const TRAILER_COMMIT = "git commit --allow-empty -m 'x' -m 'Verified: none - probe'";
@@ -1692,7 +1720,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     check("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: checks, registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures);
   check("install", installFailures.join("; "));
@@ -1868,9 +1896,10 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       leak === undefined ? null : `a log line holds command or message text: ${leak}`,
     );
 
-  // Nudge: an edit in the `scripts` node adds a context message; an edit of the root README.md, a failed edit,
-  // and a write to a URL add none. The session folder lies inside the `scripts` node, so a `local://` write
-  // resolves to a file inside the node, and only the URL rule keeps the nudge away.
+  // Nudge: an edit and a new-file write in the `scripts` node add a context message; an edit of the root
+  // README.md, a failed edit, and a write to a URL add none. The write runs the real `write` tool, so the check
+  // sees the paths that the host forwards in its result. The session folder lies inside the `scripts` node, so a
+  // `local://` write resolves to a file inside the node, and only the URL rule keeps the nudge away.
   const nudge = await session("nudge", {
     extraArgv: ["--session-dir", join(repoDir, "scripts", ".sessions")],
     turns: [
@@ -1882,6 +1911,13 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
           snapshotTag(request, "nudge-read-node", "scripts/ci.mjs"),
           "export const ok = false;",
         ),
+      [
+        {
+          id: "nudge-write",
+          name: "write",
+          arguments: { path: NUDGE_WRITE_FILE, content: NUDGE_WRITE_CONTENT },
+        },
+      ],
       [{ id: "nudge-read-root", name: "read", arguments: { path: "README.md" } }],
       (request) =>
         hashlineEdit(
@@ -1918,6 +1954,22 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   else
     check(
       "nudge-node-edit",
+      `no separate added-context message with '${NUDGE_TEXT}' after the tool result`,
+    );
+  const written = callOutcome(nudge.messages, "nudge-write");
+  const writtenFile = join(repoDir, NUDGE_WRITE_FILE);
+  if (!written) check("nudge-node-write", "no tool result in the event stream");
+  else if (written.isError) check("nudge-node-write", `the write failed: ${short(written.text)}`);
+  else if (!existsSync(writtenFile) || readFileSync(writtenFile, "utf8") !== NUDGE_WRITE_CONTENT)
+    check("nudge-node-write", `${NUDGE_WRITE_FILE} does not hold the written content`);
+  else if (
+    written.context.some((line) => line.includes(NUDGE_TEXT)) &&
+    !written.text.includes(NUDGE_PREFIX)
+  )
+    check("nudge-node-write", null);
+  else
+    check(
+      "nudge-node-write",
       `no separate added-context message with '${NUDGE_TEXT}' after the tool result`,
     );
   const quiet = (name: string, id: string, expectError: boolean): void => {
@@ -1984,12 +2036,85 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     "hygiene-stop-reminder",
     directory !== undefined &&
       isAbsolute(directory) &&
-      run.requests.some((request, index) =>
-        index >= requestsBefore && stopContinued(request, { ...hygieneStop, directory }),
+      run.requests.some(
+        (request, index) =>
+          index >= requestsBefore && stopContinued(request, { ...hygieneStop, directory }),
       )
       ? null
       : "no request continued the hygiene session after its plain answer with a new stop reminder that names the fixture directory",
   );
+
+  // Hygiene tools: the model calls scratch_new, tidy_report, and scratch_remove through the host, so omp
+  // validates each argument against the registered schema and runs the tool with the docks-kit on PATH.
+  // The scratch folder lives in the scratch home. The second turn checks the path that the first call
+  // printed: it must be a new directory whose canonical path is strictly inside the fixture scratch root.
+  // Only such a folder is recorded, so the third turn never sends another path to scratch_remove.
+  const scratchRoot = join(realpathSync(run.isolation.home), ".cache", "docks-kit", "scratch");
+  const scratchBefore = new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []);
+  /** The canonical fixture folder that `printed` names, or the reason that it is not one. */
+  const fixtureFolder = (printed: string | undefined): { folder: string } | { problem: string } => {
+    if (printed === undefined || !isAbsolute(printed))
+      return { problem: `the result ${short(printed ?? "")} is not an absolute path` };
+    let canonical: string;
+    try {
+      canonical = realpathSync(printed);
+      if (!statSync(canonical).isDirectory()) return { problem: `${printed} is not a directory` };
+    } catch {
+      return { problem: `${printed} does not exist after the call` };
+    }
+    if (!canonical.startsWith(`${scratchRoot}${sep}`))
+      return { problem: `${canonical} is not strictly inside ${scratchRoot}` };
+    const entry = canonical.slice(scratchRoot.length + 1).split(sep)[0] ?? "";
+    if (scratchBefore.has(entry))
+      return { problem: `${canonical} was in the scratch root before the call` };
+    return { folder: canonical };
+  };
+  let createdFolder: string | undefined;
+  let createdProblem = "the session made no request after the scratch_new call";
+  const tools = await session("hygiene-tools", {
+    turns: [
+      [{ id: "tool-scratch-new", name: "scratch_new", arguments: { label: "smoke" } }],
+      (request) => {
+        const found = fixtureFolder(toolResultText(request, "tool-scratch-new")?.trim());
+        if ("folder" in found) createdFolder = found.folder;
+        createdProblem = "problem" in found ? found.problem : "";
+        return [{ id: "tool-tidy-report", name: "tidy_report", arguments: {} }];
+      },
+      () =>
+        createdFolder === undefined
+          ? []
+          : [{ id: "tool-scratch-remove", name: "scratch_remove", arguments: { paths: [createdFolder] } }],
+    ],
+  });
+  const created = callOutcome(tools.messages, "tool-scratch-new");
+  if (!created) check("hygiene-tool-scratch-new", "no tool result in the event stream");
+  else if (created.isError)
+    check("hygiene-tool-scratch-new", `the call failed: ${short(created.text)}`);
+  else check("hygiene-tool-scratch-new", createdFolder === undefined ? createdProblem : null);
+  const report = callOutcome(tools.messages, "tool-tidy-report");
+  if (!report) check("hygiene-tool-tidy-report", "no tool result in the event stream");
+  else if (report.isError)
+    check("hygiene-tool-tidy-report", `the call failed: ${short(report.text)}`);
+  else
+    check(
+      "hygiene-tool-tidy-report",
+      createdFolder !== undefined && report.text.includes(createdFolder)
+        ? null
+        : `the report does not name the scratch folder: ${short(report.text)}`,
+    );
+  const removed = callOutcome(tools.messages, "tool-scratch-remove");
+  if (!removed) check("hygiene-tool-scratch-remove", "no tool result in the event stream");
+  else if (removed.isError)
+    check("hygiene-tool-scratch-remove", `the call failed: ${short(removed.text)}`);
+  else if (createdFolder === undefined || existsSync(createdFolder))
+    check("hygiene-tool-scratch-remove", `${createdFolder ?? "the folder"} still exists`);
+  else
+    check(
+      "hygiene-tool-scratch-remove",
+      removed.text.includes(createdFolder)
+        ? null
+        : `the result does not name the removed folder: ${short(removed.text)}`,
+    );
 
   const warnings = countWarnings(
     [],
@@ -2007,6 +2132,236 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   check("isolated", isolationProblems(run).join("; "));
   check("real-state", realStateChanges(realBefore).join("; "));
   check(REGISTRY_CHECK, registryProblems.join("; "));
+  return { lines: checks, registry: run.isolation.registry };
+}
+
+// ---------- agents ----------
+
+/** The final text of each dispatched agent. */
+const AGENT_ANSWER = "agent smoke done";
+const TASK_TOOL = "task";
+/**
+ * The `agents` mode turns off background task execution, so each `task` call waits for its subagent before the
+ * parent session goes on. omp 19.2.1 runs a spawn as a background job only "When `async.enabled` is on"
+ * (https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/task/index.ts#L670-L671), and its
+ * print mode does not wait for background jobs, so a fast parent could end a subagent before its first request.
+ */
+const AGENTS_SETUP: InstallSetup = {
+  ...DEFAULT_SETUP,
+  configYaml: "async:\n  enabled: false\n",
+};
+
+/**
+ * The text of a Markdown file after its frontmatter, trimmed, with LF line ends as omp's frontmatter reader makes
+ * them (`\r\n` and a lone `\r`); the closing `---` can end the file. A file that cannot be read, such as a missing
+ * file or a folder, gives the problem instead.
+ */
+function markdownBody(
+  file: string,
+  label: string,
+): { readonly body: string } | { readonly problem: string } {
+  let source: string;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch (error) {
+    const code = isObject(error) ? error["code"] : undefined;
+    return {
+      problem:
+        code === "ENOENT"
+          ? `the ${label} file ${file} does not exist`
+          : `the ${label} file ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const body = source
+    .replace(/\r\n?/g, "\n")
+    .replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "")
+    .trim();
+  return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
+}
+
+/** The expected agent body and skill body of one required agent, or the problem that stops its check. */
+interface AgentExpectation {
+  readonly agent: string;
+  readonly body: string;
+  readonly skill: string;
+  readonly problem: string;
+}
+
+/**
+ * Reads the agent file and the skill file of `agent` in the plugin `root`. A file that is missing, unreadable, or
+ * without a body is a problem of this agent only.
+ */
+function agentExpectation(root: string, agent: string): AgentExpectation {
+  const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
+  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill");
+  return {
+    agent,
+    body: "body" in body ? body.body : "",
+    skill: "body" in skill ? skill.body : "",
+    problem: "problem" in body ? body.problem : "problem" in skill ? skill.problem : "",
+  };
+}
+
+/** The function object of the tool `name` that a request offers, or undefined. */
+function offeredTool(request: JsonObject, name: string): JsonObject | undefined {
+  return objects(request["tools"])
+    .map((tool) => (isObject(tool["function"]) ? tool["function"] : tool))
+    .find((fn) => fn["name"] === name);
+}
+
+/** The texts of the messages of a request, with or without the system messages. */
+function messageTexts(request: JsonObject, system: boolean): string[] {
+  return objects(request["messages"])
+    .filter((message) => (message["role"] === "system") === system)
+    .map((message) => textOf(message["content"]));
+}
+
+/**
+ * The arguments of one `task` call that dispatches `agent`, in the shape of the task tool schema `schema`: the
+ * array field whose items have an `agent` field gets one item with that agent, and each other required field of
+ * the call and of the item gets a short text. A reason is returned when a required field is not a string.
+ */
+function taskArguments(schema: Json | undefined, agent: string): JsonObject | string {
+  if (!isObject(schema) || !isObject(schema["properties"]))
+    return "the task tool has no parameter schema";
+  const listEntry = Object.entries(schema["properties"]).find(
+    ([, field]) =>
+      isObject(field) &&
+      isObject(field["items"]) &&
+      isObject(field["items"]["properties"]) &&
+      "agent" in field["items"]["properties"],
+  );
+  const items =
+    listEntry !== undefined && isObject(listEntry[1]) ? listEntry[1]["items"] : undefined;
+  if (listEntry === undefined || !isObject(items))
+    return "the task tool schema has no list of tasks with an agent field";
+  const fill = (object: JsonObject, given: JsonObject): JsonObject | string => {
+    const fields = isObject(object["properties"]) ? object["properties"] : {};
+    const required = Array.isArray(object["required"]) ? object["required"] : [];
+    const value: JsonObject = { ...given };
+    for (const key of required) {
+      if (typeof key !== "string" || key in value) continue;
+      const field = fields[key];
+      if (!isObject(field) || field["type"] !== "string")
+        return `the task tool schema needs the field ${key}, which is not a string`;
+      value[key] = `Reply with ${AGENT_ANSWER}.`;
+    }
+    return value;
+  };
+  const item = fill(items, { agent });
+  return typeof item === "string" ? item : fill(schema, { [listEntry[0]]: [item] });
+}
+
+/**
+ * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each of
+ * `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent must hold
+ * the body of `skill://<agent>/SKILL.md` of the linked plugin, which omp sends when the agent file names the
+ * skill in `autoloadSkills`.
+ */
+async function agentsMode(): Promise<{ lines: string[]; registry: string | null }> {
+  const checks: string[] = [];
+  const check = (name: string, problem: string): void => {
+    checks.push(checkLine(name, problem));
+  };
+  if (!existsSync(pluginDir)) {
+    check("install", `plugin folder ${pluginDir} does not exist`);
+    return { lines: checks, registry: null };
+  }
+  const realBefore = await realStateSnapshot();
+  const installFailures: string[] = [];
+  const run = await install(installFailures, AGENTS_SETUP);
+  check("install", installFailures.join("; "));
+  const plugin = run.plugin;
+  if (plugin === null) {
+    for (const agent of REQUIRED_AGENTS)
+      check(`agent-autoload ${agent}`, "omp did not link the plugin");
+    return { lines: checks, registry: run.isolation.registry };
+  }
+
+  // Each agent is checked on its own: a missing or empty file fails only the check of its agent.
+  const expectations = REQUIRED_AGENTS.map((agent) => agentExpectation(plugin.realPath, agent));
+  const dispatched = expectations.filter((expectation) => expectation.problem === "");
+  const firstRequests = new Map<string, JsonObject>();
+  let taskSchema: Json | undefined;
+  const dispatchProblems: string[] = [];
+  // A subagent request has the agent body in its system prompt and offers no task tool.
+  const mainRequest = (request: JsonObject): boolean =>
+    offeredTool(request, TASK_TOOL) !== undefined;
+  const assistantCount = (request: JsonObject): number =>
+    objects(request["messages"]).filter((message) => message["role"] === "assistant").length;
+  run.script.respond = async (request) => {
+    if (mainRequest(request)) {
+      const calls = assistantCount(request);
+      if (calls === 0) taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
+      const agent = dispatched[calls]?.agent;
+      if (agent === undefined) return PLAIN_ANSWER;
+      const taskArgs = taskArguments(taskSchema, agent);
+      if (typeof taskArgs === "string") {
+        dispatchProblems.push(taskArgs);
+        return PLAIN_ANSWER;
+      }
+      return [{ id: `agents-${agent}`, name: TASK_TOOL, arguments: taskArgs }];
+    }
+    const system = messageTexts(request, true);
+    const agent = dispatched.find(({ body }) => system.some((part) => part.includes(body)))?.agent;
+    if (agent === undefined) return PLAIN_ANSWER;
+    if (!firstRequests.has(agent)) firstRequests.set(agent, request);
+    return AGENT_ANSWER;
+  };
+  // The last answer of the session comes after each dispatched subagent answered.
+  run.script.final = (request) =>
+    mainRequest(request) &&
+    assistantCount(request) >= dispatched.length &&
+    firstRequests.size === dispatched.length;
+  const registry = printSessionRegistry(run, "agents", run.workDir);
+  const result = await run.omp(
+    [
+      "-p",
+      "--mode",
+      "json",
+      "--model",
+      `${MODEL_PROVIDER}/${MODEL_ID}`,
+      "--no-title",
+      "--no-session",
+      SCRIPTED_PROMPT,
+    ],
+    { onSpawn: registry.onSpawn, beforeTimeoutKill: registry.beforeTimeoutKill },
+  );
+  run.script.respond = undefined;
+  run.script.final = undefined;
+  const registryProblem = await registry.problem();
+
+  for (const { agent, skill, problem } of expectations) {
+    const first = firstRequests.get(agent);
+    check(
+      `agent-autoload ${agent}`,
+      problem !== ""
+        ? problem
+        : first === undefined
+          ? [`no request of a ${agent} subagent reached the fake model`, ...dispatchProblems].join(
+              "; ",
+            )
+          : messageTexts(first, false).some((part) => part.includes(skill))
+            ? ""
+            : `the first request of the ${agent} subagent does not hold the body of skill://${agent}/SKILL.md`,
+    );
+  }
+  const warnings = countWarnings([], run.results, run.isolation.stateDir, pluginMarkers(plugin));
+  check(
+    "extensions-loaded",
+    warnings.length > 0
+      ? `omp reported ${warnings.length} warning(s) about the plugin: ${warnings.join(" | ")}`
+      : "",
+  );
+  check(
+    "sessions",
+    result.code === 0
+      ? ""
+      : `agents session exited ${result.code}: ${short(result.stderr || result.stdout)}`,
+  );
+  check("isolated", isolationProblems(run).join("; "));
+  check("real-state", realStateChanges(realBefore).join("; "));
+  check(REGISTRY_CHECK, registryProblem);
   return { lines: checks, registry: run.isolation.registry };
 }
 
@@ -2099,11 +2454,7 @@ interface RpcStart {
 /**
  * Returns the peer handle before readiness so both modes can scan and close it even if startup stalls.
  */
-function startRpcOmp(
-  argv: readonly string[],
-  cwd: string,
-  env: Record<string, string>,
-): RpcStart {
+function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, string>): RpcStart {
   const child = spawn(ompBinary, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
   children.add(child);
   let stderr = "";
@@ -2362,7 +2713,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     results.set("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: lines(), registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures, {
     modelIds: [PEER_MODEL_ID, SENDER_MODEL_ID],
@@ -2413,7 +2764,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     const rpc = started.peer;
     if (rpc.pid !== undefined) {
       peer = { kind: "open", handle: rpc };
-      peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+      peerAttributed.push({
+        label: "peer",
+        registration: { processId: rpc.pid, cwd: run.workDir },
+      });
     }
     await started.ready;
     const peerRegistry = sessionAttribution(run, "peer", rpc.pid, run.workDir);
@@ -2577,9 +2931,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     const handoverEntry = afterRefusal.entries.find((entry) => {
       const details = entry["details"];
       return (
-        talkMessageId(entry) !== undefined &&
-        isObject(details) &&
-        details["kind"] === HANDOVER_KIND
+        talkMessageId(entry) !== undefined && isObject(details) && details["kind"] === HANDOVER_KIND
       );
     });
     if (handoverEntry !== undefined)
@@ -3098,11 +3450,7 @@ class TerminalOmp {
   }
 
   /** Waits until a complete frame after the mark `from` satisfies `matches`; fails when none does in time. */
-  async waitForFrame(
-    matches: (frame: string) => boolean,
-    what: string,
-    from = 0,
-  ): Promise<void> {
+  async waitForFrame(matches: (frame: string) => boolean, what: string, from = 0): Promise<void> {
     const deadline = Date.now() + STEP_TIMEOUT_MS;
     while (!this.frames(from).some(matches)) {
       const left = deadline - Date.now();
@@ -3159,7 +3507,9 @@ class TerminalOmp {
       const left = deadline - Date.now();
       if (left <= 0) {
         const tail = shown.replace(/\s+/g, " ").trim().slice(-300);
-        failStep(`the screen shows no ${what} within ${STEP_TIMEOUT_MS / 1_000} s; it ends: ${tail}`);
+        failStep(
+          `the screen shows no ${what} within ${STEP_TIMEOUT_MS / 1_000} s; it ends: ${tail}`,
+        );
       }
       await this.#nextOutput(left);
     }
@@ -3226,7 +3576,11 @@ class PeerCalls {
     this.#count += 1;
     const result = Promise.withResolvers<string>();
     this.#pending = {
-      phase: { kind: "prompt", marker, call: { id: `peer-${this.#count}`, name: TALK_TOOL, arguments: toolArgs } },
+      phase: {
+        kind: "prompt",
+        marker,
+        call: { id: `peer-${this.#count}`, name: TALK_TOOL, arguments: toolArgs },
+      },
       result,
     };
     return withTimeout(
@@ -3317,7 +3671,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     results.set("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: lines(), registry: null };
   }
-  const realBefore = realStateSnapshot();
+  const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures, {
     modelIds: [PEER_MODEL_ID, UI_MODEL_ID],
@@ -3328,7 +3682,8 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   // The version decides the flow: omp before 19.2.0 has no reactive UI, so talk only shows its notice.
   const versionText = (await run.omp(["--version"])).stdout;
   const version = OMP_VERSION.exec(versionText);
-  if (version === null) installFailures.push(`omp --version names no version: ${short(versionText)}`);
+  if (version === null)
+    installFailures.push(`omp --version names no version: ${short(versionText)}`);
   else if (olderThan(version, UI_OMP_NEEDED)) checks = OLD_OMP_CHECKS;
   results.set("install", installFailures.join("; "));
   if (installFailures.length > 0) return { lines: lines(), registry };
@@ -3362,7 +3717,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       (frame) => talkNotices(frame).some(isCapabilityNotice),
       "talk notice that names omp 19.2.0",
     );
-    results.set("old-notice", "not checked, because old-no-command failed before the output drained");
+    results.set(
+      "old-notice",
+      "not checked, because old-no-command failed before the output drained",
+    );
 
     // omp gives a line that names no command to the model as a prompt. omp 19.1.1 also reads `/talk` as the
     // shipped `talk` skill and gives the skill text with it. The skill hint requests at the start of omp hold
@@ -3509,7 +3867,8 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       const listing = await peerCall(PEER_LIST_MARKER, { action: "list" });
       const sessions = listedSessions(listing);
       const others = sessions.filter((session) => !session.own);
-      if (others.length > 1) failStep(`the peer lists more than one other session: ${short(listing)}`);
+      if (others.length > 1)
+        failStep(`the peer lists more than one other session: ${short(listing)}`);
       const own = sessions.find((session) => session.own);
       if (own !== undefined && others[0] !== undefined) {
         peerInstance = own.instance;
@@ -3720,7 +4079,11 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       failStep(`the talk entry of message ${handedId} is not of kind ${HANDOVER_KIND}`);
     const trustAt = handedText.indexOf(`${HANDOVER_HEAD_END}\n${TRUST_LINE}\n`);
     const handedBody = handedText.slice(trustAt + HANDOVER_HEAD_END.length + TRUST_LINE.length + 2);
-    if (!handedText.startsWith(HANDOVER_HEAD_START) || trustAt < 0 || handedBody !== EDITED_HANDOVER)
+    if (
+      !handedText.startsWith(HANDOVER_HEAD_START) ||
+      trustAt < 0 ||
+      handedBody !== EDITED_HANDOVER
+    )
       failStep(
         `the handover message is not the handover head, the trust line, and exactly the edited text ${JSON.stringify(EDITED_HANDOVER)}: ${JSON.stringify(handedText)}`,
       );
@@ -3784,7 +4147,9 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
           for (let i = from; i < run.requests.length; i++) {
             const request = run.requests[i];
             if (request?.["model"] !== UI_MODEL_ID) continue;
-            const line = newUserText(request)?.split("\n").find((part) => part.endsWith(focusProbe));
+            const line = newUserText(request)
+              ?.split("\n")
+              .find((part) => part.endsWith(focusProbe));
             if (line !== undefined) {
               actual = line;
               return true;
@@ -3828,7 +4193,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   const finalScan = async (attributed: readonly Attributed[]): Promise<void> => {
     const problem = await finalLeakProblem(run, attributed);
     if (problem)
-      results.set(REGISTRY_CHECK, [results.get(REGISTRY_CHECK), problem].filter(Boolean).join("; "));
+      results.set(
+        REGISTRY_CHECK,
+        [results.get(REGISTRY_CHECK), problem].filter(Boolean).join("; "),
+      );
   };
   try {
     const screen = new TerminalOmp(
@@ -3857,7 +4225,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       const rpc = started.peer;
       if (rpc.pid !== undefined) {
         peer = { kind: "open", handle: rpc };
-        peerAttributed.push({ label: "peer", registration: { processId: rpc.pid, cwd: run.workDir } });
+        peerAttributed.push({
+          label: "peer",
+          registration: { processId: rpc.pid, cwd: run.workDir },
+        });
       }
       await started.ready;
       // Both omp processes are live: the TUI omp shows its footer, and the peer waits for RPC commands.
@@ -3924,11 +4295,13 @@ try {
   const outcome =
     command === "hooks"
       ? await hooks()
-      : command === "talk"
-        ? await talkMode()
-        : command === "talk-ui"
-          ? await talkUiMode()
-          : await smoke();
+      : command === "agents"
+        ? await agentsMode()
+        : command === "talk"
+          ? await talkMode()
+          : command === "talk-ui"
+            ? await talkUiMode()
+            : await smoke();
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup.
   const removed = reportCleanup();
@@ -3939,8 +4312,7 @@ try {
         ? `the registry folder ${outcome.registry} still exists`
         : "";
   console.log(checkLine("registry-removed", kept));
-  exitCode =
-    removed && !kept && !outcome.lines.some((line) => line.startsWith("FAIL")) ? 0 : 1;
+  exitCode = removed && !kept && !outcome.lines.some((line) => line.startsWith("FAIL")) ? 0 : 1;
 } catch (error) {
   console.log(`FAIL ${error instanceof Error ? error.message : String(error)}`);
 } finally {

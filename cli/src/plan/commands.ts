@@ -44,11 +44,13 @@ import {
   changedLines,
   contractVersion,
   dependencyStep,
+  delegationLinesRemovedOnly,
   hasClosingKeyword,
   headerStrip,
   isPhaseLabel,
   labelsToRemove,
   LEGACY_MARKER,
+  liveDelegationLines,
   MARKER,
   normalizePlan,
   parentRowChildren,
@@ -377,14 +379,20 @@ const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIs
   const { nameWithOwner } = yield* currentRepository();
   const first = grantState(issue, goal, nameWithOwner);
   if (!("readParent" in first)) return first;
-  const parentRead = yield* Effect.result(readSnapshot(first.readParent, { comments: true }));
+  const parentRead = yield* Effect.result(
+    readSnapshot(first.readParent, { comments: true, parent: true }),
+  );
   const second = grantState(
     issue,
     goal,
     nameWithOwner,
     parentRead._tag === "Failure"
       ? { kind: "unreadable" }
-      : { kind: "read", events: authorityEvents(parentRead.success.issue) },
+      : {
+          kind: "read",
+          events: authorityEvents(parentRead.success.issue),
+          hasParent: Boolean(parentRead.success.issue.parent),
+        },
   );
   const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
   return state;
@@ -398,10 +406,13 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
   const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+  // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+  const authority = authorityEvents(issue).at(-1);
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
+    authority ? `authority: latest comment ${authority.id}` : "authority: none",
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),
@@ -519,6 +530,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const { issue, parsed, status } = yield* readWritablePlan(value, {
     history: true,
     comments: true,
+    parent: true,
   });
   const origin = yield* readOrigin(file, fileBytes);
   if (!origin)
@@ -554,13 +566,40 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   yield* printLine(headerStrip(issue, status));
   yield* printLine(`changed: ${changes.length} line(s)`);
   for (const line of changes) yield* printLine(line);
-  const changedWork =
+  let changedWork =
     reviewVerdicts(issue).plan === "pass" ? plannedWorkChanges(parsed, incomingPlan) : [];
+  // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
+  // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
+  if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
+    const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+    if (grant.line.startsWith("grant: ended by parent "))
+      changedWork = changedWork.filter((name) => name !== "Goal");
+  }
   const extra = changedWork.length
     ? [
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
+  // With more than one live delegation line, `show` reads no grant. The advice names the one line that a valid
+  // trusted grant event would put in force alone, or tells the user to remove the lines when no line has one.
+  const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
+  if (delegationLines.length > 1) {
+    let kept: { readonly line: string; readonly id: string } | undefined;
+    for (const line of delegationLines) {
+      const id = /^grant: in force \([a-z-]+\) by comment (\d+)$/.exec(
+        (yield* readGrantState(issue, line)).line,
+      )?.[1];
+      if (id !== undefined) {
+        kept = { line, id };
+        break;
+      }
+    }
+    extra.push(
+      kept
+        ? `the Goal has ${delegationLines.length} live delegation lines; keep only the line that matches the grant event comment ${kept.id}, "${kept.line}", and remove the others`
+        : `the Goal has ${delegationLines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`,
+    );
+  }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(
       `check for new scope; move new work into a child plan (new --parent ${issue.number})`,

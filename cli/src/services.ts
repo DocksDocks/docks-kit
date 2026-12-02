@@ -1,8 +1,10 @@
-import { Context, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
+import { HostProcess } from "./engine-native/exec";
 import type { Logger } from "./engine-native/logger";
 import {
   makeEngineServices,
   type DependencyManager,
+  type EngineServices,
   type Platform,
 } from "./engine-native/services";
 
@@ -17,10 +19,23 @@ export class PlatformService extends Context.Service<PlatformService, Platform>(
   "docks-kit/Platform",
 ) {}
 
-const live = makeEngineServices();
+/** The three engine services of `services` as one layer. */
+export const engineServicesLayer = (
+  services: EngineServices,
+): Layer.Layer<LoggerService | DependencyManagerService | PlatformService> =>
+  Layer.mergeAll(
+    Layer.succeed(LoggerService, services.logger),
+    Layer.succeed(DependencyManagerService, services.deps),
+    Layer.succeed(PlatformService, services.platform),
+  );
 
-export const EngineServicesLive = Layer.mergeAll(
-  Layer.succeed(LoggerService, live.logger),
-  Layer.succeed(DependencyManagerService, live.deps),
-  Layer.succeed(PlatformService, live.platform),
-);
+/**
+ * The live engine services and the process service. The version reads of the
+ * dependency manager run through the same `HostProcess` as the passes.
+ */
+export const EngineServicesLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const process = yield* HostProcess;
+    return engineServicesLayer(makeEngineServices({ process }));
+  }),
+).pipe(Layer.provideMerge(HostProcess.layer));

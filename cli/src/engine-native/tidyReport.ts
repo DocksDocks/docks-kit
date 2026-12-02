@@ -1,19 +1,24 @@
 /**
  * Read-only report of disk and memory use that `docks-kit tidy --apply` does
  * not remove. The report runs only listing and measuring commands. Each
- * section runs on its own; a failure becomes one `unavailable: <message>` line.
+ * section runs on its own; a failure or a defect becomes one
+ * `unavailable: <message>` line.
  */
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { Cause, Effect, FileSystem, Option, Schema } from "effect";
+
+import { errorMessage } from "./errorText";
+import { nodeError, readTextKeepingBom } from "./fileText";
+import { parseJson } from "./jq";
 import { isSameOrInside } from "./scratch";
 import { runBounded } from "./syncConcurrency";
 import {
   agentRoots,
+  causeMessage,
   commandName,
   DAY_MS,
   defaultBranchRef,
-  errorMessage,
   firstLine,
   HOUR_MS,
   listWorktreeCandidates,
@@ -32,6 +37,7 @@ import {
   worktreeRepository,
   type DockerAccess,
   type ProcessRow,
+  type TidyFailure,
   type TidyHost,
   type TidyInputs,
 } from "./tidy";
@@ -40,6 +46,25 @@ export interface TidyReportSection {
   readonly title: string;
   readonly lines: ReadonlyArray<string>;
 }
+
+/**
+ * A report section cannot be built. `message` is its `unavailable:` text;
+ * `cause` is the Node error of a failed read when one exists.
+ */
+class ReportSectionFailed extends Schema.TaggedError<
+  ReportSectionFailed,
+  { readonly brand: unique symbol }
+>()("ReportSectionFailed", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** The lines of one section, or its failure. */
+type SectionLines = Effect.Effect<
+  ReadonlyArray<string>,
+  TidyFailure | ReportSectionFailed,
+  FileSystem.FileSystem
+>;
 
 const REPORT_PROCESS_AGE_MS = 12 * HOUR_MS;
 const RECENT_MS = 30 * DAY_MS;
@@ -92,28 +117,34 @@ function formatAge(ms: number): string {
   return ms < 2 * DAY_MS ? `${Math.floor(ms / HOUR_MS)} h` : `${Math.floor(ms / DAY_MS)} d`;
 }
 
-/** Disk use of one path in KiB, from `du -sk`. A partial read (exit 1) still counts. */
-async function sizeKb(path: string, host: TidyHost): Promise<number> {
-  const result = await host.run("du", ["-sk", path]);
-  const kb = Number.parseInt(result.stdout.trim().split(/\s+/)[0] ?? "", 10);
-  if (Number.isFinite(kb)) return kb;
-  throw new Error(result.missing ? "du is not on PATH" : `du ${path}: ${firstLine(result)}`);
+/** The `lstat` mtime in ms, or `undefined` when the information has none. */
+function mtimeMs(info: { readonly mtime: Option.Option<Date> }): number | undefined {
+  return Option.getOrUndefined(Option.map(info.mtime, (mtime) => mtime.getTime()));
 }
 
+/** Disk use of one path in KiB, from `du -sk`. A partial read (exit 1) still counts. */
+const sizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
+  const result = yield* host.run("du", ["-sk", path]);
+  const kb = Number.parseInt(result.stdout.trim().split(/\s+/)[0] ?? "", 10);
+  if (Number.isFinite(kb)) return kb;
+  return yield* new ReportSectionFailed({
+    message: result.missing ? "du is not on PATH" : `du ${path}: ${firstLine(result)}`,
+  });
+});
+
 /** `<size>  <path>` lines for the paths that exist, plus their hints in order. */
-async function sizeLines(
+const sizeLines = Effect.fnUntraced(function* (
   entries: ReadonlyArray<{ readonly path: string; readonly hint?: string }>,
   home: string,
   host: TidyHost,
-): Promise<Array<string>> {
-  const present = entries
-    .map((entry) => ({
-      ...entry,
-      path: entry.path.startsWith("/") ? entry.path : join(home, entry.path),
-    }))
-    .filter((entry) => lstatOrUndefined(entry.path)?.isDirectory() === true);
-  const sizes = await runBounded(
-    present.map((entry) => () => sizeKb(entry.path, host)),
+) {
+  const present: Array<{ readonly path: string; readonly hint?: string }> = [];
+  for (const entry of entries) {
+    const path = entry.path.startsWith("/") ? entry.path : join(home, entry.path);
+    if ((yield* lstatOrUndefined(path))?.type === "Directory") present.push({ ...entry, path });
+  }
+  const sizes = yield* runBounded(
+    present.map((entry) => sizeKb(entry.path, host)),
     3,
   );
   const hints = [
@@ -123,17 +154,26 @@ async function sizeLines(
     ...present.map((entry, index) => `${formatKb(sizes[index]!)}  ${entry.path}`),
     ...hints.map((hint) => `hint: ${hint}`),
   ];
-}
+});
 
 // --------------------------------------------------------------- sections ----
 
-async function memorySection(
+const memorySection = Effect.fnUntraced(function* (
   rows: ReadonlyArray<ProcessRow> | undefined,
   host: TidyHost,
-): Promise<Array<string>> {
+) {
   const lines: Array<string> = [];
   if (process.platform === "linux") {
-    const meminfo = readFileSync("/proc/meminfo", "utf8");
+    const fs = yield* FileSystem.FileSystem;
+    const meminfo = yield* fs.readFileString("/proc/meminfo").pipe(
+      Effect.mapError((error) => {
+        const cause = nodeError(error);
+        return new ReportSectionFailed({
+          message: errorMessage(cause),
+          cause,
+        });
+      }),
+    );
     const field = (name: string): number | undefined => {
       const match = new RegExp(`^${name}:\\s+(\\d+) kB`, "m").exec(meminfo);
       return match === null ? undefined : Number(match[1]);
@@ -143,8 +183,11 @@ async function memorySection(
     if (total !== undefined && free !== undefined) {
       lines.push(`swap: ${formatKb(total - free)} used of ${formatKb(total)}`);
     }
-    const mounts = ["/tmp", "/dev/shm"].filter((path) => lstatOrUndefined(path) !== undefined);
-    const df = await host.run("df", ["-kP", ...mounts]);
+    const mounts: Array<string> = [];
+    for (const path of ["/tmp", "/dev/shm"]) {
+      if ((yield* lstatOrUndefined(path)) !== undefined) mounts.push(path);
+    }
+    const df = yield* host.run("df", ["-kP", ...mounts]);
     if (df.code !== 0) lines.push(`unavailable: df: ${firstLine(df)}`);
     else {
       const dfRows = df.stdout
@@ -173,11 +216,11 @@ async function memorySection(
     lines.push("hint: close idle omp sessions");
   }
   return lines;
-}
+});
 
-async function temporarySection(host: TidyHost, now: number): Promise<Array<string>> {
+const temporarySection = Effect.fnUntraced(function* (host: TidyHost, now: number) {
   const uid = process.getuid?.();
-  const roots = [...new Set(TEMP_ROOTS.map((root) => normalizePath(root)))];
+  const roots = [...new Set(yield* Effect.forEach(TEMP_ROOTS, (root) => normalizePath(root)))];
   const entries: Array<{
     readonly path: string;
     readonly ageMs: number;
@@ -185,21 +228,26 @@ async function temporarySection(host: TidyHost, now: number): Promise<Array<stri
     readonly kb: number;
   }> = [];
   for (const root of roots) {
-    for (const name of sortedEntries(root)) {
+    for (const name of yield* sortedEntries(root)) {
       const path = join(root, name);
-      const stats = lstatOrUndefined(path);
-      if (stats === undefined || (uid !== undefined && stats.uid !== uid)) continue;
+      const stats = yield* lstatOrUndefined(path);
+      if (stats === undefined) continue;
+      const owner = Option.getOrUndefined(stats.uid);
+      if (uid !== undefined && owner !== uid) continue;
+      const mtime = mtimeMs(stats);
+      if (mtime === undefined) continue;
+      const blocks = Option.getOrElse(stats.blocks, () => 0n);
       entries.push({
         path,
-        ageMs: now - stats.mtimeMs,
-        directory: stats.isDirectory(),
-        kb: Math.ceil((stats.blocks * 512) / 1024),
+        ageMs: now - mtime,
+        directory: stats.type === "Directory",
+        kb: Math.ceil((Number(blocks) * 512) / 1024),
       });
     }
   }
   const directories = entries.filter((entry) => entry.directory);
-  const sizes = await runBounded(
-    directories.map((entry) => () => sizeKb(entry.path, host)),
+  const sizes = yield* runBounded(
+    directories.map((entry) => sizeKb(entry.path, host)),
     3,
   );
   const measured = [
@@ -214,12 +262,12 @@ async function temporarySection(host: TidyHost, now: number): Promise<Array<stri
     ),
     "hint: docks-kit scratch remove <path> removes an entry that an agent created",
   ];
-}
+});
 
 /** Listening TCP ports per PID, from `ss -ltnpH`. */
-async function listeningPorts(host: TidyHost): Promise<Map<number, Set<string>>> {
+const listeningPorts = Effect.fnUntraced(function* (host: TidyHost) {
   const ports = new Map<number, Set<string>>();
-  const result = await host.run("ss", ["-ltnpH"]);
+  const result = yield* host.run("ss", ["-ltnpH"]);
   if (result.code !== 0) return ports;
   for (const line of result.stdout.split("\n")) {
     const local = line.trim().split(/\s+/)[3];
@@ -231,31 +279,35 @@ async function listeningPorts(host: TidyHost): Promise<Map<number, Set<string>>>
     }
   }
   return ports;
-}
+});
 
-async function processSection(
+const processSection = Effect.fnUntraced(function* (
   rows: ReadonlyArray<ProcessRow> | undefined,
   territory: ReadonlyArray<string>,
   host: TidyHost,
-): Promise<Array<string>> {
+) {
   if (rows === undefined) return [`unavailable: ${PROCESS_LIST_UNAVAILABLE}`];
   const parents = orphanParents(rows);
-  const selected = rows.filter((row) => {
+  const selected: Array<ProcessRow> = [];
+  for (const row of rows) {
     // The report never suggests `kill` for the agent harness, its launcher, or the kit.
-    if (row.ageMs < REPORT_PROCESS_AGE_MS || isProtectedProcess(row)) return false;
+    if (row.ageMs < REPORT_PROCESS_AGE_MS || isProtectedProcess(row)) continue;
     const names = row.args
       .split(/\s+/)
       .map((word) => word.slice(word.lastIndexOf("/") + 1))
       .join(" ");
     const devOrphan = parents.has(row.ppid) && DEV_PROCESS.test(names);
-    if (devOrphan) return true;
-    if (row.cwd === undefined) return false;
-    const cwd = normalizePath(row.cwd);
-    return territory.some((root) => isSameOrInside(root, cwd));
-  });
+    if (devOrphan) {
+      selected.push(row);
+      continue;
+    }
+    if (row.cwd === undefined) continue;
+    const cwd = yield* normalizePath(row.cwd);
+    if (territory.some((root) => isSameOrInside(root, cwd))) selected.push(row);
+  }
   if (selected.length === 0) return [];
   const ports =
-    process.platform === "linux" ? await listeningPorts(host) : new Map<number, Set<string>>();
+    process.platform === "linux" ? yield* listeningPorts(host) : new Map<number, Set<string>>();
   return [
     ...selected.map((row) => {
       const listening = [...(ports.get(row.pid) ?? [])];
@@ -264,19 +316,25 @@ async function processSection(
     }),
     "hint: kill <pid> after you confirm that nothing uses it",
   ];
-}
+});
 
-async function dockerSection(host: TidyHost, docker: DockerAccess): Promise<Array<string>> {
-  if (docker.kind === "missing") throw new Error("docker is not on PATH");
+const dockerSection = Effect.fnUntraced(function* (host: TidyHost, docker: DockerAccess) {
+  if (docker.kind === "missing") {
+    return yield* new ReportSectionFailed({ message: "docker is not on PATH" });
+  }
   const runDocker = localDocker(host, docker);
-  if (runDocker === undefined) throw new Error(notLocalMessage(docker.endpoint));
-  const result = await runDocker([
+  if (runDocker === undefined) {
+    return yield* new ReportSectionFailed({ message: notLocalMessage(docker.endpoint) });
+  }
+  const result = yield* runDocker([
     "system",
     "df",
     "--format",
     "{{.Type}}\\t{{.Size}}\\t{{.Reclaimable}}",
   ]);
-  if (result.code !== 0) throw new Error(`docker system df: ${firstLine(result)}`);
+  if (result.code !== 0) {
+    return yield* new ReportSectionFailed({ message: `docker system df: ${firstLine(result)}` });
+  }
   return result.stdout
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -288,26 +346,25 @@ async function dockerSection(host: TidyHost, docker: DockerAccess): Promise<Arra
         ...(hint === undefined ? [] : [`hint: ${hint}`]),
       ];
     });
-}
+});
 
-async function trashSection(home: string, host: TidyHost): Promise<Array<string>> {
-  if (process.platform === "darwin") return sizeLines([{ path: ".Trash" }], home, host);
+const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) {
+  if (process.platform === "darwin") return yield* sizeLines([{ path: ".Trash" }], home, host);
   const files = join(home, ".local", "share", "Trash", "files");
-  const lines = await sizeLines([{ path: files }], home, host);
+  const lines = yield* sizeLines([{ path: files }], home, host);
   if (lines.length === 0) return [];
   const info = join(home, ".local", "share", "Trash", "info");
   let oldest: string | undefined;
-  for (const name of sortedEntries(info)) {
+  for (const name of yield* sortedEntries(info)) {
     if (!name.endsWith(".trashinfo")) continue;
-    try {
-      const date = /^DeletionDate=(.+)$/m.exec(readFileSync(join(info, name), "utf8"))?.[1]?.trim();
-      if (date !== undefined && (oldest === undefined || date < oldest)) oldest = date;
-    } catch {
-      // An unreadable entry does not change the oldest date.
-    }
+    // An unreadable entry does not change the oldest date.
+    const text = yield* readTextKeepingBom(join(info, name)).pipe(Effect.option);
+    if (Option.isNone(text)) continue;
+    const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
+    if (date !== undefined && (oldest === undefined || date < oldest)) oldest = date;
   }
   if (oldest !== undefined) lines.push(`oldest item deleted ${oldest}`);
-  const setting = await host.run("gsettings", [
+  const setting = yield* host.run("gsettings", [
     "get",
     "org.gnome.desktop.privacy",
     "remove-old-trash-files",
@@ -316,35 +373,35 @@ async function trashSection(home: string, host: TidyHost): Promise<Array<string>
     lines.push("hint: gsettings set org.gnome.desktop.privacy remove-old-trash-files true");
   }
   return lines;
-}
+});
 
-async function gitSection(
+const gitSection = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   worktreeRoot: string | undefined,
   host: TidyHost,
-): Promise<Array<string>> {
+) {
   const repos = new Set<string>();
   if (inputs.repo !== undefined) {
-    const repo = await mainRepository(inputs.repo, host);
+    const repo = yield* mainRepository(inputs.repo, host);
     if (repo !== undefined) repos.add(repo);
   } else {
-    const listing = await listWorktreeCandidates(inputs, host);
+    const listing = yield* listWorktreeCandidates(inputs, host);
     for (const candidate of listing.candidates) {
       if (candidate.admin === undefined) continue;
-      const repo = await worktreeRepository(candidate.path, candidate.admin, host);
+      const repo = yield* worktreeRepository(candidate.path, candidate.admin, host);
       if (repo !== undefined) repos.add(repo);
     }
   }
   const lines: Array<string> = [];
   for (const repo of [...repos].sort()) {
-    const worktrees = (await repositoryWorktrees(repo, host)) ?? [];
-    const ref = await defaultBranchRef(repo, host);
+    const worktrees = (yield* repositoryWorktrees(repo, host)) ?? [];
+    const ref = yield* defaultBranchRef(repo, host);
     if (ref !== undefined) {
       const defaultBranch = ref.replace(/^refs\/remotes\/[^/]+\//, "");
       const checkedOut = new Set(
         worktrees.flatMap((entry) => (entry.branch === undefined ? [] : [shortRef(entry.branch)])),
       );
-      const merged = await host.git([
+      const merged = yield* host.git([
         "-C",
         repo,
         "branch",
@@ -363,7 +420,7 @@ async function gitSection(
         lines.push("hint: git branch -d <branch>");
       }
     }
-    const stash = await host.git(["-C", repo, "stash", "list"]);
+    const stash = yield* host.git(["-C", repo, "stash", "list"]);
     const stashes = stash.stdout.split("\n").filter((line) => line.trim() !== "").length;
     if (stash.code === 0 && stashes > 0) lines.push(`${repo}: stash entries: ${stashes}`);
     const outside = worktrees
@@ -379,24 +436,27 @@ async function gitSection(
     }
   }
   return lines;
-}
+});
 
 /** Names in `directory` whose entry changed in the last 30 days. */
-function recentNames(
+const recentNames = Effect.fnUntraced(function* (
   directory: string,
   now: number,
   keep: (name: string) => boolean,
-): Array<string> {
-  return sortedEntries(directory).filter((name) => {
-    if (!keep(name)) return false;
-    const stats = lstatOrUndefined(join(directory, name));
-    return stats !== undefined && now - stats.mtimeMs <= RECENT_MS;
-  });
-}
+) {
+  const names: Array<string> = [];
+  for (const name of yield* sortedEntries(directory)) {
+    if (!keep(name)) continue;
+    const stats = yield* lstatOrUndefined(join(directory, name));
+    const mtime = stats === undefined ? undefined : mtimeMs(stats);
+    if (mtime !== undefined && now - mtime <= RECENT_MS) names.push(name);
+  }
+  return names;
+});
 
-async function scheduledSection(home: string, host: TidyHost, now: number): Promise<Array<string>> {
+const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHost, now: number) {
   const lines: Array<string> = [];
-  const crontab = await host.run("crontab", ["-l"]);
+  const crontab = yield* host.run("crontab", ["-l"]);
   if (crontab.code === 0) {
     const entries = crontab.stdout
       .split("\n")
@@ -406,8 +466,10 @@ async function scheduledSection(home: string, host: TidyHost, now: number): Prom
   }
   const units =
     process.platform === "darwin"
-      ? recentNames(join(home, "Library", "LaunchAgents"), now, (name) => name.endsWith(".plist"))
-      : recentNames(join(home, ".config", "systemd", "user"), now, (name) =>
+      ? yield* recentNames(join(home, "Library", "LaunchAgents"), now, (name) =>
+          name.endsWith(".plist"),
+        )
+      : yield* recentNames(join(home, ".config", "systemd", "user"), now, (name) =>
           /\.(service|timer|path)$/.test(name),
         );
   if (units.length > 0) {
@@ -415,95 +477,111 @@ async function scheduledSection(home: string, host: TidyHost, now: number): Prom
     lines.push(`${label} changed in the last 30 days: ${units.join(", ")}`);
   }
   return lines;
-}
+});
 
 /**
  * Bun keeps the packages that `bun add -g` installed in the dependencies of
  * its global `package.json`; its `node_modules` also holds their dependencies.
  */
-function bunGlobalPackages(home: string): Array<string> {
-  try {
-    const manifest: unknown = JSON.parse(
-      readFileSync(join(home, ".bun", "install", "global", "package.json"), "utf8"),
-    );
-    const dependencies =
-      typeof manifest === "object" && manifest !== null && "dependencies" in manifest
-        ? manifest.dependencies
-        : undefined;
-    return typeof dependencies === "object" && dependencies !== null
-      ? Object.keys(dependencies).sort()
-      : [];
-  } catch {
-    return [];
-  }
-}
+const bunGlobalPackages = Effect.fnUntraced(function* (home: string) {
+  const text = yield* readTextKeepingBom(
+    join(home, ".bun", "install", "global", "package.json"),
+  ).pipe(Effect.option);
+  const manifest = Option.isNone(text) ? undefined : parseJson(text.value);
+  const dependencies =
+    typeof manifest === "object" && manifest !== null && "dependencies" in manifest
+      ? manifest["dependencies"]
+      : undefined;
+  return typeof dependencies === "object" && dependencies !== null
+    ? Object.keys(dependencies).sort()
+    : [];
+});
 
-async function globalSection(home: string, host: TidyHost, now: number): Promise<Array<string>> {
+const globalSection = Effect.fnUntraced(function* (home: string, host: TidyHost, now: number) {
   const keep = (name: string): boolean => name !== ".bin" && name !== ".cache";
   const lines: Array<string> = [];
   const bunModules = join(home, ".bun", "install", "global", "node_modules");
-  const bun = bunGlobalPackages(home).filter((name) => {
-    const stats = lstatOrUndefined(join(bunModules, name));
-    return stats !== undefined && now - stats.mtimeMs <= RECENT_MS;
-  });
+  const bun: Array<string> = [];
+  for (const name of yield* bunGlobalPackages(home)) {
+    const stats = yield* lstatOrUndefined(join(bunModules, name));
+    const mtime = stats === undefined ? undefined : mtimeMs(stats);
+    if (mtime !== undefined && now - mtime <= RECENT_MS) bun.push(name);
+  }
   if (bun.length > 0)
     lines.push(`bun global installs changed in the last 30 days: ${bun.join(", ")}`);
-  const npmRoot = await host.run("npm", ["root", "-g"]);
+  const npmRoot = yield* host.run("npm", ["root", "-g"]);
   const root = npmRoot.code === 0 ? npmRoot.stdout.trim() : "";
   if (root !== "") {
-    const npm = recentNames(root, now, keep);
+    const npm = yield* recentNames(root, now, keep);
     if (npm.length > 0)
       lines.push(`npm global installs changed in the last 30 days: ${npm.join(", ")}`);
   }
   return lines;
-}
+});
 
-async function section(
+/**
+ * One section: its lines, or none when it has no line. A failure or a defect
+ * becomes `unavailable: <message>`; an interruption stays an interruption.
+ */
+function section(
   title: string,
-  build: () => Promise<ReadonlyArray<string>>,
-): Promise<TidyReportSection | undefined> {
-  try {
-    const lines = await build();
-    return lines.length === 0 ? undefined : { title, lines };
-  } catch (cause) {
-    return { title, lines: [`unavailable: ${errorMessage(cause)}`] };
-  }
+  build: SectionLines,
+): Effect.Effect<TidyReportSection | undefined, never, FileSystem.FileSystem> {
+  return build.pipe(
+    Effect.map((lines) => (lines.length === 0 ? undefined : { title, lines })),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({ title, lines: [`unavailable: ${causeMessage(cause)}`] }),
+    ),
+  );
 }
 
 /**
  * Build the report sections in their fixed order; a section with no lines is
  * left out. `docker` is the access that the plan of the same run resolved.
+ * The sections run concurrently.
  */
-export async function buildTidyReport(
+export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
   inputs: TidyInputs,
   host: TidyHost,
   docker: DockerAccess,
-): Promise<ReadonlyArray<TidyReportSection>> {
+): Effect.fn.Return<ReadonlyArray<TidyReportSection>, never, FileSystem.FileSystem> {
   if (process.platform === "win32") {
     return [{ title: "Report", lines: ["docks-kit tidy --report supports Linux and macOS"] }];
   }
   const now = host.now();
-  const home = normalizePath(inputs.home);
-  const roots = agentRoots(inputs);
-  const rows = await host.processes().catch(() => undefined);
+  const home = yield* normalizePath(inputs.home);
+  const roots = yield* agentRoots(inputs);
+  // A failed process list, a defect included, is an unavailable list.
+  const rows = yield* host
+    .processes()
+    .pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
+      ),
+    );
   // A process cwd keeps the spelling that it has when the path is gone, so
   // each temporary root counts in both its typed and its real spelling.
-  const territory = [
-    roots.worktreeRoot,
-    roots.scratchRoot,
-    ...TEMP_ROOTS.flatMap((root) => [root, normalizePath(root)]),
-  ].filter((path): path is string => path !== undefined);
-  const sections = await Promise.all([
-    section("Memory", () => memorySection(rows, host)),
-    section("Temporary directories", () => temporarySection(host, now)),
-    section("Processes", () => processSection(rows, territory, host)),
-    section("Docker", () => dockerSection(host, docker)),
-    section("Package and tool caches", () => sizeLines(CACHES, home, host)),
-    section("Trash", () => trashSection(home, host)),
-    section("Git", () => gitSection(inputs, roots.worktreeRoot, host)),
-    section("Agent histories", () => sizeLines(HISTORIES, home, host)),
-    section("Scheduled jobs and services", () => scheduledSection(home, host, now)),
-    section("Global installs", () => globalSection(home, host, now)),
-  ]);
+  const territory: Array<string> = [];
+  for (const root of [roots.worktreeRoot, roots.scratchRoot]) {
+    if (root !== undefined) territory.push(root);
+  }
+  for (const root of TEMP_ROOTS) territory.push(root, yield* normalizePath(root));
+  const sections = yield* Effect.all(
+    [
+      section("Memory", memorySection(rows, host)),
+      section("Temporary directories", temporarySection(host, now)),
+      section("Processes", processSection(rows, territory, host)),
+      section("Docker", dockerSection(host, docker)),
+      section("Package and tool caches", sizeLines(CACHES, home, host)),
+      section("Trash", trashSection(home, host)),
+      section("Git", gitSection(inputs, roots.worktreeRoot, host)),
+      section("Agent histories", sizeLines(HISTORIES, home, host)),
+      section("Scheduled jobs and services", scheduledSection(home, host, now)),
+      section("Global installs", globalSection(home, host, now)),
+    ],
+    { concurrency: "unbounded" },
+  );
   return sections.filter((entry): entry is TidyReportSection => entry !== undefined);
-}
+});

@@ -21,7 +21,10 @@
         "allowedUnstableApis": [
           "effect/cli",
           "effect/Terminal",
+          "effect/FileSystem#FileSystem",
           "effect/FileSystem#layerNoop",
+          "effect/PlatformError#PlatformError",
+          "effect/PlatformError#systemError",
           "effect/Path#layer",
           "@effect/platform-bun/BunRuntime#runMain",
           "@effect/platform-bun/BunServices#layer"
@@ -35,6 +38,6 @@
     "test/**/*.ts",
     "scripts/**/*.ts",
     "talk/**/*.ts",
-    "../SoT/.omp/plugin/extensions/*.ts"
+    "../SoT/.omp/plugin/extensions/*-core.ts"
   ]
 }

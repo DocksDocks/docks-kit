@@ -1,4 +1,6 @@
 import { resolve } from "node:path";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +10,7 @@ import {
   type TidyHost,
   type TidyInputs,
 } from "../../src/engine-native/tidy";
+import { HostProcess } from "../../src/engine-native/exec";
 import { buildTidyReport, type TidyReportSection } from "../../src/engine-native/tidyReport";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
@@ -60,19 +63,27 @@ const ROWS: ReadonlyArray<ProcessRow> = [
 ];
 
 function stubHost(processes: ReadonlyArray<ProcessRow> | undefined): TidyHost {
-  const real = defaultTidyHost();
+  const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
   const missing = { code: null, stdout: "", stderr: "", missing: true };
   return {
     git: real.git,
-    docker: async (args) => {
-      dockerCalls.push(args);
-      return { code: 0, stdout: "Build Cache\t8.9GB\t5.2GB\n", stderr: "", missing: false };
-    },
-    dockerEndpoint: async () => missing,
-    run: async () => missing,
-    processes: async () => processes,
+    docker: (args) =>
+      Effect.sync(() => {
+        dockerCalls.push(args);
+        return { code: 0, stdout: "Build Cache\t8.9GB\t5.2GB\n", stderr: "", missing: false };
+      }),
+    dockerEndpoint: () => Effect.succeed(missing),
+    run: () => Effect.succeed(missing),
+    processes: () => Effect.succeed(processes),
     now: () => Date.now(),
   };
+}
+
+/** Build the report with the Bun services, as the CLI does. */
+function report(host: TidyHost, docker: DockerAccess): Promise<ReadonlyArray<TidyReportSection>> {
+  return Effect.runPromise(
+    buildTidyReport(inputs, host, docker).pipe(Effect.provide(BunServices.layer)),
+  );
 }
 
 function sectionLines(
@@ -97,7 +108,7 @@ afterAll(() => {
 
 describe("buildTidyReport", () => {
   it.runIf(WINDOWS)("reports that Windows is not supported", async () => {
-    expect(await buildTidyReport(inputs, stubHost(ROWS), NO_DOCKER)).toEqual([
+    expect(await report(stubHost(ROWS), NO_DOCKER)).toEqual([
       { title: "Report", lines: ["docks-kit tidy --report supports Linux and macOS"] },
     ]);
   });
@@ -105,7 +116,7 @@ describe("buildTidyReport", () => {
   it.skipIf(WINDOWS)(
     "lists old orphaned tools and old processes in temporary directories",
     async () => {
-      const sections = await buildTidyReport(inputs, stubHost(ROWS), NO_DOCKER);
+      const sections = await report(stubHost(ROWS), NO_DOCKER);
       const lines = sectionLines(sections, "Processes");
       const pids = lines.map((line) => line.split(" ")[0]);
 
@@ -124,7 +135,7 @@ describe("buildTidyReport", () => {
   );
 
   it.skipIf(WINDOWS)("says when the process list is unavailable", async () => {
-    const sections = await buildTidyReport(inputs, stubHost(undefined), NO_DOCKER);
+    const sections = await report(stubHost(undefined), NO_DOCKER);
 
     expect(sectionLines(sections, "Processes")).toEqual(["unavailable: process list unavailable"]);
     expect(sectionLines(sections, "Memory")).toContain("unavailable: process list unavailable");
@@ -133,7 +144,7 @@ describe("buildTidyReport", () => {
   it.skipIf(WINDOWS)(
     "lists merged branches without a branch that a worktree checks out",
     async () => {
-      const lines = sectionLines(await buildTidyReport(inputs, stubHost([]), NO_DOCKER), "Git");
+      const lines = sectionLines(await report(stubHost([]), NO_DOCKER), "Git");
 
       expect(lines).toContain(
         `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
@@ -145,7 +156,7 @@ describe("buildTidyReport", () => {
   it.skipIf(WINDOWS)("never calls Docker through an endpoint that is not local", async () => {
     dockerCalls.length = 0;
     const remote: DockerAccess = { kind: "not-local", endpoint: "ssh://prod" };
-    const sections = await buildTidyReport(inputs, stubHost([]), remote);
+    const sections = await report(stubHost([]), remote);
 
     expect(sectionLines(sections, "Docker")).toEqual([
       "unavailable: docker endpoint ssh://prod is not local",
@@ -156,7 +167,7 @@ describe("buildTidyReport", () => {
   it.skipIf(WINDOWS)("puts the verified endpoint first on each Docker call", async () => {
     dockerCalls.length = 0;
     const local: DockerAccess = { kind: "local", endpoint: LOCAL_ENDPOINT };
-    const sections = await buildTidyReport(inputs, stubHost([]), local);
+    const sections = await report(stubHost([]), local);
 
     expect(sectionLines(sections, "Docker")).toEqual([
       "Build Cache: 8.9GB, reclaimable 5.2GB",
@@ -165,4 +176,22 @@ describe("buildTidyReport", () => {
     expect(dockerCalls.length).toBeGreaterThan(0);
     for (const args of dockerCalls) expect(args.slice(0, 2)).toEqual(["--host", LOCAL_ENDPOINT]);
   });
+
+  it.skipIf(WINDOWS)(
+    "gives a section that dies its unavailable line and prints the other sections",
+    async () => {
+      const local: DockerAccess = { kind: "local", endpoint: LOCAL_ENDPOINT };
+      const host: TidyHost = {
+        ...stubHost([]),
+        docker: () => Effect.die(new Error("docker stub died")),
+      };
+
+      const sections = await report(host, local);
+
+      expect(sectionLines(sections, "Docker")).toEqual(["unavailable: docker stub died"]);
+      expect(sectionLines(sections, "Git")).toContain(
+        `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
+      );
+    },
+  );
 });

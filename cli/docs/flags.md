@@ -1,7 +1,13 @@
 # Flag reference
 
-Convention: global flags are unprefixed; a flag that touches one tool's
-deployed config is `--<tool>-<setting>`.
+Convention: flag names are unprefixed. The built-in flags `--help`,
+`--version`, `--log-level`, `--wizard`, and `--completions` apply to every
+command. The flags under Global flags apply to each subcommand that declares
+them, and each other subcommand flag belongs to its subcommand only. The root
+flags `--fast` and `--ultrafast` belong only to the bare `docks-kit` command
+(see Root tier flags). `plan`, `agent-docs`, and `skill` get their raw
+arguments, so put a kit-wide flag before those commands:
+`docks-kit plan --version` prints the plan usage, not the kit version.
 
 ## Sync
 
@@ -29,7 +35,7 @@ exit 2.
 
 | Variable | Effect |
 |----------|--------|
-| `DOCKS_KIT_SYNC_LOCK_WAIT_MS=<ms>` | Time that `sync`, `omp --fast`, and `omp --ultrafast` wait for another sync to release a sync lock. A non-negative safe integer in milliseconds (at most `9007199254740991`); unset or empty means `120000` (120 s). Any other value prints `DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer` and exits 2. |
+| `DOCKS_KIT_SYNC_LOCK_WAIT_MS=<ms>` | Time that `sync`, `--fast`, and `--ultrafast` wait for another sync to release a sync lock. A non-negative safe integer in milliseconds (at most `9007199254740991`); unset or empty means `120000` (120 s). Any other value prints `DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer` and exits 2. |
 
 ## Sync lock
 
@@ -62,9 +68,9 @@ runs never write the same files at once.
 - The locks cover the folder that the kit writes into, not the target of a
   symlinked file. Two homes whose `config.yml` (or another deployed file) links
   to one shared file can still overwrite the merge of each other.
-- `docks-kit omp --fast` and `docks-kit omp --ultrafast` check `config.yml`
-  before they take a lock. When the file is missing, they exit 2 and create no
-  omp folder. Otherwise they hold the sync lock and the omp agent folder lock
+- `docks-kit --fast` and `docks-kit --ultrafast` check `config.yml` before
+  they take a lock. When the file is missing, they exit 2 and create no omp
+  folder. Otherwise they hold the sync lock and the omp agent folder lock
   while they rewrite `config.yml`. The wait and the held line are those of a
   sync.
 - A sync checks its arguments before it takes a lock, so a held lock delays no
@@ -74,53 +80,47 @@ runs never write the same files at once.
   engine channel takes no lock either.
 - The lock goes when the run ends, also when the process is killed.
 
-## `omp` session flags
+## Root tier flags
+
+```
+docks-kit --fast                    # toggle omp fast mode, then exit
+docks-kit --ultrafast               # toggle omp ultrafast mode, then exit
+```
 
 | Flag | Effect |
 |------|--------|
-| `--model <selector>` | Session model for this run and later runs; rejected unless the live catalog reports zero input and output cost with `pricingStatus` `free` or `unknown`; recorded in `~/.docks-kit/kit.db` (table `omp_session`) |
-| `--pick` | Interactive picker over free catalog models; records the choice the same way |
-| `--fast` | Toggle `tier.openai` between `priority` and `none` in the deployed `~/.omp/agent/config.yml`, print the change, and exit; the same tier omp's `/fast on` selects for OpenAI and Codex models |
-| `--ultrafast` | Toggle `tier.openai` between `ultrafast` and `none` in the deployed `~/.omp/agent/config.yml`, print the change, and exit; the same tier omp's `/fast ultra` selects for OpenAI and Codex models |
+| `--fast` | Toggle `tier.openai` between `priority` and `none` in the deployed `config.yml` of the active omp agent folder, print the change, and exit; the same tier omp's `/fast on` selects for OpenAI and Codex models |
+| `--ultrafast` | Toggle `tier.openai` between `ultrafast` and `none` in the deployed `config.yml` of the active omp agent folder, print the change, and exit; the same tier omp's `/fast ultra` selects for OpenAI and Codex models |
 
-The launcher starts omp as
-`omp launch --config <overlay> --model <selector>[:<level>]`, followed by the
-remaining arguments in the same order. `docks-kit omp -p "..."` runs one
-prompt. `docks-kit omp --continue` resumes the previous session on the free
-model. A bare `docks-kit omp` opens an interactive session. `launch` makes omp
-read every forwarded word as message text, so no omp subcommand runs through
-the launcher; run `omp` directly for a subcommand.
+The active omp agent folder is the folder that `sync` deploys into. By
+default its file is `~/.omp/agent/config.yml`. A named profile (`OMP_PROFILE`,
+or the legacy `PI_PROFILE`) selects
+`<config root>/profiles/<name>/agent/config.yml`, and with the default profile
+`PI_CODING_AGENT_DIR` replaces the agent folder.
+[sync-layers.md](sync-layers.md) gives the full path resolution.
 
-The launcher rejects a forwarded `--config`, `--model`, `--smol`, `--slow`,
-`--plan`, `--models`, `--provider`, `--prewalk-into`, or `--plan-yolo-into`,
-in the `--flag value` and the `--flag=value` form and also after a `--`. It
-exits with code 2 before omp starts. The error names the flag and the
-recoveries: `--model <selector>` before the other arguments or `--pick` for a
-free model, and `omp` directly for a paid model. For a forwarded `--config`, it
-also names `PI_CONFIG_FILES` for another config file. The launcher sets
-`PI_SMOL_MODEL`, `PI_SLOW_MODEL`, and `PI_PLAN_MODEL` to the free role values,
-warns once for each exported value that it replaces, and appends the overlay
-to `PI_CONFIG_FILES`. See
-[omp-models.md](omp-models.md#free-session-launcher-docks-kit-omp) for the
-full policy and the paths that stay outside the launcher.
-
-The launcher changes no deployed file and never invokes `sync`, except for
-`--fast` and `--ultrafast`, which change only `tier.openai` and launch
-nothing. `--fast` over `ultrafast` selects `priority`. `--ultrafast` over
-`priority` selects `ultrafast`. Each of the two flags must be the only
-launcher flag and argument: with `--model`, `--pick`, the other flag, or a
-forwarded argument, the run exits 2 with
-`--<flag> toggles <flag> mode and exits; pass it alone`.
-The boundary opens at the first token that is neither a declared launcher
-flag nor a declared global flag. Declared flags stay with docks-kit and
-never reach omp:
-
-- `--model`, `--pick`, `--fast`, `--ultrafast`
-- `--help`, `--version`, `--log-level`, `--wizard`, `--completions`
-
-The same names, except `--model`, stay reachable on omp behind an explicit
-delimiter. `docks-kit omp -- --help` prints the help of `omp launch`. A
-forwarded `--model` stops the launcher with exit 2, also behind `--`.
+The two flags change only `tier.openai` and never invoke `sync`. `--fast`
+over `ultrafast` selects `priority`. `--ultrafast` over `priority` selects
+`ultrafast`. With both flags, the run prints
+`Pass either --fast or --ultrafast, not both` and exits 2 before it takes a
+lock or writes a file, also when `--help` or `--version` is given. With
+`--wizard`, a root tier flag exits 2 with
+`--wizard cannot run a root tier toggle; run docks-kit --fast or docks-kit --ultrafast directly`.
+In a `config.yml` whose root is a mapping, a `tier` that omp reads as absent,
+null, or a mapping can toggle; omp reads `tier:`, `tier: null`, and
+`tier: ~` as null. A refusal of `config.yml` (a missing file, invalid YAML,
+a root or a `tier` of another shape, an active legacy `serviceTier`, a
+rewrite that would change another setting as omp reads it, or a change by
+another writer during the check) leaves `config.yml` unchanged and exits 2; so does an invalid
+`DOCKS_KIT_SYNC_LOCK_WAIT_MS`, before any lock. A held lock, a lock that
+cannot be opened, or a failed read or write of `config.yml` exits 1 with its
+error.
+The flags take no value: `docks-kit --fast false` stops with
+`flag --fast does not take a value` and exit 2. The two flags belong to the
+`docks-kit` root command only. A subcommand does not accept them:
+`docks-kit sync --fast` stops with `unknown flag --fast for 'sync'` and
+exit 2. A bare `docks-kit` prints the command summary. To start a session,
+run `omp` directly.
 
 ## `scratch` and `tidy`
 

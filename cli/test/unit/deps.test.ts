@@ -2,41 +2,45 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEPENDENCIES,
   resolvePath,
   resolveVersion,
-  resolveVersionReading,
   VERSION_PROBE_LIMIT_MS,
   type ProbeExecutor,
 } from "../../src/engine-native/deps";
-import { capture, which, type CaptureOutcome } from "../../src/engine-native/exec";
+import { capture, HostProcess, which, type CaptureOutcome } from "../../src/engine-native/exec";
 import {
   makeDependencyManager,
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
 
+/** `capture` through the live process service. */
+const captured = (cmd: string, args: ReadonlyArray<string>) =>
+  Effect.runPromise(capture(cmd, args).pipe(Effect.provide(HostProcess.layer)));
+
 describe("DependencyManager registry", () => {
   it("captures successful stdout and strips only trailing newlines", async () => {
     await expect(
-      capture(process.execPath, ["-e", 'process.stdout.write(" kept  \\r\\n\\n")']),
+      captured(process.execPath, ["-e", 'process.stdout.write(" kept  \\r\\n\\n")']),
     ).resolves.toBe(" kept  ");
   });
 
   it("returns empty output for a non-zero exit", async () => {
     await expect(
-      capture(process.execPath, ["-e", 'process.stdout.write("discarded"); process.exitCode = 7']),
+      captured(process.execPath, ["-e", 'process.stdout.write("discarded"); process.exitCode = 7']),
     ).resolves.toBe("");
   });
 
   it("returns empty output for a spawn error", async () => {
-    await expect(capture("docks-kit-command-that-does-not-exist", [])).resolves.toBe("");
+    await expect(captured("docks-kit-command-that-does-not-exist", [])).resolves.toBe("");
   });
 
   it("returns empty output when spawn rejects invalid arguments synchronously", async () => {
-    await expect(capture("\0", [])).resolves.toBe("");
+    await expect(captured("\0", [])).resolves.toBe("");
   });
 
   it("resolves bare POSIX tools and Windows command shims from a real PATH directory", () => {
@@ -101,11 +105,11 @@ describe("DependencyManager registry", () => {
     const executable = "C:/tools/npm.cmd";
     const exec: ProbeExecutor = {
       commandExists: () => true,
-      capture: async () => "",
+      capture: () => Effect.succeed(""),
       which: (name) => (name === "npm" ? executable : ""),
     };
 
-    await expect(resolvePath(DEPENDENCIES.npm, exec, "win32")).resolves.toBe(executable);
+    expect(await Effect.runPromise(resolvePath(DEPENDENCIES.npm, exec, "win32"))).toBe(executable);
   });
 
   it("gives an executable Linux git hint", () => {
@@ -141,7 +145,7 @@ describe("DependencyManager registry", () => {
       sinks: { stderr: (chunk) => void warnings.push(stripVTControlCharacters(chunk)) },
     }).logger;
 
-    manager.warnMissing("npm", logger, "skipping the npm-global update");
+    Effect.runSync(manager.warnMissing("npm", logger, "skipping the npm-global update"));
 
     expect(warnings).toEqual([
       "[warn] npm not installed — ships with Node.js — install via https://nodejs.org (or your package manager) (skipping the npm-global update)\n",
@@ -154,7 +158,7 @@ describe("DependencyManager registry", () => {
   });
 
   it("does not capture a Bun version when Bun is absent", async () => {
-    const captureFn = vi.fn(async () => "");
+    const captureFn = vi.fn(() => Effect.succeed(""));
     const exec: ProbeExecutor = {
       commandExists: () => false,
       capture: captureFn,
@@ -163,7 +167,7 @@ describe("DependencyManager registry", () => {
     const version = DEPENDENCIES.bun.version;
     if (version === undefined) throw new Error("Bun version probe is not registered");
 
-    await expect(version(exec, "linux")).resolves.toBe("");
+    expect(await Effect.runPromise(version(exec, "linux"))).toBe("");
     expect(captureFn).not.toHaveBeenCalled();
   });
 
@@ -176,14 +180,15 @@ describe("DependencyManager registry", () => {
       process.env["BUN_INSTALL"] = "/custom-bun";
       const manager = makeDependencyManager(makePlatform("linux"), {
         commandExists: () => false,
-        capture: async (cmd, args) => {
-          calls.push([cmd, args]);
-          return "1.4.0";
-        },
+        capture: (cmd, args) =>
+          Effect.sync(() => {
+            calls.push([cmd, args]);
+            return "1.4.0";
+          }),
         which: (name) => (name === "/custom-bun/bin/bun" ? name : ""),
       });
 
-      await expect(manager.version("bun")).resolves.toBe("1.4.0");
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.0");
       expect(calls).toEqual([["/custom-bun/bin/bun", ["--version"]]]);
     } finally {
       if (previousHome === undefined) delete process.env["HOME"];
@@ -203,15 +208,16 @@ describe("DependencyManager registry", () => {
       const calls: Array<string> = [];
       const manager = makeDependencyManager(makePlatform("linux"), {
         commandExists: () => false,
-        capture: async (cmd) => {
-          calls.push(cmd);
-          return "1.4.5";
-        },
+        capture: (cmd) =>
+          Effect.sync(() => {
+            calls.push(cmd);
+            return "1.4.5";
+          }),
         which: (name) => (name === linked ? name : ""),
       });
 
-      expect(manager.probe("bun")).toEqual({ state: "present", path: linked });
-      await expect(manager.version("bun")).resolves.toBe("1.4.5");
+      expect(Effect.runSync(manager.probe("bun"))).toEqual({ state: "present", path: linked });
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.5");
       expect(calls).toEqual([linked]);
     } finally {
       vi.unstubAllEnvs();
@@ -227,12 +233,12 @@ describe("DependencyManager registry", () => {
       const windowsBun = "/fixture-home/.bun/bin/bun.exe";
       const manager = makeDependencyManager(makePlatform("win32"), {
         commandExists: () => false,
-        capture: async (cmd) => (cmd === windowsBun ? "1.4.5" : ""),
+        capture: (cmd) => Effect.succeed(cmd === windowsBun ? "1.4.5" : ""),
         which: (name) => (name === windowsBun ? name : ""),
       });
 
-      expect(manager.probe("bun")).toEqual({ state: "present", path: windowsBun });
-      await expect(manager.version("bun")).resolves.toBe("1.4.5");
+      expect(Effect.runSync(manager.probe("bun"))).toEqual({ state: "present", path: windowsBun });
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.5");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -250,7 +256,7 @@ describe("DependencyManager registry", () => {
       const fallback = "/fixture-home/.bun/bin/bun";
       const withFallback = makeDependencyManager(makePlatform("linux"), {
         commandExists: () => true,
-        capture: async () => "",
+        capture: () => Effect.succeed(""),
         which: (name) =>
           name === "bun"
             ? "relative/bin/bun"
@@ -258,14 +264,17 @@ describe("DependencyManager registry", () => {
               ? name
               : "",
       });
-      expect(withFallback.probe("bun")).toEqual({ state: "present", path: fallback });
+      expect(Effect.runSync(withFallback.probe("bun"))).toEqual({
+        state: "present",
+        path: fallback,
+      });
 
       const onlyRelative = makeDependencyManager(makePlatform("linux"), {
         commandExists: () => true,
-        capture: async () => "",
+        capture: () => Effect.succeed(""),
         which: (name) => (name === "bun" ? "relative/bin/bun" : ""),
       });
-      expect(onlyRelative.probe("bun")).toEqual({ state: "missing" });
+      expect(Effect.runSync(onlyRelative.probe("bun"))).toEqual({ state: "missing" });
     } finally {
       if (previousHome === undefined) delete process.env["HOME"];
       else process.env["HOME"] = previousHome;
@@ -279,63 +288,60 @@ describe("DependencyManager registry", () => {
   it("treats an executor's missing verdict as missing even if its PATH resolver finds a tool", async () => {
     const manager = makeDependencyManager(makePlatform("linux"), {
       commandExists: () => false,
-      capture: async () => "9.9.9",
+      capture: () => Effect.succeed("9.9.9"),
       which: () => "/host/git",
     });
 
-    expect(manager.probe("git")).toEqual({ state: "missing" });
-    await expect(manager.path("git")).resolves.toBe("");
+    expect(Effect.runSync(manager.probe("git"))).toEqual({ state: "missing" });
+    expect(await Effect.runPromise(manager.path("git"))).toBe("");
   });
 
   it("probes presence without running the version command", () => {
-    const captureVersion = vi.fn(async () => "9.9.9");
+    const captureVersion = vi.fn(() => Effect.succeed("9.9.9"));
     const manager = makeDependencyManager(makePlatform("linux"), {
       commandExists: () => true,
       capture: captureVersion,
       which: (name) => `/stub/${name}`,
     });
-    expect(manager.probe("git")).toEqual({ state: "present", path: "/stub/git" });
+    expect(Effect.runSync(manager.probe("git"))).toEqual({ state: "present", path: "/stub/git" });
     expect(captureVersion).not.toHaveBeenCalled();
   });
 
-  it("reports a version probe that does not answer within the limit as timed out", async () => {
+  it("reads a version probe that does not answer within the limit as no version", async () => {
     const bounded: Array<[string, ReadonlyArray<string>, number]> = [];
     const exec: ProbeExecutor = {
       commandExists: () => true,
-      capture: async () => "git version 2.53.0",
-      captureWithin: async (cmd, args, timeoutMs) => {
-        bounded.push([cmd, args, timeoutMs]);
-        return { kind: "timed-out" };
-      },
+      capture: () => Effect.succeed("git version 2.53.0"),
+      captureWithin: (cmd, args, timeoutMs) =>
+        Effect.sync(() => {
+          bounded.push([cmd, args, timeoutMs]);
+          return { kind: "timed-out" } as const;
+        }),
       which: (name) => `/stub/${name}`,
     };
 
-    await expect(resolveVersionReading(DEPENDENCIES.git, exec)).resolves.toEqual({
-      kind: "timed-out",
-    });
-    await expect(resolveVersion(DEPENDENCIES.git, exec)).resolves.toBe("");
-    expect(bounded).toEqual([
-      ["git", ["--version"], VERSION_PROBE_LIMIT_MS],
-      ["git", ["--version"], VERSION_PROBE_LIMIT_MS],
-    ]);
+    expect(await Effect.runPromise(resolveVersion(DEPENDENCIES.git, exec))).toBe("");
+    expect(bounded).toEqual([["git", ["--version"], VERSION_PROBE_LIMIT_MS]]);
   });
 
   it("reads the version from the bounded probe output, and an empty one from a failed probe", async () => {
     const answering = (outcome: CaptureOutcome): ProbeExecutor => ({
       commandExists: () => true,
-      capture: async () => "unbounded capture must not run",
-      captureWithin: async () => outcome,
+      capture: () => Effect.succeed("unbounded capture must not run"),
+      captureWithin: () => Effect.succeed(outcome),
       which: (name) => `/stub/${name}`,
     });
 
-    await expect(
-      resolveVersionReading(
-        DEPENDENCIES.git,
-        answering({ kind: "output", stdout: "git version 2.53.0" }),
+    expect(
+      await Effect.runPromise(
+        resolveVersion(
+          DEPENDENCIES.git,
+          answering({ kind: "output", stdout: "git version 2.53.0" }),
+        ),
       ),
-    ).resolves.toEqual({ kind: "version", value: "git version 2.53.0" });
-    await expect(
-      resolveVersionReading(DEPENDENCIES.git, answering({ kind: "failed" })),
-    ).resolves.toEqual({ kind: "version", value: "" });
+    ).toBe("git version 2.53.0");
+    expect(
+      await Effect.runPromise(resolveVersion(DEPENDENCIES.git, answering({ kind: "failed" }))),
+    ).toBe("");
   });
 });

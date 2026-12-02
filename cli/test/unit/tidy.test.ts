@@ -1,22 +1,33 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
+  rmdirSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
-import { Effect } from "effect";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BunServices } from "@effect/platform-bun";
+import { Deferred, Effect, Fiber, FileSystem, Option, type Scope } from "effect";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
-import { acquireKitLock, releaseKitLock } from "../../src/engine-native/kitLock";
-import { kitCacheDir } from "../../src/engine-native/scratch";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-native/scratch";
 import {
+  actionSubject,
   applyTidy,
   defaultTidyHost,
   isLocalDockerEndpoint,
@@ -33,13 +44,20 @@ import {
   type TidyPlan,
   type TidyProcess,
 } from "../../src/engine-native/tidy";
+import { HostProcess } from "../../src/engine-native/exec";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
+import { REPO_DIR, childEnv, processIsAlive } from "../lib/goldenResources";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { PID_RECORD_ENV } from "../lib/supervisedRun";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const POSIX = process.platform !== "win32";
 /** Mode 000 blocks `lstat` below a directory only for a POSIX user that is not root. */
 const CAN_DENY = POSIX && process.getuid?.() !== 0;
+/** `tidy.ts LOG_ROTATE_BYTES`: a log past this size moves to `tidy.log.1` before the append. */
+const LOG_ROTATE_BYTES = 262_144;
 
 let sandbox: GitSandbox;
 let inputs: TidyInputs;
@@ -68,15 +86,17 @@ function ok(stdout = ""): TidyProcess {
 }
 
 interface StubOptions {
-  readonly processes?: () => Promise<ReadonlyArray<ProcessRow> | undefined>;
+  readonly processes?: () => Effect.Effect<ReadonlyArray<ProcessRow> | undefined>;
   /** The `docker context inspect` result; a local socket by default. */
   readonly endpoint?: TidyProcess;
   /** The `docker ps` result; the four stub containers by default. */
   readonly ps?: TidyProcess;
+  /** The `docker network ls` result; no network by default. */
+  readonly networks?: TidyProcess;
 }
 
 function stubHost(options: StubOptions = {}): TidyHost {
-  const real = defaultTidyHost();
+  const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
   const containerRows = [
     ["c-merged", "running", "proj-merged", sandbox.worktrees.merged],
     ["c-wip", "running", "proj-wip", sandbox.worktrees.wip],
@@ -86,36 +106,115 @@ function stubHost(options: StubOptions = {}): TidyHost {
     .map((fields) => fields.join("\t"))
     .join("\n");
   return {
-    git: async (args) => {
-      calls.push(`git ${args.join(" ")}`);
-      return real.git(args);
-    },
-    docker: async (args) => {
-      calls.push(`docker ${args.join(" ")}`);
-      return args[2] === "ps" ? (options.ps ?? ok(`${containerRows}\n`)) : ok();
-    },
-    dockerEndpoint: async () => options.endpoint ?? ok(`${LOCAL_ENDPOINT}\n`),
-    run: async () => ({ code: null, stdout: "", stderr: "", missing: true }),
-    processes: options.processes ?? (async () => rows),
+    git: (args) =>
+      Effect.suspend(() => {
+        calls.push(`git ${args.join(" ")}`);
+        return real.git(args);
+      }),
+    docker: (args) =>
+      Effect.sync(() => {
+        calls.push(`docker ${args.join(" ")}`);
+        if (args[2] === "ps") return options.ps ?? ok(`${containerRows}\n`);
+        if (args[2] === "network" && args[3] === "ls") return options.networks ?? ok();
+        return ok();
+      }),
+    dockerEndpoint: () => Effect.succeed(options.endpoint ?? ok(`${LOCAL_ENDPOINT}\n`)),
+    run: () => Effect.succeed({ code: null, stdout: "", stderr: "", missing: true }),
+    processes: options.processes ?? (() => Effect.succeed(rows)),
     now: () => Date.now(),
   };
+}
+
+/** Run a tidy Effect with the Bun services, as the CLI does. */
+function runWithServices<A, E>(
+  effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>,
+): Promise<A> {
+  return Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(BunServices.layer)));
+}
+
+function plan(tidyInputs: TidyInputs, host: TidyHost): Promise<TidyPlan> {
+  return runWithServices(planTidy(tidyInputs, host));
+}
+
+/**
+ * Run a tidy Effect with the Bun services, except the `FileSystem` methods
+ * that `wrap` returns for the real `FileSystem`.
+ */
+function withFileSystem<A, E>(
+  effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>,
+  wrap: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
+): Promise<A> {
+  return runWithServices(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* effect.pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({ ...fs, ...wrap(fs) }),
+        ),
+      );
+    }),
+  );
+}
+
+function apply(tidyPlan: TidyPlan, tidyInputs: TidyInputs, host: TidyHost) {
+  return runWithServices(applyTidy(tidyPlan, tidyInputs, host));
 }
 
 function dockerCalls(): Array<string> {
   return calls.filter((call) => call.startsWith("docker "));
 }
 
-function kinds(plan: TidyPlan, kind: TidyAction["kind"]): Array<TidyAction> {
-  return plan.actions.filter((action) => action.kind === kind);
+function kinds(tidyPlan: TidyPlan, kind: TidyAction["kind"]): Array<TidyAction> {
+  return tidyPlan.actions.filter((action) => action.kind === kind);
 }
 
-function keptReason(plan: TidyPlan, subject: string): string | undefined {
-  return plan.kept.find((entry) => entry.subject === subject)?.reason;
+function keptReason(tidyPlan: TidyPlan, subject: string): string | undefined {
+  return tidyPlan.kept.find((entry) => entry.subject === subject)?.reason;
 }
 
 function setAge(path: string, ageMs: number): void {
   const time = new Date(Date.now() - ageMs);
   utimesSync(path, time, time);
+}
+
+/** An idle scratch entry with one file, both `ageMs` old. */
+function seedScratchEntry(path: string, ageMs = 8 * DAY_MS): void {
+  // Private, like the folders of a real home: `removeTemporaryPath` refuses an
+  // entry below a folder that another user can change, and the umask of the
+  // test run decides the mode of a new folder.
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  writeFileSync(join(path, "result.txt"), "x\n");
+  setAge(join(path, "result.txt"), ageMs);
+  setAge(path, ageMs);
+}
+
+/**
+ * A separate home with empty roots and no containers below the sandbox, so a
+ * plan or an apply there changes nothing in the shared sandbox. Its folders
+ * have mode 0700, as `createScratchDir` gives the scratch root.
+ */
+function quietInputs(name: string): TidyInputs {
+  const quiet = join(sandbox.base, name);
+  const quietHome: TidyInputs = {
+    home: join(quiet, "home"),
+    worktreeRoot: join(quiet, "worktrees"),
+    scratchRoot: join(quiet, "scratch"),
+  };
+  for (const directory of Object.values(quietHome)) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
+  return quietHome;
+}
+
+/** A plan with only `actions` and the verified local endpoint. */
+function planOf(actions: ReadonlyArray<TidyAction>): TidyPlan {
+  return {
+    actions,
+    kept: [],
+    notes: [],
+    docker: { kind: "local", endpoint: LOCAL_ENDPOINT },
+  };
 }
 
 beforeAll(() => {
@@ -125,11 +224,7 @@ beforeAll(() => {
     worktreeRoot: sandbox.worktreeRoot,
     scratchRoot: sandbox.scratchRoot,
   };
-  const old = join(sandbox.scratchRoot, "old-ab12");
-  mkdirSync(old);
-  writeFileSync(join(old, "result.txt"), "x\n");
-  setAge(join(old, "result.txt"), 8 * DAY_MS);
-  setAge(old, 8 * DAY_MS);
+  seedScratchEntry(join(sandbox.scratchRoot, "old-ab12"));
   mkdirSync(join(sandbox.scratchRoot, "fresh-cd34"));
 
   busyChild = spawnIdle();
@@ -172,22 +267,26 @@ describe("resolveProcessCwds", () => {
   /** Reads that the test names per PID; a PID it does not name has `/w`. */
   const reader =
     (probes: Record<number, CwdProbe>) =>
-    (pid: number): CwdProbe =>
-      probes[pid] ?? { kind: "cwd", path: "/w" };
+    (pid: number): Effect.Effect<CwdProbe> =>
+      Effect.succeed(probes[pid] ?? { kind: "cwd", path: "/w" });
+  const resolveCwds = (
+    listedRows: ReadonlyArray<ListedProcess>,
+    probes: Record<number, CwdProbe>,
+  ): ReadonlyArray<ProcessRow> | undefined =>
+    Effect.runSync(resolveProcessCwds(listedRows, reader(probes)));
 
   it("drops a process that exited during the probe", () => {
-    const resolved = resolveProcessCwds(
-      [listed(10, "node"), listed(11, "node")],
-      reader({ 11: { kind: "exited" } }),
-    );
+    const resolved = resolveCwds([listed(10, "node"), listed(11, "node")], {
+      11: { kind: "exited" },
+    });
 
     expect(resolved?.map((row) => row.pid)).toEqual([10]);
   });
 
   it("keeps an unreadable systemd row without a cwd, so that its children stay orphans", () => {
-    const resolved = resolveProcessCwds(
+    const resolved = resolveCwds(
       [listed(2005, "systemd"), listed(2021, "(sd-pam)", 2005), listed(3000, "node", 2005)],
-      reader({ 2005: { kind: "unreadable" }, 2021: { kind: "unreadable" } }),
+      { 2005: { kind: "unreadable" }, 2021: { kind: "unreadable" } },
     );
 
     expect(resolved).toBeDefined();
@@ -199,22 +298,47 @@ describe("resolveProcessCwds", () => {
   it.each(["ssh-agent", "gpg-agent", "/usr/bin/ssh-agent"])(
     "keeps an unreadable %s row without a cwd",
     (comm) => {
-      const resolved = resolveProcessCwds(
-        [listed(40, comm)],
-        reader({ 40: { kind: "unreadable" } }),
-      );
+      const resolved = resolveCwds([listed(40, comm)], { 40: { kind: "unreadable" } });
 
       expect(resolved).toEqual([{ ...listed(40, comm), cwd: undefined }]);
     },
   );
 
   it("returns undefined when any other live process has an unreadable cwd", () => {
-    const resolved = resolveProcessCwds(
-      [listed(2005, "systemd"), listed(50, "node", 2005)],
-      reader({ 2005: { kind: "unreadable" }, 50: { kind: "unreadable" } }),
-    );
+    const resolved = resolveCwds([listed(2005, "systemd"), listed(50, "node", 2005)], {
+      2005: { kind: "unreadable" },
+      50: { kind: "unreadable" },
+    });
 
     expect(resolved).toBeUndefined();
+  });
+
+  it("reads the cwds at the same time and fails with the first failed read in row order", async () => {
+    const listedRows = [listed(1, "node"), listed(2, "node"), listed(3, "node")];
+    const failure = await Effect.runPromise(
+      Effect.gen(function* () {
+        const allStarted = yield* Deferred.make<void>();
+        let started = 0;
+        const read = (pid: number): Effect.Effect<CwdProbe, string> =>
+          Effect.gen(function* () {
+            started += 1;
+            if (started === listedRows.length) yield* Deferred.succeed(allStarted, undefined);
+            // One read at a time never gets past the first row: it waits for every read.
+            yield* Deferred.await(allStarted);
+            if (pid === 1) {
+              // Row 2 fails first; row 1 still decides the failure.
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+              return yield* Effect.fail("row 1 failed");
+            }
+            if (pid === 2) return yield* Effect.fail("row 2 failed");
+            return { kind: "cwd", path: "/w" };
+          });
+        return yield* Effect.flip(resolveProcessCwds(listedRows, read));
+      }),
+    );
+
+    expect(failure).toBe("row 1 failed");
   });
 });
 
@@ -258,7 +382,7 @@ describe("isLocalDockerEndpoint", () => {
 describe("planTidy", () => {
   it("removes the merged idle worktree and keeps every other worktree with its reason", async () => {
     calls.length = 0;
-    const plan = await planTidy(inputs, stubHost());
+    const tidyPlan = await plan(inputs, stubHost());
     const { merged, wip, dirty, recent, busy } = sandbox.worktrees;
 
     expect(dockerCalls().length).toBeGreaterThan(0);
@@ -266,7 +390,7 @@ describe("planTidy", () => {
       expect(call.startsWith(`docker --host ${LOCAL_ENDPOINT} `)).toBe(true);
     }
 
-    expect(kinds(plan, "remove-worktree")).toEqual([
+    expect(kinds(tidyPlan, "remove-worktree")).toEqual([
       {
         kind: "remove-worktree",
         path: merged,
@@ -276,12 +400,12 @@ describe("planTidy", () => {
         reason: "merged into origin/main, idle 48 h",
       },
     ]);
-    expect(keptReason(plan, `worktree ${wip}`)).toBe("not merged into origin/main");
-    expect(keptReason(plan, `worktree ${dirty}`)).toBe("has changes");
-    expect(keptReason(plan, `worktree ${recent}`)).toBe("active 0 h ago");
-    expect(keptReason(plan, `worktree ${busy}`)).toBe("in use by a running process");
+    expect(keptReason(tidyPlan, `worktree ${wip}`)).toBe("not merged into origin/main");
+    expect(keptReason(tidyPlan, `worktree ${dirty}`)).toBe("has changes");
+    expect(keptReason(tidyPlan, `worktree ${recent}`)).toBe("active 0 h ago");
+    expect(keptReason(tidyPlan, `worktree ${busy}`)).toBe("in use by a running process");
 
-    expect(kinds(plan, "stop-process")).toEqual([
+    expect(kinds(tidyPlan, "stop-process")).toEqual([
       {
         kind: "stop-process",
         pid: wipOrphan.pid,
@@ -292,11 +416,11 @@ describe("planTidy", () => {
     ]);
 
     // The orphan in wip uses that worktree, so its container keeps running.
-    expect(kinds(plan, "stop-containers")).toEqual([]);
-    expect(keptReason(plan, `containers of proj-wip in ${wip}`)).toBe(
+    expect(kinds(tidyPlan, "stop-containers")).toEqual([]);
+    expect(keptReason(tidyPlan, `containers of proj-wip in ${wip}`)).toBe(
       "in use by a running process",
     );
-    expect(kinds(plan, "remove-containers")).toEqual([
+    expect(kinds(tidyPlan, "remove-containers")).toEqual([
       {
         kind: "remove-containers",
         project: "proj-gone",
@@ -305,40 +429,42 @@ describe("planTidy", () => {
         reason: "directory is gone",
       },
     ]);
-    expect(JSON.stringify(plan)).not.toContain("c-other");
+    expect(JSON.stringify(tidyPlan)).not.toContain("c-other");
 
-    expect(kinds(plan, "remove-scratch")).toEqual([
+    expect(kinds(tidyPlan, "remove-scratch")).toEqual([
       {
         kind: "remove-scratch",
         path: join(sandbox.scratchRoot, "old-ab12"),
         reason: "idle 8 d",
       },
     ]);
-    expect(keptReason(plan, `scratch ${join(sandbox.scratchRoot, "fresh-cd34")}`)).toBe(
+    expect(keptReason(tidyPlan, `scratch ${join(sandbox.scratchRoot, "fresh-cd34")}`)).toBe(
       "active 0 h ago",
     );
   });
 
   it("keeps every in-use-dependent candidate when the process list is unavailable", async () => {
-    const plan = await planTidy(inputs, stubHost({ processes: async () => undefined }));
+    const tidyPlan = await plan(inputs, stubHost({ processes: () => Effect.succeed(undefined) }));
 
-    expect(plan.actions.map((action) => action.kind)).toEqual(["remove-containers"]);
-    expect(keptReason(plan, `worktree ${sandbox.worktrees.merged}`)).toBe(
+    expect(tidyPlan.actions.map((action) => action.kind)).toEqual(["remove-containers"]);
+    expect(keptReason(tidyPlan, `worktree ${sandbox.worktrees.merged}`)).toBe(
       "process list unavailable",
     );
-    expect(keptReason(plan, `scratch ${join(sandbox.scratchRoot, "old-ab12")}`)).toBe(
+    expect(keptReason(tidyPlan, `scratch ${join(sandbox.scratchRoot, "old-ab12")}`)).toBe(
       "process list unavailable",
     );
-    expect(plan.notes).toContain(
+    expect(tidyPlan.notes).toContain(
       "process list unavailable; kept every candidate that a running process could use",
     );
   });
 
   it("refuses a root that contains the home directory", async () => {
-    const plan = await planTidy({ ...inputs, worktreeRoot: sandbox.base }, stubHost());
+    const tidyPlan = await plan({ ...inputs, worktreeRoot: sandbox.base }, stubHost());
 
-    expect(plan.notes).toContain(`refusing root ${sandbox.base}: it contains the home directory`);
-    expect(kinds(plan, "remove-worktree")).toEqual([]);
+    expect(tidyPlan.notes).toContain(
+      `refusing root ${sandbox.base}: it contains the home directory`,
+    );
+    expect(kinds(tidyPlan, "remove-worktree")).toEqual([]);
   });
 
   it.skipIf(!CAN_DENY)("keeps the containers of a directory that it cannot check", async () => {
@@ -348,11 +474,11 @@ describe("planTidy", () => {
     chmodSync(sealed, 0o000);
     try {
       const ps = ok(`c-sealed\texited\tproj-sealed\t${workingDir}\n`);
-      const plan = await planTidy(inputs, stubHost({ ps }));
+      const tidyPlan = await plan(inputs, stubHost({ ps }));
 
       // `existsSync` reports false for EACCES; only ENOENT or ENOTDIR means gone.
-      expect(kinds(plan, "remove-containers")).toEqual([]);
-      expect(plan.notes).toContain(`cannot check ${workingDir}: EACCES`);
+      expect(kinds(tidyPlan, "remove-containers")).toEqual([]);
+      expect(tidyPlan.notes).toContain(`cannot check ${workingDir}: EACCES`);
     } finally {
       chmodSync(sealed, 0o700);
       rmSync(sealed, { recursive: true, force: true });
@@ -365,13 +491,13 @@ describe("planTidy", () => {
     setAge(sealed, 8 * DAY_MS);
     chmodSync(sealed, 0o000);
     try {
-      const plan = await planTidy(inputs, stubHost());
+      const tidyPlan = await plan(inputs, stubHost());
 
-      const removed = plan.actions.some(
+      const removed = tidyPlan.actions.some(
         (action) => action.kind === "remove-scratch" && action.path === sealed,
       );
       expect(removed).toBe(false);
-      expect(keptReason(plan, `scratch ${sealed}`)).toBe(`cannot check ${sealed}: EACCES`);
+      expect(keptReason(tidyPlan, `scratch ${sealed}`)).toBe(`cannot check ${sealed}: EACCES`);
     } finally {
       chmodSync(sealed, 0o700);
       rmSync(sealed, { recursive: true, force: true });
@@ -385,12 +511,155 @@ describe("planTidy", () => {
     ageAdminFiles(accent, 48 * HOUR_MS);
 
     const ps = ok(`c-accent\trunning\tproj-accent\t${accent}\n`);
-    const plan = await planTidy(inputs, stubHost({ ps }));
+    const tidyPlan = await plan(inputs, stubHost({ ps }));
 
     // Plain porcelain quotes the name as "caf\303\251.ts"; `-z` keeps it as is.
-    expect(keptReason(plan, `worktree ${accent}`)).toBe("has changes");
-    expect(kinds(plan, "stop-containers")).toEqual([]);
-    expect(keptReason(plan, `containers of proj-accent in ${accent}`)).toBe("active 0 h ago");
+    expect(keptReason(tidyPlan, `worktree ${accent}`)).toBe("has changes");
+    expect(kinds(tidyPlan, "stop-containers")).toEqual([]);
+    expect(keptReason(tidyPlan, `containers of proj-accent in ${accent}`)).toBe("active 0 h ago");
+  });
+
+  it("lists a linked worktree outside the worktree root with --repo", async () => {
+    const outside = join(sandbox.base, "outside-wt");
+    sandbox.git(sandbox.main, "worktree", "add", "-q", "--detach", outside, "main");
+    try {
+      const scanned = await plan(inputs, stubHost({ ps: ok("") }));
+      const listed = await plan({ ...inputs, repo: sandbox.main }, stubHost({ ps: ok("") }));
+
+      // The scan of the worktree root never reaches it; the --repo listing does.
+      expect(keptReason(scanned, `worktree ${outside}`)).toBeUndefined();
+      expect(keptReason(listed, `worktree ${outside}`)).toBe("active 0 h ago");
+    } finally {
+      sandbox.git(sandbox.main, "worktree", "remove", "--force", outside);
+    }
+  });
+});
+
+describe("scratch and marker reads", () => {
+  const host = (): TidyHost => stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+  /** True for a direct child of a first-level scratch entry named `old-entry`. */
+  const entryChild = (path: string): boolean => basename(dirname(path)) === "old-entry";
+
+  it("keeps an idle scratch entry when a file appears in it during the scan of its children", async () => {
+    const quiet = quietInputs("scan-race");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    let written = false;
+
+    const tidyPlan = await withFileSystem(planTidy(quiet, host()), (fs) => ({
+      lstat: (path) => {
+        // An agent writes into the entry while the scan reads its listed children.
+        if (entryChild(path) && !written) {
+          written = true;
+          writeFileSync(join(entry, "new.txt"), "y\n");
+        }
+        return fs.lstat(path);
+      },
+    }));
+
+    expect(written).toBe(true);
+    expect(kinds(tidyPlan, "remove-scratch")).toEqual([]);
+    expect(keptReason(tidyPlan, `scratch ${entry}`)).toBe(
+      `cannot check ${entry}: changed during the check`,
+    );
+  });
+
+  it("keeps a merged worktree whose admin index only the second metadata scan sees as new", async () => {
+    const merged = sandbox.worktrees.merged;
+    const marker = readFileSync(join(merged, ".git"), "utf8").trim();
+    const index = join(realpathSync(marker.slice("gitdir: ".length)), "index");
+    let reads = 0;
+
+    const tidyPlan = await withFileSystem(planTidy(inputs, stubHost()), (fs) => ({
+      lstat: (path) => {
+        if (path !== index) return fs.lstat(path);
+        reads += 1;
+        // Git writes the index between the two scans: only the second read sees it.
+        return reads === 1
+          ? fs.lstat(path)
+          : fs
+              .lstat(path)
+              .pipe(Effect.map((info) => ({ ...info, mtime: Option.some(new Date()) })));
+      },
+    }));
+
+    expect(reads).toBe(2);
+    expect(kinds(tidyPlan, "remove-worktree").map((action) => actionSubject(action))).not.toContain(
+      `worktree ${merged} with 1 container`,
+    );
+    expect(keptReason(tidyPlan, `worktree ${merged}`)).toBe("active 0 h ago");
+  });
+
+  it("removes no scratch entry at apply time that its check finds missing", async () => {
+    const quiet = quietInputs("missing-at-apply");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    // The entry exists again when the removal would run, so only the check decides.
+    seedScratchEntry(entry);
+    // The real `lstat` of a path that does not exist gives the ENOENT of a missing entry.
+    const absent = join(quiet.scratchRoot, "absent-entry");
+
+    const outcome = await withFileSystem(
+      applyTidy(
+        planOf([{ kind: "remove-scratch", path: entry, reason: "idle 8 d" }]),
+        quiet,
+        host(),
+      ),
+      (fs) => ({
+        lstat: (path) => fs.lstat(path === entry ? absent : path),
+      }),
+    );
+
+    expect(outcome.lines).toEqual([`failed scratch ${entry}: does not exist`]);
+    expect(outcome.failures).toBe(1);
+    expect(existsSync(entry)).toBe(true);
+  });
+
+  it("reports a log rotation that fails after the log was found as a failed log line", async () => {
+    const quiet = quietInputs("rotation-race");
+    const log = tidyLogPath(quiet.home);
+    mkdirSync(kitCacheDir(quiet.home), { recursive: true, mode: 0o700 });
+    writeFileSync(log, "x".repeat(LOG_ROTATE_BYTES + 1));
+    const action: TidyAction = {
+      kind: "remove-containers",
+      project: "proj-gone",
+      workingDir: join(quiet.home, "gone"),
+      ids: ["c-gone"],
+      reason: "directory is gone",
+    };
+
+    const outcome = await withFileSystem(
+      applyTidy(
+        { ...planOf([action]), docker: { kind: "missing", reason: "command not found" } },
+        quiet,
+        host(),
+      ),
+      (fs) => ({
+        rename: (from, to) => {
+          // The log goes away between its stat and its rotation.
+          if (from === log) unlinkSync(log);
+          return fs.rename(from, to);
+        },
+      }),
+    );
+
+    expect(outcome.lines).toHaveLength(2);
+    expect(outcome.lines[0]).toBe(
+      `failed 1 container of proj-gone in ${join(quiet.home, "gone")}: docker unavailable`,
+    );
+    expect(outcome.lines[1]!.startsWith(`failed log ${log}: ENOENT`)).toBe(true);
+    expect(outcome.failures).toBe(2);
+  });
+
+  it("keeps a directory whose .git marker starts with a byte order mark as not a linked worktree", async () => {
+    const quiet = quietInputs("bom-marker");
+    const directory = join(quiet.worktreeRoot, "repo", "bom-worktree");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, ".git"), `\uFEFFgitdir: ${join(quiet.home, "admin")}\n`);
+
+    const tidyPlan = await plan(quiet, host());
+
+    expect(keptReason(tidyPlan, `directory ${directory}`)).toBe("not a linked worktree");
+    expect(keptReason(tidyPlan, `worktree ${directory}`)).toBeUndefined();
   });
 });
 
@@ -409,17 +678,17 @@ describe("planTidy without a verified local Docker endpoint", () => {
     },
   ])("$shown: no container action, and every removable worktree stays", async (row) => {
     calls.length = 0;
-    const plan = await planTidy(inputs, stubHost({ endpoint: row.endpoint }));
+    const tidyPlan = await plan(inputs, stubHost({ endpoint: row.endpoint }));
 
     // The orphan and scratch rules do not use Docker.
-    expect(plan.actions.map((action) => action.kind).sort()).toEqual([
+    expect(tidyPlan.actions.map((action) => action.kind).sort()).toEqual([
       "remove-scratch",
       "stop-process",
     ]);
-    expect(keptReason(plan, `worktree ${sandbox.worktrees.merged}`)).toBe(
+    expect(keptReason(tidyPlan, `worktree ${sandbox.worktrees.merged}`)).toBe(
       "docker endpoint not local",
     );
-    expect(plan.notes).toContain(
+    expect(tidyPlan.notes).toContain(
       `docker endpoint ${row.shown} is not local; skipped container rules`,
     );
     expect(dockerCalls()).toEqual([]);
@@ -428,28 +697,28 @@ describe("planTidy without a verified local Docker endpoint", () => {
   it("keeps the worktree rule when docker is not installed", async () => {
     calls.length = 0;
     const missing = { code: null, stdout: "", stderr: "spawn docker ENOENT", missing: true };
-    const plan = await planTidy(inputs, stubHost({ endpoint: missing }));
+    const tidyPlan = await plan(inputs, stubHost({ endpoint: missing }));
 
-    expect(kinds(plan, "remove-worktree")).toEqual([
+    expect(kinds(tidyPlan, "remove-worktree")).toEqual([
       expect.objectContaining({ path: sandbox.worktrees.merged, containerIds: [] }),
     ]);
-    expect(kinds(plan, "remove-containers")).toEqual([]);
-    expect(plan.notes).toContain("docker unavailable: spawn docker ENOENT");
+    expect(kinds(tidyPlan, "remove-containers")).toEqual([]);
+    expect(tidyPlan.notes).toContain("docker unavailable: spawn docker ENOENT");
     expect(dockerCalls()).toEqual([]);
   });
 
   it("keeps every removable worktree when the local daemon cannot list containers", async () => {
     const down = { code: 1, stdout: "", stderr: "Cannot connect to the daemon", missing: false };
-    const plan = await planTidy(inputs, stubHost({ ps: down }));
+    const tidyPlan = await plan(inputs, stubHost({ ps: down }));
 
-    expect(plan.actions.map((action) => action.kind).sort()).toEqual([
+    expect(tidyPlan.actions.map((action) => action.kind).sort()).toEqual([
       "remove-scratch",
       "stop-process",
     ]);
-    expect(keptReason(plan, `worktree ${sandbox.worktrees.merged}`)).toBe(
+    expect(keptReason(tidyPlan, `worktree ${sandbox.worktrees.merged}`)).toBe(
       "container list unavailable",
     );
-    expect(plan.notes).toContain("docker unavailable: Cannot connect to the daemon");
+    expect(tidyPlan.notes).toContain("docker unavailable: Cannot connect to the daemon");
   });
 });
 
@@ -461,19 +730,28 @@ describe("planTidy without a verified local Docker endpoint", () => {
  *     options: { readonly apply: boolean; readonly report: boolean },
  *     inputs: TidyInputs,
  *     host: TidyHost,
- *   ): Effect.Effect<void>
+ *   ): Effect.Effect<void, ProcessStopFailed | PlatformError | TidyLockFailed, FileSystem>
  *
  * `tidyCommand` resolves `--repo` into `inputs.repo` and then runs
- * `runTidy({ apply, report }, inputs, defaultTidyHost())`. With `apply`,
- * `runTidy` takes `<kitCacheDir(inputs.home)>/tidy-lock.db` through
- * `acquireKitLock(path, { waitMs: 0 })` before `planTidy`, and releases it
- * after the apply. When another holder has the lock, it prints only
- * `another docks-kit tidy run holds <path>` and leaves `process.exitCode`
- * unset. A dry run takes no lock. Each line goes out through `Console.log`.
+ * `runTidy({ apply, report }, inputs, yield* defaultTidyHost)`. With `apply`,
+ * `runTidy` takes `<kitCacheDir(inputs.home)>/tidy-lock.db` through one
+ * `tryAcquireKitLock(path, { privateDirectory: true })` before `planTidy`, and
+ * releases it after the apply. When another holder has the lock, it prints
+ * only `another docks-kit tidy run holds <path>` and leaves
+ * `process.exitCode` unset. A dry run takes no lock. Each line goes out
+ * through `Console.log`.
  */
 describe("runTidy", () => {
   function tidyLock(home: string): string {
     return join(kitCacheDir(home), "tidy-lock.db");
+  }
+
+  /** `held` when another connection holds `lock`; the probe gives a free lock back at once. */
+  function lockState(lock: string): "held" | "acquired" {
+    const probe = tryAcquireKitLock(lock, { privateDirectory: true });
+    if (probe === undefined) return "held";
+    releaseKitLock(probe);
+    return "acquired";
   }
 
   /** Run `runTidy`, and return the printed lines and the exit code that it set. */
@@ -486,7 +764,7 @@ describe("runTidy", () => {
     process.exitCode = undefined;
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await Effect.runPromise(runTidy(options, tidyInputs, host));
+      await runWithServices(runTidy(options, tidyInputs, host));
       return {
         lines: log.mock.calls.map((args) => args.map(String).join(" ")),
         exitCode: process.exitCode,
@@ -499,14 +777,15 @@ describe("runTidy", () => {
 
   it("prints the held line and plans nothing while another run holds the lock", async () => {
     const lock = tidyLock(sandbox.home);
-    const held = await acquireKitLock(lock, { waitMs: 0 });
-    if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lock}`);
+    const held = tryAcquireKitLock(lock, {});
+    if (held === undefined) throw new Error(`expected a free lock at ${lock}`);
     let listings = 0;
     const host = stubHost({
-      processes: async () => {
-        listings += 1;
-        return rows;
-      },
+      processes: () =>
+        Effect.sync(() => {
+          listings += 1;
+          return rows;
+        }),
     });
     calls.length = 0;
 
@@ -522,14 +801,14 @@ describe("runTidy", () => {
       expect(wipOrphan.exitCode).toBeNull();
       expect(wipOrphan.signalCode).toBeNull();
     } finally {
-      releaseKitLock(held.lock);
+      releaseKitLock(held);
     }
   });
 
   it("plans without the lock in a dry run", async () => {
     const lock = tidyLock(sandbox.home);
-    const held = await acquireKitLock(lock, { waitMs: 0 });
-    if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lock}`);
+    const held = tryAcquireKitLock(lock, {});
+    if (held === undefined) throw new Error(`expected a free lock at ${lock}`);
 
     try {
       const result = await run({ apply: false, report: false }, inputs, stubHost());
@@ -538,85 +817,99 @@ describe("runTidy", () => {
       expect(result.lines.some((line) => line.startsWith("Dry run: "))).toBe(true);
       expect(existsSync(sandbox.worktrees.merged)).toBe(true);
     } finally {
-      releaseKitLock(held.lock);
+      releaseKitLock(held);
     }
   });
 
   it("plans only under the lock", async () => {
-    // A separate home with empty roots and no containers, so the plan is empty
-    // and the apply changes nothing in the shared sandbox.
-    const quiet = join(sandbox.base, "quiet");
-    const quietInputs: TidyInputs = {
-      home: join(quiet, "home"),
-      worktreeRoot: join(quiet, "worktrees"),
-      scratchRoot: join(quiet, "scratch"),
-    };
-    for (const directory of Object.values(quietInputs)) mkdirSync(directory, { recursive: true });
-    const lock = tidyLock(quietInputs.home);
+    const quiet = quietInputs("quiet");
+    const lock = tidyLock(quiet.home);
     const duringPlan: Array<string> = [];
     const host = stubHost({
       ps: ok(""),
-      processes: async () => {
-        const probe = await acquireKitLock(lock, { waitMs: 0 });
-        if (probe.kind === "acquired") releaseKitLock(probe.lock);
-        duringPlan.push(probe.kind);
-        return [];
-      },
+      processes: () =>
+        Effect.sync(() => {
+          duringPlan.push(lockState(lock));
+          return [];
+        }),
     });
 
-    const result = await run({ apply: true, report: false }, quietInputs, host);
+    const result = await run({ apply: true, report: false }, quiet, host);
 
     expect(duringPlan).toEqual(["held"]);
     expect(result.lines).toContain("Nothing to tidy.");
     expect(result.exitCode ?? 0).toBe(0);
-    const after = await acquireKitLock(lock, { waitMs: 0 });
-    expect(after.kind).toBe("acquired");
-    if (after.kind === "acquired") releaseKitLock(after.lock);
+    expect(lockState(lock)).toBe("acquired");
   });
 
   // The report reads the process list only on Linux and macOS (buildTidyReport).
   it.skipIf(process.platform === "win32")("releases the lock before the report runs", async () => {
-    const quiet = join(sandbox.base, "quiet-report");
-    const quietInputs: TidyInputs = {
-      home: join(quiet, "home"),
-      worktreeRoot: join(quiet, "worktrees"),
-      scratchRoot: join(quiet, "scratch"),
-    };
-    for (const directory of Object.values(quietInputs)) mkdirSync(directory, { recursive: true });
-    const lock = tidyLock(quietInputs.home);
+    const quiet = quietInputs("quiet-report");
+    const lock = tidyLock(quiet.home);
     // planTidy reads the processes once, and the report reads them once after it.
     const lockStates: Array<string> = [];
     const host = stubHost({
       ps: ok(""),
-      processes: async () => {
-        const probe = await acquireKitLock(lock, { waitMs: 0 });
-        if (probe.kind === "acquired") releaseKitLock(probe.lock);
-        lockStates.push(probe.kind);
-        return [];
-      },
+      processes: () =>
+        Effect.sync(() => {
+          lockStates.push(lockState(lock));
+          return [];
+        }),
     });
 
-    await run({ apply: true, report: true }, quietInputs, host);
+    await run({ apply: true, report: true }, quiet, host);
 
     expect(lockStates).toEqual(["held", "acquired"]);
   });
 });
 
 describe("applyTidy", () => {
+  it("reports a log line that it cannot stamp as one failed line and keeps the action lines", async () => {
+    const quiet = quietInputs("invalid-clock");
+    const action: TidyAction = {
+      kind: "remove-containers",
+      project: "proj-gone",
+      workingDir: join(quiet.home, "gone"),
+      ids: ["c-gone"],
+      reason: "directory is gone",
+    };
+    // A clock that gives an invalid date: the timestamp of the log append throws.
+    const host: TidyHost = { ...stubHost(), now: () => Number.NaN };
+    const invalidDate = (() => {
+      try {
+        return new Date(Number.NaN).toISOString();
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+
+    const outcome = await apply(
+      { ...planOf([action]), docker: { kind: "missing", reason: "command not found" } },
+      quiet,
+      host,
+    );
+
+    expect(outcome.lines).toEqual([
+      `failed 1 container of proj-gone in ${join(quiet.home, "gone")}: docker unavailable`,
+      `failed log ${tidyLogPath(quiet.home)}: ${invalidDate}`,
+    ]);
+    expect(outcome.failures).toBe(2);
+  });
+
   it("fails each container action when the plan carries no local endpoint", async () => {
     const host = stubHost();
-    const plan = await planTidy(inputs, host);
+    const tidyPlan = await plan(inputs, host);
     // A plan whose endpoint changed after the check: `localDocker` checks again.
     const tampered: TidyPlan = {
-      ...plan,
-      actions: plan.actions.filter(
+      ...tidyPlan,
+      actions: tidyPlan.actions.filter(
         (action) => action.kind === "remove-worktree" || action.kind === "remove-containers",
       ),
       docker: { kind: "local", endpoint: "ssh://prod" },
     };
     calls.length = 0;
 
-    const outcome = await applyTidy(tampered, inputs, host);
+    const outcome = await apply(tampered, inputs, host);
 
     expect(outcome.failures).toBe(2);
     expect(outcome.lines).toContain(
@@ -626,12 +919,149 @@ describe("applyTidy", () => {
     expect(existsSync(sandbox.worktrees.merged)).toBe(true);
   });
 
-  it("performs the plan: containers first, then the worktree, and only the selected PID", async () => {
-    const host = stubHost();
-    const plan = await planTidy(inputs, host);
+  it("removes the compose networks of a removed worktree through the verified endpoint", async () => {
+    const quiet = quietInputs("networks");
+    const worktree = join(quiet.worktreeRoot, "repo", "stack");
+    const host: TidyHost = {
+      ...stubHost({ networks: ok("net-a\nnet-b\n") }),
+      // The worktree removal itself is not under test here; git answers success.
+      git: (args) =>
+        Effect.sync(() => {
+          calls.push(`git ${args.join(" ")}`);
+          return ok();
+        }),
+    };
     calls.length = 0;
 
-    const outcome = await applyTidy(plan, inputs, host);
+    const outcome = await apply(
+      planOf([
+        {
+          kind: "remove-worktree",
+          path: worktree,
+          repo: sandbox.main,
+          containerIds: ["c-stack"],
+          projects: ["proj-stack"],
+          reason: "merged into origin/main, idle 48 h",
+        },
+      ]),
+      quiet,
+      host,
+    );
+
+    expect(outcome.failures).toBe(0);
+    expect(calls).toEqual([
+      `docker --host ${LOCAL_ENDPOINT} rm --force --volumes c-stack`,
+      `docker --host ${LOCAL_ENDPOINT} network ls -q --filter label=com.docker.compose.project=proj-stack`,
+      `docker --host ${LOCAL_ENDPOINT} network rm net-a net-b`,
+      `git -C ${sandbox.main} worktree remove -- ${worktree}`,
+      `git -C ${sandbox.main} worktree prune`,
+    ]);
+  });
+
+  it("moves a tidy.log past the rotation size to tidy.log.1 before the append", async () => {
+    const quiet = quietInputs("rotation");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    const log = tidyLogPath(quiet.home);
+    mkdirSync(kitCacheDir(quiet.home), { recursive: true, mode: 0o700 });
+    const old = "2026-01-01T00:00:00.000Z removed scratch /old\n".repeat(
+      Math.ceil((LOG_ROTATE_BYTES + 1) / 45),
+    );
+    writeFileSync(log, old);
+
+    const outcome = await apply(
+      planOf([{ kind: "remove-scratch", path: entry, reason: "idle 8 d" }]),
+      quiet,
+      stubHost(),
+    );
+
+    expect(outcome.lines).toEqual([`removed scratch ${entry}`]);
+    expect(readFileSync(`${log}.1`, "utf8")).toBe(old);
+    const written = readFileSync(log, "utf8");
+    expect(written).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ /);
+    expect(written.replace(/^\S+ /, "")).toBe(`removed scratch ${entry}\n`);
+  });
+
+  it("keeps a scratch entry that became active after the plan, with its keep line", async () => {
+    const quiet = quietInputs("refreshed");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    const host = stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+    const tidyPlan = await plan(quiet, host);
+    expect(kinds(tidyPlan, "remove-scratch")).toEqual([
+      { kind: "remove-scratch", path: entry, reason: "idle 8 d" },
+    ]);
+
+    // An agent writes into the entry between the plan and the apply.
+    writeFileSync(join(entry, "result.txt"), "y\n");
+    const outcome = await apply(tidyPlan, quiet, host);
+
+    expect(outcome.failures).toBe(0);
+    expect(outcome.lines).toEqual([`kept scratch ${entry}: active 0 h ago`]);
+    expect(existsSync(entry)).toBe(true);
+  });
+
+  it("logs and prints the removed containers of a worktree when an interrupt comes during their network cleanup", async () => {
+    const base = stubHost();
+    const reached = Deferred.makeUnsafe<void>();
+    // The cleanup of the case opens this gate, so the network call ends also when an
+    // interrupt cannot stop it.
+    const released = Deferred.makeUnsafe<void>();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        args[2] === "network" && args[3] === "ls"
+          ? Deferred.succeed(reached, undefined).pipe(
+              Effect.andThen(Deferred.await(released)),
+              Effect.andThen(base.docker(args)),
+            )
+          : base.docker(args),
+    };
+    const tidyPlan = await plan(inputs, host);
+    const onlyMerged: TidyPlan = {
+      ...tidyPlan,
+      actions: tidyPlan.actions.filter(
+        (action) => action.kind === "remove-worktree" && action.path === sandbox.worktrees.merged,
+      ),
+    };
+    expect(onlyMerged.actions).toHaveLength(1);
+    const printed: Array<string> = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void printed.push(String(line)));
+    const fiber = Effect.runFork(
+      applyTidy(onlyMerged, inputs, host).pipe(Effect.provide(BunServices.layer)),
+    );
+    // Each wait has a bound, so the cleanup restores the spy well before the case timeout.
+    const bound = Symbol("bound");
+    try {
+      // The apply reaches the network cleanup, or the case fails at once when it ends first.
+      const at = await Promise.race([
+        Effect.runPromise(Deferred.await(reached)).then(() => "cleanup" as const),
+        Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+        sleep(3_000, bound),
+      ]);
+      expect(at).toBe("cleanup");
+      expect(
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000, bound)]),
+      ).not.toBe(bound);
+    } finally {
+      Deferred.doneUnsafe(released, Effect.void);
+      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
+      vi.mocked(console.log).mockRestore();
+    }
+
+    const line = `removed 1 container of worktree ${sandbox.worktrees.merged}`;
+    expect(printed).toContain(line);
+    expect(readFileSync(tidyLogPath(sandbox.home), "utf8")).toContain(line);
+    // The worktree step did not run, so the worktree stays.
+    expect(existsSync(sandbox.worktrees.merged)).toBe(true);
+  });
+
+  it("performs the plan: containers first, then the worktree, and only the selected PID", async () => {
+    const host = stubHost();
+    const tidyPlan = await plan(inputs, host);
+    calls.length = 0;
+
+    const outcome = await apply(tidyPlan, inputs, host);
 
     expect(outcome.failures).toBe(0);
     expect(existsSync(sandbox.worktrees.merged)).toBe(false);
@@ -664,3 +1094,853 @@ describe("applyTidy", () => {
     expect(log).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ stopped process /m);
   });
 });
+
+// ------------------------------------------------------ spawned CLI cases ----
+
+/**
+ * Spawned `docks-kit tidy` runs. Each case has one fixture root in the system
+ * temporary folder with the working folder, the home, the Bun caches, and a
+ * stub folder that is the whole PATH of the CLI on POSIX: `ps`, which prints
+ * valid rows only for its parent process (the CLI, which `joinRows` drops as
+ * its own process), `lsof`, which prints nothing, and the stubs or the links
+ * to the real tools that a case needs. No case puts a real `docker` on it.
+ * On Windows a `--repo` case adds the folder of the real `git`.
+ *
+ * The self-signal preload of the CLI (`cli/test/lib/signalSelfPreload.ts`)
+ * publishes its pid record before the CLI entry runs. A signal case asks the
+ * CLI to raise SIGTERM on itself through the request file that the preload
+ * watches; the test itself signals no process. The CLI then stops its
+ * running child with SIGTERM. Each stub run holds a ticket in the root while
+ * it runs and renames it to its exit record on every exit path. A waiting
+ * stub reads the pid record of its CLI once and ends on its own once that CLI
+ * is gone, once the teardown writes the release file of the root, or after a
+ * hard lifetime past every bound of the case. On the SIGTERM of its CLI it
+ * writes its pid into its acknowledgment file and waits until the test opens
+ * the barrier of the root (or the teardown writes the release file). A
+ * root goes only after the CLI has exited and the ticket folder could be
+ * closed with a non-recursive `rmdir`, which fails while a stub holds a
+ * ticket; after it, no stub can start its body there.
+ */
+const SIGNAL_PRELOAD = join(REPO_DIR, "cli", "test", "lib", "signalSelfPreload.ts");
+/** The hard lifetime of a waiting stub, past the exit bound and the case timeout. */
+const STUB_MAX_LIFETIME_MS = 90_000;
+/** How long a signalled CLI may take to exit; a wait for a waiting stub would never end. */
+const EXIT_BOUND_MS = 10_000;
+/** How long the teardown waits for the CLI and the stubs of a root. */
+const TEARDOWN_BOUND_MS = 10_000;
+/** The size that the `du` stubs print for a path that they do not measure, in KiB. */
+const STUB_DU_KB = 4;
+
+interface Ending {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
+interface Launch {
+  readonly ended: Promise<Ending>;
+  readonly stdout: () => string;
+  readonly stderr: () => string;
+  readonly running: () => boolean;
+}
+
+interface Fixture {
+  readonly root: string;
+  readonly work: string;
+  readonly home: string;
+  readonly stubs: string;
+  readonly tickets: string;
+  readonly records: string;
+  readonly request: string;
+  /** Written by the teardown: every waiting stub of the root then exits. */
+  readonly release: string;
+  /** Written by a case: a waiting stub that its CLI stopped then exits. */
+  readonly barrier: string;
+  readonly env: Record<string, string>;
+  readonly launches: Array<Launch>;
+}
+
+const caseFixtures = new Set<Fixture>();
+
+/** The real path of the tool `name` on the PATH of the test run. */
+function realTool(name: string): string {
+  const names = POSIX ? [name] : [`${name}.exe`, `${name}.cmd`];
+  for (const directory of (process.env["PATH"] ?? "").split(delimiter)) {
+    if (directory === "") continue;
+    for (const candidate of names.map((file) => join(directory, file))) {
+      if (existsSync(candidate)) return realpathSync(candidate);
+    }
+  }
+  throw new Error(`${name} is not on PATH`);
+}
+
+function shQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+function makeFixture(): Fixture {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "docks-kit-tidy-fixture-")));
+  const folder = (name: string): string => join(root, name);
+  const fixture: Fixture = {
+    root,
+    work: folder("work"),
+    home: folder("home"),
+    stubs: folder("stubs"),
+    tickets: folder("active"),
+    records: folder("stub-records"),
+    request: folder("signal-request"),
+    release: folder("release-stubs"),
+    barrier: folder("barrier"),
+    env: {
+      HOME: folder("home"),
+      USERPROFILE: folder("home"),
+      XDG_DATA_HOME: "",
+      DOCKS_KIT_ENGINE: "",
+      PATH: folder("stubs"),
+      LC_ALL: "C",
+      BUN_INSTALL_CACHE_DIR: folder("bun-cache"),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: folder("bun-transpiler"),
+      SIGNAL_REQUEST_FILE: folder("signal-request"),
+      [PID_RECORD_ENV]: folder("cli.pid"),
+    },
+    launches: [],
+  };
+  for (const name of ["work", "home", "stubs", "active", "stub-records"]) {
+    mkdirSync(folder(name), { mode: 0o700 });
+  }
+  caseFixtures.add(fixture);
+  return fixture;
+}
+
+/**
+ * A POSIX stub `name` whose sh `body` runs while it holds a ticket of the
+ * root. `before` runs first, without a ticket, for a branch that hands the
+ * run to another program with `exec`. Every path is quoted, and the exit trap
+ * calls a function, so a path may hold any character.
+ */
+function writeShStub(fixture: Fixture, name: string, body: string, before = ""): void {
+  const path = join(fixture.stubs, name);
+  writeFileSync(
+    path,
+    `#!/bin/sh
+${before}
+ticket=${shQuote(join(fixture.tickets, name))}-$$
+record=${shQuote(join(fixture.records, name))}-$$.exited
+if ! (set -C; : > "$ticket") 2>/dev/null; then exit 1; fi
+release_ticket() { ${shQuote(realTool("mv"))} -f "$ticket" "$record"; }
+trap release_ticket EXIT
+${body}
+`,
+  );
+  chmodSync(path, 0o755);
+}
+
+/**
+ * The Bun runner of a waiting stub: it takes its ticket, reads the pid record
+ * of its CLI once, asks the CLI to raise SIGTERM on itself through the request
+ * file, and waits until that CLI is gone or is no longer its parent, until the
+ * release file exists, or until its hard lifetime ends. On a SIGTERM it
+ * writes its pid into `stopped-<name>` of the root and waits until the
+ * barrier or the release file exists. Its exit record is the renamed ticket.
+ */
+function writeWaitingRunner(fixture: Fixture): string {
+  const runner = join(fixture.stubs, "waiting-stub.mjs");
+  writeFileSync(
+    runner,
+    `import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const name = process.argv[2]
+const ticket = join(${JSON.stringify(fixture.tickets)}, \`\${name}-\${process.pid}\`)
+try {
+  closeSync(openSync(ticket, "wx"))
+} catch (error) {
+  process.stderr.write(\`waiting stub: no ticket in a closed fixture: \${String(error)}\\n\`)
+  process.exit(1)
+}
+process.on("exit", () => {
+  try {
+    renameSync(ticket, join(${JSON.stringify(fixture.records)}, \`\${name}-\${process.pid}.exited\`))
+  } catch (error) {
+    process.stderr.write(\`waiting stub: the ticket \${ticket} stays: \${String(error)}\\n\`)
+  }
+})
+setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
+// The CLI published its pid record before its entry ran, so before it started this stub.
+let cli
+try {
+  const text = readFileSync(process.env[${JSON.stringify(PID_RECORD_ENV)}], "utf8").trim()
+  if (/^\\d+$/.test(text) && Number(text) > 0) cli = Number(text)
+} catch (error) {
+  process.stderr.write(\`waiting stub: \${String(error)}\\n\`)
+}
+if (cli === undefined) {
+  process.stderr.write("waiting stub: no valid pid record of its CLI\\n")
+  process.exit(1)
+}
+const done = () => {
+  if (existsSync(${JSON.stringify(fixture.release)}) || process.ppid !== cli) return true
+  try {
+    process.kill(cli, 0)
+    return false
+  } catch {
+    return true
+  }
+}
+if (done()) process.exit(0)
+// The stop of the CLI: acknowledge it, then wait at the barrier of the test.
+process.on("SIGTERM", () => {
+  writeFileSync(join(${JSON.stringify(fixture.root)}, \`stopped-\${name}\`), String(process.pid))
+  setInterval(() => {
+    if (existsSync(${JSON.stringify(fixture.barrier)}) || existsSync(${JSON.stringify(fixture.release)})) process.exit(0)
+  }, 20)
+})
+// The CLI raises the signal on itself; the request appears whole, by rename.
+const request = process.env["SIGNAL_REQUEST_FILE"]
+writeFileSync(\`\${request}.pending\`, "SIGTERM")
+renameSync(\`\${request}.pending\`, request)
+// A watch, not a delay: the stub waits until its CLI ends or the teardown releases it.
+setInterval(() => {
+  if (done()) process.exit(0)
+}, 50)
+`,
+  );
+  return runner;
+}
+
+/** The `ps` and `lsof` stubs of every POSIX case. */
+function writeProcessStubs(fixture: Fixture): void {
+  writeShStub(
+    fixture,
+    "ps",
+    `case "$*" in
+  *"pid=,comm="*) printf '%s bun\\n' "$PPID" ;;
+  *"etimes="*) printf '%s 1 60 1024 bun tidy\\n' "$PPID" ;;
+  *) printf '%s 1 01:00 1024 bun tidy\\n' "$PPID" ;;
+esac`,
+  );
+  writeShStub(fixture, "lsof", ":");
+}
+
+/**
+ * A `du` stub that runs the real `du` for `measured`, inside its ticket and
+ * with its exit status, and prints `STUB_DU_KB` for any other path.
+ */
+function writeMeasuringDu(fixture: Fixture, measured: string): void {
+  writeShStub(
+    fixture,
+    "du",
+    `if [ "$2" = ${shQuote(measured)} ]; then
+  ${shQuote(realTool("du"))} "$@"
+  exit $?
+fi
+printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
+  );
+}
+
+/** A `du` stub that waits on `waitPath` and prints `STUB_DU_KB` for any other path. */
+function writeWaitingDu(fixture: Fixture, waitPath: string): void {
+  const runner = writeWaitingRunner(fixture);
+  writeShStub(
+    fixture,
+    "du",
+    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
+    `if [ "$2" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi`,
+  );
+}
+
+/**
+ * The PATH of a CLI that needs the real `git`: on POSIX, the stub folder with
+ * a link to it; on Windows, where a link needs a privilege, the stub folder
+ * and the folder of the real `git`.
+ */
+function pathWithGit(fixture: Fixture): string {
+  const git = realTool("git");
+  if (!POSIX) return `${fixture.stubs}${delimiter}${dirname(git)}`;
+  symlinkSync(git, join(fixture.stubs, "git"));
+  return fixture.stubs;
+}
+
+/** Start `docks-kit tidy <args>` in the fixture with the self-signal preload and `preloads`. */
+function launchTidy(
+  fixture: Fixture,
+  args: ReadonlyArray<string>,
+  options: {
+    readonly preloads?: ReadonlyArray<string>;
+    readonly env?: Record<string, string>;
+  } = {},
+): Launch {
+  // The entry may come relative from DOCKS_KIT_TEST_CLI_ENTRY; the CLI runs in the fixture folder.
+  const entry = resolve(cliEntry());
+  // A preload that wraps `node:fs` goes first: Bun fixes the ESM bindings of
+  // `node:fs` at its first ESM import, and the self-signal preload makes one.
+  const preloads = [...(options.preloads ?? []), SIGNAL_PRELOAD];
+  const child = spawn(
+    BUN_RUNTIME,
+    [
+      "--no-env-file",
+      ...preloads.flatMap((preload) => ["--preload", preload]),
+      entry,
+      "tidy",
+      ...args,
+    ],
+    {
+      cwd: fixture.work,
+      env: childEnv({ ...fixture.env, ...options.env }),
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  return track(fixture, child);
+}
+
+/** Follow `child`, a process that this test spawned, as a launch of `fixture`. */
+function track(fixture: Fixture, child: ChildProcessByStdio<null, Readable, Readable>): Launch {
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = Promise.withResolvers<Ending>();
+  child.once("close", (code, signal) => closed.resolve({ code, signal }));
+  child.once("error", () => closed.resolve({ code: null, signal: null }));
+  const ended = closed.promise;
+  let open = true;
+  void ended.then(() => {
+    open = false;
+  });
+  const launch: Launch = {
+    ended,
+    stdout: () => stdout,
+    stderr: () => stderr,
+    running: () => open,
+  };
+  fixture.launches.push(launch);
+  return launch;
+}
+
+/** The ending of `run`, or `timed out` when it runs past `boundMs`. */
+async function endingWithin(run: Launch, boundMs: number): Promise<Ending | "timed out"> {
+  const { promise, resolve: timeOut } = Promise.withResolvers<"timed out">();
+  // The bound only caps a CLI that waits; a prompt exit resolves first.
+  const timer = setTimeout(() => timeOut("timed out"), Math.max(0, boundMs));
+  try {
+    return await Promise.race([run.ended, promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Wait until the request file asks for SIGTERM; fail when the CLI ends first. */
+async function signalRequested(fixture: Fixture, run: Launch): Promise<void> {
+  const deadline = performance.now() + SPAWN_TIMEOUT_MS / 2;
+  const asked = (): boolean =>
+    existsSync(fixture.request) && readFileSync(fixture.request, "utf8").trim() === "SIGTERM";
+  while (!asked()) {
+    if (!run.running()) {
+      throw new Error(`the CLI ended before it asked for a signal: ${run.stdout()}${run.stderr()}`);
+    }
+    if (performance.now() > deadline) throw new Error("no signal request appeared");
+    await sleep(20);
+  }
+}
+
+/**
+ * Wait until the CLI stopped the waiting stub `name` and the stub
+ * acknowledged it, check that the CLI still runs, then open the barrier.
+ * Return the pid of the stub.
+ */
+async function stopAcknowledged(fixture: Fixture, run: Launch, name: string): Promise<number> {
+  const deadline = performance.now() + SPAWN_TIMEOUT_MS / 2;
+  const acknowledgment = join(fixture.root, `stopped-${name}`);
+  while (!existsSync(acknowledgment) || readFileSync(acknowledgment, "utf8") === "") {
+    if (!run.running()) {
+      throw new Error(`the CLI ended before it stopped ${name}: ${run.stdout()}${run.stderr()}`);
+    }
+    if (performance.now() > deadline) throw new Error(`${name} got no stop`);
+    await sleep(20);
+  }
+  // The CLI waits for its stopped child.
+  expect(run.running()).toBe(true);
+  writeFileSync(fixture.barrier, "");
+  return Number(readFileSync(acknowledgment, "utf8"));
+}
+
+/** The exit records of the waiting stub `name`. */
+function exitRecords(fixture: Fixture, name: string): Array<string> {
+  return readdirSync(fixture.records).filter(
+    (record) => record.startsWith(`${name}-`) && record.endsWith(".exited"),
+  );
+}
+
+/**
+ * Release every waiting stub of the fixture through its release file, wait
+ * until every launch of the fixture has ended and its ticket folder can be
+ * closed, then remove the root. It sends no signal. Return a problem line
+ * when the root stays.
+ */
+async function removeFixture(fixture: Fixture): Promise<string | undefined> {
+  const deadline = performance.now() + TEARDOWN_BOUND_MS;
+  writeFileSync(fixture.release, "");
+  for (const run of fixture.launches) {
+    if ((await endingWithin(run, deadline - performance.now())) === "timed out") {
+      return `a CLI of ${fixture.root} did not exit; the root stays`;
+    }
+  }
+  for (;;) {
+    try {
+      // It fails while a stub holds a ticket; after it, no ticket can be created.
+      rmdirSync(fixture.tickets);
+      break;
+    } catch (error) {
+      // Only this teardown closes the folder, so a missing folder proves no closure.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return `the ticket folder of ${fixture.root} is gone; the root stays`;
+      }
+      if (performance.now() > deadline) {
+        return `a stub of ${fixture.root} still holds a ticket; the root stays`;
+      }
+      await sleep(20);
+    }
+  }
+  rmSync(fixture.root, { recursive: true, force: true });
+  return undefined;
+}
+
+afterEach(async () => {
+  const problems: Array<string> = [];
+  for (const fixture of caseFixtures) {
+    const problem = await removeFixture(fixture);
+    if (problem !== undefined) problems.push(problem);
+  }
+  caseFixtures.clear();
+  if (problems.length > 0) throw new Error(`teardown:\n${problems.join("\n")}`);
+}, TEARDOWN_BOUND_MS * 3);
+
+/** The lines of the report section `title`, up to the next section. */
+function reportSection(stdout: string, title: string): Array<string> {
+  const lines = stdout.split("\n");
+  const start = lines.indexOf(`== ${title}`);
+  if (start < 0) return [];
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("== "));
+  return lines.slice(start + 1, end < 0 ? undefined : end);
+}
+
+describe("spawned docks-kit tidy", () => {
+  it(
+    "lists a seeded idle scratch entry",
+    async () => {
+      const fixture = makeFixture();
+      if (POSIX) writeProcessStubs(fixture);
+      const entry = join(scratchRoot(fixture.home), "idle-entry");
+      seedScratchEntry(entry);
+
+      const run = launchTidy(fixture, []);
+
+      expect(await run.ended).toEqual({ code: 0, signal: null });
+      const lines = run.stdout().split("\n");
+      if (POSIX) {
+        expect(lines).toContain(`remove scratch ${entry}: idle 8 d`);
+        expect(lines).toContain(
+          "Dry run: 1 actions. Run 'docks-kit tidy --apply' to perform them.",
+        );
+      } else {
+        // Windows has no tidy process list, so the entry stays.
+        expect(lines).toContain(`keep scratch ${entry}: process list unavailable`);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints the measured entry of a seeded .npm folder in the package cache section of --report",
+    async () => {
+      const fixture = makeFixture();
+      const npm = join(fixture.home, ".npm");
+      mkdirSync(npm);
+      // A cache that `du` measures above 0.0 MB, the size of the stub answer. Its bytes come
+      // from a seeded generator: the same on every run, and no file system can compress them.
+      const content = Buffer.alloc(1024 * 1024);
+      let state = 0x2545f491;
+      for (let index = 0; index < content.length; index += 1) {
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        content[index] = state & 0xff;
+      }
+      writeFileSync(join(npm, "content.bin"), content);
+      if (POSIX) {
+        writeProcessStubs(fixture);
+        writeMeasuringDu(fixture, npm);
+      }
+
+      const run = launchTidy(fixture, ["--report"]);
+
+      expect(await run.ended).toEqual({ code: 0, signal: null });
+      if (POSIX) {
+        // The report formats KiB below 1 GiB as MB with one decimal.
+        const megabytes = (kb: number): string => `${(kb / 1024).toFixed(1)} MB`;
+        const measured = spawnSync(realTool("du"), ["-sk", npm], { encoding: "utf8" });
+        const expected = megabytes(Number.parseInt(measured.stdout, 10));
+        expect(expected).not.toBe(megabytes(0));
+        expect(expected).not.toBe(megabytes(STUB_DU_KB));
+        const caches = reportSection(run.stdout(), "Package and tool caches");
+        expect(caches.filter((line) => line.endsWith(`  ${npm}`))).toEqual([`${expected}  ${npm}`]);
+        expect(caches).toContain("hint: npm cache verify");
+      } else {
+        expect(reportSection(run.stdout(), "Report")).toContain(
+          "docks-kit tidy --report supports Linux and macOS",
+        );
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints the error and exits 2 for a --repo folder that is not a git repository",
+    async () => {
+      const fixture = makeFixture();
+      const folder = join(fixture.work, "plain");
+      mkdirSync(folder);
+
+      const run = launchTidy(fixture, ["--repo", folder], { env: { PATH: pathWithGit(fixture) } });
+
+      expect(await run.ended).toEqual({ code: 2, signal: null });
+      expect(run.stderr()).toContain(`--repo ${folder} is not a git repository`);
+      expect(run.stdout()).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "plans the worktrees of a --repo folder that is a git repository",
+    async () => {
+      const fixture = makeFixture();
+      if (POSIX) writeProcessStubs(fixture);
+      const repository = join(fixture.work, "repository");
+      const init = spawnSync(realTool("git"), ["init", "-q", repository], {
+        encoding: "utf8",
+        env: childEnv({ HOME: fixture.home, USERPROFILE: fixture.home, GIT_CONFIG_NOSYSTEM: "1" }),
+      });
+      expect(init.status, init.stderr).toBe(0);
+
+      const run = launchTidy(fixture, ["--repo", repository], {
+        env: { PATH: pathWithGit(fixture) },
+      });
+
+      expect(await run.ended).toEqual({ code: 0, signal: null });
+      expect(run.stderr()).toBe("");
+      // The main worktree is no candidate, so the plan has no action.
+      expect(run.stdout().split("\n")).toContain("Nothing to tidy.");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints the held line, exits 0, and changes nothing while another tidy run holds its lock",
+    async () => {
+      const created = mkdtempSync(join(tmpdir(), "tidy-held-"));
+      try {
+        const home = realpathSync.native(created);
+        // An old scratch entry that an unlocked tidy --apply would remove.
+        const scratch = join(kitCacheDir(home), "scratch", "old-entry");
+        mkdirSync(scratch, { recursive: true });
+        setAge(scratch, 8 * DAY_MS);
+        // An empty PATH folder outside the listed home: no real docker is reachable.
+        const bin = mkdtempSync(join(tmpdir(), "tidy-held-bin-"));
+        const lockPath = tidyApplyLockPath(home);
+        const held = tryAcquireKitLock(lockPath, {});
+        if (held === undefined) throw new Error(`expected a free lock at ${lockPath}`);
+        try {
+          const listing = () => readdirSync(home, { recursive: true }).map(String).sort();
+          const before = listing();
+
+          const run = spawnSync(BUN_RUNTIME, [cliEntry(), "tidy", "--apply"], {
+            cwd: home,
+            encoding: "utf8",
+            env: childEnv({
+              HOME: home,
+              USERPROFILE: home,
+              XDG_DATA_HOME: "",
+              DOCKS_KIT_ENGINE: "",
+              PATH: bin,
+            }),
+            timeout: SPAWN_TIMEOUT_MS,
+          });
+
+          expect(run.status).toBe(0);
+          expect(run.stdout.trim()).toBe(`another docks-kit tidy run holds ${lockPath}`);
+          expect(listing()).toEqual(before);
+        } finally {
+          releaseKitLock(held);
+          rmSync(bin, { recursive: true, force: true });
+        }
+      } finally {
+        rmSync(created, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  describe.skipIf(!POSIX)(
+    "signals (skipped on Windows: process.kill force-terminates the process there instead of delivering the signal)",
+    () => {
+      it(
+        "ends a waiting stub at once, with no signal request, when its recorded CLI has exited",
+        async () => {
+          const fixture = makeFixture();
+          const runner = writeWaitingRunner(fixture);
+          // The pid record names a process that has exited: a finished child of this test.
+          const finished = spawnSync(
+            process.execPath,
+            ["-e", "process.stdout.write(String(process.pid))"],
+            { encoding: "utf8" },
+          );
+          writeFileSync(fixture.env[PID_RECORD_ENV]!, finished.stdout);
+
+          // The stub starts after its CLI has ended; its parent, this test, still runs.
+          const stub = track(
+            fixture,
+            spawn(process.execPath, [runner, "du-wait"], {
+              cwd: fixture.work,
+              env: childEnv(fixture.env),
+              stdio: ["ignore", "pipe", "pipe"],
+            }),
+          );
+
+          expect(await endingWithin(stub, EXIT_BOUND_MS)).toEqual({ code: 0, signal: null });
+          expect(existsSync(fixture.request)).toBe(false);
+          expect(exitRecords(fixture, "du-wait")).toHaveLength(1);
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      it(
+        "exits 130 on one SIGTERM while a du of --report waits",
+        async () => {
+          const fixture = makeFixture();
+          writeProcessStubs(fixture);
+          const npm = join(fixture.home, ".npm");
+          mkdirSync(npm);
+          writeWaitingDu(fixture, npm);
+
+          const run = launchTidy(fixture, ["--report"]);
+          await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "du-wait");
+
+          expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          // The CLI ended only after its stopped child.
+          expect(processIsAlive(stub)).toBe(false);
+          expect(run.stdout()).not.toContain("== Package and tool caches");
+          await removeFixtureAfterRecord(fixture, "du-wait");
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      it(
+        "exits 130 within the bound on one SIGTERM while docker rm of --apply waits",
+        async () => {
+          const fixture = makeFixture();
+          writeProcessStubs(fixture);
+          const worktreeRoot = join(fixture.home, ".local", "share", "agent-worktrees");
+          mkdirSync(worktreeRoot, { recursive: true });
+          const gone = join(worktreeRoot, "repo", "gone-app");
+          const runner = writeWaitingRunner(fixture);
+          writeShStub(
+            fixture,
+            "docker",
+            `case "$*" in
+  "context inspect"*) printf '%s\\n' ${shQuote(LOCAL_ENDPOINT)} ;;
+  *" ps "*) printf 'c-gone\\texited\\tproj-gone\\t%s\\n' ${shQuote(gone)} ;;
+esac`,
+            `case "$*" in *" rm "*) exec ${shQuote(process.execPath)} ${shQuote(runner)} docker-wait "$@" ;; esac`,
+          );
+
+          const run = launchTidy(fixture, ["--apply"]);
+          await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "docker-wait");
+
+          expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          expect(processIsAlive(stub)).toBe(false);
+          expect(run.stdout()).toContain(
+            `remove 1 container of proj-gone in ${gone}: directory is gone`,
+          );
+          // The interrupted removal did not finish, so neither the output nor the log has a step line.
+          expect(run.stdout()).not.toContain("removed container");
+          const log = tidyLogPath(fixture.home);
+          expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain(
+            "removed container",
+          );
+          await removeFixtureAfterRecord(fixture, "docker-wait");
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      it(
+        "prints and logs a finished docker rm of --apply when a SIGTERM comes during its network cleanup",
+        async () => {
+          const fixture = makeFixture();
+          writeProcessStubs(fixture);
+          const worktreeRoot = join(fixture.home, ".local", "share", "agent-worktrees");
+          mkdirSync(worktreeRoot, { recursive: true });
+          const gone = join(worktreeRoot, "repo", "gone-app");
+          const runner = writeWaitingRunner(fixture);
+          writeShStub(
+            fixture,
+            "docker",
+            `case "$*" in
+  "context inspect"*) printf '%s\\n' ${shQuote(LOCAL_ENDPOINT)} ;;
+  *" ps "*) printf 'c-gone\\texited\\tproj-gone\\t%s\\n' ${shQuote(gone)} ;;
+esac`,
+            `case "$*" in *" network ls "*) exec ${shQuote(process.execPath)} ${shQuote(runner)} network-wait "$@" ;; esac`,
+          );
+
+          const run = launchTidy(fixture, ["--apply"]);
+          await signalRequested(fixture, run);
+          await stopAcknowledged(fixture, run, "network-wait");
+
+          expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          const removed = `removed 1 container of proj-gone in ${gone}`;
+          expect(run.stdout()).toContain(removed);
+          expect(readFileSync(tidyLogPath(fixture.home), "utf8")).toContain(removed);
+          await removeFixtureAfterRecord(fixture, "network-wait");
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      it(
+        "removes the scratch entry of --apply --report, then exits 130 on one SIGTERM while a du of the report waits",
+        async () => {
+          const fixture = makeFixture();
+          writeProcessStubs(fixture);
+          const entry = join(scratchRoot(fixture.home), "idle-entry");
+          seedScratchEntry(entry);
+          const npm = join(fixture.home, ".npm");
+          mkdirSync(npm);
+          writeWaitingDu(fixture, npm);
+
+          const run = launchTidy(fixture, ["--apply", "--report"]);
+          await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "du-wait");
+
+          expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          expect(processIsAlive(stub)).toBe(false);
+          expect(run.stdout().split("\n")).toContain(`removed scratch ${entry}`);
+          expect(existsSync(entry)).toBe(false);
+          expect(readFileSync(tidyLogPath(fixture.home), "utf8")).toContain(
+            `removed scratch ${entry}`,
+          );
+          await removeFixtureAfterRecord(fixture, "du-wait");
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
+      /**
+       * A test preload of the CLI wraps one file operation: when it is
+       * reached, it asks for SIGTERM through the request file and holds the
+       * result of that operation until the signal has reached the process.
+       * At the recheck of the second entry, the interrupt ends the actions,
+       * so that entry stays; at the log rotation, the log step finishes. In
+       * both cases the run prints and logs every finished step and exits 130.
+       */
+      for (const point of ["recheck", "rotation"] as const) {
+        it(
+          point === "recheck"
+            ? "stops the apply on a SIGTERM at the recheck of the second scratch entry, and logs and prints the first"
+            : "finishes the log step on a SIGTERM at the log rotation, before the append, and prints every line",
+          async () => {
+            const fixture = makeFixture();
+            writeProcessStubs(fixture);
+            const first = join(scratchRoot(fixture.home), "a-entry");
+            const second = join(scratchRoot(fixture.home), "b-entry");
+            seedScratchEntry(first);
+            seedScratchEntry(second);
+            const log = tidyLogPath(fixture.home);
+            const old = "2026-01-01T00:00:00.000Z removed scratch /old\n".repeat(
+              Math.ceil((LOG_ROTATE_BYTES + 1) / 45),
+            );
+            writeFileSync(log, old);
+            const preload = join(fixture.root, "signal-at-file-operation.mjs");
+            writeFileSync(preload, FILE_OPERATION_SIGNAL_PRELOAD);
+
+            const run = launchTidy(fixture, ["--apply"], {
+              preloads: [preload],
+              env: {
+                TIDY_SIGNAL_POINT: point,
+                TIDY_SIGNAL_TARGET: point === "recheck" ? second : log,
+                TIDY_SIGNAL_AFTER_REMOVAL: first,
+              },
+            });
+            await signalRequested(fixture, run);
+
+            expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+            const finished =
+              point === "recheck"
+                ? [`removed scratch ${first}`]
+                : [`removed scratch ${first}`, `removed scratch ${second}`];
+            const lines = run.stdout().split("\n");
+            for (const line of finished) expect(lines).toContain(line);
+            expect(existsSync(first)).toBe(false);
+            expect(existsSync(second)).toBe(point === "recheck");
+            if (point === "recheck") expect(lines).not.toContain(`removed scratch ${second}`);
+            expect(readFileSync(`${log}.1`, "utf8")).toBe(old);
+            const logged = readFileSync(log, "utf8").split("\n").filter(Boolean);
+            expect(logged.map((line) => line.replace(/^\S+ /, ""))).toEqual(finished);
+          },
+          SPAWN_TIMEOUT_MS,
+        );
+      }
+    },
+  );
+});
+
+/**
+ * Wait for the exit record of the waiting stub `name` after the CLI exited;
+ * the teardown then closes the ticket folder and removes the root.
+ */
+async function removeFixtureAfterRecord(fixture: Fixture, name: string): Promise<void> {
+  const deadline = performance.now() + TEARDOWN_BOUND_MS;
+  while (exitRecords(fixture, name).length === 0) {
+    if (performance.now() > deadline) throw new Error(`the ${name} stub recorded no exit`);
+    await sleep(20);
+  }
+}
+
+/**
+ * The test preload of the deferral cases. `TIDY_SIGNAL_POINT` `recheck`
+ * wraps `lstat`: the first `lstat` of `TIDY_SIGNAL_TARGET` after
+ * `TIDY_SIGNAL_AFTER_REMOVAL` is gone, which is the apply-time recheck of the
+ * second scratch entry. `rotation` wraps `rename`: the rename of
+ * `TIDY_SIGNAL_TARGET`, the log, to `tidy.log.1`, so the signal comes between
+ * the rotation and the append. At that point it asks for SIGTERM through the
+ * request file of `signalSelfPreload.ts` and gives the result of the
+ * operation back only once the signal has reached the process.
+ */
+const FILE_OPERATION_SIGNAL_PRELOAD = `import { createRequire } from "node:module"
+const fs = createRequire(import.meta.url)("node:fs")
+const point = process.env["TIDY_SIGNAL_POINT"]
+const target = process.env["TIDY_SIGNAL_TARGET"]
+const removed = process.env["TIDY_SIGNAL_AFTER_REMOVAL"]
+let asked = false
+const askThenResume = (resume) => {
+  asked = true
+  process.once("SIGTERM", () => setImmediate(resume))
+  const request = process.env["SIGNAL_REQUEST_FILE"]
+  fs.writeFileSync(\`\${request}.pending\`, "SIGTERM")
+  fs.renameSync(\`\${request}.pending\`, request)
+}
+if (point === "recheck") {
+  const lstat = fs.lstat
+  fs.lstat = function (path, ...rest) {
+    if (asked || String(path) !== target || fs.existsSync(removed)) return lstat.call(this, path, ...rest)
+    const done = rest.pop()
+    return lstat.call(this, path, ...rest, (...result) => askThenResume(() => done(...result)))
+  }
+} else if (point === "rotation") {
+  const rename = fs.rename
+  fs.rename = function (from, to, done) {
+    if (asked || String(from) !== target) return rename.call(this, from, to, done)
+    return rename.call(this, from, to, (...result) => askThenResume(() => done(...result)))
+  }
+}
+`;

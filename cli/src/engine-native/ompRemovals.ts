@@ -9,13 +9,15 @@
  * sync, without `--reconcile`. Message strings and prune semantics are part of
  * the contract.
  */
-import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { Effect } from "effect";
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
+
 import { replaceFile } from "./atomicWrite";
+import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { backupPrivateFile } from "./ompFileDeploy";
-import { bashPatternKey, bashRuleKey } from "./ompYaml";
+import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
 
 /** A retired leaf value: a scalar, or a sequence the kit shipped as one value. */
 type RetiredValue = string | number | boolean | ReadonlyArray<string>;
@@ -371,24 +373,26 @@ const retiredBashRules: Pruner = (root) => {
 };
 
 /**
- * Applies each pruner to one deployed omp YAML file. `alreadyBackedUp` is true
- * when the merge of this sync already wrote `<file>.bak`; a second backup would
- * replace those pre-sync bytes with the merged bytes.
+ * Applies each pruner to one deployed omp YAML file and succeeds with the
+ * number of pruned entries. `alreadyBackedUp` is true when the merge of this
+ * sync already wrote `<file>.bak`; a second backup would replace those
+ * pre-sync bytes with the merged bytes. A pruned document that the YAML
+ * library cannot write fails with `OmpYamlInvalid`.
  */
-function pruneRetired(
+const pruneRetired = Effect.fnUntraced(function* (
   ctx: Ctx,
   file: string,
   label: string,
   pruners: ReadonlyArray<Pruner>,
   alreadyBackedUp: boolean,
-): number {
+) {
   const { change, echo, verbose, warn } = ctx.services.logger;
-  if (!existsSync(file)) return 0;
+  if (!(yield* pathExists(file))) return 0;
 
-  const doc = parseDocument(readFileSync(file, "utf8"));
+  const doc = parseDocument(yield* readTextKeepingBom(file));
   const parseError = doc.errors[0];
   if (parseError !== undefined) {
-    warn(`omp ${label} unreadable, retired entries not pruned: ${parseError.message}`);
+    yield* warn(`omp ${label} unreadable, retired entries not pruned: ${parseError.message}`);
     return 0;
   }
   const contents = doc.contents;
@@ -397,25 +401,26 @@ function pruneRetired(
   const pruned = pruners.flatMap((prune) => prune(contents));
 
   if (pruned.length === 0) {
-    verbose(`omp ${label} carries no retired entries`);
+    yield* verbose(`omp ${label} carries no retired entries`);
     return 0;
   }
   if (ctx.dryRun) {
-    echo(`[dry-run] prune ${file}: ${pruned.join(", ")}`);
+    yield* echo(`[dry-run] prune ${file}: ${pruned.join(", ")}`);
     return pruned.length;
   }
-  if (!alreadyBackedUp) backupPrivateFile(file);
+  if (!alreadyBackedUp) yield* backupPrivateFile(file);
+  const text = yield* Effect.fromResult(yamlText(doc));
   // replaceFile writes through a symlinked file, so the link stays.
-  replaceFile(file, String(doc), { mode: 0o600 });
+  yield* replaceFile(file, text, { mode: 0o600 });
   const backupNote = alreadyBackedUp ? "" : ` (backup at ${label}.bak)`;
-  change(
+  yield* change(
     `omp ${label} pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
   );
   return pruned.length;
-}
+});
 
-/** Prunes retired kit-owned keys and bash rules from a deployed omp config.yml. */
-export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: boolean): number {
+/** Prunes retired kit-owned keys and bash rules from a deployed omp config.yml; succeeds with the count. */
+export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: boolean) {
   return pruneRetired(
     ctx,
     configFile,
@@ -436,12 +441,8 @@ export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: b
   );
 }
 
-/** Prunes retired kit-owned blocks from a deployed omp models.yml. */
-export function syncOmpModelRemovals(
-  ctx: Ctx,
-  modelsFile: string,
-  alreadyBackedUp: boolean,
-): number {
+/** Prunes retired kit-owned blocks from a deployed omp models.yml; succeeds with the count. */
+export function syncOmpModelRemovals(ctx: Ctx, modelsFile: string, alreadyBackedUp: boolean) {
   return pruneRetired(
     ctx,
     modelsFile,

@@ -620,10 +620,36 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A yolo run that adopts a passed plan adds the delegation line and sets the Mode; neither changes reviewed work
-  // (#111). Each goal is one case, so the spawns of a case stay near one plan (see spawnTimeout.ts).
+  // A yolo or ultra-yolo run that adopts a passed plan adds the delegation line and sets the Mode; neither changes
+  // reviewed work (#111). Each goal is one case, so the spawns of a case stay near one plan (see spawnTimeout.ts).
   const delegation = "Yolo: the user delegated every decision except the merge to the agent.";
+  const ultra = "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
   const goals: Array<[name: string, goal: string, advises: boolean, reviewedGoal?: string]> = [
+    [
+      "an ultra-yolo run adopts the plan",
+      `Fix the parser.\n\n${ultra}\n\nMode: plan-and-implement`,
+      false,
+    ],
+    // A live line of another kind that the edit replaces changes the reviewed grant.
+    [
+      "the ultra-yolo line replaces a live yolo line",
+      `Fix the parser.\n\n${ultra}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${delegation}`,
+    ],
+    [
+      "the yolo line replaces a live ultra-yolo line",
+      `Fix the parser.\n\n${delegation}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${ultra}`,
+    ],
+    // The exemption covers one valid line only, so a second line beside the first is reviewed work.
+    [
+      "the ultra-yolo line added beside a live yolo line",
+      `Fix the parser.\n\n${delegation}\n\n${ultra}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${delegation}`,
+    ],
     [
       "a yolo run adopts the plan",
       `Fix the parser.\n\n${delegation}\n\nmode: plan-and-implement`,
@@ -717,5 +743,31 @@ describe("plan reviews", () => {
         SPAWN_TIMEOUT_MS,
       );
     },
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "edit names the line to keep when the Goal has more than one delegation line, or says to remove them",
+    () => {
+      const { addIssueComment, createPlan, edit, loadState } = planCliContext();
+      const plan = createPlan("two lines");
+      const twoLines = edit(plan, (text) =>
+        text.replace("Fix the parser.\n", `Fix the parser.\n\n${delegation}\n${ultra}\n`),
+      );
+      expectSuccess(twoLines, "edit in a second delegation line");
+      expect(twoLines.stdout).toContain(
+        "advice: the Goal has 2 live delegation lines, and no valid trusted grant event matches one of them; remove them\n",
+      );
+      const grant = String(loadState().nextComment ?? 1);
+      addIssueComment(plan, "Delegation grant: yolo: go");
+      const withGrant = edit(plan);
+      expectSuccess(withGrant, "edit with a yolo grant event");
+      expect(withGrant.stdout).toContain(
+        `advice: the Goal has 2 live delegation lines; keep only the line that matches the grant event comment ${grant}, "${delegation}", and remove the others\n`,
+      );
+      const oneLine = edit(plan, (text) => text.replace(`${ultra}\n`, ""));
+      expectSuccess(oneLine, "edit back to one delegation line");
+      expect(oneLine.stdout).not.toMatch(/live delegation lines/);
+    },
+    SPAWN_TIMEOUT_MS,
   );
 });

@@ -86,7 +86,7 @@ vi.mock("node:child_process", async () => {
   return { ...actual, execFile };
 });
 
-import docksKitOmp, {
+import {
   claimSweep,
   cleanupCommand,
   creationReminder,
@@ -97,13 +97,18 @@ import docksKitOmp, {
   stopReminder,
   sweepDue,
   type DockerTarget,
-  type ExtensionApi,
   type HygieneResource,
-} from "../../../SoT/.omp/plugin/extensions/hygiene.ts";
+} from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import { BUN_RUNTIME } from "../lib/cliEntry";
+import {
+  EXTENSIONS_DIR,
+  extensionRegistrations,
+  type Handler as HarnessHandler,
+  type Registrations,
+} from "../lib/extensions/harness";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
-const EXTENSION = resolve(import.meta.dirname, "../../../SoT/.omp/plugin/extensions/hygiene.ts");
+const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
 const HOME = resolve("/h");
 const HOUR_MS = 60 * 60 * 1000;
 const CONTAINER_ID = "0123456789abcdef".repeat(4);
@@ -760,15 +765,15 @@ describe("sweep scheduling", () => {
   });
 
   /**
-   * Each child imports the extension, prints `ready`, waits for one line on
-   * stdin, calls claimSweep, and prints the result. The extension path comes
+   * Each child imports the hygiene core, prints `ready`, waits for one line on
+   * stdin, calls claimSweep, and prints the result. The core path comes
    * from argv, so the child imports it dynamically. The children run on Bun,
    * which loads the TypeScript module without a build step.
    */
   const CHILD_SOURCE = [
     'import { pathToFileURL } from "node:url";',
-    "const [extension, cacheDir] = process.argv.slice(2);",
-    "const { claimSweep } = await import(pathToFileURL(extension).href);",
+    "const [core, cacheDir] = process.argv.slice(2);",
+    "const { claimSweep } = await import(pathToFileURL(core).href);",
     'process.stdin.once("data", () => {',
     "  const result = `${claimSweep(cacheDir, Date.now())}\\n`;",
     "  // Exit only after the pipe has the result; an early exit can drop it.",
@@ -782,7 +787,7 @@ describe("sweep scheduling", () => {
     const script = join(sandbox(), "claim-child.mjs");
     writeFileSync(script, CHILD_SOURCE);
     const children = Array.from({ length: count }, () =>
-      spawn(BUN_RUNTIME, [script, EXTENSION, cacheDir], { stdio: ["pipe", "pipe", "inherit"] }),
+      spawn(BUN_RUNTIME, [script, HYGIENE_CORE, cacheDir], { stdio: ["pipe", "pipe", "inherit"] }),
     );
     try {
       const outputs = children.map(() => "");
@@ -1219,20 +1224,11 @@ describe("subprocesses", () => {
 });
 
 describe("extension handlers", () => {
-  type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+  type Handler = HarnessHandler<unknown>;
 
-  /** Loads the extension into a fake omp API that keeps the handlers and the tool names. */
-  function load(): { handlers: Map<string, Handler>; tools: Array<string> } {
-    const handlers = new Map<string, Handler>();
-    const tools: Array<string> = [];
-    const schema = { describe: () => schema };
-    const api = {
-      zod: { object: () => schema, string: () => schema, array: () => schema },
-      on: (event: string, handler: Handler) => handlers.set(event, handler),
-      registerTool: (definition: { name: string }) => tools.push(definition.name),
-    } as unknown as ExtensionApi;
-    docksKitOmp(api);
-    return { handlers, tools };
+  /** Loads the extension by its path into a fake omp API that keeps the handlers and the tool names. */
+  function load(): Promise<Registrations<unknown>> {
+    return extensionRegistrations<unknown>(join(EXTENSIONS_DIR, "hygiene.ts"));
   }
 
   let callCount = 0;
@@ -1242,7 +1238,7 @@ describe("extension handlers", () => {
    * `execute` runs between the two events in place of the command.
    */
   async function bash(
-    handlers: Map<string, Handler>,
+    handlers: ReadonlyMap<string, Handler>,
     command: string,
     output = "",
     call: { cwd?: string; execute?: () => void } = {},
@@ -1262,8 +1258,8 @@ describe("extension handlers", () => {
     return result?.additionalContext;
   }
 
-  it("registers the three tools and the five handlers", () => {
-    const { handlers, tools } = load();
+  it("registers the three tools and the five handlers", async () => {
+    const { handlers, tools } = await load();
     expect(tools).toEqual(["scratch_new", "scratch_remove", "tidy_report"]);
     expect([...handlers.keys()]).toEqual([
       "tool_call",
@@ -1294,14 +1290,14 @@ describe("extension handlers", () => {
     }
 
     /** Runs `git stash push -q -m agent` in `main` as a bash call of the agent. */
-    function pushAgentStash(handlers: Map<string, Handler>, repo: GitSandbox) {
+    function pushAgentStash(handlers: ReadonlyMap<string, Handler>, repo: GitSandbox) {
       return bash(handlers, "git stash push -q -m agent", "", {
         cwd: repo.main,
         execute: () => repo.git(repo.main, "stash", "push", "-q", "-m", "agent"),
       });
     }
 
-    async function stopText(handlers: Map<string, Handler>): Promise<string> {
+    async function stopText(handlers: ReadonlyMap<string, Handler>): Promise<string> {
       const result = (await handlers.get("session_stop")?.(
         { stop_hook_active: false },
         { cwd: "/w" },
@@ -1310,7 +1306,7 @@ describe("extension handlers", () => {
     }
 
     it("names the kept entry once at stop and never the older entry", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       const user = shortStash(repo);
       writeFileSync(join(repo.main, "README"), "agent change\n");
@@ -1331,7 +1327,7 @@ describe("extension handlers", () => {
     });
 
     it("gives no stop reminder after the agent pops its entry", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       writeFileSync(join(repo.main, "README"), "agent change\n");
 
@@ -1342,7 +1338,7 @@ describe("extension handlers", () => {
     });
 
     it("records nothing for a stash push with nothing to save", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       const before = shortStash(repo);
 
@@ -1353,7 +1349,7 @@ describe("extension handlers", () => {
     });
 
     it("records the entry of a failed call that still pushed a stash", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       writeFileSync(join(repo.main, "README"), "agent change\n");
       const event = {
@@ -1375,7 +1371,7 @@ describe("extension handlers", () => {
     });
 
     it("asks only to name the entry after its worktree is removed", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       const linked = join(repo.base, "linked");
       repo.git(repo.main, "worktree", "add", "-q", "--detach", linked);
@@ -1397,7 +1393,7 @@ describe("extension handlers", () => {
     });
 
     it("drops the stash list of a call at tool_execution_end", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const repo = repository();
       writeFileSync(join(repo.main, "README"), "agent change\n");
       const event = {
@@ -1426,7 +1422,7 @@ describe("extension handlers", () => {
     ["disown -h %1", "background process"],
     ["sleep 100 & disown", "background process"],
   ])("reminds after %s", async (command, category) => {
-    const { handlers } = load();
+    const { handlers } = await load();
     expect(await bash(handlers, command)).toContain(`This command created a ${category}`);
   });
 
@@ -1446,7 +1442,7 @@ describe("extension handlers", () => {
       process.env["PATH"] = `${bin}:${savedPath ?? ""}`;
       delete process.env["DOCKER_HOST"];
       try {
-        const { handlers } = load();
+        const { handlers } = await load();
         await bash(handlers, "docker --context dev compose -p app up -d");
         await bash(handlers, "DOCKER_HOST=ssh://u@h docker run -d --rm img", `${CONTAINER_ID}\n`);
         const stop = (await handlers.get("session_stop")?.({ stop_hook_active: false }, {})) as {
@@ -1474,7 +1470,7 @@ describe("extension handlers", () => {
   );
 
   it("reminds at creation and again at stop while the directory exists", async () => {
-    const { handlers } = load();
+    const { handlers } = await load();
     const directory = join(sandbox(), "scratch", "eval-ab12");
     mkdirSync(directory, { recursive: true });
 
@@ -1494,7 +1490,7 @@ describe("extension handlers", () => {
   });
 
   it("reminds at stop while a mktemp file exists", async () => {
-    const { handlers } = load();
+    const { handlers } = await load();
     const file = join(sandbox(), "tmp.Y");
     writeFileSync(file, "");
 
@@ -1508,7 +1504,7 @@ describe("extension handlers", () => {
   });
 
   describe("overlapping stops", () => {
-    function stopHandler(handlers: Map<string, Handler>): Handler {
+    function stopHandler(handlers: ReadonlyMap<string, Handler>): Handler {
       const stop = handlers.get("session_stop");
       if (stop === undefined) throw new Error("the extension registered no session_stop handler");
       return stop;
@@ -1545,7 +1541,7 @@ describe("extension handlers", () => {
     }
 
     it("reminds once when two overlapping stops check the same records", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const stop = stopHandler(handlers);
       await settleRecords(stop);
       const directory = join(sandbox(), "scratch", "late-ab12");
@@ -1580,7 +1576,7 @@ describe("extension handlers", () => {
     });
 
     it("keeps a record stored again while a stop found the old one missing", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const stop = stopHandler(handlers);
       await settleRecords(stop);
       const directory = join(sandbox(), "scratch", "again-ab12");
@@ -1611,7 +1607,7 @@ describe("extension handlers", () => {
     });
 
     it("checks a record stored again while a stop found the old one present", async () => {
-      const { handlers } = load();
+      const { handlers } = await load();
       const stop = stopHandler(handlers);
       await settleRecords(stop);
       const containerId = "3c".repeat(32);
@@ -1640,7 +1636,7 @@ describe("extension handlers", () => {
   });
 
   it("ignores a failed bash call", async () => {
-    const { handlers } = load();
+    const { handlers } = await load();
     const result = await handlers.get("tool_result")?.(
       { toolName: "bash", input: { command: "git stash" }, content: [], isError: true },
       { cwd: "/w" },
@@ -1667,7 +1663,7 @@ describe("extension handlers", () => {
     vi.stubEnv("PATH", bin);
     const claim = join(home, ".cache", "docks-kit", "tidy.stamp.claim");
     faults.pending.push({ call: "openSync", path: claim, code: "EACCES", match: "exact" });
-    const { handlers } = load();
+    const { handlers } = await load();
 
     expect(await handlers.get("session_start")?.({}, { cwd: "/w" })).toBeUndefined();
     expect(faults.pending).toEqual([]);
@@ -1688,7 +1684,7 @@ describe("extension handlers", () => {
     vi.stubEnv("USERPROFILE", home);
     // A checkout user who runs ./docks-kit has no launcher on PATH.
     vi.stubEnv("PATH", sandbox());
-    const { handlers } = load();
+    const { handlers } = await load();
 
     expect(await handlers.get("session_start")?.({}, { cwd: "/w" })).toBeUndefined();
     expect(await bash(handlers, "ls")).toBeUndefined();

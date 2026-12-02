@@ -1,34 +1,32 @@
 ---
 name: omp-sync-context
-description: "Use when changing the docks-kit omp harness: the omp sync pipeline (ompSync.ts, syncDispatch.ts engineSync), omp paths (ompPaths.ts), deploy, YAML merge, and retired-key prune of config.yml and models.yml (ompFileDeploy.ts, ompYaml.ts, ompRemovals.ts), the plugin pass and the docks marketplace retirement (ompPlugins.ts, ompKitPlugin.ts, ompChild.ts), the session model in kit.db (ompSession.ts, kitDb.ts), or the docks-kit omp free-session launcher (commands/omp.ts, ompOverlay.ts). Covers the dry-run boundary, the pi-intercom notice, the omp folder locks and the omp child environment (ompWriteFolders, spawnOmp, omp --fast), and private file modes. Not for cross-cutting sync flags (use sync-orchestration-context) or tool pins (use toolchain-context)."
+description: "Use when changing the omp harness of docks-kit: the omp sync pipeline (ompSync.ts, syncDispatch.ts engineSync), omp paths (ompPaths.ts), deploy, YAML merge, and retired-key prune of config.yml and models.yml (ompFileDeploy.ts, ompYaml.ts, ompRemovals.ts), the plugin pass and the docks marketplace retirement (ompPlugins.ts, ompKitPlugin.ts, ompChild.ts), the kit store kit.db (kitDb.ts), or the root tier toggles docks-kit --fast and --ultrafast (commands/root.ts, ompFastMode.ts). Covers the dry-run boundary, the pi-intercom notice, the omp folder locks and the omp child environment (ompWriteFolders, spawnOmp, toggleTierUnderLocks), and private file modes. Not for cross-cutting sync flags (use sync-orchestration-context) or tool pins (use toolchain-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-122"
+      lines: "1-147"
     - path: cli/src/engine-native/ompFileDeploy.ts
-      lines: "1-116"
+      lines: "1-126"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-374"
+      lines: "1-413"
     - path: cli/src/engine-native/ompKitPlugin.ts
-      lines: "1-99"
+      lines: "1-158"
     - path: cli/src/engine-native/ompRemovals.ts
-      lines: "1-385"
+      lines: "1-460"
     - path: cli/src/engine-native/failures.ts
-      lines: "1-16"
+      lines: "1-19"
     - path: cli/src/engine-native/ompPaths.ts
-      lines: "1-123"
+      lines: "1-128"
     - path: cli/src/engine-native/ompYaml.ts
-      lines: "1-213"
-    - path: cli/src/engine-native/ompSession.ts
-      lines: "1-67"
+      lines: "1-255"
+    - path: cli/src/engine-native/home.ts
+      lines: "1-15"
     - path: cli/src/engine-native/kitDb.ts
-      lines: "1-240"
-    - path: cli/src/engine-native/ompOverlay.ts
-      lines: "1-264"
-    - path: cli/src/commands/omp.ts
-      lines: "1-426"
+      lines: "1-177"
+    - path: cli/src/commands/root.ts
+      lines: "1-150"
     - path: cli/src/engine-native/syncDispatch.ts
       lines: "1-215"
     - path: cli/src/engine-native/atomicWrite.ts
@@ -36,13 +34,15 @@ metadata:
     - path: cli/src/engine-native/ompFastMode.ts
       lines: "1-63"
     - path: cli/src/engine-native/ompChild.ts
-      lines: "1-26"
-  updated: "2026-11-27"
+      lines: "1-35"
+    - path: cli/src/engine-native/fileText.ts
+      lines: "1-65"
+  updated: "2026-12-02"
 ---
 
 # omp Sync Context
 
-EngineNative owns omp configuration deployment, plugin reconciliation, and the omp session model.
+EngineNative owns omp configuration deployment, plugin reconciliation, the kit store, and the root tier toggles.
 Use this context for omp-specific behavior only.
 
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
@@ -58,8 +58,50 @@ Preserve the two deployment roots and all private modes.
 Create directories with mode `0700`.
 Write files with mode `0600`.
 Run `chmod` after each creation or write.
-`mkdirSync` and `writeFileSync` apply `mode` only when they create a path.
+`FileSystem.makeDirectory` and `writeFileString` apply `mode` only when they
+create a path.
+Run each write or copy with its chmod, each directory creation with its
+chmod, each removal, and each `replaceFile` call as one started mutation
+(`signalGuard.ts mutationRegion`), so neither an interrupt nor a handled signal
+ends the run between the write and its chmod.
 </constraint>
+
+The omp passes (`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
+`ompRemovals.ts`, `ompChild.ts`, `ompPaths.ts`) are Effect code on the
+`FileSystem` service, with typed failures. A failed `FileSystem` read, write,
+copy, chmod, directory creation, listing, or `lstat` of a pass fails the run
+with its `PlatformError`, and a YAML merge or prune fails with
+`OmpYamlInvalid`. These failures do not fail the run:
+
+- An existence probe counts every failure as absent.
+- A failed read of the marketplace registry: `ENOENT` and `ENOTDIR` mean that
+  the registry is missing, and any other error only warns.
+- A failed removal of the retired upgrade log, or a failure of its status
+  line, only warns (`ompPlugins.ts removeUpgradeLog`).
+
+The kit plugin prune removes a stale file with `unlinkSync` and an empty
+folder with `rmdirSync`, each inside `Effect.try`. A failed file removal fails
+the run with `PluginFileRemoveFailed`, and a failed folder removal with
+`PluginFolderRemoveFailed`; each keeps the Node error and its message.
+`FileSystem` has no removal of an empty folder alone, and the
+`FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
+
+The calls of the passes into `atomicWrite.ts`, the process service
+(`exec.ts HostProcess`, through `ompChild.ts spawnOmp`), and the logger (also
+through `recordFailure` and `deps.warnMissing`) are Effects (#297), and so are
+the dependency probes (#298). An interrupt stops a running `omp` child as
+the process service says (`cli/src/engine-native/DESIGN.md` § Process
+service: on POSIX the stop waits until its group is gone, and on Windows until
+the `omp` child exited, not its descendants); a started write settles first
+(`signalGuard.ts mutationRegion`).
+Every text read that a comparison or a parser uses goes through
+`fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as
+`readFileSync(path, "utf8")` did; `FileSystem.readFileString` drops it.
+Every existence probe goes through `fileText.ts pathExists`, which follows a
+symlink on every platform (`FileSystem.stat`), so a link to a missing target
+is absent, and counts every failure as absent, as the synchronous `node:fs`
+probe did. Do not use `FileSystem.exists`: on Windows it sees the link and
+not its target.
 
 <constraint>
 Resolve every omp path through `ompPaths.ts ompPaths`, which mirrors upstream
@@ -76,7 +118,12 @@ The agent directory never moves under XDG; only `dataRoot` does, on Linux and
 macOS, and only when the probed omp directory already exists.
 Deploy `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to `agentDir`, and read
 the active `marketplaces.json` from `dataRoot`.
-Resolution stays env plus `existsSync` so a dry run runs no omp subcommand.
+Resolution stays env plus an existence probe of the final candidate
+(`fileText.ts pathExists`), so a dry run runs no omp subcommand. The probe
+checks existence only, not the type: when a folder above the candidate is a
+file, the candidate is absent and `dataRoot` falls back to the config root,
+but when the candidate itself is a file, `dataRoot` is that path.
+`ompPaths` is an Effect; the path math stays plain.
 </constraint>
 
 Plugin identity, the marketplace registry states of the retirement, the probe
@@ -95,8 +142,8 @@ and `bunx vitest run cli/test/unit/ompPaths.test.ts -t "prefers OMP_PROFILE even
 - Change omp deployment file modes, backups, or restart triggers.
 - Change the retired-entry prune in `ompRemovals.ts` — `syncOmpRemovals` or `syncOmpModelRemovals`.
 - Change omp plugin reconciliation or the retirement of the former `docks` marketplace plugins.
-- Change `readOmpSessionModel` or `writeOmpSessionModel` in `ompSession.ts`.
-- Change the free-session run overlay in `ompOverlay.ts` or the launcher in `cli/src/commands/omp.ts`.
+- Change the kit store in `kitDb.ts` — `withKitDb`, `MIGRATIONS`, `readCache`, or `writeCache`.
+- Change the root tier toggles in `cli/src/commands/root.ts` — `toggleTierUnderLocks` — or in `ompFastMode.ts`.
 - Change the omp pipeline call in `syncDispatch.ts` — `engineSync`.
 
 Use `sync-orchestration-context` for a sync flag.
@@ -212,10 +259,11 @@ So a writing sync also takes `<folder>/.docks-kit-sync-lock.db` in each
 folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
 `ompPaths` `dataRoot`.
 
-- `syncDispatch.ts runSync` calls `ompWriteFolders` once, before the locks,
-  and passes the result into `ompSync`. `ompSync` writes only into these
-  locked folders. A second resolution could pick a `$XDG_DATA_HOME/omp`
-  folder that another sync created after the locks.
+- `syncDispatch.ts lockedSync` calls `ompWriteFolders` once, after the sync
+  lock and before the folder locks, and passes the result into `ompSync`; a
+  dry run (`engineSync`) resolves them the same way and takes no lock.
+  `ompSync` writes only into these locked folders. A second resolution could
+  pick a `$XDG_DATA_HOME/omp` folder that another sync created after the locks.
 - Every `omp` command of the plugin pass starts through
   `ompChild.ts spawnOmp`. When the locked data root is the config root, the
   child gets no `XDG_DATA_HOME`, so the omp resolver keeps the locked root.
@@ -232,13 +280,15 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
   `agentDir`, an empty `<home>/<PI_CONFIG_DIR|.omp>` folder can appear.
 - `~/.docks-kit/omp-plugin` and the retired upgrade-log folder that each sync
   removes stay under the home, so the home lock covers them.
-- `commands/omp.ts toggleFastUnderLocks` checks `<agentDir>/config.yml` before
+- `commands/root.ts toggleTierUnderLocks` checks `<agentDir>/config.yml` before
   any lock (`ompFastMode.ts requireDeployedConfig`). A missing file exits 2,
-  and the run creates no omp folder. Otherwise it runs `docks-kit omp --fast`
-  or `--ultrafast`
-  under the home sync lock and always the `agentDir` lock
-  (`syncDispatch.ts withHomeAndFolderLocks`), with the wait and the held line
-  of a sync.
+  and the run creates no omp folder. Otherwise it runs `docks-kit --fast` or
+  `--ultrafast` under the home sync lock and always the `agentDir` lock
+  (`syncDispatch.ts homeAndFolderLocks`, a scoped Effect), with the wait and
+  the held line of a sync. A `TierToggleError` (a refusal that leaves
+  `config.yml` unchanged) or `LockWaitInvalid` (before any lock) exits 2;
+  `KitLockHeld`, `LockAcquireError`, `ConfigWriteError`, or a failed read
+  exits 1.
 - The locks cover the folder that the kit deploys into, not the target of a
   symlinked file. A lock in the target folder would put a lock file into a
   folder that the user manages, such as a dotfiles repository. Residual: two
@@ -250,31 +300,38 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
 Verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "shared omp agent folder"`,
 `bunx vitest run cli/test/unit/syncLock.test.ts -t "shared omp data root"`,
 `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps each omp child on the locked config root"`,
-and `bunx vitest run cli/test/unit/ompFastMode.test.ts -t "omp --fast under the folder lock"`.
+and `bunx vitest run cli/test/unit/ompFastMode.test.ts -t "--fast under the folder lock"`.
 
 ### Private Mode Pattern
 
 ```ts
-// BAD — mode does not repair an existing permissive path.
-mkdirSync(directory, { recursive: true, mode: 0o700 })
-writeFileSync(target, content, { mode: 0o600 })
+// BAD — mode does not repair an existing permissive path, and an interrupt
+// or a signal can end the run between the write and the chmod.
+yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
+yield* fs.writeFileString(target, content, { mode: 0o600 })
+yield* fs.chmod(target, 0o600)
 
-// GOOD — chmod enforces the private mode after each operation.
-mkdirSync(directory, { recursive: true, mode: 0o700 })
-chmodSync(directory, 0o700)
-writeFileSync(target, content, { mode: 0o600 })
-chmodSync(target, 0o600)
+// GOOD — chmod enforces the private mode, and each pair is one started mutation.
+yield* mutationRegion(
+  Effect.andThen(fs.makeDirectory(directory, { recursive: true, mode: 0o700 }), fs.chmod(directory, 0o700)),
+)
+yield* mutationRegion(
+  Effect.andThen(fs.writeFileString(target, content, { mode: 0o600 }), fs.chmod(target, 0o600)),
+)
 ```
 
 Verify the private modes and the kit plugin rules:
 `bunx vitest run cli/test/unit/ompKitPlugin.test.ts -t "writes the plugin package with the kit version and private modes"`
 and `bunx vitest run cli/test/unit/ompKitPlugin.test.ts -t "removes stale files and empty directories from the plugin directory"`.
+Verify the mutation region:
+`bunx vitest run cli/test/unit/syncLock.test.ts -t "finishes a started deploy write with its chmod"`
+and `bunx vitest run cli/test/unit/syncSignals.test.ts -t "between a deploy write and its chmod"`.
 
 ## References
 
 - `references/yaml-merge.md` - YAML merge contract and the retired-entry prune.
 - `references/plugins-and-marketplace.md` - plugin constraints, the retirement of the former marketplace plugins, inventory contract, dry-run rules, and the pi-intercom notice.
-- `references/state-and-launcher.md` - kit.db state store, session model, and the free-session launcher.
+- `references/state-and-launcher.md` - kit.db store (schema, migrations, unused tables, too-new refusal, cache) and the root tier toggles.
 
 ## Change Checklist
 

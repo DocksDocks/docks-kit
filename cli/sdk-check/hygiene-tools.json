@@ -1,0 +1,44 @@
+{
+  "scratch_new": {
+    "label": "Scratch New",
+    "description": "Create a private temporary directory under the docks-kit scratch root and return its path. Prefer it over /tmp, also for a single temporary file. Remove it with scratch_remove when the task no longer needs it.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Short name: letters, digits, dot, underscore, or hyphen"
+        }
+      },
+      "required": ["label"],
+      "additionalProperties": false
+    }
+  },
+  "scratch_remove": {
+    "label": "Scratch Remove",
+    "description": "Remove temporary files and directories that you created. Use it instead of gio trash, which does not work on a tmpfs /tmp. Accepts only absolute paths inside the docks-kit scratch root, the system temporary directory, or /var/tmp; refuses every other path.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths"
+        }
+      },
+      "required": ["paths"],
+      "additionalProperties": false
+    }
+  },
+  "tidy_report": {
+    "label": "Tidy Report",
+    "description": "List agent leftovers and other disk and memory use (worktrees, containers, orphaned processes, scratch, /tmp, caches, Trash, branches, scheduled jobs, global installs). Read-only.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  }
+}

@@ -36,6 +36,15 @@ Validate both YAML roots as mappings when the deployed document is non-empty.
 Return Source of Truth text when the deployed document is empty.
 Reject invalid deployed YAML without writing the target.
 
+`mergeOmpConfig` and `mergeOmpModels` stay plain functions and return an
+`effect/Result`: the merged text, or an `OmpYamlInvalid` failure that keeps
+the message of each refusal (`Invalid deployed omp <file> YAML: ...`,
+`Deployed omp <file> YAML root must be a mapping`, and the SoT forms). A
+merged document that the `yaml` library cannot write, such as an alias that
+comes before its anchor, is also `OmpYamlInvalid`, with the message of the
+library (`ompYaml.ts yamlText`). `syncMergedYaml` yields the `Result`
+through `Effect.fromResult`, so the run fails with that message.
+
 | Node relationship | Result |
 |---|---|
 | Both nodes are mappings | Merge recursively. |
@@ -51,7 +60,8 @@ Do not replace this parser with a line-based YAML merge.
 Verify the merge:
 `bunx vitest run cli/test/unit/ompYamlMerge.test.ts -t "drops deployed-only slash keys under retry.fallbackChains while keeping role siblings"`,
 `bunx vitest run cli/test/unit/ompYamlMerge.test.ts -t "keeps a deployed-only slash key outside retry.fallbackChains"`,
-`bunx vitest run cli/test/unit/ompYamlMerge.test.ts -t "throws for invalid deployed YAML"`,
+`bunx vitest run cli/test/unit/ompYamlMerge.test.ts -t "fails with OmpYamlInvalid for invalid deployed YAML"`,
+`bunx vitest run cli/test/unit/contract-omp-yaml.test.ts -t "alias before its anchor"`,
 and `bunx vitest run cli/test/unit/ompBashPatterns.test.ts -t "puts user denies and prompts ahead of every kit allow"`.
 
 ## Retired-Entry Prune
@@ -75,6 +85,8 @@ It keeps a section-header comment above the deleted key. The header moves onto
 the next key, or becomes the mapping's trailing comment when no key follows.
 A dry run prints `[dry-run] prune` with the entry names and writes nothing.
 An unparseable file gets a warning and stays untouched.
+A pruned document that the `yaml` library cannot write fails the run with
+`OmpYamlInvalid` and the message of the library, after the backup.
 
 `ompRemovals.ts pruneRetired` follows the deployment rules in SKILL.md. It
 writes through `atomicWrite.ts replaceFile` with mode `0600`, so a symlinked

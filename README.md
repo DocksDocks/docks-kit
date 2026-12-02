@@ -37,9 +37,8 @@ Invoke-WebRequest.
 ```text
 docks-kit sync [--dry-run]                      deploy the omp SoT to this machine
 docks-kit update [--no-sync]                    self-update the kit (autodetects checkout vs global install), then sync
-docks-kit omp [--model <m>|--pick] [args...]    one omp session on a free model, nothing deployed changes
-docks-kit omp --fast                            toggle omp fast mode for OpenAI/Codex models, then exit
-docks-kit omp --ultrafast                       toggle omp ultrafast mode for OpenAI/Codex models, then exit
+docks-kit --fast                                toggle omp fast mode for OpenAI/Codex models, then exit
+docks-kit --ultrafast                           toggle omp ultrafast mode for OpenAI/Codex models, then exit
 docks-kit toolchain [check|ensure <tool>|outdated]  verified-version floors for external tools
 docks-kit scratch new|remove                    agent temporary files and directories
 docks-kit tidy [--apply] [--report]             remove safe agent leftovers
@@ -110,7 +109,7 @@ Full reference: `docks-kit docs flags`.
 Sync writes the kit plugin `docks-kit-omp` to `~/.docks-kit/omp-plugin` and
 links it into omp. The kit plugin content comes from `SoT/.omp/plugin/`:
 
-- **Skills** — 34 skills: 32 docks and plan-lifecycle skills, for example
+- **Skills** — 35 skills: 33 docks and plan-lifecycle skills, for example
   `plan-manager`, `plan-workspace`, `code-review`, `security`, and
   `refactor`, plus the `workspace-hygiene` and `talk` skills.
 - **Agents** — the `code-reviewer` and `plan-reviewer` task agents.

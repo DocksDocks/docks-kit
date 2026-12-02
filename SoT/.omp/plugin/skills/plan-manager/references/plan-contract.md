@@ -14,6 +14,7 @@ Run its helper as `docks-kit plan` from the target repository root.
 - [Landing and archive proof](#landing-and-archive-proof)
 - [Delegated decisions](#delegated-decisions)
 - [Yolo runs](#yolo-runs)
+- [Ultra-yolo runs](#ultra-yolo-runs)
 
 ## Record and mode
 
@@ -206,7 +207,9 @@ Run this review loop for plan review and for code review:
    From round 2, put the manager response to the previous round after the
    blocks. Never store a review in the body. Run the comment check below
    right before the post.
-3. Run `show <n>` and read the verdict. Stop on pass.
+3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
+   pass ends the loop only when it lands, as Code pass says; otherwise
+   continue with item 4.
 4. Otherwise reproduce each finding. Fix confirmed defects as Repairs says, and
    reject the others with evidence. Write the manager response to round k.
    Then start the next round.
@@ -215,7 +218,9 @@ Run this review loop for plan review and for code review:
    `Redesigned`. The ceiling of a phase is 10 rounds, plus 10 for each
    extension. A phase stalls when the same finding returns after two
    different approaches, the last round of the phase's ceiling ends without a
-   pass, or dispatch fails twice without a relevant change. Without a grant
+   pass that ends the loop (item 3), or dispatch fails twice without a
+   relevant change. A code pass at the last round that does not land under
+   Code pass is such a round too. Without a grant
    (Delegated decisions), ask the user to continue or block only for a fix
    that needs a tradeoff the user owns (accepting a known limit, changing the
    Goal or the scope, or a non-local effect), or on a stall. A continue answer
@@ -223,7 +228,9 @@ Run this review loop for plan review and for code review:
    reason and block. Under a grant, decide each tradeoff that the answered
    list of Delegated decisions holds, and ask each question of its kept list,
    as that section says. On a stall under a grant, apply the Stall rule of
-   Delegated decisions.
+   Delegated decisions. After a stall, dispatch the next round only when the
+   answer or the Stall rule extended the ceiling; otherwise stop as that
+   answer or rule says.
 
 Each round adds one issue comment. The manager response to round k starts with
 the heading line `#### Manager response to round <k>`, exactly so, and holds
@@ -237,17 +244,38 @@ these lists:
 - `Redesigned`: one entry per finding that returned after a repair (item 5):
   the new approach, the approaches that you rejected with their reasons, and
   the evidence. The finding also gets its `Repaired` line.
+- `Models`: the models of round k. For each dispatch of the round, write
+  `Reviewer model: <provider/model>, <agent>, lens <lens>` and
+  `Effort: <level>` from the runtime record of that dispatch. In omp, that
+  record is the `model` field of the task result, `provider/model:effort`.
+  `<lens>` is the lens of a panel dispatch, or the round mode (`full` or
+  `delta`). Then write `Intended route: <value>` from the agent model
+  settings, in omp `task.agentModelOverrides` and `modelRoles`. Write
+  `Fallback: none` when the runtime record equals the intended route, and
+  `Fallback: <intended> to <observed>` otherwise. Write
+  `Manager model: <provider/model>` once per response, from your own session
+  record: the model that your runtime reports to you. Write `unknown` for a
+  value that no runtime record shows. Never take a model from the reviewer
+  block or from configuration alone, because a runtime can fall back to
+  another model when the configured one fails.
 
-Write no bracketed severity in the response. When a run stops between rounds,
-at a block or before the question of item 5 or of the Round ceiling, first post
-the pending response as its own comment. A v4 plan can keep the separate
-repair and rejection comments of contract v4.
+Write no bracketed severity in the response. No line of the response starts
+with `critical`, `high`, `severity`, `plan review`, or `code review`, so that no
+response line reads as a severity or as a review kind. When a run stops between
+rounds, at a block or before the question of item 5 or of the Round ceiling,
+first post the pending response as its own comment. When a loop ends on a
+pass, post the manager response to that round as its own comment right after
+the pass: the pass response. When a code pass lands with open findings, its
+pass response also holds the rating of each open finding and, when Code pass
+creates one, the follow-up issue URL. A v4 plan can keep the separate repair
+and rejection comments of contract v4.
 
 Comment check: the helper counts a review or another record only when its
 author is the sole assignee of the issue. So right before each issue comment
 that the run posts with `gh`, such as a round comment, a pending response, a
-`Self-review` comment, or a merge record, compare `gh api user --jq .login`
-with every assigned actor, users and bots, of the issue:
+pass response, a `Self-review` comment, or a merge record, compare
+`gh api user --jq .login` with every assigned actor, users and bots, of the
+issue:
 
 ```bash
 gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){assignedActors(first:100){nodes{... on Actor{login}}}}}}' \
@@ -389,7 +417,8 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    record file that you write from that list.
 3. Before round k+1, account for every finding of round k: fixed in the
    `Repaired` list, or rejected in the `Rejected` list. Repair or reject each
-   finding that has neither.
+   finding that has neither. A code pass that lands needs no repair and no
+   rejection; Code pass says what its pass response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.
@@ -437,12 +466,20 @@ Start every panel dispatch with the same shared text: the paths, the issue
 number, the round number, and the plan export. Put the lens line last, so the
 runtime can reuse the prompt prefix.
 
+Before the repairs of a panel round, treat findings of different lens blocks
+whose file and line ranges overlap as candidate duplicates. Merge two reports
+only when the reproduction shows the same defect: the same failure and the
+same fix. The merged finding takes the highest severity of its reports and
+gets one `Repaired` or `Rejected` line. That line names each merged locator
+(round, lens, and line). Separate defects at one location keep their own
+evidence and their own `Repaired` or `Rejected` lines. The posted lens blocks
+stay unchanged.
+
 A later round k is a `delta` round only when all of these hold:
 
 - Round k-1 completed: every reviewer of that round returned a block with a
   verdict line for the round's reviewed head, and no block returned `blocked`.
-- Every change since that head repairs a finding of round k-1 or of the yolo
-  self-review.
+- Every change since that head repairs a finding of round k-1.
 - The delta diff is at most half the size of the full diff.
 
 Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A
@@ -465,16 +502,97 @@ Dispatch every lens and every delta round as the `code-reviewer` agent. A
 per-agent model setting, such as omp `task.agentModelOverrides.code-reviewer`,
 then applies to each of them.
 
+### Code pass
+
+Apply this rule to every code-review pass, with or without a grant. An open
+finding is a finding of the pass that the manager does not reject with
+evidence.
+
+1. A pass with no open finding lands.
+2. Before a pass lands with open findings, reproduce each open finding. Check
+   its reach and its impact with the Severity and verdict rubric of the
+   `code-reviewer` skill, also for a finding that the reviewer marked
+   `Unreached:`. Search again for callers, fixtures, and documented inputs
+   that reach the fault, such as a documented command that can pass an empty
+   value. Record the rating and its evidence for each open finding in the
+   manager response to that round.
+3. A pass with an open `Security` finding does not land in any run, also at
+   the last round of the ceiling. A `Security` finding never goes to a
+   follow-up issue, also in a private repository, because a private
+   repository can become public. Fix the finding and review again, or stop as
+   Published text in Yolo runs says when a write would make the finding
+   public. The review after the repair follows the ceiling and the stall rule
+   of review loop item 5.
+4. From round 3, a pass without an open `Security` finding lands when every
+   open finding is still `LOW` after the check of item 2, with or without
+   `Unreached:`. Do not change reviewed bytes for these findings. List them in
+   one follow-up issue, as the rules below say, and under Open findings in the
+   run summary.
+5. At the last round of the phase's ceiling in a yolo run (Round ceiling), a
+   pass without an open `Security` finding also lands with open `MEDIUM`
+   findings when no confirmed `HIGH` or `CRITICAL` finding stands after the
+   check. List every open finding of that pass under Open findings in the run
+   summary. It gets no follow-up issue.
+6. Every other pass does not land. A confirmed `HIGH` or `CRITICAL` finding
+   gets a fix, and an open `MEDIUM` finding keeps the loop open, except as
+   item 5 says. Fix each reproduced finding as Repairs says and reject the
+   others with evidence. The next round follows the ceiling and the stall rule
+   of review loop item 5, like every round.
+
+The pass response of a pass that lands holds the line
+`Landing: Code pass item <i>, reviewed head <sha>`, where `<i>` is the item
+that lands it and `<sha>` is the reviewed head of that round. `show <n>`
+reports only the verdict of the reviewers, so `code=pass` alone does not end
+code review. Code review is done, also on an adoption or a recovery, only when
+`show <n>` reports `code=pass` and the trusted pass response of that round
+holds the `Landing:` line for the current reviewed head. A raw `code=pass`
+without that line continues the loop. Apply Code pass to that round only when
+that round reviewed the current head. When the head changed after that round,
+or the run cannot establish which head the round reviewed, dispatch a fresh
+round on the current head as Code-review rounds says.
+
+A replay on the plugin's benchmark that applied the rule of item 4 to every
+LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
+others, and no known defect escaped.
+
+Create at most one follow-up issue for each code-review loop, right before the
+pass response:
+
+1. On a resume, find the trusted comment that holds the manager response to
+   the landing round: its author is the sole assignee of the issue, as the
+   comment check says. When that response records a follow-up issue URL,
+   reuse the URL and create nothing. A comment by any other author is no
+   record, also when its text looks the same. A failed read of the comments
+   proves nothing: create nothing, and read again or stop.
+2. Create the issue only after a successful read of the plan comments finds no
+   trusted follow-up URL for the round. Then run the comment check, and create
+   the issue only when it passes. Create it in the plan repository with
+   `gh issue create --repo <owner/repo>`.
+   The title is `Follow-up review findings (#<n>, code round <k>)`. The body
+   links the plan issue and lists each finding with its round, its locator,
+   and its rating. In the next tool call, run the comment check again and post
+   the pass response with the line `Follow-up issue: <url>`.
+3. Close no issue. A stop between the create and the post leaves one issue
+   that no response records. Before the in-session final report, read the
+   cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
+   timeline). In that report only, name each issue of the plan repository
+   whose title holds `(#<n>, code round <k>)` and whose URL differs from the
+   recorded one, so that the user can check it. Ignore cross-references from
+   other repositories. Never name such an issue in the run summary or the pull
+   request body: the run summary is the pull request description, and such an
+   issue can be private.
+
 ## Helper commands and output
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
-`docks-kit update` installs it. `<n>` is an issue number, optionally
+`docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
+needs docks-kit 0.33.0 or later. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `child #<c> · <status> · <title>` line per child, then advice |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id>` or `authority: none`, which names the latest trusted authority event that the parser of the `grant:` line finds (Ultra-yolo runs), then one `child #<c> · <status> · <title>` line per child, then advice |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -818,7 +936,8 @@ and prints nothing.
 
 ### Pull requests
 
-Open every plan pull request from the linked branch, after code review passes.
+Open every plan pull request from the linked branch, after the code pass
+lands (Code pass).
 Commit and push only reviewed bytes. The landing pull request completes the
 plan. Its description holds the summary, then the `## Checklist` section
 (Checklist below), then `Closes #<issue>` on its own line. `archive` needs
@@ -921,9 +1040,10 @@ push now:
   as the practices Research order says. A template item that names the
   `verify` skill also needs each named row to run through a flow of that
   skill;
-- the code-review item: `show <n>` reports `code=pass`, and the passing round
-  reviewed that head;
-- a template item: a Verification Results entry or the code-review verdict for
+- the code-review item: `show <n>` reports `code=pass`, the passing round
+  reviewed that head, and its trusted pass response holds the `Landing:` line
+  of Code pass for that head. A pass that did not land ticks nothing;
+- a template item: a Verification Results entry or the landed code pass for
   that head proves what its text says.
 
 Otherwise keep the item unticked, and end its line with ` - <reason>`, for
@@ -944,14 +1064,53 @@ for checks, with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
 ### Checks and merge
 
 Wait up to five minutes for checks to appear. Then wait for every check to
-finish, for example with `gh pr checks <pr> --repo <owner/repo> --watch`. A
-failed or cancelled check blocks the merge question until its fix passes code
+finish, with finite async jobs. A job polls
+`gh pr checks <pr> --repo <owner/repo> --json name,state,bucket`, sleeps
+between polls, and prints one line for each poll at once. Classify a poll that
+exits 0 from its stdout only: it is failed when a check is in the `fail` or
+`cancel` bucket, pending when a check is in the `pending` bucket, and done when
+every reported check finished and none failed. A poll that exits with a
+nonzero status and `no checks reported on the '<branch>' branch` on stderr
+prints `checks: none`. Any other nonzero exit is a query failure, which proves
+nothing. The poll shows progress only and is never merge evidence. omp keeps
+the output that a job already printed when the job times out. Keep the latest
+classified result (`none`, pending, done, or failed) across jobs as the last
+known state. A later query failure or timeout does not replace it.
+
+One clock runs from the start of the wait, and nothing resets it: the
+five-minute wait for checks to appear and the 60-minute cutoff below both count
+from that start. Give each job an explicit `timeout` in whole seconds that
+fits in the time left before the active cutoff. The fit uses omp's effective
+timeout after both clamps: first the lower of 3600 seconds and a positive
+`tools.maxTimeout`, then the minimum of one second. With less than one second
+left, start no job, because a `timeout` of `0` disables the deadline. A job
+that omp ends at its deadline is a tool timeout, not a progress result.
+
+At the 60-minute cutoff, when the last classified poll is pending, or when no
+poll was classified because every query failed or timed out, report the last
+known state, or `unavailable` when no poll was classified. Then ask no merge
+question, and leave the pull request open. Every landing path, also a yolo or
+an ultra-yolo run, honors this stop before any later gate. Only when no poll
+was classified, never after a pending result, can the repository's own landing
+procedure complete the wait first: when it establishes the coverage and the
+result of every applicable check and commit status, all finished with no
+failure. A partial read, such as the check runs of the head alone, is no
+evidence, a check that stays unverified keeps the stop, and every merge gate
+stays as it is. A `none` state at the five-minute appearance cutoff moves the
+wait to the 60-minute finish cutoff of the same clock, and polling goes on,
+unless a separate proof shows that the repository has no configured checks: it
+has no workflow and no configured required check. Only that proof allows the
+rule for a repository without configured checks below. The poll shows progress
+only also here.
+
+A failed or cancelled check blocks the merge question until its fix passes code
 review. After you push the fix, update the body as Checklist says before you
 wait for checks again. If the repository has no configured checks, use the
 green local gate as the check result and say so in the merge question.
 
 When the same check still fails after the third fix attempt on one plan, stop
-fixing it. That is a stall. In a yolo run, follow Round ceiling. Otherwise,
+fixing it. That is a stall. In a yolo run, follow Round ceiling; in an
+ultra-yolo run, follow Stalls in Ultra-yolo runs. Otherwise,
 under a grant, apply the Stall rule of Delegated decisions first. Without a
 grant, or when the Stall rule asks, ask with the options `Continue fixing` and
 `Leave plan blocked`. `Continue fixing` gives the check three more fix
@@ -986,7 +1145,8 @@ and the pull request open, report the change, and run Teardown's exit without
 a merge. Merge with
 `gh pr merge <pr> --repo <owner/repo> --match-head-commit <reviewed-head-sha>`
 and the merge-method flag that the repository allows. A prior plan approval
-never authorizes a merge.
+never authorizes a merge. An ultra-yolo run merges without this question only
+as Merge without the question in Ultra-yolo runs says.
 
 ### Steps after the landing merge
 
@@ -1192,9 +1352,10 @@ without a yolo run. The Goal shows that grant with this line:
 `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`
 
 The quote is the user's own words, at most one sentence. Remove secrets,
-private names, and machine paths from it. The yolo line (Yolo runs) includes
-the grant: every rule of this section applies in a yolo run. In this contract,
-a grant is either line while Authority events puts it in force.
+private names, and machine paths from it. The yolo line (Yolo runs) and the
+ultra-yolo line (Ultra-yolo runs) include the grant: every rule of this
+section applies in a yolo run and in an ultra-yolo run. In this contract, a
+grant is one of these lines while Authority events puts it in force.
 
 ### Grant and revocation
 
@@ -1227,10 +1388,13 @@ An authority event is an issue comment whose first line is one of these:
 - `Delegation grant: <quote>`: a `Delegated:` grant.
 - `Delegation grant: yolo: <quote>`: a yolo run. The quote is from the message
   that invokes yolo.
+- `Ultra-yolo grant: <quote>`: an ultra-yolo run. The quote is from the
+  message that invokes ultra-yolo. Its next lines bind it to the plan's latest
+  event, as Ultra-yolo runs says.
 - `Delegation revoked`: a revocation. When the user's message has words to
   quote, the quote is on the next line.
 
-A grant event's first line must be exactly one of the two grant forms, so a
+A grant event's first line must be exactly one of the three grant forms, so a
 quoted, indented, or decorated grant line is not an event. A revocation is read
 leniently, because a user may type it by hand: its first non-blank line counts
 after the removal of spaces at its ends and of emphasis and code marks (`*`,
@@ -1239,7 +1403,8 @@ revocation. Each misreading ends a grant and never starts one.
 
 Each quote follows the quote rules above. Post each event as the plan's
 assignee: a grant event when a `Delegated:` grant starts or narrows and when a
-yolo invocation starts, and a revocation event when the user revokes the grant.
+yolo or ultra-yolo invocation starts, and a revocation event when the user
+revokes the grant.
 An event is trusted as a review comment is (Phases and review comments): trust
 requires exactly one issue assignee and a comment author login equal to that
 assignee.
@@ -1247,8 +1412,9 @@ assignee.
 The latest trusted authority event of a plan decides, ordered by `createdAt`.
 A grant is in force only when that event is a grant. The Goal line only
 mirrors it: a `Delegated:` line holds the quote of a
-`Delegation grant: <quote>` event, and the fixed yolo line goes with a
-`Delegation grant: yolo: <quote>` event. The Goal holds exactly one such line
+`Delegation grant: <quote>` event, the fixed yolo line goes with a
+`Delegation grant: yolo: <quote>` event, and the fixed ultra-yolo line goes
+with an `Ultra-yolo grant: <quote>` event. The Goal holds exactly one such line
 outside fenced and indented code, and quotes compare after trimming and without
 one pair of surrounding double quotes. When the line and the deciding event
 disagree, or no trusted event exists, treat the plan as having no grant, and
@@ -1263,7 +1429,9 @@ with the parent's quote at that time, which the child's plan review covers, or
 a later event from the user's own message for that child.
 
 A child grant event posted at the child's creation copies a parent grant
-event, and its second line names it: `Parent event: <comment id>`. A
+event, and its second line names it: `Parent event: <comment id>`. An
+ultra-yolo child event names it on its fourth line, and Ultra-yolo runs adds
+its own rules for that event. A
 `<comment id>` is the number after `#issuecomment-` in the comment URL, the
 comment's GraphQL `fullDatabaseId`. Such a grant holds only while the parent's
 latest trusted event is the named parent event; any other parent event ends
@@ -1287,27 +1455,32 @@ does.
 
 ### Grant check
 
-Before a yolo run posts its grant event, the user's invoking message in this
-session is the authority, and the run makes only the delegated decisions that
-the yolo skill's Decide and Draft steps name. From the moment the grant event
-exists, a run that acts under a grant runs `show <n>` and reads its `grant:`
-line right before each delegated decision and right before each write that
-relies on the grant: a body edit, the creation of a child issue, a child grant
+Before a yolo or ultra-yolo run posts its grant event, the user's invoking
+message in this session is the authority, and the run makes only the delegated
+decisions that the Decide and Draft steps of its skill name. From the moment
+the grant event exists, a run that acts under a grant runs `show <n>` and
+reads its `grant:` line right before each delegated decision and right
+before each write that relies on the grant: a body edit, the creation of a
+child issue, a child grant
 event, a step state change that a delegated decision makes, and each push of a
 delegated change. `show <n>` applies the rules of Authority events in that
 line, to the plan's events and, for a child, to its parent's events. The line
 is one of these:
 
-- `grant: in force (delegated) by comment <id>` or
-  `grant: in force (yolo) by comment <id>`: the grant holds.
+- `grant: in force (delegated) by comment <id>`,
+  `grant: in force (yolo) by comment <id>`, or
+  `grant: in force (ultra-yolo) by comment <id>`: the grant holds.
 - `grant: ended by revocation comment <id>` or
   `grant: ended by parent #<p> comment <id>`: that event ended the grant.
 - `grant: none` or `grant: none; <reason>`: no grant is in force. The reason
   names a delegation line without a trusted event, a line that does not match
-  comment `<id>`, or a parent that the helper cannot read or check.
+  comment `<id>`, an ultra-yolo grant that fails its prior-event check or its
+  inheritance rule (Ultra-yolo runs), or a parent that the helper cannot read
+  or check.
 
-A run acts under the grant only while the line reads `in force`, and a yolo
-run only while it reads `in force (yolo)`. Otherwise the grant has ended, as
+A run acts under the grant only while the line reads `in force`, a yolo
+run only while it reads `in force (yolo)`, and an ultra-yolo run only while it
+reads `in force (ultra-yolo)`. Otherwise the grant has ended, as
 after a newer revocation on the plan, a newer narrowing of a yolo grant (Grant
 and revocation), or a parent event that ends a child grant (Authority events).
 Then a yolo run stops as Ended grant in Yolo runs says. Another run continues
@@ -1329,13 +1502,15 @@ The grant answers only these questions:
   or the scope.
 - Red baseline item 4 of the practices: write the full deliberation record in
   a Verification Results entry, fix the test, and run the baseline again.
-- The first stall (Stall rule).
+- The first stall (Stall rule). In an ultra-yolo run, every stall (Ultra-yolo
+  runs, Stalls).
 
 The grant does not answer these questions. Ask each one as this contract says:
 
 - The path and the Mode.
 - Each non-local Effect step.
-- The merge.
+- The merge. Only an ultra-yolo run merges without this question, when every
+  gate of Merge without the question in Ultra-yolo runs holds.
 - A production cleanup.
 - A destructive action on the user's work.
 - Secrets, and the publication of a sensitive finding.
@@ -1386,7 +1561,8 @@ question is the question of Round ceiling. Outside a yolo run, it is the
 continue-or-block question of review loop item 5, or the `Continue fixing`
 question of Checks and merge. Keep the status unchanged while you ask, because
 the helper does not move a blocked plan back to `drafting` or `planned`.
-Without an answer, block as the section of that question says.
+Without an answer, block as the section of that question says. An ultra-yolo
+run asks no stall question: Stalls in Ultra-yolo runs replaces it.
 
 ## Yolo runs
 
@@ -1451,8 +1627,12 @@ hooks. When it passes, use these commands instead:
 2. Find the plan's branch again and read its name. Run the Branch check of
    Linked branch for it.
 3. Run `git fetch origin <branch>`.
-4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is
-   `${XDG_DATA_HOME:-$HOME/.local/share}/agent-worktrees/<repository-name>/issue-<n>`.
+4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is the
+   literal absolute path
+   `<data>/agent-worktrees/<repository-name>/issue-<n>`. `<data>` is the
+   output of `printenv XDG_DATA_HOME`, or `.local/share` under the output of
+   `printenv HOME` when the first command prints nothing. Write the path out
+   in full, without a shell expansion.
 5. Run the worktree check of Worktree hooks in that worktree.
 
 When a check of Worktree hooks fails or prints a hook, follow its item 3. Set
@@ -1462,31 +1642,17 @@ durable records.
 
 ### Round ceiling
 
-Each review phase gets its ceiling (review loop item 5) without a question. In
-code review, fix every reproduced finding of every severity before the next
-round. A code-review pass lands with open findings only in the two cases below.
-Reject a finding only with evidence, posted as the review loop says.
-
-From code-review round 3, a pass whose open findings are all unreached LOW
-findings lands. The code reviewer marks such a finding `Unreached:` when no
-current caller, fixture, or documented input reaches the fault (the
-`code-reviewer` skill, Severity and verdict). Check that claim when you
-reproduce the finding; when something does reach the fault, fix it and review
-again. Do not change reviewed bytes for the unreached findings. Before you
-write the run summary, list them in one follow-up issue that links the plan
-issue (`gh issue create --repo <owner/repo>`), and list them under Open
-findings in the run summary. A replay on the plugin's benchmark that applied
-this rule to every LOW finding, not only to unreached ones, removed at most 3
-of 73 rounds in one arm and 0 to 2 rounds in the others, and no known defect
-escaped.
+Each review phase gets its ceiling (review loop item 5) without a question.
+Code pass in Phases and review comments decides which code-review pass lands,
+also at the last round of the ceiling. Reject a finding only with evidence,
+posted as the review loop says.
 
 A phase stalls as review loop item 5 says: the last round of the phase's
-ceiling ends without a pass, the same finding returns after two different
+ceiling ends without a pass that ends the loop, also on a code pass that does
+not land under Code pass, the same finding returns after two different
 approaches, or dispatch fails twice without a relevant change. Landing stalls
 when the same pull-request check still fails after the third fix attempt, as
-Checks and merge says. When the last round of the phase's ceiling ends on a
-code-review pass that still lists MEDIUM or LOW findings, land, and list those
-findings in the run summary.
+Checks and merge says.
 
 On a stall, apply the Stall rule of Delegated decisions first. When it asks,
 run Work preservation first, when implementation changed files. Then ask once,
@@ -1519,3 +1685,285 @@ tokens, credentials, private hostnames, environment values, and absolute machine
 paths. Name a secret by its variable name, not its value. When the request would
 make an undisclosed vulnerability, credential location, or other sensitive
 finding public, stop before any write and report.
+
+## Ultra-yolo runs
+
+The user starts an ultra-yolo run by invoking the `ultra-yolo` skill with a
+request. An ultra-yolo run is a yolo run: every rule of Yolo runs applies to
+it, except the rules that this section replaces. Its grant also answers the
+merge question, but only when every gate of Merge without the question holds.
+It does not answer a remote cleanup, a production action, or another kept
+question of Delegated decisions.
+
+| Yolo rule | Ultra-yolo rule |
+|---|---|
+| Delegation line and `Delegation grant: yolo: <quote>` event | Delegation line and grant event below |
+| Adoption and Draft posting steps of the yolo skill | Startup below: one sequence and one post per plan |
+| Child grant events | Inherited grants below: one level only |
+| Adoption step of the yolo skill | Adoption across kinds below |
+| One child per run | Continuation below |
+| Stall question of Round ceiling | Stalls below: no question |
+| Merge question | Merge without the question below; the merge question only as its fallback (Gates that differ) |
+| Teardown that `Merge now` confirms | Teardown below: local teardown and the linked branch only |
+
+### Delegation line and grant event
+
+The Goal of an ultra-yolo plan contains this exact line in place of the yolo
+line:
+
+`Ultra-yolo: the user delegated every decision to the agent, the merge included.`
+
+The first tool call of the run, before any reference load and any read of a
+plan, reads the `Date` header of a GitHub API response. That header is the
+run start. It comes from GitHub's clock, in GitHub's whole-second precision:
+
+```sh
+gh api --hostname <verified host> -i /zen
+```
+
+Right before each grant post, a new child's post included, the run reads the
+`authority:` line of `show <n>`. That line names the latest trusted authority
+event that the helper's own parser finds, so the run never parses comments
+itself. The grant event has exactly these three lines, in this order:
+
+```text
+Ultra-yolo grant: <quote>
+Prior event: <the comment id of the authority: line, or none>
+Run start: <the Date header, such as Wed, 02 Dec 2026 10:00:00 GMT>
+```
+
+A linked child event adds exactly one fourth line, `Parent event: <comment id>`
+with digits only (Inherited grants). Any other line refuses the grant. The
+helper accepts the grant only when all of these hold:
+
+- The `Prior event:` line names the latest trusted authority event that was
+  created before the grant, or reads `none` when no such event exists.
+- The `createdAt` of that prior event is strictly earlier than the run start.
+- The `createdAt` of the grant is strictly later than the run start.
+
+An equal second cannot prove the order, so it refuses the grant. A missing or
+malformed line also refuses it. For a refused grant, `show` prints
+`grant: none; comment <id> ...` with the reason, and the run stops as Ended
+grant says. `Delegation revoked` ends the grant. An ultra-yolo grant is not
+narrowed in place: narrow it as Grant and revocation says for a yolo grant.
+Yolo and `Delegated:` events do not change.
+
+Known limit, accepted under the grant: a revocation that the user posts
+between the invoking message and the moment GitHub makes the run start
+response comes before the run start, so the grant does not see it. A user
+event after the grant is newer, and it wins.
+
+### Startup
+
+After the run start read, the run loads its references. Then, for each plan
+that the request names directly, parents first, it runs this sequence once:
+
+1. Apply the eligibility rules of Continuation. A plan that Continuation skips
+   gets no Goal edit and no post.
+2. Confirm the plan target, as yolo adoption step 1 says.
+3. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
+   step 2 says, so that the line replaces any live delegation line, and
+   publish the edit.
+4. Read the prior event from the `authority:` line.
+5. Post the one grant event of this plan.
+6. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
+   comment <id>` for that event.
+
+A plan that the run creates gets steps 3 to 6 right after `new`. The run never
+enters the posting step of yolo adoption or Draft again. It makes no delegated
+decision before every startup grant reads `in force (ultra-yolo)`. After that,
+grant-checked decisions that prepare or repair a plan for review are allowed,
+and implementation waits for the plan pass that a new grant needs.
+
+### Inherited grants
+
+An ultra-yolo child event with `Parent event: <id>` holds only while all of
+these hold:
+
+- The latest trusted event of the parent is that ID.
+- That event is an ultra-yolo grant with the same quote, and it passes the
+  check of Delegation line and grant event.
+- The parent plan has no parent.
+
+When the parent's latest event is another event, `show` prints
+`grant: ended by parent #<p> comment <id>`. Otherwise it prints
+`grant: none; <reason>`, for example
+`grant: none; parent #<p> comment <id> is not an ultra-yolo grant`. So
+ultra-yolo inheritance is one level deep: a grandchild gets no inherited
+ultra-yolo grant, and no chain keeps merge authority after an upstream
+revocation. An ultra-yolo child event without `Parent event:` follows the
+direct-child rule of Authority events. Yolo and `Delegated:` inheritance do
+not change.
+
+### Adoption across kinds
+
+When the run adopts a plan, it replaces any live delegation line
+(`Delegated:`, yolo, or ultra-yolo) with the ultra-yolo line, and it posts
+only an ultra-yolo grant event. An edit that adds the line where Goal has no
+delegation line, or that sets the Mode line, needs no plan-review round. After
+`plan=pass`, an edit that replaces a live line of another kind needs the
+plan-review round, as a replaced `Delegated:` line does, and the helper
+advises it (Phases and review comments).
+
+### Continuation
+
+The run posts a grant event, always with its `Prior event:` and `Run start:`
+lines, only in these cases:
+
+1. On each existing plan that the request names directly. Post all of these
+   events at the start of the run, before any delegated decision, so that
+   every later user event on any of these plans is newer than its grant and
+   wins.
+   - When the request names a parent and its existing child, post the
+     parent's event first. The child's event is a linked event with
+     `Parent event: <the parent's new grant>`. This startup event is an
+     exception to the creation-only rule of Authority events. The helper ends
+     it as soon as the parent's latest event changes, so a parent revocation
+     during startup ends the child grant.
+   - A directly named child whose parent the request does not name gets its
+     own event without `Parent event:`. The direct-child rule of Authority
+     events checks it against the parent's latest event.
+   - A directly named existing child needs its own plan-review round, as any
+     new grant does.
+   - A named plan that the run creates gets its event right after `new`.
+2. On each child that the run creates: a copy of the parent ultra-yolo event,
+   with `Parent event:`.
+
+Post a linked event, at startup or at creation, only when the parent plan has
+no parent of its own. Otherwise post nothing on that child, skip it, and
+report it. Post no grant on an existing child that the request reaches only
+through its parent.
+
+Before the first child of a parent, and after each archived child, the run
+selects the next open child in Steps order whose Depends are finished and
+whose grant line reads `in force (ultra-yolo)`. It records the comment of that
+line as the grant that it verified for the child. This selection replaces the
+child adoption of yolo adoption step 1 and of the Yolo runs table. The run
+makes no Goal edit and no post on a child that it does not select: it skips
+and reports each such child, and the user can name it in a new invocation.
+The run archives the parent only when the conditions of Archive hold.
+Otherwise it keeps the parent open and reports the unfinished children. Named
+plans run in the order that the request names them.
+
+### Stalls
+
+An ultra-yolo run asks no stall question. On each stall of any kind (the last
+round of a ceiling, a returning finding, a dispatch failure, or a check that
+stays red), apply steps 1 to 3 of the Stall rule while an untried approach has
+evidence. Reject a finding only with evidence against the finding itself,
+never because fixes failed. A plan phase advances only on a recorded pass, and
+a code phase only on a pass that lands under Code pass. When no
+untried approach has evidence, run Work preservation, set the plan `blocked`
+with the stall reason, run Teardown's exit without a merge, and report. Ask no
+question.
+
+### Merge without the question
+
+Right before the merge, check each gate below. Try the merge without the
+merge question only when all of them hold:
+
+1. The Branch check of Linked branch passes, and
+   `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
+   shows the reviewed head, the default branch, and the tested base.
+2. Positive check evidence exists: each required check ran on the reviewed
+   head against the tested base from its configured source, with the run, the
+   attempt, the head SHA, and the base SHA, as Checks and merge records them.
+   Absent evidence counts as a missing check.
+3. The landing self-check rebuilds the required Checklist from the
+   repository template and the plan (Pull requests, Checklist), compares it
+   with the pushed body, and finds every item ticked. A missing or unreadable
+   section or item counts as unticked.
+4. The rules of the default branch,
+   `gh api --hostname <verified host> repos/<owner>/<repo>/rules/branches/<default> --paginate`,
+   hold a `required_status_checks` rule with
+   `strict_required_status_checks_policy: true` that names the required check.
+5. The ruleset of that rule,
+   `gh api --hostname <verified host> repos/<owner>/<repo>/rulesets/<ruleset_id>`,
+   reports `enforcement` `active` and `current_user_can_bypass` `never`. So
+   the rule applies to the merge credential, and the merge write refuses a
+   changed head or a base that the head does not contain.
+6. After every other gate, a new read of the pull request target with
+   `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
+   shows the same head, the default branch, and the tested base.
+7. Last, right before the merge write, the Grant check reads
+   `grant: in force (ultra-yolo) by comment <id>` for the grant comment that
+   Startup or Continuation verified for this plan.
+
+The no-question rule and the REST-only rule apply to this unattended merge
+only.
+
+The merge write is the synchronous REST merge. For this merge, never use
+`gh pr merge`, `--auto`, or an admin bypass:
+
+```sh
+gh api --hostname <verified host> --include -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f sha=<reviewed-head> -f merge_method=merge
+```
+
+Read the status line of the response:
+
+| Status | Action |
+|---|---|
+| 200 | The merge succeeded. Confirm the landing as below |
+| 409 | The head SHA no longer matches. Go back to landing (Gates that differ) |
+| 405 | GitHub cannot do the merge, for example because of a merge queue, linear history, or another branch rule. Ask the merge question (Gates that differ) |
+| Any other result | Do not classify it further, and send no other request about the merge. Stop and report the status line and the error body, or the CLI error when no HTTP response came, with the pull request state `unknown`. The user checks the pull request |
+
+Any other result includes a 403, 404, 422, 429, or 5xx response, and a lost
+connection. After a 200, confirm the landing before any later step:
+
+1. `gh pr view <verified-pr-url> --json state,mergeCommit` shows the state
+   `MERGED`, and the pull request's own merge commit equals the `sha` of the
+   merge response, so the landing is this pull request's own.
+2. The `MergedEvent` of the pull request names the returned merge commit, and
+   its `mergeRefName` equals the verified default branch:
+
+   ```sh
+   gh api graphql --hostname <verified host> -f owner=<owner> -f repo=<repo> -F number=<n> -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }'
+   ```
+
+   `-f` passes the owner and the repository as strings, also a name such as
+   `123` or `true`; `-F` passes the pull request number as a number.
+
+3. Through the API of the verified host, the merge commit is on the default
+   branch: `compare/<merge-commit>...<default>` has the status `identical` or
+   `ahead`.
+4. `commits/<merge-commit>` shows `.parents[0].sha` equal to the tested base
+   and `.parents[1].sha` equal to the reviewed head.
+
+When one of these checks fails, report a landing deviation in the run
+summary and the final report, and run no later step.
+
+Known limits, accepted under the grant:
+
+- The only base move that the strict rule lets through is a move to a commit
+  that the reviewed head already contains, so the merged tree is the reviewed
+  and tested tree.
+- A retarget of the pull request in the seconds after the last target read,
+  or a revocation in the seconds after the last Grant check, is not seen. No
+  GitHub merge operation checks issue comments or binds the base ref. The
+  checks after the merge report a merge into another branch as a landing
+  deviation.
+
+### Gates that differ
+
+| Gate that fails | Action |
+|---|---|
+| The last Grant check does not read `in force (ultra-yolo)` by the same comment | Stop as Ended grant says |
+| The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
+| An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
+
+The fallback merge question is an ordinary question. After a fresh `Merge now`
+answer, merge with the guarded merge of Checks and merge: read the default
+branch again, confirm the head and the base, and run `gh pr merge` with
+`--match-head-commit`. The narrower Teardown below applies.
+
+### Teardown
+
+On both landing paths, the merge without the question and the fallback merge
+question, the merge confirms only the local teardown and the linked branch:
+the processes and stacks to stop, the worktree to remove, and
+`git branch -d <branch>`. The fallback `Merge now` option names only those.
+After the merge, each remote non-production resource and each production
+resource gets its own question, as Production resources says. The final
+report lists what the run removed (`run-summary.md`). The teardown of a yolo
+run does not change.

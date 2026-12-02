@@ -9,36 +9,15 @@
 // the command. The core throws when a check runs longer than its 20 s deadline, so a slow check
 // also allows the command. The handler prints nothing, because output of the omp process goes to
 // the user's terminal.
+//
+// At run time the module imports only `node:` modules and its core. The host types come only
+// through `import type` from the omp SDK, which Bun erases, so omp loads the module without a
+// package install.
 import path from 'node:path';
+import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent';
 import { checkCommand } from './verify-gate-core.ts';
 
-// The local structural types below name only the omp extension API parts that this module
-// uses. The module does not import @oh-my-pi packages: they do not resolve outside omp.
-
-interface ExtensionContext {
-  readonly cwd: string;
-  readonly sessionManager?: { getSessionId(): string | undefined };
-}
-
-interface ToolCallEvent {
-  readonly toolName: string;
-  readonly toolCallId?: string;
-  readonly input?: Readonly<Record<string, unknown>>;
-}
-
-interface ToolCallResult {
-  block: true;
-  reason: string;
-}
-
-interface ExtensionApi {
-  on(
-    event: 'tool_call',
-    handler: (event: ToolCallEvent, ctx: ExtensionContext) => Promise<ToolCallResult | undefined>,
-  ): void;
-}
-
-export default function verifyGate(pi: ExtensionApi): void {
+export default function verifyGate(pi: ExtensionAPI): void {
   pi.on('tool_call', async (event, ctx) => {
     if (event.toolName !== 'bash') return undefined;
     try {

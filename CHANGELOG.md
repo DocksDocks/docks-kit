@@ -1,5 +1,229 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
+
+Ctrl-C or a SIGTERM during `docks-kit sync`, `docks-kit update`, or
+`docks-kit tidy` now stops the child that runs, such as `omp`, `git`,
+`docker`, `du`, or the Bun installer (DocksDocks/docks-kit#297):
+
+- On Linux and macOS, a child that runs in a process group of its own (`omp`,
+  the Bun installer, and the `git` and `docker` calls of tidy) gets SIGTERM on
+  its group, and SIGKILL on the group after three seconds when a process of
+  the group still runs. The CLI waits until the group is gone.
+- On Linux and macOS, a child that shares the terminal of the CLI (the `git`
+  and `bun` steps of `docks-kit update` and the update check of `sync`) gets
+  SIGTERM alone, and the CLI waits for it to exit, as before.
+- On Windows, the CLI ends the child and waits for it to exit when it writes
+  (`omp`, the Bun installer, the tidy apply calls, and the update steps that
+  write). It does not wait for a child that only reads, such as a version
+  check or a tidy report read, and it does not reach the processes that a
+  child started.
+
+The sync locks and the tidy apply lock stay held until those waits end, so a
+second sync waits or reports the held lock instead of running beside a child
+that still writes. A write that started, such as a deployed file and its
+mode, still finishes first. The exit code stays 130, also when the signal
+comes during the update check at the start of `sync`. Before, the CLI ended at
+once, and a child could keep running after the locks were released.
+
+`docks-kit tidy --apply` now stops at the next step after a signal, and it
+prints and logs to `tidy.log` every step that finished before the signal, a
+`docker rm` included. Before, it ended without the lines of the apply.
+
+Other changes:
+
+- On Windows the CLI runs a tool that a relative `PATH` entry finds by its full
+  path. It skips a tool that it finds in the current folder and goes on to the
+  next `PATH` entry.
+- The update check of `sync` stops a `git fetch` that does not end in four
+  seconds; on Windows it does not wait for that fetch then. It ignores a
+  `git rev-list` output larger than 1 MiB.
+- `docks-kit update` and the update check of `sync` print the reason and exit
+  2 for a path or an argument that a Windows command line cannot hold, as
+  before.
+
+## 2026-12-02 - docks-kit 0.33.1: a code-review pass with only LOW findings lands from round 3
+
+The plan-manager, yolo, and ultra-yolo skills now follow one code-pass rule
+(DocksDocks/docks-kit#315). Before the manager lands a pass with open findings,
+it reproduces each finding and checks its reach and impact with the
+code-reviewer rubric. From round 3, a pass lands when every open finding is
+still LOW after that check, also without `Unreached:`. The manager then opens
+one follow-up issue that links the plan issue and records its URL in the
+manager response; after a stop it reuses a URL that its own comment records
+and closes no issue. A `Security` finding never goes to a follow-up issue,
+and a confirmed HIGH or CRITICAL finding always gets a fix and another round.
+At the last round of a yolo ceiling, a pass can still land with MEDIUM
+findings, which the run summary lists. Before, a run without a grant stopped on
+every pass, and a yolo run landed only `Unreached:` LOW findings.
+
+Other changes to the review loop:
+
+- Each manager response has a `Models` list: the reviewer model and effort
+  from the task result of each dispatch, the intended route, the fallback, and
+  the manager model. The response to the round that ends a loop is posted as
+  its own comment.
+- The self-review runs before code review round 1, and its fixes are committed
+  and posted before the dispatch, so it no longer forces a round after a
+  clean pass.
+- Before the repairs of a panel round, two lens findings at one location merge
+  only when the reproduction shows the same defect.
+- The check wait uses finite polls of `gh pr checks --json` with one clock for
+  the five-minute and 60-minute cutoffs, the worktree paths are literal
+  absolute paths, and the base-instructions folder of each round is a new
+  `mktemp -d` folder, so the phase 6 block removes nothing.
+
+The `code-reviewer` and `plan-reviewer` agents use the `autoloadSkills` key,
+the spelling of the omp docs, and read their skill file only when its text is
+not in the conversation. The `skill-agent-pipeline` skill teaches that key.
+
+```text
+$ bun .agents/skills/verify/scripts/omp-smoke.ts agents
+ok install
+ok agent-autoload code-reviewer
+ok agent-autoload plan-reviewer
+...
+```
+
+## 2026-12-02 - docks-kit 0.33.0: the ultra-yolo skill merges without the merge question
+
+The kit plugin has a new `ultra-yolo` skill (DocksDocks/docks-kit#308). You
+invoke it as you invoke `yolo`, with `/skill:ultra-yolo` and a request. The
+run reviews each phase until it passes and asks no stall question: when no
+untried approach has evidence, it leaves the plan blocked and reports. It
+merges the pull request without the merge question only when the pull request
+shows the reviewed head and the tested base, the required checks passed for
+them, every Checklist item is ticked, the default branch has an active strict
+status-check rule that the merging account cannot bypass, and a last grant
+check right before the merge still finds the grant in force. When a gate
+fails, the run acts on it:
+
+- A lost grant stops the run.
+- A changed head or base, or a failed or missing check, sends the run back to
+  landing: it updates the branch, reviews again, and requests the checks.
+- An unticked Checklist item, a missing strict status-check rule, a ruleset
+  that the merging account can bypass, or a merge that GitHub refuses with
+  status 405 leads to the yolo merge question.
+
+The merge removes only the local resources and the linked branch; each remote
+cleanup still gets its own question.
+
+`docks-kit plan show` now reads a grant comment whose first line is
+`Ultra-yolo grant: <quote>`, with `Prior event:` and `Run start:` lines, and
+prints `grant: in force (ultra-yolo) by comment <id>` when the Goal holds the
+line `Ultra-yolo: the user delegated every decision to the agent, the merge included.`
+It refuses the grant, with the reason, when the prior event is not the latest
+authority comment before the grant, when the run start does not lie strictly
+between them, or when the comment has a line other than its three lines and
+one optional `Parent event: <comment id>` line. `show` also prints an
+`authority:` line after the `grant:` line: `authority: latest comment <id>`
+for the latest trusted authority comment, or `authority: none`. A child plan
+gets an ultra-yolo grant from its parent only when the parent's grant passes
+the same check and the parent has no parent of its own.
+
+`docks-kit plan edit` now asks for a new plan-review round when an edit
+replaces a yolo line with the ultra-yolo line, or the other way round, or adds
+a second delegation line beside the first; adding one line to a Goal without
+one still needs no round. It advises keeping one line when the Goal has more
+than one. An edit that only removes the delegation line of a child after a
+parent comment ended the child's grant needs no new round. A
+`Delegation grant: ultra-yolo: <quote>` comment keeps its old meaning, a
+delegated grant.
+
+## 2026-12-02 - docks-kit 0.32.3: tidy keeps a scratch directory that changes during its check
+
+`docks-kit tidy` and `docks-kit tidy --apply` now look at an idle scratch
+directory itself again after they read the dates of its files
+(DocksDocks/docks-kit#302). When the directory itself changed during that
+check, because a file or folder in it was created, removed, or renamed, tidy
+keeps it and prints
+`keep scratch <path>: cannot check <path>: changed during the check` in the
+plan, or `kept scratch <path>: ...` in the result of `--apply`. The next run
+checks it again. Before, `--apply` could remove a directory in which an
+agent had just created a file. A write to a file that already existed, after
+tidy read that file, does not change the directory and stays unseen.
+
+`docks-kit tidy --apply` no longer removes a scratch directory that is
+missing when it checks the directory again; it reports
+`failed scratch <path>: does not exist`, as before, also when the directory
+reappears before the removal.
+
+## 2026-12-01 - docks-kit 0.32.2: fast toggles refuse a retargeted or replaced config
+
+`docks-kit --fast` and `docks-kit --ultrafast` now also leave `config.yml`
+unchanged and ask you to run the toggle again when their checks see its link
+move to another file, or see another writer save it as a new file
+(DocksDocks/docks-kit#293). Before, the toggle could write the old target
+while omp read the new one, or overwrite the save. When the checks of
+`config.yml` find a folder of its path that is not a folder, the toggle
+refuses and exits 2: it reports that `config.yml` does not exist, or that it
+changed when the folder changes during a check. It exited 1 before.
+
+`docks-kit docs omp-context` now says that sync does not follow a YAML merge
+key (`<<`) to find a retired setting.
+
+## 2026-12-01 - docks-kit 0.32.1: fast toggles accept an empty tier section
+
+`docks-kit --fast` and `docks-kit --ultrafast` now accept a deployed
+`config.yml` whose `tier` key omp reads as empty, such as `tier:`,
+`tier: null`, `tier: ~`, or `tier: !!null` (DocksDocks/docks-kit#284). The
+toggle writes a `tier` mapping with `openai` and keeps the other keys and the
+comment of the old value. A `tier` value that omp reads as a string, a
+number, a boolean, or a list still stops the toggle and leaves `config.yml`
+unchanged.
+
+Each toggle now reads `config.yml` as omp reads it, before and after the
+rewrite. When the rewrite would change any other setting as omp reads it (a
+YAML anchor, alias, or tag that the kit's YAML writer reads differently), the
+toggle leaves `config.yml` unchanged and names the manual edit. It also
+leaves `config.yml` unchanged when the legacy key `serviceTier` sets omp's
+OpenAI tier: replace that key with the `tier` values that omp derives from
+it, replace each alias of `serviceTier` with its value, then run the toggle
+again. When another writer changes `config.yml` or the target of its link
+during the check, the toggle leaves the file unchanged and asks you to run it
+again.
+
+A refusal of `config.yml` and an invalid `DOCKS_KIT_SYNC_LOCK_WAIT_MS` still
+exit 2. A lock that cannot be opened (the message names the lock) and a
+failed read or write of `config.yml` now exit 1 with their error, as a held
+lock does; they exited 2 before. The success line shows a previous tier that
+omp does not document as `another value`.
+
+## 2026-12-01 - docks-kit 0.32.0: root fast tier flags replace the free-model launcher
+
+The kit no longer starts omp sessions (DocksDocks/docks-kit#283). Run `omp`
+directly for every session. The two OpenAI and Codex tier toggles are now
+flags of `docks-kit` itself.
+
+### Changed
+
+- `docks-kit --fast` toggles `tier.openai` between `priority` and `none` in
+  the deployed omp `config.yml`, and `docks-kit --ultrafast` toggles it
+  between `ultrafast` and `none`. They replace `docks-kit omp --fast` and
+  `docks-kit omp --ultrafast`, with the same output, locks, and exit codes.
+- Both flags together exit 2 with `Pass either --fast or --ultrafast, not
+  both`, before any lock or write, also with `--help` or `--version`. A root
+  tier flag with `--wizard` exits 2 instead of opening the picker.
+
+### Removed
+
+- `docks-kit omp`, with `--model`, `--pick`, and its forwarded arguments.
+  The command is now an unknown subcommand. For an interactive session, run
+  `omp`. To pass the session arguments that the launcher forwarded, run
+  `omp launch [args]`: like the launcher, `launch` reads each positional word
+  as message text instead of a subcommand and still parses its options (such
+  as `--continue`), so `omp launch commit` sends `commit` as a prompt, while
+  `omp commit` runs omp's own `commit` command. Neither replacement checks
+  that a model is free or sets the roles to one model: omp uses the deployed
+  configuration, which can select paid models; choose a model with omp's own
+  `--model` or `/model`. Replace `docks-kit omp --fast` with
+  `docks-kit --fast`, and `docks-kit omp --ultrafast` with
+  `docks-kit --ultrafast`.
+- The remembered free model in `~/.docks-kit/kit.db` and the one-time import
+  of a legacy `~/.docks-kit/state.json`. The store keeps its schema, so an
+  older kit still opens it; no code reads the old table now. The cached run
+  overlays under `~/.cache/docks-kit` stay until you remove them.
+
 ## 2026-12-01 - docks-kit 0.31.3: cleanup reminders during overlapping stops
 
 Overlapping stop checks no longer repeat a cleanup reminder for the same resource.

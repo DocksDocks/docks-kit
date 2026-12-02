@@ -1,0 +1,200 @@
+---
+name: ultra-yolo
+description: "Use when the user explicitly invokes ultra-yolo with a request and wants the yolo plan lifecycle with reviews until each phase passes and a merge without the merge question when the grant, the reviewed head, the required checks, and every Checklist item hold. Not for runs that keep the merge question (use yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
+user-invocable: true
+disable-model-invocation: true
+metadata:
+  pattern: pipeline
+  updated: "2026-12-02"
+  content_hash: "5efd1d1bf3eb82f0fe672a4f9cfe3c6c1af836716d3742fadc518a0ab2d84a85"
+---
+
+# Ultra-yolo
+
+Run one user request as a yolo run that also lands its pull request. The user
+invokes this skill, and that invocation answers every routine lifecycle
+question, the merge included, while every merge gate holds. This skill is a
+thin layer over the `yolo` skill. It changes only what the contract's
+Ultra-yolo runs section replaces.
+
+Your first tool call is the run start read of Start step 1. Only after it,
+read these files from this skill's directory. They are in the same installed
+docks-kit kit plugin (`docks-kit-omp`):
+
+- `../yolo/SKILL.md` owns the run. Follow it with the changes below.
+- `../plan-manager/references/plan-contract.md` owns the rules. Its Ultra-yolo
+  runs section owns each rule that this skill names, and its Yolo runs section
+  owns every other rule of the run.
+- The other files that the yolo skill lists.
+
+The ultra-yolo grant form and the `authority:` line need docks-kit 0.33.0 or
+later, and `docks-kit update` installs it. If these files are missing, stop
+and name the missing docks-kit kit plugin.
+
+<constraint>
+Start only when the user's own message invokes ultra-yolo: `/skill:ultra-yolo`
+or a sentence that names the ultra-yolo skill. Otherwise stop: use `yolo` when
+the user invoked yolo, or `plan-manager`. Make the run start read your first
+tool call, before any reference load and any read of a plan, because the
+helper accepts a grant only when the prior event is older than that time. Ask
+no stall question. Before the merge, ask only the fallback merge question of
+the contract's Gates that differ.
+</constraint>
+
+<constraint>
+Merge without the merge question only when every gate of the contract's Merge
+without the question holds, in its order, with the Grant check as the last
+read. For that unattended merge, use only the synchronous REST merge with
+`sha=<reviewed-head>`, and never `gh pr merge`, `--auto`, or an admin bypass,
+because they can merge a head or a base that nobody reviewed. After a result
+other than 200, 405, or 409, send no other request about the merge. After a
+fresh `Merge now` answer to the fallback question, use the guarded merge of
+the contract's Checks and merge. Every constraint of the yolo skill except its
+merge rule stays in force.
+</constraint>
+
+<constraint>
+The merge confirms only the local teardown and the linked branch. Each remote
+non-production cleanup and each production cleanup needs its own question
+after the merge, because the grant does not answer it. Reject a finding only
+with evidence against the finding itself, never because fixes failed.
+</constraint>
+
+## What changes against yolo
+
+| Yolo part | Ultra-yolo change | Contract rule |
+|---|---|---|
+| Start | The first tool call reads the run start; the reference loads follow it | Delegation line and grant event |
+| Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
+| Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
+| Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
+| Grant check | Act only while the line reads `in force (ultra-yolo)` | Grant check |
+| Review loops | No stall question; block when no untried approach has evidence | Stalls |
+| Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
+| Teardown | Local teardown and the linked branch only | Teardown |
+| One child per run | Continue with the next open child | Continuation |
+
+## Start
+
+1. Make this call your first tool call, before any reference load and any
+   read of a plan:
+
+   ```bash
+   gh api --hostname <verified host> -i /zen
+   ```
+
+   `<verified host>` is the GitHub host of the target repository: the host
+   that the request names, or `github.com`. Copy the `Date` header of the
+   response exactly, such as `Wed, 02 Dec 2026 10:00:00 GMT`. It is the
+   `Run start:` value of every grant event of this run. When the Plan target
+   check later finds another host, stop before any write and report, so that
+   the user invokes the run again with that host.
+2. Read the files above. Run `docks-kit --version`. When it is older than
+   0.33.0, stop before any write and tell the user to run `docks-kit update`.
+3. Apply the yolo Existing plans and incomplete requests rule to find the
+   plans that the request names directly.
+4. For each of these plans, parents first, run the contract's Startup
+   sequence once: the Continuation eligibility rules, the Plan target check,
+   the Goal and Mode edit of yolo adoption step 2 with the ultra-yolo line,
+   the prior event from the `authority:` line, one grant post, and the Grant
+   check. A plan that Continuation skips gets no Goal edit and no post. For a
+   plan that the run creates, run the Goal, prior event, post, and Grant check
+   steps right after `new`.
+5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
+   Startup sequence already posted the grant event of this invocation.
+6. Make no delegated decision before every startup grant reads
+   `in force (ultra-yolo)`. After that, grant-checked decisions that prepare or
+   repair a plan for review are allowed. Implementation waits for the plan
+   pass that a new grant needs. Then continue at yolo adoption step 4, where
+   the step 3 event is the startup event. For a named parent, replace the
+   child adoption of yolo adoption step 1 with the child selection of the
+   contract's Continuation: make no Goal edit and no post on a child that it
+   does not select. An adopted `code=pass` counts as done only with the
+   `Landing:` line of the contract's Code pass for the current reviewed head,
+   as the yolo Run order says.
+
+## Grant events
+
+Right before each post, a new child's post included, run `show <n>` and read
+its `authority:` line. `authority: latest comment <id>` gives the prior event
+`<id>`, and `authority: none` gives `none`. Do not parse the comments
+yourself: the helper's parser decides which comment is an authority event.
+Then post the event, exactly these three lines:
+
+```text
+Ultra-yolo grant: <quote>
+Prior event: <the id of the authority: line, or none>
+Run start: <the Date header of Start step 1>
+```
+
+A linked child event adds one exact fourth line, `Parent event: <comment id>`,
+with digits only. Any other line refuses the grant. A child that the run
+creates later reuses the same `Run start:` line. Right after each post, run
+the Grant check: `show <n>` must read
+`grant: in force (ultra-yolo) by comment <id>` for that event. Otherwise stop
+as the contract's Ended grant says.
+
+## Review loops
+
+Follow the yolo Review loops, with the contract's Code pass for each code
+pass, and with one change. On each stall, apply the contract's Stalls: steps 1
+to 3 of the Stall rule while an untried approach has evidence, then block
+without a question. A plan phase advances only on a recorded pass, and a code
+phase only on a pass that lands under Code pass.
+
+## Landing
+
+Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
+
+1. Print the run summary. Check the gates of the contract's Merge without the
+   question in their order: the Branch check and the target, positive check
+   evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
+   rebuild from the template and the plan, the strict status-check rule, and
+   its ruleset. Then read the pull request target again, and run the Grant
+   check as the last read, for the grant comment that Startup or Continuation
+   verified for this plan.
+2. When every gate holds, send the REST merge of that section with
+   `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
+   status table says.
+3. After a 200, confirm the landing with the checks of that section before any
+   later step, the `MergedEvent` check of the merge commit and the default
+   branch included. When a check fails, report the landing deviation in the
+   run summary and the final report, and run no later step.
+4. When a gate fails, act as the contract's Gates that differ says. For the
+   fallback, ask the yolo merge question after the ordinary landing gates pass
+   again. Its `Merge now` option names only the local teardown and
+   `git branch -d <branch>`. After a fresh `Merge now`, merge with the guarded
+   merge of the contract's Checks and merge.
+5. After the merge, follow yolo Landing step 9 for the steps after the merge,
+   the archive, and the parent row. Run the contract's Teardown for this run:
+   remove only the local resources and the linked branch, and ask separately
+   before each remote non-production cleanup and each production cleanup.
+6. Print the final report: the merge commit, `<d> delegated decisions`, each
+   resource that the run removed, and the actual Kept resources, as
+   `../plan-manager/references/run-summary.md` says.
+
+## Children and named plans
+
+Before the first child of a parent, and after each archived child, select
+the next child as the contract's Continuation says, and record the grant
+comment of its `in force (ultra-yolo)` line. Skip and report each other child,
+with no Goal edit and no post. Archive the parent only when the contract's
+Archive conditions hold. Run named plans in the order that the request names
+them.
+
+## Recover after compaction
+
+Follow the practices Recover after compaction. Read the `Run start:` value
+from the grant event that this run posted, and read the gates again before
+the merge.
+
+## BAD / GOOD
+
+```text
+BAD: Merge with `gh pr merge --auto` because the checks passed an hour ago.
+GOOD: Check every gate right before the merge, end with the Grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
+```
+
+## Report a problem with this skill
+
+When this skill gives a wrong, outdated, or unsafe instruction, or a script that it ships fails, report the problem in the public DocksDocks/docks-kit repository. Use the `report-skill-issue` skill of the docks-kit kit plugin for the report. If that skill is not installed, do not file anything: give the user a draft instead. The draft names this skill and the docks-kit version, quotes the instruction, and states what happened and what you expected. Leave out secrets and private names.

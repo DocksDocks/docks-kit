@@ -2,9 +2,9 @@
 
 EngineNative is the only supported sync engine. It lives in
 `cli/src/engine-native/`. The `sync` and `toolchain` commands invoke it
-through `cli/src/engine.ts` and pass normalized argv to that seam. Other
-commands, such as `omp`, `update`, `scratch`, and
-`tidy`, import engine-native modules directly. The former
+through `cli/src/engine.ts` and pass normalized argv to that seam. Some other
+commands, such as the root `--fast` and `--ultrafast` toggles, `update`,
+`scratch`, and `tidy`, import engine-native modules directly. The former
 shell engine was removed after the `bash-engine-final` tag.
 `DOCKS_KIT_ENGINE=bash` is now an explicit removed-engine diagnostic and exits
 2 with the recovery tag message.
@@ -12,12 +12,14 @@ shell engine was removed after the `bash-engine-final` tag.
 ## Selection Contract
 
 - The public `sync` and `toolchain` commands route through `engine(args)`
-  after `effect/cli` (the CLI module inside `effect` 4) parses pickers and flag
-  spellings. `sync` takes no positional argument, so `effect/cli` refuses a
-  word such as `omp` with `Unexpected positional argument` and exit 1.
-- Other public commands call engine-native modules directly, for example
+  after `argv.ts prepareArgv` validates the raw arguments and `effect/cli`
+  (the CLI module inside `effect` 4) parses the subcommand, its flags, and
+  their spellings. `sync` takes no positional argument, so `effect/cli`
+  refuses a word such as `omp` with `Unexpected positional argument` and
+  exit 1.
+- Some other public commands call engine-native modules directly, for example
   `tidy.ts` `planTidy` and `applyTidy`, `scratch.ts` `createScratchDir`, and
-  `ompSession.ts` `readOmpSessionModel`.
+  `ompFastMode.ts` `toggleDeployedOpenAiTier`.
 - `DOCKS_KIT_ENGINE=native-raw` is harness-private: it bypasses `effect/cli`
   and hands argv directly to EngineNative so tests can exercise the internal
   engine vocabulary.
@@ -114,8 +116,10 @@ the deliverable (the report table for `toolchain check`), so nothing prints
 after it. The schema below applies to `sync` only.
 
 The `--- Sync complete ---` block (stdout, `echo`) prints after the omp
-pipeline settles, also on dry-run. When the pipeline rejects, `syncDispatch.ts`
-`engineSync` skips the block and prints only the `--- Failures ---` ledger.
+pipeline settles, also on dry-run. A failed pipeline skips that block;
+`syncDispatch.ts runPipeline`
+prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only.
+An interrupt-only cause prints no ledger.
 The block starts with a `Repo:` line and adds the `omp:` and `omp plugins:`
 inventory lines. Dry-run leaves out the `omp plugins:` line. Next-step advice
 lines print only when their trigger changed this run (an omp plugin operation,
@@ -129,7 +133,7 @@ holds the engine's host-detection `process.platform` read and keeps platform
 normalization injectable for tests. These direct reads remain:
 
 - the POSIX-only `chmod` guard in `kitDb.ts`;
-- the default `platform` argument of `ompSession.ts` `engineHome`;
+- the default `platform` argument of `home.ts` `engineHome`;
 - `exec.ts` `WINDOWS_PROCESS`;
 - `tidy.ts` `listProcesses`;
 - `tidyReport.ts` `memorySection`, `processSection`, `trashSection`,
@@ -138,18 +142,81 @@ normalization injectable for tests. These direct reads remain:
 
 Two cross-platform primitives need no platform branch:
 
-- `kitLock.ts` `acquireKitLock`: an SQLite `BEGIN IMMEDIATE` lock. The OS
-  releases it when the holder process ends, on POSIX and on Windows.
+- `kitLock.ts` `tryAcquireKitLock`: an SQLite `BEGIN IMMEDIATE` lock, which
+  the tidy apply lock and the sync locks take. The OS releases it when the
+  holder process ends, on POSIX and on Windows. A caller that waits polls it
+  in its own Effect scope (`syncDispatch.ts scopedKitLock`).
 - `processes.ts` `processExited`: `process.kill(pid, 0)` throws ESRCH for an
   exited PID on every host (`kill(2)` on POSIX, libuv `uv_kill` on Windows).
 
-The omp extension `SoT/.omp/plugin/extensions/hygiene.ts` is outside the
-engine. Its `isWindowsContention` reads `process.platform` and runs an EPERM
-probe on win32 only.
+The omp extension `SoT/.omp/plugin/extensions/hygiene.ts` and its core
+`hygiene-core.ts` are outside the engine. The `isWindowsContention` of the core
+reads `process.platform` and runs an EPERM probe on win32 only.
 
 Per-OS facts live in `os/linux.ts`, `os/darwin.ts`, and `os/windows.ts` behind
 `HostOs`; consumers select those facts through the package rather than branching
 on the host directly.
+
+### Process service
+
+Every child of the engine, of `engine.ts`, of `kitHome.ts`, and of the
+commands `sync`, `update`, `tidy`, and `scratch` starts through the process
+service `exec.ts HostProcess` (`run(command, args, options)`, an Effect; the
+live layer is `HostProcess.layer`). These modules do not call
+`node:child_process` for a tool resolved by name, so the Windows shim
+invocation, its verbatim-arguments flag, and the resolved path stay together.
+On Windows `run` resolves a name on PATH to an absolute, verified file with a
+filtered search, not with plain `which`; a relative PATH entry resolves
+against the current directory. A hit of a bare name whose real folder is the
+current directory, or whose folder has no real path that the host can give,
+is skipped, and the search goes on to the next PATH entry; with no other hit,
+the name is refused. When the host cannot give the real path of the current
+directory, every bare name is refused; an explicit path still runs. The agent docs,
+plan, and skill commands keep their own spawns.
+
+`run` owns the child in its scope and stops it in one of two ways:
+
+- Interrupt stop, also past the output budget (`maxOutputBytes`): the stop
+  waits before a scope above the child, such as a held lock, closes. A POSIX
+  `"own"` child (the default) gets `SIGTERM` on its process group, then
+  `SIGKILL` on the group after `PROCESS_STOP_GRACE_MS`, and the stop checks
+  the group with no deadline until it is gone; a member that the CLI cannot
+  signal (`EPERM`) keeps it waiting. A POSIX `"shared"` child, which keeps
+  the terminal of the CLI, gets `SIGTERM` alone, and the stop waits for its
+  exit. Past the output budget, the result is the output so far with
+  `ENOBUFS`, with no wait for a descendant that holds a pipe.
+- Deadline stop (`timeoutMs`): a POSIX `"own"` child gets `SIGKILL` on its
+  group once, with no grace period and no wait, and the result is the
+  partial output with `timedOut`. A POSIX `"shared"` child gets `SIGTERM`
+  alone, and the result comes after its exit, with its exit code.
+
+POSIX gives no stable handle for a process group: a stop works on the group
+ID of the child. The ID stays reserved while a member of the group runs, and
+the stop ends at the first `ESRCH` from its check, so it sends no later
+signal to that ID. Between the exit of the last member and the next check or
+signal, the operating system can give the ID to a new group; the stop does
+not guard that window (known limit).
+
+On Windows every stop kills the direct child through its handle, which pins
+its identity; no stop reaches its descendants. An interrupt stop waits for the
+exit of a `writer` child (the default) with no deadline; a deadline stop waits
+only when `waitAtDeadline` is true (default: `writer`). A read-only child
+(`writer: false`, such as a version probe) is not waited for: a live one is
+unreferenced, so the CLI can exit.
+
+- A failed stop fails `run` with `ProcessStopFailed`. `captureWithin` gives
+  `timed-out` for a failed bounded stop instead, so `toolchain check` prints
+  `unknown`.
+- An argument that the host cannot put on a command line fails `run` with
+  the typed error `HostArgumentRefused`, and nothing is spawned. The service
+  never exits the process: `refusalAsResult` folds the refusal into a failed
+  result for a caller that records or warns, and `docks-kit update` and the
+  update nudge of `docks-kit sync` print the text of the encoder and exit 2.
+- The public runner `cli/src/publicRun.ts` records a SIGINT or SIGTERM
+  around the whole command run (`signalGuard.ts recordSignal`), and the
+  runtime interrupts the run. The CLI exits with the recorded code after the
+  stops and the finalizers, also when a stop or a finalizer failed. Only a
+  started mutation (`signalGuard.ts mutationRegion`) runs to its end.
 
 ### Verbosity plumbing
 
@@ -160,32 +227,33 @@ unprefixed `Ctx` env globals (`engineCtx.ts makeCtx` reads `DRY_RUN` and
 `DOCKS_KIT_VERBOSE`). `main.ts` passes `{ envGlobals: true }` to
 `runEngineNative` only on that channel. The public `engine()` seam ignores
 these variables.
-The default service factory returns a raw Logger. `runEngineNative` wraps the
-default or injected Logger with explicit delegates and owns the sole
-`ctx.verbose` gate.
+The service factory builds a Logger without a verbosity gate, and main.ts
+provides it as `LoggerService` (`cli/src/services.ts engineServicesLayer`).
+`runEngineNative` wraps the provided Logger with explicit delegates and owns
+the sole `ctx.verbose` gate.
 There is no factory-level verbosity callback, module-global verbosity flag, or
 active logger binding.
 
 ## Module Map
 
-| Module               | Owns                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parseArgs.ts`       | engine usage and the argv dispatch loop; re-exports the `parseHelp.ts` help text and early-exit error                                                                                                                                                                                                       |
-| `index.ts`           | entry routing (`toolchain`/`sync`) and the run-scoped verbosity gate                                                                                                                                                                                                                                        |
-| `engineCtx.ts`       | `Ctx` shape and `makeCtx`; the unprefixed env globals apply only on the native-raw channel                                                                                                                                                                                                                  |
-| `syncDispatch.ts`    | sync and folder locks, the omp pipeline call, run summary, next-step blocks, and the `--- Failures ---` ledger                                                                                                                                                                                              |
-| `syncConcurrency.ts` | input-ordered bounded pool (`runBounded`) for the tidy probes                                                                                                                                                                                                                                               |
-| `../payload.ts`      | generated text payload reads and presentation-only source labels                                                                                                                                                                                                                                            |
-| `bun.ts`             | per-run memoized Bun resolution/bootstrap shared by the omp pipeline and direct toolchain ensure                                                                                                                                                                                                            |
-| `ompSync.ts`         | omp pipeline orchestration and summary; `ompFileDeploy.ts`, `ompPlugins.ts`, and `ompRemovals.ts` own the file, plugin (with the marketplace-plugin retirement), and retired-key passes; `ompPaths.ts` resolves roots; `ompYaml.ts` merges YAML                                                             |
-| `toolchain.ts`       | tool presence/version probes, verified-version floor reporting, report table                                                                                                                                                                                                                                |
-| `modes.ts`           | direct `toolchain` mode                                                                                                                                                                                                                                                                                     |
-| `jq.ts`              | the `Json` value type, object narrowing, jq-compatible codepoint ordering, and a parse that yields `undefined` instead of throwing                                                                                                                                                                          |
-| `exec.ts`            | slash-stable path helpers, host-aware PATH probes and invocation, capture/spawn wrappers, and change-detecting write/copy helpers                                                                                                                                                                           |
-| `logger.ts`          | Logger shape + stable raw stdout/stderr sink factory; the run-scoped verbosity gate lives in `index.ts`                                                                                                                                                                                                     |
-| `deps.ts`            | external-tool registry: identity, presence probe, supported-host install hints; the Bun hint renders the pinned download-then-run installer of the host (`HostOs.bunInstaller`)                                                                                                                             |
-| `os/`                | host reader, injected platform normalization, and per-OS `HostOs` fact modules                                                                                                                                                                                                                              |
-| `services.ts`        | shared raw-Logger + DependencyManager + Platform factory; `makeDependencyManager` owns the per-manager missing-tool dedup, and callers supply the current run Logger to `warnMissing`; wrapped in Effect Layers at `cli/src/services.ts`, with the run-scoped Logger gate applied only by `runEngineNative` |
+| Module               | Owns                                                                                                                                                                                                                                                                                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parseArgs.ts`       | the argv dispatch loop as an Effect; `-h` and `--help` print the help and fail with `parseHelp.ts HelpShown`, the signal that the help was printed; an unknown argument fails with `UsageRefused`, which holds the refusal                                                                                                   |
+| `index.ts`           | entry routing (`toolchain`/`sync`) as the Effect `runEngineNative`, which turns the intended aborts into exit codes, and the run-scoped verbosity gate                                                                                                                                                                       |
+| `engineCtx.ts`       | `Ctx` shape, the `EngineContext` service that carries it, and `makeCtx`; the unprefixed env globals apply only on the native-raw channel                                                                                                                                                                                     |
+| `syncDispatch.ts`    | sync and folder locks, the omp pipeline call, run summary, next-step blocks, and the `--- Failures ---` ledger                                                                                                                                                                                                               |
+| `syncConcurrency.ts` | input-ordered bounded pool (`runBounded`) for the tidy probes                                                                                                                                                                                                                                                                |
+| `../payload.ts`      | generated text payload reads and presentation-only source labels                                                                                                                                                                                                                                                             |
+| `bun.ts`             | per-run memoized Bun resolution/bootstrap shared by the omp pipeline and direct toolchain ensure                                                                                                                                                                                                                             |
+| `ompSync.ts`         | omp pipeline orchestration and summary; `ompFileDeploy.ts`, `ompPlugins.ts`, and `ompRemovals.ts` own the file, plugin (with the marketplace-plugin retirement), and retired-key passes; `ompPaths.ts` resolves roots; `ompYaml.ts` merges YAML                                                                              |
+| `toolchain.ts`       | tool presence/version probes, verified-version floor reporting, report table                                                                                                                                                                                                                                                 |
+| `modes.ts`           | direct `toolchain` mode                                                                                                                                                                                                                                                                                                      |
+| `jq.ts`              | the `Json` value type, object narrowing, jq-compatible codepoint ordering, and a parse that yields `undefined` instead of throwing                                                                                                                                                                                           |
+| `exec.ts`            | slash-stable path helpers, host-aware PATH probes, the process service `HostProcess` with its stop rules, and the `capture`/`captureWithin` probes                                                                                                                                                                           |
+| `logger.ts`          | Logger shape + stable raw stdout/stderr sink factory; the run-scoped verbosity gate lives in `index.ts`                                                                                                                                                                                                                      |
+| `deps.ts`            | external-tool registry: identity, presence probe, supported-host install hints; the Bun hint renders the pinned download-then-run installer of the host (`HostOs.bunInstaller`)                                                                                                                                              |
+| `os/`                | host reader, injected platform normalization, and per-OS `HostOs` fact modules                                                                                                                                                                                                                                               |
+| `services.ts`        | shared Logger + DependencyManager + Platform factory; `makeDependencyManager` owns the per-manager missing-tool dedup, and callers supply the current run Logger to `warnMissing`; provided as Effect Layers by `cli/src/services.ts engineServicesLayer`, with the run-scoped Logger gate applied only by `runEngineNative` |
 
 ## Platform Support
 

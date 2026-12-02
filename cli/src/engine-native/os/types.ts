@@ -3,6 +3,7 @@
  * runtime stays try-then-fallback at the call site; a host module contributes
  * only the order of that fallback chain.
  */
+import { type Result, Schema } from "effect";
 
 export type PlatformName = "linux" | "darwin" | "windows" | "unknown";
 /** Tools whose install command differs per host OS. */
@@ -15,6 +16,16 @@ export interface Invocation {
   /** Preserve a fully quoted Windows command line instead of applying libuv quoting. */
   readonly windowsVerbatimArguments?: boolean;
 }
+
+/**
+ * A value that this host cannot put on a command line, such as a percent sign
+ * in an argument of a Windows command shim. `message` is the text of the
+ * encoder. The process service spawns nothing for it.
+ */
+export class HostArgumentRefused extends Schema.TaggedError<
+  HostArgumentRefused,
+  { readonly brand: unique symbol }
+>()("HostArgumentRefused", { message: Schema.String }) {}
 
 /** The two steps that fetch and run a pinned Bun installer. */
 export interface BunInstaller {
@@ -31,8 +42,14 @@ export interface HostOs {
   readonly installHint: (tool: HintedTool) => string;
   /** Filename suffixes tried in order when resolving a bare tool name on PATH. */
   readonly executableSuffixes: ReadonlyArray<string>;
-  /** Shape the argv that actually runs a resolved executable on this host. */
-  readonly invoke: (executablePath: string, args: ReadonlyArray<string>) => Invocation;
+  /**
+   * Shape the argv that actually runs a resolved executable on this host, or
+   * refuse a value that the host cannot encode.
+   */
+  readonly invoke: (
+    executablePath: string,
+    args: ReadonlyArray<string>,
+  ) => Result.Result<Invocation, HostArgumentRefused>;
   /** Bun executable filename inside `<bunRoot>/bin`. */
   readonly bunExecutableName: string;
   /**

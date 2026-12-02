@@ -11,8 +11,43 @@
  * A SoT sequence replaces the deployed sequence, except `bash.patterns` in
  * config.yml: `mergeBashPatterns` keeps the user's command rules and groups all
  * rules by approval.
+ *
+ * The merges stay plain functions: each returns a `Result`, with the merged
+ * text or an `OmpYamlInvalid` failure.
  */
-import { isMap, isScalar, isSeq, parseDocument, type YAMLMap, type YAMLSeq } from "yaml";
+import { Result, Schema } from "effect";
+import {
+  isMap,
+  isScalar,
+  isSeq,
+  parseDocument,
+  type Document,
+  type YAMLMap,
+  type YAMLSeq,
+} from "yaml";
+
+import { failureText } from "./errorText";
+
+/**
+ * A YAML file of a merge or a prune cannot be read as a mapping, or the
+ * merged or pruned document cannot be written as YAML, for example an alias
+ * that comes before its anchor; `message` names the file or gives the message
+ * of the YAML library.
+ */
+export class OmpYamlInvalid extends Schema.TaggedError<
+  OmpYamlInvalid,
+  { readonly brand: unique symbol }
+>()("OmpYamlInvalid", {
+  message: Schema.String,
+}) {}
+
+/** The YAML text of `doc`, or an `OmpYamlInvalid` with the message of the library that refused it. */
+export function yamlText(doc: Document): Result.Result<string, OmpYamlInvalid> {
+  return Result.try({
+    try: () => doc.toString(),
+    catch: (cause) => new OmpYamlInvalid({ message: failureText(cause) }),
+  });
+}
 
 /** Decides whether a deployed-only key at `path` is dropped instead of kept. */
 type DropDeployedKey = (path: ReadonlyArray<string>, key: string) => boolean;
@@ -161,11 +196,12 @@ function mergeYamlDocuments(
   name: string,
   drop: DropDeployedKey,
   mergeSequence: MergeSequence,
-): string {
+): Result.Result<string, OmpYamlInvalid> {
+  const invalid = (message: string) => Result.fail(new OmpYamlInvalid({ message }));
   const deployedDoc = parseDocument(deployedText);
   const deployedError = deployedDoc.errors[0];
   if (deployedError !== undefined) {
-    throw new Error(`Invalid deployed omp ${name} YAML: ${deployedError.message}`);
+    return invalid(`Invalid deployed omp ${name} YAML: ${deployedError.message}`);
   }
 
   const deployedContents = deployedDoc.contents;
@@ -174,30 +210,33 @@ function mergeYamlDocuments(
     deployedContents === undefined ||
     (isScalar(deployedContents) && deployedContents.value === null)
   ) {
-    return sotText;
+    return Result.succeed(sotText);
   }
   if (!isMap(deployedContents)) {
-    throw new Error(`Deployed omp ${name} YAML root must be a mapping`);
+    return invalid(`Deployed omp ${name} YAML root must be a mapping`);
   }
 
   const sotDoc = parseDocument(sotText);
   const sotError = sotDoc.errors[0];
   if (sotError !== undefined) {
-    throw new Error(`Invalid SoT omp ${name} YAML: ${sotError.message}`);
+    return invalid(`Invalid SoT omp ${name} YAML: ${sotError.message}`);
   }
   if (!isMap(sotDoc.contents)) {
-    throw new Error(`SoT omp ${name} YAML root must be a mapping`);
+    return invalid(`SoT omp ${name} YAML root must be a mapping`);
   }
 
   mergeMappings(sotDoc.contents, deployedContents, [], drop, mergeSequence);
-  return sotDoc.toString();
+  return yamlText(sotDoc);
 }
 
 /**
  * config.yml merge: keeps user-only keys and user `bash.patterns` rules, drops
  * stale fallback-chain wildcards.
  */
-export function mergeOmpConfig(sotText: string, deployedText: string): string {
+export function mergeOmpConfig(
+  sotText: string,
+  deployedText: string,
+): Result.Result<string, OmpYamlInvalid> {
   return mergeYamlDocuments(
     sotText,
     deployedText,
@@ -208,6 +247,9 @@ export function mergeOmpConfig(sotText: string, deployedText: string): string {
 }
 
 /** models.yml merge: keeps every user-only key, including credentials and custom models. */
-export function mergeOmpModels(sotText: string, deployedText: string): string {
+export function mergeOmpModels(
+  sotText: string,
+  deployedText: string,
+): Result.Result<string, OmpYamlInvalid> {
   return mergeYamlDocuments(sotText, deployedText, "models.yml", keepEveryKey, keepSotSequence);
 }

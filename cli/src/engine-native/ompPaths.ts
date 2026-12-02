@@ -4,13 +4,17 @@
  * either one: the agent directory holds `AGENTS.md`, `config.yml`, and
  * `mcp.json`; the data root holds `marketplaces.json` and `plugins/`.
  *
- * Resolution reads the environment and probes directory existence only, so a
- * dry run stays free of omp subcommands.
+ * Resolution reads the environment and probes only whether the final XDG
+ * candidate exists (`fileText.ts pathExists`, which follows a symlink and
+ * counts every failure as absent). The probe does not check the type of the
+ * candidate. A dry run thus stays free of omp subcommands. The path math
+ * stays plain.
  */
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { Effect } from "effect";
 
 import { p } from "./exec";
+import { pathExists } from "./fileText";
 
 /** Upstream CONFIG_DIR_NAME; PI_CONFIG_DIR renames this directory under home. */
 const DEFAULT_CONFIG_DIR_NAME = ".omp";
@@ -51,7 +55,12 @@ function normalizeProfile(value: string | undefined): string | undefined {
   return name;
 }
 
-export function ompPaths({ home, env, platform }: OmpPathInputs): OmpPaths {
+/**
+ * The omp paths of `inputs`. The XDG data root counts only once its final
+ * candidate exists (`pathExists`, which follows a symlink); a candidate that
+ * is a file also counts, because the probe does not check the type.
+ */
+export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }: OmpPathInputs) {
   // OMP_PROFILE wins whenever it is defined, including when explicitly empty;
   // PI_PROFILE is only the legacy fallback.
   const profile = normalizeProfile(
@@ -89,23 +98,27 @@ export function ompPaths({ home, env, platform }: OmpPathInputs): OmpPaths {
     resolvedOverride === undefined || resolvedOverride === resolve(defaultAgentDir)
       ? defaultAgentDir
       : resolvedOverride;
+  const candidate = xdgDataCandidate(env, platform, profile, agentDir === defaultAgentDir);
 
-  return {
+  const paths: OmpPaths = {
     profile,
     configRoot,
     agentDir,
-    dataRoot: xdgDataRoot(env, platform, profile, agentDir === defaultAgentDir) ?? configRoot,
+    // An existence probe of the final candidate only; a failed probe falls back to the config root.
+    dataRoot: candidate !== undefined && (yield* pathExists(candidate)) ? candidate : configRoot,
   };
-}
+  return paths;
+});
 
 /**
+ * The XDG data root candidate, which the data root becomes once it exists.
  * XDG is a Linux and macOS convention upstream disables whenever an agent-dir
  * override is active, and adopts a category only once its omp directory
  * exists - `omp config init-xdg` creates it without moving existing data. A
  * named profile keys on its own `profiles/<name>` path and adopts that path,
  * so a profile stays where it was first activated.
  */
-function xdgDataRoot(
+function xdgDataCandidate(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
   profile: string | undefined,
@@ -118,6 +131,5 @@ function xdgDataRoot(
   if (dataHome === undefined || dataHome === "") return undefined;
 
   const appRoot = p(dataHome, APP_NAME);
-  const candidate = profile === undefined ? appRoot : p(appRoot, "profiles", profile);
-  return existsSync(candidate) ? candidate : undefined;
+  return profile === undefined ? appRoot : p(appRoot, "profiles", profile);
 }

@@ -11,30 +11,13 @@
 //
 // The handler catches each error and adds nothing, because a nudge must not stop the work of
 // the agent.
+//
+// At run time the module imports only `node:` modules and its core. The host types come only
+// through `import type` from the omp SDK, which Bun erases, so omp loads the module without a
+// package install.
 import path from 'node:path';
+import type { ExtensionAPI, ToolResultEvent } from '@oh-my-pi/pi-coding-agent';
 import { nudgeText } from './context-tree-core.ts';
-
-// The local structural types below name only the omp extension API parts that this module
-// uses. The module does not import @oh-my-pi packages: they do not resolve outside omp.
-
-interface ExtensionContext {
-  readonly cwd: string;
-}
-
-interface ToolResultEvent {
-  readonly toolName: string;
-  readonly toolCallId?: string;
-  readonly input?: Readonly<Record<string, unknown>>;
-  readonly details?: unknown;
-  readonly isError?: boolean;
-}
-
-interface ExtensionApi {
-  on(
-    event: 'tool_result',
-    handler: (event: ToolResultEvent, ctx: ExtensionContext) => Promise<{ additionalContext: string } | undefined>,
-  ): void;
-}
 
 // A tool path with a scheme, such as `local://notes.md` or `xd://bash`, names no file in a repository.
 const URL_TARGET = /^[a-z][a-z0-9+.-]*:\/\//iu;
@@ -64,13 +47,16 @@ function writePaths(input: Record<string, unknown>, details: Record<string, unkn
 }
 
 function editedPaths(event: ToolResultEvent): string[] {
-  const details = record(event.details);
+  // The SDK declares no `details` for a write result, but the write tool sends `resolvedPath`, so
+  // the payload is read as unknown data before the tool name narrows the event.
+  const payload: unknown = event.details;
+  const details = record(payload);
   if (event.toolName === 'edit') return editPaths(details);
   if (event.toolName === 'write') return writePaths(record(event.input), details);
   return [];
 }
 
-export default function contextTreeNudge(pi: ExtensionApi): void {
+export default function contextTreeNudge(pi: ExtensionAPI): void {
   pi.on('tool_result', async (event, ctx) => {
     if (event.isError) return undefined;
     try {

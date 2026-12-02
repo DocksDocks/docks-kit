@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
-import type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
+import { Effect, Layer } from "effect";
+import * as childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   packageManagerForHome,
   packageUpdateResult,
@@ -9,7 +10,13 @@ import {
   updateCheckout,
   updatePackage,
 } from "../../src/commands/update";
-import { spawnHost } from "../../src/engine-native/exec";
+import {
+  HostArgumentRefused,
+  HostProcess,
+  liveHostProcess,
+  type ProcessOptions,
+  type ProcessResult,
+} from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,12 +28,46 @@ const spawnCalls: Array<{
   options: Record<string, unknown>;
 }> = [];
 
-vi.mock("node:child_process", () => ({
-  spawnSync: (command: string, args: Array<string>, options: Record<string, unknown>) => {
-    spawnCalls.push({ command, args, options });
-    return { status: 0, signal: null, stdout: "", stderr: "", output: [], pid: 1 };
-  },
-}));
+/**
+ * `spawn` records each call while `recordSpawns` is set, and gives a child
+ * that exits 0 at once; else it starts the real child.
+ */
+const spawnRecorder = vi.hoisted(() => ({ recordSpawns: false }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof childProcess>();
+  return {
+    ...original,
+    spawn: (command: string, args: Array<string>, options: Record<string, unknown>) => {
+      if (!spawnRecorder.recordSpawns) return original.spawn(command, args, options);
+      spawnCalls.push({ command, args, options });
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        stdin: null,
+        stdout: null,
+        stderr: null,
+        exitCode: 0,
+        signalCode: null,
+      });
+      process.nextTick(() => {
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  };
+});
+
+/** `resolveGlobalPackageHome` with a synchronous capture function. */
+const resolveHome = (
+  manager: "npm" | "bun",
+  capture: (
+    command: string,
+    args: ReadonlyArray<string>,
+  ) => { readonly status: number | null; readonly stdout: string; readonly error?: Error },
+) =>
+  Effect.runSync(
+    resolveGlobalPackageHome(manager, (command, args) => Effect.sync(() => capture(command, args))),
+  );
 
 describe("package update target", () => {
   it("resolves the npm global package root that the selected manager writes", () => {
@@ -36,7 +77,7 @@ describe("package update target", () => {
       return { status: 0, stdout: "C:\\new-prefix\\lib\\node_modules\n" };
     };
 
-    expect(resolveGlobalPackageHome("npm", capture)).toEqual({
+    expect(resolveHome("npm", capture)).toEqual({
       ok: true,
       home: "C:\\new-prefix\\lib\\node_modules/docks-kit",
     });
@@ -52,7 +93,7 @@ describe("package update target", () => {
       };
     };
 
-    expect(resolveGlobalPackageHome("bun", capture)).toEqual({
+    expect(resolveHome("bun", capture)).toEqual({
       ok: true,
       home: "C:\\new-bun\\install\\global/node_modules/docks-kit",
     });
@@ -65,7 +106,7 @@ describe("package update target", () => {
         "/home/u/.bun/install/global node_modules (64 installed)\n├── bun@1.3.14\n└── docks-kit@0.16.3\n",
     });
 
-    expect(resolveGlobalPackageHome("bun", capture)).toEqual({
+    expect(resolveHome("bun", capture)).toEqual({
       ok: true,
       home: "/home/u/.bun/install/global/node_modules/docks-kit",
     });
@@ -77,7 +118,7 @@ describe("package update target", () => {
       stdout: "/home/u/.bun/install/global node_modules\n└── docks-kit@0.16.3\n",
     });
 
-    expect(resolveGlobalPackageHome("bun", capture)).toEqual({
+    expect(resolveHome("bun", capture)).toEqual({
       ok: true,
       home: "/home/u/.bun/install/global/node_modules/docks-kit",
     });
@@ -90,7 +131,7 @@ describe("package update target", () => {
         "/home/u/.bun/install/global node_modules unexpected text\n├── bun@1.3.14\n└── docks-kit@0.16.3\n",
     });
 
-    expect(resolveGlobalPackageHome("bun", capture)).toEqual({
+    expect(resolveHome("bun", capture)).toEqual({
       ok: false,
       diagnostic: "bun pm -g ls did not report its global package root",
     });
@@ -101,7 +142,7 @@ describe("package update target", () => {
     ["bun", ["pm", "-g", "ls"]],
   ] as const)("reports %s global-root probe failures", (manager, args) => {
     expect(
-      resolveGlobalPackageHome(manager, (command, actualArgs) => {
+      resolveHome(manager, (command, actualArgs) => {
         expect(command).toBe(manager);
         expect(actualArgs).toEqual(args);
         return { status: 7, stdout: "" };
@@ -113,7 +154,7 @@ describe("package update target", () => {
   });
 
   it("rejects an empty npm global root instead of treating it as an install directory", () => {
-    expect(resolveGlobalPackageHome("npm", () => ({ status: 0, stdout: " \n" }))).toEqual({
+    expect(resolveHome("npm", () => ({ status: 0, stdout: " \n" }))).toEqual({
       ok: false,
       diagnostic: "npm root -g failed: empty output",
     });
@@ -121,7 +162,7 @@ describe("package update target", () => {
 
   it("reports a global-root probe that could not start", () => {
     expect(
-      resolveGlobalPackageHome("bun", () => ({
+      resolveHome("bun", () => ({
         status: null,
         stdout: "",
         error: new Error("command not found on PATH: bun"),
@@ -230,23 +271,21 @@ interface RecordedSpawn {
   readonly args: ReadonlyArray<string>;
 }
 
-/** A spawn that records each call and answers with the scripted stdout. */
-const recordingSpawn =
-  (
-    calls: Array<RecordedSpawn>,
-    stdoutFor: (command: string, args: ReadonlyArray<string>) => string,
-  ) =>
-  (command: string, args: ReadonlyArray<string>): SpawnSyncReturns<string> => {
-    calls.push({ command, args: [...args] });
-    return {
-      pid: 1,
-      output: [],
-      stdout: stdoutFor(command, args),
-      stderr: "",
-      status: 0,
-      signal: null,
-    };
-  };
+/** A process service that records each child and answers with the scripted stdout. */
+const recordingProcess = (
+  calls: Array<RecordedSpawn>,
+  stdoutFor: (command: string, args: ReadonlyArray<string>) => string,
+): Layer.Layer<HostProcess> =>
+  Layer.succeed(
+    HostProcess,
+    HostProcess.of({
+      run: (command, args) =>
+        Effect.sync((): ProcessResult => {
+          calls.push({ command, args: [...args] });
+          return { exitCode: 0, stdout: stdoutFor(command, args), stderr: "" };
+        }),
+    }),
+  );
 
 /** A clean checkout on a branch with an upstream, already at the latest commit. */
 const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): string => {
@@ -292,13 +331,13 @@ const runPackageUpdate = async (
   calls: Array<RecordedSpawn>,
 ): Promise<void> =>
   Effect.runPromise(
-    updatePackage(
-      installed.home,
-      false,
-      recordingSpawn(calls, (command, args) =>
-        command === "bun" && args.join(" ") === "pm -g ls"
-          ? `${installed.globalDir} node_modules\n`
-          : "",
+    updatePackage(installed.home, false).pipe(
+      Effect.provide(
+        recordingProcess(calls, (command, args) =>
+          command === "bun" && args.join(" ") === "pm -g ls"
+            ? `${installed.globalDir} node_modules\n`
+            : "",
+        ),
       ),
     ),
   );
@@ -311,7 +350,9 @@ describe("chained sync entry", () => {
     const home = scratchRoot("checkout");
     const calls: Array<RecordedSpawn> = [];
     await Effect.runPromise(
-      updateCheckout(home, false, recordingSpawn(calls, currentCheckoutStdout)),
+      updateCheckout(home, false).pipe(
+        Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+      ),
     );
     expect(calls.at(-1)).toEqual({
       command: process.execPath,
@@ -327,7 +368,9 @@ describe("chained sync entry", () => {
     writeFileSync(join(home, "cli", "dist", "docks-kit.js"), "#!/usr/bin/env bun\n");
     const calls: Array<RecordedSpawn> = [];
     await Effect.runPromise(
-      updateCheckout(home, false, recordingSpawn(calls, currentCheckoutStdout)),
+      updateCheckout(home, false).pipe(
+        Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+      ),
     );
     expect(calls.at(-1)).toEqual({
       command: process.execPath,
@@ -405,28 +448,26 @@ interface RecordedCwdSpawn extends RecordedSpawn {
   readonly cwd: string | undefined;
 }
 
-/** A spawn that records each call with its cwd and answers with the scripted stdout and status. */
-const cwdRecordingSpawn =
-  (
-    calls: Array<RecordedCwdSpawn>,
-    stdoutFor: (command: string, args: ReadonlyArray<string>) => string,
-    statusFor: (command: string, args: ReadonlyArray<string>) => number = () => 0,
-  ) =>
-  (
-    command: string,
-    args: ReadonlyArray<string>,
-    options?: SpawnSyncOptions,
-  ): SpawnSyncReturns<string> => {
-    calls.push({ command, args: [...args], cwd: options?.cwd?.toString() });
-    return {
-      pid: 1,
-      output: [],
-      stdout: stdoutFor(command, args),
-      stderr: "",
-      status: statusFor(command, args),
-      signal: null,
-    };
-  };
+/** A process service that records each child with its cwd and answers with the scripted stdout and status. */
+const cwdRecordingProcess = (
+  calls: Array<RecordedCwdSpawn>,
+  stdoutFor: (command: string, args: ReadonlyArray<string>) => string,
+  statusFor: (command: string, args: ReadonlyArray<string>) => number = () => 0,
+): Layer.Layer<HostProcess> =>
+  Layer.succeed(
+    HostProcess,
+    HostProcess.of({
+      run: (command, args, options?: ProcessOptions) =>
+        Effect.sync((): ProcessResult => {
+          calls.push({ command, args: [...args], cwd: options?.cwd });
+          return {
+            exitCode: statusFor(command, args),
+            stdout: stdoutFor(command, args),
+            stderr: "",
+          };
+        }),
+    }),
+  );
 
 const BEFORE_HEAD = "0123456789abcdef0123456789abcdef01234567";
 const AFTER_HEAD = "89abcdef0123456789abcdef0123456789abcdef";
@@ -454,7 +495,9 @@ describe("checkout dependency reinstall", () => {
       vi.spyOn(console, "log").mockImplementation(() => undefined);
       const calls: Array<RecordedCwdSpawn> = [];
       await Effect.runPromise(
-        updateCheckout(home, false, cwdRecordingSpawn(calls, movedCheckoutStdout([file]))),
+        updateCheckout(home, false).pipe(
+          Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout([file]))),
+        ),
       );
       expect(calls.filter((call) => call.command === process.execPath)).toEqual([
         { command: process.execPath, args: ["install", "--frozen-lockfile"], cwd: home },
@@ -472,7 +515,9 @@ describe("checkout dependency reinstall", () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const calls: Array<RecordedCwdSpawn> = [];
     await Effect.runPromise(
-      updateCheckout(home, false, cwdRecordingSpawn(calls, movedCheckoutStdout(["cli/src/a.ts"]))),
+      updateCheckout(home, false).pipe(
+        Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["cli/src/a.ts"]))),
+      ),
     );
     expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
     expect(calls.some(isInstall)).toBe(false);
@@ -496,11 +541,11 @@ describe("checkout dependency reinstall", () => {
     const calls: Array<RecordedCwdSpawn> = [];
     await expect(
       Effect.runPromise(
-        updateCheckout(
-          home,
-          false,
-          cwdRecordingSpawn(calls, movedCheckoutStdout(["bun.lock"]), (command, args) =>
-            isInstall({ command, args }) ? 1 : 0,
+        updateCheckout(home, false).pipe(
+          Effect.provide(
+            cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"]), (command, args) =>
+              isInstall({ command, args }) ? 1 : 0,
+            ),
           ),
         ),
       ),
@@ -594,11 +639,18 @@ const withPath = <A>(names: ReadonlyArray<string>, use: () => A): A => {
   }
 };
 
-describe("host child spawning (exec.spawnHost)", () => {
-  it("keeps Windows shim arguments verbatim when invoking the command interpreter", () => {
-    spawnCalls.length = 0;
+describe("host child spawning (exec HostProcess)", () => {
+  const runOnHost = (command: string, args: ReadonlyArray<string>) =>
+    Effect.runPromise(liveHostProcess.run(command, args, { host: hostOs("windows") }));
 
-    withPath(["npx.cmd"], () => spawnHost("npx", ["a&b"], {}, hostOs("windows")));
+  it("keeps Windows shim arguments verbatim when invoking the command interpreter", async () => {
+    spawnCalls.length = 0;
+    spawnRecorder.recordSpawns = true;
+    try {
+      await withPath(["npx.cmd"], () => runOnHost("npx", ["a&b"]));
+    } finally {
+      spawnRecorder.recordSpawns = false;
+    }
 
     const call = spawnCalls.at(-1);
     expect(call?.args.slice(0, 4)).toEqual(["/d", "/v:off", "/s", "/c"]);
@@ -608,16 +660,91 @@ describe("host child spawning (exec.spawnHost)", () => {
     expect(call?.options["windowsVerbatimArguments"]).toBe(true);
   });
 
-  it("reports an unresolvable Windows tool instead of spawning a pathless name", () => {
+  it("reports an unresolvable Windows tool instead of spawning a pathless name", async () => {
     spawnCalls.length = 0;
-
-    // An empty PATH, so a runner that happens to hold this name cannot answer.
-    const res = withPath([], () =>
-      spawnHost("docks-kit-absent-tool", ["--version"], {}, hostOs("windows")),
-    );
+    spawnRecorder.recordSpawns = true;
+    let res: ProcessResult;
+    try {
+      // An empty PATH, so a runner that happens to hold this name cannot answer.
+      res = await withPath([], () => runOnHost("docks-kit-absent-tool", ["--version"]));
+    } finally {
+      spawnRecorder.recordSpawns = false;
+    }
 
     expect(spawnCalls).toEqual([]);
-    expect(res.status).toBeNull();
+    expect(res.exitCode).toBeNull();
     expect(res.error?.message).toBe("command not found on PATH: docks-kit-absent-tool");
+  });
+});
+
+describe("update children through the process service", () => {
+  const refusal =
+    'argument "100%" contains a percent sign (%), which cannot be escaped on a cmd command line; the caller must pass the value another way.';
+
+  it("prints the encoder's text and exits 2 for a refused argument", async () => {
+    const errors: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
+    });
+    const refusing = Layer.succeed(
+      HostProcess,
+      HostProcess.of({ run: () => Effect.fail(new HostArgumentRefused({ message: refusal })) }),
+    );
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(scratchRoot("refused"), false).pipe(Effect.provide(refusing)),
+      ),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors).toEqual([refusal]);
+  });
+
+  /**
+   * The live process service, with `git status` replaced by a child that
+   * prints `script`: the budget of each pipe applies to that child.
+   */
+  const statusPrinting = (script: string): Layer.Layer<HostProcess> =>
+    Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args, options) =>
+          args.includes("status")
+            ? liveHostProcess.run(process.execPath, ["-e", script], options)
+            : Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+    );
+
+  const statusOutcome = async (script: string): Promise<string> => {
+    const errors: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
+    });
+    const home = scratchRoot("status");
+    await expect(
+      Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(statusPrinting(script)))),
+    ).rejects.toThrow("process.exit(2)");
+    return (errors[0] ?? "").replace(home, "<home>");
+  };
+
+  it("takes the git status failed branch for 1.1 MiB on stdout", async () => {
+    expect(await statusOutcome("process.stdout.write('x'.repeat(1_153_434))")).toMatch(
+      /^git status failed in <home>: x+$/,
+    );
+  });
+
+  it("takes the dirty checkout branch for 600 KiB on each pipe", async () => {
+    expect(
+      await statusOutcome(
+        "process.stdout.write(' M a'.repeat(153_600)); process.stderr.write('e'.repeat(614_400))",
+      ),
+    ).toBe(
+      "kit checkout <home> has local changes - commit or stash them, then re-run docks-kit update",
+    );
   });
 });

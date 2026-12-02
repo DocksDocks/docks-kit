@@ -1,15 +1,31 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
+import { writeCache } from "../../src/engine-native/kitDb";
 import { makeEngineServices } from "../../src/engine-native/services";
-import { latestUpstream, outdatedReport } from "../../src/engine-native/toolchain";
+import {
+  latestUpstream,
+  outdatedReport,
+  type UpstreamInputs,
+} from "../../src/engine-native/toolchain";
+import type { FetchLike } from "../../src/engine-native/sharedTypes";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { REPO_DIR } from "../lib/goldenResources";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
 let home = "";
 const NOW = 1_800_000_000_000;
+/** The deadline of a spawned CLI child: it ends before the case deadline, so the case can still report and clean up. */
+const CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS - 15_000;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
@@ -24,6 +40,32 @@ function makeCtx(stdout: Array<string>): Ctx {
   } as Ctx;
 }
 
+const lookup = (tool: string, inputs: UpstreamInputs) =>
+  Effect.runPromise(latestUpstream(tool, inputs).pipe(Effect.provide(BunServices.layer)));
+
+const runReport = (
+  ctx: Ctx,
+  options: { readonly refresh: boolean; readonly fetchImpl?: FetchLike },
+) => Effect.runPromise(outdatedReport(ctx, options).pipe(Effect.provide(BunServices.layer)));
+
+/** The manifest tools that `toolchain outdated` looks up: a verified pin and an upstream. */
+function upstreamTools(): Array<{ readonly tool: string; readonly verified: string }> {
+  const manifest = JSON.parse(readFileSync(join(REPO_DIR, "SoT", "toolchain.json"), "utf8")) as {
+    readonly tools: Record<
+      string,
+      { readonly verified?: string | null; readonly upstream?: unknown }
+    >;
+  };
+  return Object.entries(manifest.tools).flatMap(([tool, entry]) =>
+    typeof entry.verified === "string" &&
+    entry.verified !== "" &&
+    typeof entry.upstream === "object" &&
+    entry.upstream !== null
+      ? [{ tool, verified: entry.verified }]
+      : [],
+  );
+}
+
 describe("toolchain outdated", () => {
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "docks-outdated-"));
@@ -36,7 +78,7 @@ describe("toolchain outdated", () => {
   it("strips the GitHub tag prefix", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ tag_name: "bun-v1.4.3" }));
 
-    const result = await latestUpstream("bun", {
+    const result = await lookup("bun", {
       home,
       refresh: false,
       now: NOW,
@@ -48,7 +90,7 @@ describe("toolchain outdated", () => {
   });
 
   it("rejects a GitHub release tag without the manifest prefix", async () => {
-    const result = await latestUpstream("bun", {
+    const result = await lookup("bun", {
       home,
       refresh: false,
       now: NOW,
@@ -65,7 +107,7 @@ describe("toolchain outdated", () => {
     );
     const stdout: Array<string> = [];
 
-    const code = await outdatedReport(makeCtx(stdout), { refresh: false, fetchImpl });
+    const code = await runReport(makeCtx(stdout), { refresh: false, fetchImpl });
 
     const output = stdout.join("");
     expect(code).toBe(0);
@@ -99,7 +141,7 @@ describe("toolchain outdated", () => {
     };
     const stdout: Array<string> = [];
 
-    expect(await outdatedReport(makeCtx(stdout), { refresh: false, fetchImpl })).toBe(0);
+    expect(await runReport(makeCtx(stdout), { refresh: false, fetchImpl })).toBe(0);
     const output = stdout.join("");
     const bunRow = `^bun\\s+managed\\s+${bunPin.replaceAll(".", "\\.")}\\s+${bunNewer.replaceAll(".", "\\.")}`;
     expect(output).toMatch(new RegExp(`${bunRow}\\s+newer\\s+github oven-sh/bun$`, "m"));
@@ -119,13 +161,13 @@ describe("toolchain outdated", () => {
       .mockResolvedValueOnce(jsonResponse({ tag_name: "v1.7.0" }))
       .mockResolvedValueOnce(jsonResponse({ tag_name: "v1.8.0" }));
 
-    const first = await latestUpstream("omp", {
+    const first = await lookup("omp", {
       home,
       refresh: false,
       now: NOW,
       fetchImpl,
     });
-    const cached = await latestUpstream("omp", {
+    const cached = await lookup("omp", {
       home,
       refresh: false,
       now: NOW + 23 * 3600_000,
@@ -135,7 +177,7 @@ describe("toolchain outdated", () => {
     expect(cached).toEqual(first);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
-    const refreshed = await latestUpstream("omp", {
+    const refreshed = await lookup("omp", {
       home,
       refresh: true,
       now: NOW + 23 * 3600_000,
@@ -150,13 +192,13 @@ describe("toolchain outdated", () => {
       .fn(async () => jsonResponse({ tag_name: "v1.7.0" }))
       .mockRejectedValueOnce(new Error("network unavailable"));
 
-    const failed = await latestUpstream("omp", {
+    const failed = await lookup("omp", {
       home,
       refresh: false,
       now: NOW,
       fetchImpl,
     });
-    const recovered = await latestUpstream("omp", {
+    const recovered = await lookup("omp", {
       home,
       refresh: false,
       now: NOW,
@@ -166,5 +208,92 @@ describe("toolchain outdated", () => {
     expect(failed).toEqual({ ok: false, reason: "network unavailable" });
     expect(recovered).toEqual({ ok: true, version: "1.7.0" });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  describe("spawned CLI", () => {
+    it(
+      "prints the seeded upstream versions from a fresh cache without a network request",
+      async () => {
+        // Every proxy variable points at this listener, so a request that the cache
+        // should answer reaches it instead of the network.
+        const connections: Array<string> = [];
+        const listener = createServer((socket) => {
+          connections.push(`${socket.remoteAddress}:${socket.remotePort}`);
+          socket.destroy();
+        });
+        try {
+          listener.listen(0, "127.0.0.1");
+          await once(listener, "listening");
+          const proxy = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+          const tools = upstreamTools();
+          expect(tools.length).toBeGreaterThan(0);
+          for (const { tool } of tools) {
+            await Effect.runPromise(
+              writeCache(home, `upstream:${tool}`, "999.0.0", Date.now()).pipe(
+                Effect.provide(BunServices.layer),
+              ),
+            );
+          }
+
+          // The environment starts empty and Bun reads no `.env` file, so no
+          // proxy, token, engine, or NO_PROXY value of the runner leaks in.
+          const child = spawn(BUN_RUNTIME, ["--no-env-file", cliEntry(), "toolchain", "outdated"], {
+            cwd: REPO_DIR,
+            env: {
+              HOME: home,
+              USERPROFILE: home,
+              PATH: process.env["PATH"] ?? "",
+              LC_ALL: "C",
+              TERM: "dumb",
+              HTTP_PROXY: proxy,
+              HTTPS_PROXY: proxy,
+              ALL_PROXY: proxy,
+              http_proxy: proxy,
+              https_proxy: proxy,
+              all_proxy: proxy,
+              NO_PROXY: "",
+              no_proxy: "",
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stdout = "";
+          let stderr = "";
+          child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+          child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+          // A real-time watchdog, not a wait: the child gets its own deadline before
+          // the case deadline. On expiry the test kills the child and waits for its
+          // exit, so no child outlives the case.
+          let expired = false;
+          const deadline = setTimeout(() => {
+            expired = true;
+            child.kill("SIGKILL");
+          }, CHILD_DEADLINE_MS);
+          let code: number | null;
+          try {
+            [code] = (await once(child, "close")) as [number | null];
+          } finally {
+            clearTimeout(deadline);
+          }
+
+          expect(expired, `the child did not exit within ${CHILD_DEADLINE_MS} ms`).toBe(false);
+          expect(stderr).toBe("");
+          expect(code).toBe(0);
+          expect(stdout).not.toContain("lookup failed");
+          for (const { tool, verified } of tools) {
+            const pin = verified.replaceAll(".", "\\.");
+            expect(stdout).toMatch(
+              new RegExp(`^${tool}\\s+\\S+\\s+${pin}\\s+999\\.0\\.0\\s+newer\\s`, "m"),
+            );
+          }
+          expect(connections).toEqual([]);
+        } finally {
+          if (listener.listening) {
+            listener.close();
+            await once(listener, "close");
+          }
+        }
+      },
+      SPAWN_TIMEOUT_MS,
+    );
   });
 });

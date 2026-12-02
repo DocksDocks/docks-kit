@@ -2,9 +2,10 @@
  * EngineNative sync pipeline. config.yml merges through mergeOmpConfig
  * and models.yml through mergeOmpModels. Both preserve user-only keys.
  * Paths come from ompPaths because profiles, PI_CONFIG_DIR,
- * PI_CODING_AGENT_DIR, and XDG roots each move them. `runSync` resolves them
- * once, before it takes the folder locks, and the pipeline writes only there.
- * Resolution stays within the environment and filesystem probes so no omp
+ * PI_CODING_AGENT_DIR, and XDG roots each move them. `engineSync` resolves
+ * them once, before it takes the folder locks, and the pipeline writes only
+ * there.
+ * Resolution stays within the environment and file system probes so no omp
  * subcommand runs under ctx.dryRun.
  *
  * Split: file deploy lives in `ompFileDeploy.ts`, the kit plugin files in
@@ -14,10 +15,12 @@
  * surface.
  */
 
+import { Effect } from "effect";
+
 import { bunBootstrap } from "./bun";
+import { EngineContext, type Ctx } from "./engineCtx";
 import { p } from "./exec";
 import { recordFailure } from "./failures";
-import type { Ctx } from "./index";
 import { ompPaths, type OmpPaths } from "./ompPaths";
 import { mergeOmpConfig, mergeOmpModels } from "./ompYaml";
 import { ensureDirectory, syncMergedYaml, syncWholeFile } from "./ompFileDeploy";
@@ -37,36 +40,44 @@ export interface OmpWriteFolders {
   readonly paths: OmpPaths;
 }
 
-/**
- * Resolve the omp paths of this run. `runSync` calls it once, takes a folder
- * lock in each folder, and gives the result to `ompSync`. A second resolution
- * could pick an XDG data root that another sync created after the locks.
- */
-export function ompWriteFolders(ctx: Ctx): OmpWriteFolders {
-  const paths = ompPaths({
-    home: ctx.home,
-    env: process.env,
-    platform: ctx.services.platform.raw(),
-  });
-  return { paths };
-}
+/** The omp paths of the run context `ctx`, from the environment and the XDG data root probe. */
+const currentOmpPaths = (ctx: Ctx) =>
+  ompPaths({ home: ctx.home, env: process.env, platform: ctx.services.platform.raw() });
 
-/** Run the omp pipeline in `folders`, the folders that `runSync` resolved and locked. */
-export async function ompSync(ctx: Ctx, folders: OmpWriteFolders): Promise<OmpState> {
-  await bunBootstrap(ctx, ctx.services);
+/**
+ * Resolve the omp paths of this run. `engineSync` resolves them once, under
+ * the sync lock, takes a folder lock in each folder, and gives the result to
+ * `ompSync`. A second resolution could pick an XDG data root that another
+ * sync created after the locks.
+ */
+export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
+  const paths = yield* currentOmpPaths(yield* EngineContext);
+  const folders: OmpWriteFolders = { paths };
+  return folders;
+});
+
+/**
+ * Run the omp pipeline in `folders`, the folders that `engineSync` resolved
+ * and locked. The passes are Effect code: an interrupt stops a running omp
+ * child through the process service and waits only for a started mutation
+ * (`signalGuard.ts mutationRegion`), such as an atomic write.
+ */
+export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders) {
+  const ctx = yield* EngineContext;
+  yield* bunBootstrap(ctx, ctx.services);
 
   const { paths } = folders;
   const agentDir = paths.agentDir;
-  if (!ctx.dryRun) ensureDirectory(agentDir);
+  if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 
-  syncWholeFile(
+  yield* syncWholeFile(
     ctx,
     "SoT/.omp/AGENTS.md",
     p(agentDir, "AGENTS.md"),
     "omp AGENTS.md already in sync",
     "omp AGENTS.md synced",
   );
-  syncWholeFile(
+  yield* syncWholeFile(
     ctx,
     "SoT/.omp/mcp.json",
     p(agentDir, "mcp.json"),
@@ -74,50 +85,57 @@ export async function ompSync(ctx: Ctx, folders: OmpWriteFolders): Promise<OmpSt
     "omp mcp.json synced",
   );
   const configFile = p(agentDir, "config.yml");
-  const configBackedUp = syncMergedYaml(ctx, "SoT/.omp/config.yml", configFile, mergeOmpConfig);
+  const configBackedUp = yield* syncMergedYaml(
+    ctx,
+    "SoT/.omp/config.yml",
+    configFile,
+    mergeOmpConfig,
+  );
   // mergeOmpConfig is additive, so the prune must run on the merged result.
-  syncOmpRemovals(ctx, configFile, configBackedUp);
+  yield* syncOmpRemovals(ctx, configFile, configBackedUp);
   const modelsFile = p(agentDir, "models.yml");
-  const modelsBackedUp = syncMergedYaml(ctx, "SoT/.omp/models.yml", modelsFile, mergeOmpModels);
-  syncOmpModelRemovals(ctx, modelsFile, modelsBackedUp);
+  const modelsBackedUp = yield* syncMergedYaml(
+    ctx,
+    "SoT/.omp/models.yml",
+    modelsFile,
+    mergeOmpModels,
+  );
+  yield* syncOmpModelRemovals(ctx, modelsFile, modelsBackedUp);
 
   // The plugin pass links this directory, so the files must exist first. The
   // files deploy also without git: git gates only the omp plugin commands.
-  syncKitPlugin(ctx);
+  yield* syncKitPlugin(ctx);
 
-  const pluginsInstalled = await syncPlugins(ctx, paths);
+  const pluginsInstalled = yield* syncPlugins(ctx, paths);
 
   // omp adopts `$XDG_DATA_HOME/omp` once it exists. When another sync created
   // it during this run, a later omp process uses that root and does not see
   // the plugins of the locked root. The next sync locks and fills the new root.
   if (!ctx.dryRun) {
-    const currentRoot = ompPaths({
-      home: ctx.home,
-      env: process.env,
-      platform: ctx.services.platform.raw(),
-    }).dataRoot;
+    const currentRoot = (yield* currentOmpPaths(ctx)).dataRoot;
     if (currentRoot !== paths.dataRoot) {
-      recordFailure(
+      yield* recordFailure(
         ctx,
         `omp data root moved to ${currentRoot} during the sync; run docks-kit sync again`,
       );
     }
   }
-  return { pluginsInstalled, agentDir };
-}
+  const state: OmpState = { pluginsInstalled, agentDir };
+  return state;
+});
 
 // -------------------------------------------------------------- summary ----
 
-export function ompSummary(ctx: Ctx, state: OmpState): void {
+export const ompSummary = Effect.fnUntraced(function* (ctx: Ctx, state: OmpState) {
   const { echo } = ctx.services.logger;
-  echo(`omp:      ${state.agentDir}`);
+  yield* echo(`omp:      ${state.agentDir}`);
   if (ctx.dryRun) return;
-  echo(
+  yield* echo(
     state.pluginsInstalled === undefined
       ? "omp plugins: unknown (plugin inventory unavailable)"
       : `omp plugins: ${state.pluginsInstalled} installed`,
   );
-}
+});
 
 /** The omp next steps. */
 export function ompNextSteps(ctx: Ctx): Array<string> {

@@ -1,17 +1,22 @@
+import { Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { mergeOmpConfig, mergeOmpModels } from "../../src/engine-native/ompYaml";
 
+/** The merged config.yml text; a refused merge fails the case. */
+const mergeConfig = (sot: string, deployed: string): string =>
+  Result.getOrThrow(mergeOmpConfig(sot, deployed));
+
 describe("omp YAML merge", () => {
   it("recurses into nested mappings", () => {
-    const merged = mergeOmpConfig("a: { b: 1 }\n", "a: { c: 2 }\n");
+    const merged = mergeConfig("a: { b: 1 }\n", "a: { c: 2 }\n");
 
     expect(parse(merged)).toEqual({ a: { b: 1, c: 2 } });
   });
 
   it("replaces a deployed sequence with the SoT sequence", () => {
-    const merged = mergeOmpConfig(
+    const merged = mergeConfig(
       "models:\n  - kit/model\n",
       "models:\n  - user/first\n  - user/second\n",
     );
@@ -20,19 +25,19 @@ describe("omp YAML merge", () => {
   });
 
   it("replaces a deployed scalar with the SoT scalar", () => {
-    const merged = mergeOmpConfig("theme: kit\n", "theme: user\n");
+    const merged = mergeConfig("theme: kit\n", "theme: user\n");
 
     expect(parse(merged)).toEqual({ theme: "kit" });
   });
 
   it("keeps a deployed-only top-level key", () => {
-    const merged = mergeOmpConfig("managed: true\n", "userOnly: preserved\n");
+    const merged = mergeConfig("managed: true\n", "userOnly: preserved\n");
 
     expect(parse(merged)).toEqual({ managed: true, userOnly: "preserved" });
   });
 
   it("keeps an unknown deployed-only role under retry.fallbackChains", () => {
-    const merged = mergeOmpConfig(
+    const merged = mergeConfig(
       "retry:\n  fallbackChains:\n    coding:\n      - kit/model\n",
       "retry:\n  fallbackChains:\n    releaseManager:\n      - user/model\n",
     );
@@ -48,7 +53,7 @@ describe("omp YAML merge", () => {
   });
 
   it("drops deployed-only slash keys under retry.fallbackChains while keeping role siblings", () => {
-    const merged = mergeOmpConfig(
+    const merged = mergeConfig(
       "retry:\n  fallbackChains:\n    coding:\n      - kit/model\n",
       [
         "retry:",
@@ -74,7 +79,7 @@ describe("omp YAML merge", () => {
   });
 
   it("keeps a deployed-only slash key outside retry.fallbackChains", () => {
-    const merged = mergeOmpConfig(
+    const merged = mergeConfig(
       "modelRoles:\n  coding: kit/model\n",
       'modelRoles:\n  "provider/*": user/model\n',
     );
@@ -94,26 +99,34 @@ describe("omp YAML merge", () => {
   ])("returns SoT bytes for a %s deployed file", (_case, deployed) => {
     const sotText = "# managed\nvalue: 1\n";
 
-    expect(mergeOmpConfig(sotText, deployed)).toBe(sotText);
+    expect(mergeConfig(sotText, deployed)).toBe(sotText);
   });
 
   it("preserves a SoT comment on its managed key while merging user settings", () => {
-    const merged = mergeOmpConfig("# managed by docks-kit\nvalue: 1\n", "userOnly: true\n");
+    const merged = mergeConfig("# managed by docks-kit\nvalue: 1\n", "userOnly: true\n");
 
     expect(merged).toContain("# managed by docks-kit\nvalue: 1");
     expect(parse(merged)).toEqual({ value: 1, userOnly: true });
   });
 
-  it("throws for invalid deployed YAML", () => {
-    expect(() => mergeOmpConfig("value: 1\n", "[unterminated\n")).toThrow(
-      /Invalid deployed omp config\.yml YAML:/,
-    );
+  it("fails with OmpYamlInvalid for invalid deployed YAML", () => {
+    expect(mergeOmpConfig("value: 1\n", "[unterminated\n")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: expect.stringMatching(/^Invalid deployed omp config\.yml YAML:/),
+      },
+    });
   });
 
-  it("throws when the deployed root is a sequence", () => {
-    expect(() => mergeOmpConfig("value: 1\n", "- first\n- second\n")).toThrow(
-      /Deployed omp config\.yml YAML root must be a mapping/,
-    );
+  it("fails with OmpYamlInvalid when the deployed root is a sequence", () => {
+    expect(mergeOmpConfig("value: 1\n", "- first\n- second\n")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: "Deployed omp config.yml YAML root must be a mapping",
+      },
+    });
   });
 
   // models.yml is user territory for credentials and custom models, so the
@@ -123,15 +136,19 @@ describe("omp YAML merge", () => {
       "retry:\n  fallbackChains:\n    openai/*: [b]\nproviders:\n  mine:\n    apiKey: secret\n";
     const sot = "providers:\n  openai-codex:\n    modelOverrides: {}\n";
 
-    expect(parse(mergeOmpModels(sot, deployed))).toEqual({
+    expect(parse(Result.getOrThrow(mergeOmpModels(sot, deployed)))).toEqual({
       providers: { "openai-codex": { modelOverrides: {} }, mine: { apiKey: "secret" } },
       retry: { fallbackChains: { "openai/*": ["b"] } },
     });
   });
 
   it("names models.yml in its diagnostics", () => {
-    expect(() => mergeOmpModels("value: 1\n", "- first\n")).toThrow(
-      /Deployed omp models\.yml YAML root must be a mapping/,
-    );
+    expect(mergeOmpModels("value: 1\n", "- first\n")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: "Deployed omp models.yml YAML root must be a mapping",
+      },
+    });
   });
 });

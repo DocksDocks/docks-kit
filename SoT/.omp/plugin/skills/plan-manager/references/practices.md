@@ -26,7 +26,8 @@ holds that grant. Each practice names the question that the grant answers.
 - Do not force-push or rewrite history.
 - Do not skip or turn off a repository hook.
 - Do not stash, move, commit, or delete work that the user made.
-- Do not merge without a fresh `Merge now` answer.
+- Do not merge without a fresh `Merge now` answer. Only an ultra-yolo run
+  merges without it, when every gate of the contract's Ultra-yolo runs holds.
 - Before each issue, comment, commit, or pull request write, remove secrets,
   tokens, credentials, private hostnames, environment values, and absolute
   machine paths. Name a secret by its variable name, not its value. The
@@ -163,7 +164,7 @@ Load each matching docks skill when the runtime has it. A runtime can show it as
 you write Steps. Under `### Engineering standards` in Research, record which
 skill each step applies. When a standard defines completion, put it in that
 step's `Done when`. Apply each step's skills again while you implement that
-step. Run the self-review during code review round 1, as Self-review in code
+step. Run the self-review before code review round 1, as Self-review in code
 review says.
 
 Apply `code-clarity` to every step that changes code, tests, comments, or error
@@ -188,7 +189,7 @@ installed, the rules at the end of this section replace the docks skills,
 | Colors, tokens, and themes | `design-tokenization` |
 | Keyboard, focus, and ARIA | `accessibility` |
 | Visual polish and motion | `make-interfaces-feel-better` |
-| Self-review during code review round 1 | `code-review` |
+| Self-review before code review round 1 | `code-review` |
 
 Do not start `security`, `refactor`, or `skill-agent-pipeline`. Each one opens
 its own plan. Put that work into the Steps of this plan.
@@ -243,8 +244,10 @@ are not installed. A subagent can write the spec tests.
    hook fails, follow the contract's Repository hooks.
 2. When you split finished work into commits, check each commit in a temporary
    worktree: `git worktree add --detach <path> <sha>`, run the checks, then
-   `git worktree remove -- <path>` and `git worktree prune`. `<path>` is
-   `${XDG_DATA_HOME:-$HOME/.local/share}/agent-worktrees/<repository-name>/check-<short-sha>`.
+   `git worktree remove -- <path>` and `git worktree prune`. `<path>` is the
+   literal absolute path
+   `<data>/agent-worktrees/<repository-name>/check-<short-sha>`, with
+   `<data>` as the contract's Linked branch timing item 4 defines it.
    Do not put it under `/tmp` or inside `.git`.
 3. Commit the candidate before each code-review round, as the contract's
    Code-review rounds says. Leave no staged, unstaged, or untracked change of
@@ -352,11 +355,12 @@ Follow this practice for each subagent that the run dispatches, in every phase.
 
 ## Self-review in code review
 
-Dispatch code review round 1 first. While it runs, review your own candidate
-diff as one self-review per lens of the code-review panel: `correctness`,
-`spec-and-tests`, and `text-and-safety`. Run the three at the same time, or
-one after another when the runtime cannot. Give each one the full candidate
-diff and its lens scope from the `code-reviewer` skill of this plugin.
+Run the self-review before code review round 1. Commit the candidate, then
+review your own candidate diff as one self-review per lens of the code-review
+panel: `correctness`, `spec-and-tests`, and `text-and-safety`. Run the three at
+the same time, or one after another when the runtime cannot. Give each one the
+full candidate diff and its lens scope from the `code-reviewer` skill of this
+plugin.
 
 - With the docks skills installed, run each self-review with the docks `code-review`
   skill, and apply `code-clarity` in each.
@@ -365,20 +369,18 @@ diff and its lens scope from the `code-reviewer` skill of this plugin.
   `text-and-safety.md` in `../../code-reviewer/references/`. Apply the rules at
   the end of Engineering standards in each.
 
-Post the findings as one issue comment whose first line is `Self-review`, with
-one section per lens; write `No findings.` for a lens that finds nothing. The
-helper does not read that comment as a review, so it is not a round. In the
-plugin's benchmark, one self-review per lens found more known defects than one
-self-review (0.67 against 0.50 per run) in about the same time, but also more
-wrong findings. Reproduce each one before you fix it, and reject a wrong one
-with evidence. The self-review does not replace round 1.
+In the plugin's benchmark, one self-review per lens found more known defects
+than one self-review (0.67 against 0.50 per run) in about the same time, but
+also more wrong findings. Reproduce each finding before you fix it. Fix each
+reproduced finding, with `fix-workflow` when the runtime has it, reject a wrong
+one with evidence, and commit the fixes.
 
-After round 1 returns, fix the self-review findings together with the findings
-of round 1. Use `fix-workflow` when the runtime has it, and commit the fixes.
-List the self-review findings, named by lens, in the manager response to
-round 1 with the findings of round 1. When the self-review found anything,
-review again, also when round 1 passed. That round is a `delta` round when the
-contract's Code-review rounds allows it.
+Then post one issue comment whose first line is `Self-review`, with one
+section per lens. List each finding with the commit that fixes it or the
+evidence that rejects it, and write `No findings.` for a lens that finds
+nothing. The helper does not read that comment as a review, so it is not a
+round. The self-review does not replace round 1. Then build the round 1 diffs
+and the base-instructions folder from the last commit, and dispatch round 1.
 
 ## Work during a round
 
@@ -398,13 +400,20 @@ with its evidence on the reviewed head, and end each unticked item with its
 reason. End the file with
 `Closes #<n>` on its own line. After the checks finish, write the pull request
 URL and the check result into the file, and update the body with
-`gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
+`gh pr edit <pr> --repo <owner/repo> --body-file <file>`. In an ultra-yolo
+run, the final report after the merge lists what the run removed, as
+[`run-summary.md`](run-summary.md) says.
 
 ## Recover after compaction
 
 The issue is the run record. Name it by its issue reference (`<owner>/<repo>#<n>`),
 not by its number alone. Run `show <n>` for the status and verdicts, and
 confirm the plan target as the contract's Plan target says before any write.
+`code=pass` ends code review only when the trusted pass response of that round
+holds the `Landing:` line for the current reviewed head (the contract's Code
+pass). Otherwise resume that round only when it reviewed the current head; when
+the head changed or cannot be established, run a fresh round on the current
+head.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head
@@ -413,11 +422,11 @@ a worktree only when it holds that branch. Count review rounds from round
 comments: a comment whose first line names the review kind. One round comment
 can hold several lens blocks and the manager response to the previous round.
 A `Self-review` comment, an authority event (`Delegation grant:` or
-`Delegation revoked`), or a comment that holds only a pending manager response,
-is not a round. Check the latest trusted authority event, as the contract's
-Delegated decisions says, before you act on a grant. For a parent, `show <n>`
-lists each child; run `show <c>` for each child to find the one that this run
-works on.
+`Delegation revoked`), or a comment that holds only a pending manager response
+or a pass response, is not a round. Check the latest trusted authority event,
+as the contract's Delegated decisions says, before you act on a grant. For a
+parent, `show <n>` lists each child; run `show <c>` for each child to find the
+one that this run works on.
 
 When the review scratch folder of the session checkout holds complete listing
 files of this plan, `checkout-state-<n>-*.txt`, set `checkout` and `dir` as

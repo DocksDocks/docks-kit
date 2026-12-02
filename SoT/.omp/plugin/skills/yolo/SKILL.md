@@ -1,12 +1,12 @@
 ---
 name: yolo
-description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for runs that need user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
+description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for a merge without the merge question (use ultra-yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-30"
-  content_hash: "8eea461b17eeaf1fe137f76351d7e583c0d73c8a44da91ca555c4a6d509c3c7b"
+  updated: "2026-12-02"
+  content_hash: "df2f621bda305e1168e6f25457136ecb1cac61f8695d6cbd94c0b744eb5c9007"
 ---
 
 # Yolo
@@ -33,7 +33,8 @@ docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
-sentence that names the yolo skill. Otherwise stop and use `plan-manager`. Do
+sentence that names the yolo skill, or when the `ultra-yolo` skill runs this
+skill as its base. Otherwise stop and use `plan-manager`. Do
 not call `ask` before the merge question. The only
 exception is the stall question of the Stall rule in the contract's Delegated
 decisions, which this run asks as the contract's Round ceiling says.
@@ -46,7 +47,8 @@ documentation on the web, or a throwaway experiment.
 Do not access production, deploy to production, publish, or release before the
 merge. Do not force-push or rewrite history. Do not skip or turn off a
 repository hook. Do not stash, move, commit, or delete work that the user made.
-Do not merge without a fresh `Merge now` answer.
+Do not merge without a fresh `Merge now` answer. Only the `ultra-yolo` skill
+changes this rule, for its own runs.
 Do not run a production cleanup without its own question. This invocation does
 not answer it.
 Before each issue, comment, commit, or pull request write, remove secrets,
@@ -73,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass` |
+| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -104,21 +106,22 @@ To adopt a plan:
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then get a plan pass that covers the current parent body: when
    `show <n>` does not read `plan=pass`, run Research and Plan review on the
-   parent; when, after `plan=pass`, step 2 replaced a `Delegated:` line or
+   parent; when, after `plan=pass`, step 2 replaced a delegation line or
    step 4 changed the parent, run the re-review round that the step names,
    and wait for its pass. The earlier pass does not cover the edited body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
-2. Export the plan. Add the yolo delegation line to Goal when it is missing.
-   When Goal has a live `Delegated:` line, replace that line with the yolo
-   line, so Goal keeps exactly one delegation line. Set
-   `Mode: plan-and-implement`, and publish that edit with `edit` at once. An
-   edit that only sets the Mode line or adds the yolo line needs no
+2. Export the plan. Add the yolo delegation line to Goal when Goal has no
+   delegation line. When Goal has a live delegation line of another kind, a
+   `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,
+   replace that line with the yolo line, so Goal keeps exactly one delegation
+   line. Set `Mode: plan-and-implement`, and publish that edit with `edit` at
+   once. An edit that only sets the Mode line or adds the yolo line needs no
    plan-review round, as the contract's Phases and review comments says.
-   After `plan=pass`, a replaced `Delegated:` line needs that round; the
+   After `plan=pass`, a replaced line of another kind needs that round; the
    helper advises it.
-3. Post the grant event of this invocation, `Delegation grant: yolo: <quote>`,
-   as the contract's Authority events says.
+3. Post only the grant event of this invocation,
+   `Delegation grant: yolo: <quote>`, as the contract's Authority events says.
 4. Run the Grant check: `show <n>` now reads
    `grant: in force (yolo) by comment <id>`, where `<id>` is the step 3 event.
    Then replace each Goal or Do not touch line that conflicts with this run,
@@ -193,10 +196,10 @@ instructions. Post one comment per round: the blocks of the round, then the
 manager response to the previous round, as the contract's review loop says.
 That comment counts as one round of the ceiling.
 
-Dispatch code review round 1 first, and run the practices Self-review in code
-review while it runs. Its `Self-review` comment does not count as a round of
-the ceiling. While any round runs, do the practices Work during a round. Follow
-the practices Delegated work for each dispatch of a round and of its repairs.
+Run the practices Self-review in code review before code review round 1, and
+dispatch round 1 only after its `Self-review` comment, which is not a round of
+the ceiling. While any round runs, do the practices Work during a round, and
+follow the practices Delegated work for each dispatch and each repair.
 
 Review plan edits after `plan=pass` as the contract's Phases and review
 comments says. The helper advises when an edit needs that round.
@@ -208,9 +211,10 @@ comments says. The helper advises when an edit needs that round.
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
-| Code `pass` from round 3 whose open findings are all `Unreached:` LOW findings | Land with the follow-up issue, as the contract's Round ceiling says |
-| Code `pass` with other MEDIUM or LOW findings | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 | Code `pass` with no open finding | Go to Landing |
+| Code `pass` from round 3 whose open findings all stay LOW after the reach and impact check, with no `Security` finding | Land with one follow-up issue, as the contract's Code pass says |
+| Code `pass` at the last round of the ceiling with an open MEDIUM finding, no `Security` finding, and no confirmed HIGH or CRITICAL finding | Land, and list the open findings in the run summary, as the contract's Code pass says |
+| Code `pass` with any other open finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a
@@ -235,7 +239,7 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
   existing ready pull request, reuse a verified passing or active run for the
   same reviewed head and base. If a fresh request is needed, convert it to a
   draft with `gh pr ready <url> --undo` before updating or repairing it.
-- After code review passes, verify the remote head and current base still
+- After the code pass lands, verify the remote head and current base still
   match the reviewed commits. If either changed, update and review again.
   With push access, run `gh pr ready <url>` on the verified draft to request
   CI. Do this before waiting, including after a repair. Do not rerun old jobs.
@@ -262,7 +266,10 @@ trigger, follow the repository's documented request procedure instead.
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
 6. Request manual CI as above, then wait for checks as the contract says.
-   If a check fails, fix it, rerun acceptance, review again, and push.
+   Apply the 60-minute cutoff rule of the contract's Checks and merge before
+   any later step, with its one exception for a wait in which no poll was
+   classified; a pending result never qualifies. If a check fails, fix it,
+   rerun acceptance, review again, and push.
    Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
    with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request

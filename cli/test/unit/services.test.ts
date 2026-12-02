@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   makeDependencyManager,
@@ -25,10 +26,10 @@ describe("dependency manager services", () => {
     }).logger;
     const first = makeDependencyManager(makePlatform("linux"));
     const second = makeDependencyManager(makePlatform("linux"));
-    first.warnMissing("git", logger, "omp sync");
-    first.warnMissing("git", logger, "skills sync");
-    first.warnMissing("jq", logger);
-    second.warnMissing("git", logger, "skills sync");
+    Effect.runSync(first.warnMissing("git", logger, "omp sync"));
+    Effect.runSync(first.warnMissing("git", logger, "skills sync"));
+    Effect.runSync(first.warnMissing("jq", logger));
+    Effect.runSync(second.warnMissing("git", logger, "skills sync"));
     expect(lines).toEqual([
       "\x1b[1;33m[warn]\x1b[0m git not installed — sudo apt install -y git (or your distro's package manager) (omp sync)\n",
       "\x1b[1;33m[warn]\x1b[0m jq not installed — sudo apt install -y jq\n",

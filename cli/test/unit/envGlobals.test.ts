@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 
-import { runEngineNative } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import {
   makePlatform,
@@ -11,6 +11,7 @@ import {
   type EngineServices,
   type Logger,
 } from "../../src/engine-native/services";
+import { runEngine } from "../lib/engineRun";
 
 interface LogRecord {
   readonly level: "change" | "verbose" | "warn" | "err" | "echo";
@@ -19,18 +20,20 @@ interface LogRecord {
 
 function stubServices(records: Array<LogRecord>): EngineServices {
   const logger: Logger = {
-    change: (message) => void records.push({ level: "change", message }),
-    progress: () => {},
-    clearProgress: () => {},
-    verbose: (message) => void records.push({ level: "verbose", message }),
-    warn: (message) => void records.push({ level: "warn", message }),
-    err: (message) => void records.push({ level: "err", message }),
-    echo: (message) => void records.push({ level: "echo", message }),
-    acquireTerminal: () => ({
-      update: () => {},
-      withExclusive: async (action) => await action(),
-      release: () => {},
-    }),
+    change: (message) => Effect.sync(() => void records.push({ level: "change", message })),
+    progress: () => Effect.void,
+    clearProgress: () => Effect.void,
+    verbose: (message) => Effect.sync(() => void records.push({ level: "verbose", message })),
+    warn: (message) => Effect.sync(() => void records.push({ level: "warn", message })),
+    err: (message) => Effect.sync(() => void records.push({ level: "err", message })),
+    echo: (message) => Effect.sync(() => void records.push({ level: "echo", message })),
+    withTerminal: (_message, use) =>
+      use({
+        update: () => Effect.void,
+        withExclusive: (action) => action,
+        release: () => Effect.void,
+      }),
+    settle: Effect.void,
   };
   const platform = makePlatform("linux");
   const deps: DependencyManager = {
@@ -41,11 +44,10 @@ function stubServices(records: Array<LogRecord>): EngineServices {
         installHint: (value = platform.raw()) => specification.installHint(value),
       };
     },
-    probe: (id) => ({ state: "present", path: `/stub-bin/${id}` }),
-    version: async (id) => (id === "bun" ? "1.4.0" : "0.5.3"),
-    versionReading: async (id) => ({ kind: "version", value: id === "bun" ? "1.4.0" : "0.5.3" }),
-    path: async (id) => `/stub-bin/${id}`,
-    warnMissing: () => {},
+    probe: (id) => Effect.succeed({ state: "present", path: `/stub-bin/${id}` }),
+    version: (id) => Effect.succeed(id === "bun" ? "1.4.0" : "0.5.3"),
+    path: (id) => Effect.succeed(`/stub-bin/${id}`),
+    warnMissing: () => Effect.void,
   };
   return { logger, deps, platform };
 }
@@ -79,14 +81,12 @@ describe("engine env globals", () => {
     const advice = "Restart omp to load any refreshed plugins, skills, or tools.";
 
     const publicRecords: Array<LogRecord> = [];
-    expect(await runEngineNative(["sync", "--dry-run"], stubServices(publicRecords))).toBe(0);
+    expect(await runEngine(["sync", "--dry-run"], stubServices(publicRecords))).toBe(0);
     expect(publicRecords.some(({ message }) => message === advice)).toBe(false);
 
     const rawRecords: Array<LogRecord> = [];
     expect(
-      await runEngineNative(["sync", "--dry-run"], stubServices(rawRecords), {
-        envGlobals: true,
-      }),
+      await runEngine(["sync", "--dry-run"], stubServices(rawRecords), { envGlobals: true }),
     ).toBe(0);
     expect(rawRecords.some(({ message }) => message === advice)).toBe(true);
   });
@@ -94,9 +94,7 @@ describe("engine env globals", () => {
   it("ignores flags when selecting a toolchain operation", async () => {
     const records: Array<LogRecord> = [];
 
-    expect(await runEngineNative(["toolchain", "--verbose", "ensure"], stubServices(records))).toBe(
-      2,
-    );
+    expect(await runEngine(["toolchain", "--verbose", "ensure"], stubServices(records))).toBe(2);
     expect(records).toEqual([{ level: "err", message: "Usage: toolchain ensure <tool>" }]);
   });
 });

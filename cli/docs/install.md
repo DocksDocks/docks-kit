@@ -54,7 +54,9 @@ Kit-home resolution remains available for checkout/package update behavior and
 display paths, but sync reads do not depend on it.
 
 The runtime Effect packages are pinned together. `bun run smoke:package`
-checks the packed install for peer mismatches and duplicate Effect copies.
+checks the exact installed runtime pins, rejects nested copies of those
+dependencies, and verifies that neither the package nor the consumer install
+contains the omp SDK or its check package.
 See `docks-kit docs toolchain` for the pin policy.
 
 ## 3. curl installer (POSIX)

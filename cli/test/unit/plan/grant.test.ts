@@ -45,17 +45,22 @@ function setCreatedAt(
   });
 }
 
-// The output of `show`, after a check that the grant line follows the reviews line.
+// The output of `show`, after a check that the grant line follows the reviews line and the authority line follows it.
 function show(
   context: PlanCliContext,
   number: number,
-): { readonly grant: string | undefined; readonly lines: ReadonlyArray<string> } {
+): {
+  readonly grant: string | undefined;
+  readonly authority: string | undefined;
+  readonly lines: ReadonlyArray<string>;
+} {
   const shown = context.run("show", String(number));
   expectSuccess(shown, `show #${number}`);
   const lines = shown.stdout.split("\n");
   expect(lines[1]).toMatch(/^reviews: /);
   expect(lines[2]).toMatch(/^grant: /);
-  return { grant: lines[2], lines };
+  expect(lines[3]).toMatch(/^authority: /);
+  return { grant: lines[2], authority: lines[3], lines };
 }
 
 const grantLine = (context: PlanCliContext, number: number): string | undefined =>
@@ -76,6 +81,35 @@ function childWithGoal(
 
 const endedAdvice = (parent: number, id: string): string =>
   `advice: parent #${parent} comment ${id} ended the grant; remove the delegation line from Goal, with no new event`;
+
+const ULTRA_LINE =
+  "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
+// The `Date` header form of `Run start:` for the harness time of comment k.
+const runStart = (seconds: number): string => new Date(at(seconds)).toUTCString();
+const ultraEvent = (quote: string, prior: string, start: string, parentEvent?: string): string =>
+  [
+    `Ultra-yolo grant: ${quote}`,
+    `Prior event: ${prior}`,
+    `Run start: ${start}`,
+    ...(parentEvent === undefined ? [] : [`Parent event: ${parentEvent}`]),
+  ].join("\n");
+
+// Post an ultra-yolo grant whose run started one whole second after the comment before it, as GitHub's `Date`
+// header and `createdAt` have whole seconds. A plain comment holds that second, so the run start lies strictly
+// between the prior event and the grant.
+function postUltra(
+  context: PlanCliContext,
+  number: number,
+  prior: string,
+  options: { readonly quote?: string; readonly parentEvent?: string } = {},
+): string {
+  const started = post(context, number, "The ultra-yolo run started.");
+  return post(
+    context,
+    number,
+    ultraEvent(options.quote ?? QUOTE, prior, runStart(Number(started)), options.parentEvent),
+  );
+}
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
   it(
@@ -436,6 +470,359 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         "reviews: plan=none code=none",
         `grant: in force (yolo) by comment ${grant}`,
       ]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an ultra-yolo grant with its prior event and the ultra-yolo line is in force until a revocation",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("ultra-yolo grant", withGoal(ULTRA_LINE));
+      const grant = postUltra(context, plan, "none");
+      expect(grantLine(context, plan)).toBe(`grant: in force (ultra-yolo) by comment ${grant}`);
+      const revoked = post(context, plan, "Delegation revoked");
+      expect(grantLine(context, plan)).toBe(`grant: ended by revocation comment ${revoked}`);
+      // A new run names the revocation as its prior event, so its grant holds again.
+      const again = postUltra(context, plan, revoked);
+      expect(grantLine(context, plan)).toBe(`grant: in force (ultra-yolo) by comment ${again}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an ultra-yolo grant must match the ultra-yolo line",
+    () => {
+      const context = planCliContext();
+      const yolo = context.createPlan("ultra-yolo event, yolo line", withGoal(YOLO_LINE));
+      const grant = postUltra(context, yolo, "none");
+      expect(grantLine(context, yolo)).toBe(
+        `grant: none; the Goal delegation line does not match comment ${grant}`,
+      );
+      const ultra = context.createPlan("yolo event, ultra-yolo line", withGoal(ULTRA_LINE));
+      const yoloGrant = post(context, ultra, "Delegation grant: yolo: go");
+      expect(grantLine(context, ultra)).toBe(
+        `grant: none; the Goal delegation line does not match comment ${yoloGrant}`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "a Delegation grant: ultra-yolo: event keeps the meaning of a stored record, a Delegated grant",
+    () => {
+      const context = planCliContext();
+      const quote = `ultra-yolo: ${QUOTE}`;
+      const plan = context.createPlan("old prefix", withGoal(delegatedLine(quote)));
+      const grant = post(context, plan, `Delegation grant: ${quote}`);
+      expect(grantLine(context, plan)).toBe(`grant: in force (delegated) by comment ${grant}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Each case posts on a fresh plan and returns the reason that `show` names for the grant.
+  const bindingCases: ReadonlyArray<
+    readonly [string, (context: PlanCliContext, plan: number) => string]
+  > = [
+    [
+      "a revocation between the prior event and the grant",
+      (context, plan) => {
+        const first = postUltra(context, plan, "none");
+        const revoked = post(context, plan, "Delegation revoked");
+        const id = postUltra(context, plan, first);
+        return `comment ${id} names prior event ${first}, but comment ${revoked} came between`;
+      },
+    ],
+    [
+      "no prior event named while an earlier event exists",
+      (context, plan) => {
+        const revoked = post(context, plan, "Delegation revoked");
+        const id = postUltra(context, plan, "none");
+        return `comment ${id} names no prior event, but comment ${revoked} came before it`;
+      },
+    ],
+    [
+      "a prior event that is no earlier authority event",
+      (context, plan) => {
+        const id = postUltra(context, plan, "6982300228");
+        return `comment ${id} names prior event 6982300228, which is not an earlier trusted authority event`;
+      },
+    ],
+    [
+      "no Prior event line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(
+          context,
+          plan,
+          `Ultra-yolo grant: ${QUOTE}\nRun start: ${runStart(Number(started))}`,
+        );
+        return `comment ${id} has no valid Prior event line`;
+      },
+    ],
+    [
+      "a Run start that is not a Date header",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(context, plan, ultraEvent(QUOTE, "none", at(Number(started))));
+        return `comment ${id} has no valid Run start line`;
+      },
+    ],
+    [
+      "a prior event in the same second as the run start",
+      (context, plan) => {
+        const revoked = post(context, plan, "Delegation revoked");
+        const id = post(context, plan, ultraEvent(QUOTE, revoked, runStart(Number(revoked))));
+        return `comment ${id} names prior event ${revoked}, which is not older than its run start`;
+      },
+    ],
+    [
+      "a grant in the same second as the run start",
+      (context, plan) => {
+        const next = context.loadState().nextComment ?? 1;
+        const id = post(context, plan, ultraEvent(QUOTE, "none", runStart(next)));
+        return `comment ${id} is not newer than its run start`;
+      },
+    ],
+    [
+      "a revocation after the run start that the grant names as its prior event",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const revoked = post(context, plan, "Delegation revoked");
+        const id = post(context, plan, ultraEvent(QUOTE, revoked, runStart(Number(started))));
+        return `comment ${id} names prior event ${revoked}, which is not older than its run start`;
+      },
+    ],
+    [
+      "a Parent event line after a blank line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, "none", runStart(Number(started)));
+        const id = post(context, plan, `${event}\n\nParent event: 6982300228`);
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
+    [
+      "a malformed Parent event line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, "none", runStart(Number(started)), "#6982300228");
+        const id = post(context, plan, event);
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
+    // Only one terminal line ending is removed, so padding or a blank line after the metadata refuses the grant.
+    [
+      "a padded Parent event line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, "none", runStart(Number(started)), "6982300228");
+        const id = post(context, plan, `${event} \n`);
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
+    [
+      "a padded Run start line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(context, plan, `${ultraEvent(QUOTE, "none", runStart(Number(started)))} `);
+        return `comment ${id} has no valid Run start line`;
+      },
+    ],
+    [
+      "a blank line after the Run start line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(
+          context,
+          plan,
+          `${ultraEvent(QUOTE, "none", runStart(Number(started)))}\n\n`,
+        );
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
+  ];
+  it.each(bindingCases)(
+    "an ultra-yolo grant is refused for %s",
+    (name, build) => {
+      const context = planCliContext();
+      const plan = context.createPlan(name, withGoal(ULTRA_LINE));
+      const reason = build(context, plan);
+      expect(grantLine(context, plan)).toBe(`grant: none; ${reason}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an ultra-yolo grant with one terminal line ending is in force",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("terminal line ending", withGoal(ULTRA_LINE));
+      let prior = "none";
+      for (const ending of ["\n", "\r\n"]) {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, prior, runStart(Number(started)));
+        prior = post(context, plan, `${event}${ending}`);
+        expect(grantLine(context, plan), JSON.stringify(ending)).toBe(
+          `grant: in force (ultra-yolo) by comment ${prior}`,
+        );
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "show names the latest trusted authority event, a hand-typed revocation included",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("authority line", withGoal(ULTRA_LINE));
+      expect(show(context, plan).authority).toBe("authority: none");
+      post(context, plan, "Delegation grant: yolo: go", "foreign-agent");
+      post(context, plan, "The run started.");
+      expect(show(context, plan).authority, "no trusted event").toBe("authority: none");
+      const grant = postUltra(context, plan, "none");
+      expect(show(context, plan).authority).toBe(`authority: latest comment ${grant}`);
+      const revoked = post(context, plan, "\n  _Delegation Revoked_  \n");
+      post(context, plan, "Delegation revoked", "foreign-agent");
+      expect(show(context, plan).authority, "a hand-typed revocation after a blank line").toBe(
+        `authority: latest comment ${revoked}`,
+      );
+      // A new run that names that event as its prior event gets its grant.
+      const again = postUltra(context, plan, revoked);
+      const shown = show(context, plan);
+      expect(shown.grant).toBe(`grant: in force (ultra-yolo) by comment ${again}`);
+      expect(shown.authority).toBe(`authority: latest comment ${again}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "a linked child event with a displaced Parent event line is refused, not read as a direct grant",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parentGrant = postUltra(context, parent, "none");
+      const child = childWithGoal(context, parent, ULTRA_LINE);
+      const started = post(context, child, "The ultra-yolo run started.");
+      const event = ultraEvent(QUOTE, "none", runStart(Number(started)));
+      const id = post(context, child, `${event}\n\nParent event: ${parentGrant}`);
+      expect(grantLine(context, child)).toBe(
+        `grant: none; comment ${id} has a line after its Run start line that is not one exact Parent event line`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an edit that only removes a child line after a parent event ended the grant needs no plan-review round",
+    () => {
+      const context = planCliContext();
+      const round = /plan review passed before this edit/;
+      const removeLine = (text: string): string => text.replace(`\n${ULTRA_LINE}\n`, "");
+      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parentGrant = postUltra(context, parent, "none");
+      const child = childWithGoal(context, parent, ULTRA_LINE);
+      postUltra(context, child, "none", { parentEvent: parentGrant });
+      post(context, child, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
+      const revoked = post(context, parent, "Delegation revoked");
+      expect(grantLine(context, child)).toBe(
+        `grant: ended by parent #${parent} comment ${revoked}`,
+      );
+      const removal = context.edit(child, removeLine);
+      expectSuccess(removal, "remove the child line");
+      expect(removal.stdout).not.toMatch(round);
+
+      // The removal after the plan's own revocation, and a removal beside another Goal change, stay reviewed work.
+      const own = context.createPlan("own revocation", withGoal(ULTRA_LINE));
+      postUltra(context, own, "none");
+      post(context, own, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
+      post(context, own, "Delegation revoked");
+      const ownRemoval = context.edit(own, removeLine);
+      expectSuccess(ownRemoval, "remove the line after the plan's own revocation");
+      expect(ownRemoval.stdout).toMatch(round);
+      const other = childWithGoal(context, parent, ULTRA_LINE);
+      postUltra(context, other, "none", { parentEvent: revoked });
+      post(context, other, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
+      postUltra(context, parent, revoked);
+      const widened = context.edit(other, (text) =>
+        removeLine(text).replace("Fix the parser.", "Fix the parser and the printer."),
+      );
+      expectSuccess(widened, "remove the line and change the goal");
+      expect(widened.stdout).toMatch(round);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an inherited ultra-yolo grant holds while the parent ultra-yolo grant is the parent latest",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parentGrant = postUltra(context, parent, "none");
+      const child = childWithGoal(context, parent, ULTRA_LINE);
+      const childGrant = postUltra(context, child, "none", { parentEvent: parentGrant });
+      expect(grantLine(context, child)).toBe(
+        `grant: in force (ultra-yolo) by comment ${childGrant}`,
+      );
+      const revoked = post(context, parent, "Delegation revoked");
+      expect(grantLine(context, child)).toBe(
+        `grant: ended by parent #${parent} comment ${revoked}`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "a grandchild gets no inherited ultra-yolo grant, so merge authority passes one level down only",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parentGrant = postUltra(context, parent, "none");
+      const child = childWithGoal(context, parent, ULTRA_LINE);
+      const childGrant = postUltra(context, child, "none", { parentEvent: parentGrant });
+      const grandchild = childWithGoal(context, child, ULTRA_LINE);
+      postUltra(context, grandchild, "none", { parentEvent: childGrant });
+      expect(grantLine(context, grandchild)).toBe(
+        `grant: none; parent #${child} has a parent, so its ultra-yolo grant does not pass down`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an inherited ultra-yolo grant needs a parent grant that passes its own prior-event check",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("unbound parent", withGoal(ULTRA_LINE));
+      const earlier = post(context, parent, "Delegation revoked");
+      const parentGrant = postUltra(context, parent, "none");
+      const child = childWithGoal(context, parent, ULTRA_LINE);
+      postUltra(context, child, "none", { parentEvent: parentGrant });
+      expect(grantLine(context, child)).toBe(
+        `grant: none; parent #${parent}: comment ${parentGrant} names no prior event, but comment ${earlier} came before it`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "a yolo parent grant, or an ultra-yolo parent grant with another quote, passes no ultra-yolo grant down",
+    () => {
+      const context = planCliContext();
+      const yoloParent = context.createPlan("yolo parent", withGoal(YOLO_LINE));
+      const yoloGrant = post(context, yoloParent, `Delegation grant: yolo: ${QUOTE}`);
+      const yoloChild = childWithGoal(context, yoloParent, ULTRA_LINE);
+      postUltra(context, yoloChild, "none", { parentEvent: yoloGrant });
+      expect(grantLine(context, yoloChild)).toBe(
+        `grant: none; parent #${yoloParent} comment ${yoloGrant} is not an ultra-yolo grant`,
+      );
+      const otherParent = context.createPlan("other quote", withGoal(ULTRA_LINE));
+      const otherGrant = postUltra(context, otherParent, "none", { quote: "merge it all" });
+      const otherChild = childWithGoal(context, otherParent, ULTRA_LINE);
+      postUltra(context, otherChild, "none", { parentEvent: otherGrant });
+      expect(grantLine(context, otherChild)).toBe(
+        `grant: none; parent #${otherParent} comment ${otherGrant} is not an ultra-yolo grant`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
