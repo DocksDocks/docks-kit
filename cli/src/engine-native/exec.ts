@@ -632,16 +632,20 @@ function windowsPathEntries(path: string): Array<string> {
  * folder is the current directory, also through another path to the same
  * folder (a link or a relative entry), and each hit whose folder has no real
  * path that the host can give, and goes on to the next PATH entry, as
- * CreateProcess would find a file in the current directory first. It gives ""
- * when no allowed hit exists. A command with a folder part is the choice of
+ * CreateProcess would find a file in the current directory first. When the
+ * host cannot give the real path of the current directory, it refuses every
+ * bare-name hit. It gives "" when no allowed hit exists. A command with a folder part is the choice of
  * the caller. Plain `which` keeps the first hit.
  */
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
   const bareName = !command.includes("/") && !command.includes("\\");
-  const current = canonicalFolder(".") ?? resolve(".").toLowerCase();
-  // A bare-name hit needs a verified folder identity that is not the current directory.
+  const current = canonicalFolder(".");
+  // A bare-name hit needs verified folder identities on both sides, and its folder must not
+  // be the current directory; without the real path of the current directory, every
+  // bare-name hit is refused.
   const accepts = (candidate: string): boolean => {
     if (!bareName) return true;
+    if (current === undefined) return false;
     const folder = canonicalFolder(dirname(candidate));
     return folder !== undefined && folder !== current;
   };

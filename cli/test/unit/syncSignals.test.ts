@@ -177,20 +177,29 @@ ${ompStubBody()}
 }`;
 
 /**
- * A test preload of the CLI, after the self-signal preload: it holds back a
- * `SIGKILL` to a process group until the barrier of the launch exists, and
- * records each held kill in `<barrier>.kill-held`. The process service then
- * goes on to check the group, with no deadline, so a stopped stub ends at the
- * barrier, also when the case takes longer than the grace period of the
+ * A test preload of the CLI, after the self-signal preload: it never sends a
+ * `SIGKILL` to a process group while that group runs, also after the barrier
+ * opened, and records each held kill in `<barrier>.kill-held`. A kill to a
+ * group that is gone goes on and gives `ESRCH`. The process service then goes
+ * on to check the group, with no deadline, so a stopped stub always ends at
+ * the barrier, also when the case takes longer than the grace period of the
  * stop. The live grace period stays as it is; a case that tests the
  * escalation does not use this preload.
  */
 const HOLD_GROUP_KILL_PRELOAD = `import { createRequire } from "node:module"
-const { existsSync, writeFileSync } = createRequire(import.meta.url)("node:fs")
+const { writeFileSync } = createRequire(import.meta.url)("node:fs")
 const barrier = process.env["${BARRIER_FILE}"]
 const kill = process.kill.bind(process)
+const groupRuns = (pid) => {
+  try {
+    kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code !== "ESRCH"
+  }
+}
 process.kill = (pid, signal) => {
-  if (typeof pid === "number" && pid < 0 && (signal === "SIGKILL" || signal === 9) && !existsSync(barrier)) {
+  if (typeof pid === "number" && pid < 0 && (signal === "SIGKILL" || signal === 9) && groupRuns(pid)) {
     writeFileSync(\`\${barrier}.kill-held\`, "")
     return true
   }

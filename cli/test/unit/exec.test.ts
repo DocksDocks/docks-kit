@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -205,6 +206,36 @@ describe("HostProcess host resolution", () => {
       if (savedPath === undefined) delete process.env["PATH"];
       else process.env["PATH"] = savedPath;
       unlinkSync(inCurrent);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a bare name, but runs an explicit path, when the real path of the current directory is unknown", async () => {
+    const name = `docks-kit-probe-${crypto.randomUUID()}`;
+    const folder = mkdtempSync(join(tmpdir(), "docks-exec-which-"));
+    const tool = join(folder, `${name}.exe`);
+    const savedPath = process.env["PATH"];
+    const realNative = realpathSync.native;
+    // The host cannot give the real path of the current directory.
+    const lookup = vi.spyOn(realpathSync, "native").mockImplementation(((path: string) => {
+      if (path === ".") throw Object.assign(new Error("realpath failed"), { code: "EIO" });
+      return realNative(path);
+    }) as typeof realpathSync.native);
+    try {
+      writeFileSync(tool, "");
+      process.env["PATH"] = folder;
+      vi.mocked(childProcess.spawn).mockClear();
+
+      const bare = await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
+      expect(bare.error?.message).toBe(`command not found on PATH: ${name}`);
+      expect(childProcess.spawn).not.toHaveBeenCalled();
+
+      await Effect.runPromise(run(tool, [], { host: hostOs("windows") }));
+      expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(tool);
+    } finally {
+      lookup.mockRestore();
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
       rmSync(folder, { recursive: true, force: true });
     }
   });
