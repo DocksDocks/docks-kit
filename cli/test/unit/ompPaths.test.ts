@@ -116,7 +116,7 @@ describe("omp path resolution", () => {
     expect((await paths({ XDG_DATA_HOME: dataHome })).dataRoot).toBe(`${dataHome}/omp`);
   });
 
-  // `FileSystem.exists` fails on ENOTDIR; the probe counts it as absent, as `existsSync` did.
+  // `fileText.ts pathExists` follows links and counts every failure, ENOTDIR included, as absent.
   it("falls back to the config root when the XDG data home is a regular file", async () => {
     const dataHome = join(sandbox, "xdg-data");
     writeFileSync(dataHome, "");

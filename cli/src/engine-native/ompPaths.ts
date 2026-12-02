@@ -4,9 +4,11 @@
  * either one: the agent directory holds `AGENTS.md`, `config.yml`, and
  * `mcp.json`; the data root holds `marketplaces.json` and `plugins/`.
  *
- * Resolution reads the environment and probes directory existence only
- * (`FileSystem.exists`, where every failure counts as absent), so a dry run
- * stays free of omp subcommands. The path math stays plain.
+ * Resolution reads the environment and probes only whether the final XDG
+ * candidate exists (`fileText.ts pathExists`, which follows a symlink and
+ * counts every failure as absent). The probe does not check the type of the
+ * candidate. A dry run thus stays free of omp subcommands. The path math
+ * stays plain.
  */
 import { resolve } from "node:path";
 import { Effect } from "effect";
@@ -53,7 +55,11 @@ function normalizeProfile(value: string | undefined): string | undefined {
   return name;
 }
 
-/** The omp paths of `inputs`; the XDG data root counts only once its omp folder exists. */
+/**
+ * The omp paths of `inputs`. The XDG data root counts only once its final
+ * candidate exists (`pathExists`, which follows a symlink); a candidate that
+ * is a file also counts, because the probe does not check the type.
+ */
 export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }: OmpPathInputs) {
   // OMP_PROFILE wins whenever it is defined, including when explicitly empty;
   // PI_PROFILE is only the legacy fallback.
@@ -98,6 +104,7 @@ export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }
     profile,
     configRoot,
     agentDir,
+    // An existence probe of the final candidate only; a failed probe falls back to the config root.
     dataRoot: candidate !== undefined && (yield* pathExists(candidate)) ? candidate : configRoot,
   };
   return paths;

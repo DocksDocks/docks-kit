@@ -29,9 +29,10 @@ export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
 
 /**
  * A run that failed: each failure keeps the original value that the seam
- * prints. A file operation of an omp pass fails with its `PlatformError`, a
- * YAML merge or prune with `OmpYamlInvalid`, and a removal of the kit plugin
- * prune with `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`.
+ * prints. An unrecovered file operation of an omp pass fails with its
+ * `PlatformError` (a failed upgrade-log removal only warns), a YAML merge or
+ * prune with `OmpYamlInvalid`, and a kit plugin prune removal with
+ * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`.
  */
 export type EngineFailure =
   | LegacyStepFailed
