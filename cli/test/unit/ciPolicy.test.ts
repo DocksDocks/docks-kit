@@ -59,9 +59,9 @@ describe("on-demand CI", () => {
     expect(ci.get("concurrency")).toBeUndefined();
   });
 
-  it("requires fresh authorization for every candidate job", () => {
+  it("runs every job on every attempt with no attempt condition", () => {
     for (const id of producerIds()) {
-      expect(ci.getIn(["jobs", id, "if"])).toBe("github.run_attempt == '1'");
+      expect(ci.getIn(["jobs", id, "if"]), id).toBeUndefined();
       if (id !== "request") expect(ci.getIn(["jobs", id, "needs"])).toBe("request");
     }
     expect(ci.getIn([...gate, "if"])).toBe("always()");
@@ -74,22 +74,27 @@ describe("on-demand CI", () => {
     expect(needs.items.map(String).sort()).toEqual(producerIds().sort());
   });
 
-  it("rejects partial results and later attempts, even with a reused success", () => {
+  it("passes any attempt only when every required job passed", () => {
     const path = [...gate, "steps", 0];
     const command = ci.getIn([...path, "run"]);
     expect(ci.getIn([...path, "shell"])).toBe("node {0}");
     expect(ci.getIn([...path, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
     const results = Object.fromEntries(producerIds().map((id) => [id, { result: "success" }]));
-    const decide = (needs: Readonly<Record<string, { readonly result?: string }>>, attempt = "1") =>
+    const decide = (needs: Readonly<Record<string, { readonly result?: string }>>, attempt = "2") =>
       runDecision(command, { RESULTS: JSON.stringify(needs), GITHUB_RUN_ATTEMPT: attempt });
-    expect(decide(results)).toBe(0);
-    expect(decide(results, "2")).toBe(1);
-    const { portable: _portable, ...incomplete } = results;
-    expect(decide(incomplete)).toBe(1);
+    for (const attempt of ["1", "2", "3"]) expect(decide(results, attempt)).toBe(0);
+    for (const result of ["skipped", "failure"]) {
+      expect(decide({ ...results, request: { result } })).toBe(1);
+    }
+    for (const id of producerIds()) {
+      const { [id]: _omitted, ...incomplete } = results;
+      expect(decide(incomplete), `without ${id}`).toBe(1);
+    }
     for (const result of ["failure", "skipped", "cancelled"]) {
       expect(decide({ ...results, portable: { result } })).toBe(1);
     }
     expect(decide({ ...results, portable: {} })).toBe(1);
+    expect(decide({ ...results, extra: { result: "failure" } })).toBe(1);
   });
 
   it("rejects empty and option-like probe filters before installing dependencies", () => {
