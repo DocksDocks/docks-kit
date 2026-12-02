@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  # Checks push access of both actors each time it runs, also when a re-run
-  # selects it. A re-run of other jobs copies its earlier result.
+  # Checks push access of both actors each time it runs. A partial re-run that
+  # does not select it reuses its earlier success; a full re-run checks again.
   request:
     runs-on: ubuntu-24.04
     timeout-minutes: 2

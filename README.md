@@ -74,9 +74,11 @@ with `gh run rerun --job <databaseId>`, or several jobs with
 `gh run rerun <run-id> --failed`, which re-runs every failed job. A rejected
 request leaves the attempt number unchanged. Wait until a higher attempt
 finishes; when it left a leg out, re-run that leg with `--job` and its saved ID.
-A re-run of failed jobs copies the earlier success of `request` and of each job
-that passed. **Re-run all jobs** runs every job again, `request` too, so it is
-slower. **Full CI** passes only when `request` and every other job passed.
+A partial re-run reuses the earlier success only of the jobs that it does not
+select, `request` included when it is not selected, so then verify that the
+actor who started the re-run has push access. **Re-run all jobs** runs every
+job again, `request` too, so it is slower. **Full CI** passes only when
+`request` and every other job passed.
 Merge only when GitHub accepts the successful required check for that candidate.
 The rule identifies GitHub Actions, not immutable workflow contents. A local
 pass or a targeted `probe.yml` run cannot authorize a merge.
