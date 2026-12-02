@@ -32,7 +32,7 @@ metadata:
     - path: cli/src/engine-native/services.ts
       lines: "1-101"
     - path: cli/src/services.ts
-      lines: "1-42"
+      lines: "1-41"
   updated: "2026-12-02"
 ---
 
@@ -118,7 +118,7 @@ Output channels, change detection, the missing-dependency warn shape, and the li
 - `deps.ts DependencySpec` has no requirement class. A missing tool gets one `warnMissing` line (`cli/src/engine-native/DESIGN.md` § Missing dependencies); an abort on a missing tool needs its own check at the call site and a test (verify, prints `0`: `grep -ci requirement cli/src/engine-native/deps.ts`).
 - `deps.ts bunInstallHint` renders the host's `HostOs.bunInstaller` at the `SoT/toolchain.json` Bun pin as one download-then-run line: POSIX saves the script in a `mktemp -d` folder before `bash` runs it; Windows saves `install.ps1` with `curl.exe` and runs it with `powershell.exe` only when the download succeeds. Keep every new install hint download-then-run (`AGENTS.md` `## Security`) (verify: `bunx vitest run cli/test/unit/deps.test.ts -t "gives a pinned download-then-run Bun hint on every host"`).
 - `logger.ts` `err` writes immediately, also inside an exclusive section. `warn`, `change`, and `echo` stay in a buffer until the section ends.
-- `cli/src/services.ts EngineServicesLive` builds the live services when the layer runs, over the `HostProcess` of the same layer. `LoggerTest`, `PlatformTest`, and `DependencyManagerTest` have no consumer (verify, prints only the three `cli/src/services.ts` definitions: `git grep -n -e LoggerTest -e PlatformTest -e DependencyManagerTest -- cli`).
+- `cli/src/services.ts EngineServicesLive` builds the live services when the layer runs, over the `HostProcess` of the same layer.
 
 ## References
 

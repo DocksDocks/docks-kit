@@ -53,22 +53,11 @@ release asset (`docks-kit.js.map`), matched by the bundle's `//# debugId=` line.
 Kit-home resolution remains available for checkout/package update behavior and
 display paths, but sync reads do not depend on it.
 
-### Bun 1.4.5 install output
-
-An install of the package completes with no blocked postinstall. The graph
-holds nine packages, and no package in it has an install script: `bun pm
-untrusted` in the consumer folder (`bun pm -g untrusted` after a global
-install) reports zero untrusted dependencies with scripts. Neither
-`@parcel/watcher` nor `esbuild` is in the consumer graph.
-
-The install prints no peer dependency warning. The root pins `effect`,
-`@effect/platform-bun`, and `@effect/platform-node-shared` at one exact
-version, which the root `package.json` records. `@effect/platform-bun` pins
-`@effect/platform-node-shared` at exactly its own version, and both packages
-accept `effect` at a caret over that version as a peer. So a fresh registry
-resolution installs exactly one copy of each package. The root pin of
-`@effect/platform-node-shared` lets the offline nested-copy guard catch a copy
-that lags behind the pinned release.
+The runtime Effect packages are pinned together. `bun run smoke:package`
+checks the exact installed runtime pins, rejects nested copies of those
+dependencies, and verifies that neither the package nor the consumer install
+contains the omp SDK or its check package.
+See `docks-kit docs toolchain` for the pin policy.
 
 ## 3. curl installer (POSIX)
 

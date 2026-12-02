@@ -1,16 +1,8 @@
-/**
- * Effect rim over the engine's injectable capabilities: Context.Services with
- * live layers built from the shared factory (engine-native/services.ts) plus
- * named test-layer constructors. Composed ONCE at main.ts, for the public CLI
- * and the raw golden channel — command code accesses services via `yield*`,
- * never by re-providing.
- */
 import { Context, Effect, Layer } from "effect";
 import { HostProcess } from "./engine-native/exec";
-import { makeLogger, type Logger, type LoggerSinks } from "./engine-native/logger";
+import type { Logger } from "./engine-native/logger";
 import {
   makeEngineServices,
-  makePlatform,
   type DependencyManager,
   type EngineServices,
   type Platform,
@@ -47,13 +39,3 @@ export const EngineServicesLive = Layer.unwrap(
     return engineServicesLayer(makeEngineServices({ process }));
   }),
 ).pipe(Layer.provideMerge(HostProcess.layer));
-
-export const LoggerTest = (sinks: LoggerSinks): Layer.Layer<LoggerService> =>
-  Layer.succeed(LoggerService, makeLogger(sinks));
-
-export const PlatformTest = (pf: NodeJS.Platform): Layer.Layer<PlatformService> =>
-  Layer.succeed(PlatformService, makePlatform(pf));
-
-export const DependencyManagerTest = (
-  impl: DependencyManager,
-): Layer.Layer<DependencyManagerService> => Layer.succeed(DependencyManagerService, impl);
