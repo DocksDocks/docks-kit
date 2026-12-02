@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 vi.mock("../../src/engine-native", () => ({ runEngineNative: mocks.runEngineNative }));
 
 import { engine } from "../../src/engine";
-import { LegacyStepFailed } from "../../src/engine-native/bridge";
+import { bridgePromise, LegacyStepFailed } from "../../src/engine-native/bridge";
 import {
   makeDependencyManager,
   makeEngineServices,
@@ -110,6 +110,27 @@ describe("EngineNative Effect seam", () => {
     await expect(runEngine(["toolchain"])).rejects.toMatchObject({
       _tag: "UserError",
       message: "engine operation 'toolchain' failed: native engine failed",
+    });
+  });
+
+  it("prints the message that a bridged step captured, without reading its cause again", async () => {
+    // A message getter that answers once and then throws.
+    let reads = 0;
+    const cause = new Error("unused");
+    Object.defineProperty(cause, "message", {
+      get: () => {
+        reads += 1;
+        if (reads > 1) throw new Error("message read twice");
+        return "plugin pass failed";
+      },
+    });
+    mocks.runEngineNative.mockReturnValue(
+      bridgePromise("syncPlugins", () => Promise.reject(cause)).pipe(Effect.as(0)),
+    );
+
+    await expect(runEngine(["sync"])).rejects.toMatchObject({
+      _tag: "UserError",
+      message: "engine operation 'sync' failed: plugin pass failed",
     });
   });
 

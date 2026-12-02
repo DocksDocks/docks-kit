@@ -18,7 +18,7 @@ metadata:
     - path: cli/src/argvSurface.ts
       lines: "1-351"
     - path: cli/src/engine.ts
-      lines: "1-98"
+      lines: "1-103"
     - path: cli/src/kitHome.ts
       lines: "1-99"
     - path: cli/src/payload.ts

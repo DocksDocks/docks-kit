@@ -21,15 +21,20 @@ const requireSupportedHost = () => {
       );
 };
 
-/** The value that a failed run threw or rejected with, which its message comes from. */
-const originalFailure = (error: EngineFailure): unknown => {
+/**
+ * The text of a failed run. A bridged step and the kit home keep the message
+ * that they captured when they failed, so the cause is not read again; a lock
+ * failure gives the message of its Node error, and a held lease its own.
+ */
+const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
     case "LegacyStepFailed":
     case "KitHomeInvalid":
+      return error.message;
     case "LockAcquireError":
-      return error.cause;
+      return failureText(error.cause);
     case "LeaseHeld":
-      return error;
+      return failureText(error);
   }
 };
 
@@ -43,7 +48,7 @@ const originalFailure = (error: EngineFailure): unknown => {
 export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string => {
   const last = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason)).at(-1);
   if (last === undefined) return failureText(undefined);
-  return failureText(Cause.isFailReason(last) ? originalFailure(last.error) : last.defect);
+  return Cause.isFailReason(last) ? failureDetail(last.error) : failureText(last.defect);
 };
 
 /**
