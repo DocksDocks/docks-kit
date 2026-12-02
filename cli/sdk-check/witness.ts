@@ -1,10 +1,66 @@
 /**
- * The compile-time contract of the kit plugin's omp extensions: each default export of an adapter
- * must be an `ExtensionFactory` of the pinned omp SDK. `bun run check:sdk` type-checks this file.
+ * The compile-time contract of the kit plugin's omp extensions with the pinned omp SDK.
+ * `bun run check:sdk` type-checks this file.
+ *
+ * 1. Each default export of an adapter must be an `ExtensionFactory`.
+ * 2. Each field of a built-in omp event that an adapter reads must keep the type that the adapter
+ *    decodes. The event unions of the SDK also hold a custom-tool member whose `toolName` is any
+ *    string, so a narrowing by `toolName` in an adapter does not reach these declarations; this
+ *    list does. The write result stays out: the SDK declares no `details` for it, so
+ *    `context-tree-nudge.ts` decodes that payload as unknown data.
  */
-import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
+import type {
+  BashToolCallEvent,
+  EditToolResultEvent,
+  ExtensionContext,
+  ExtensionFactory,
+  SessionStopEvent,
+  ToolExecutionEndEvent,
+  ToolResultEvent,
+  WriteToolCallEvent,
+} from "@oh-my-pi/pi-coding-agent";
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
 import verifyGate from "../../SoT/.omp/plugin/extensions/verify-gate.ts";
 
 export const factories: ReadonlyArray<ExtensionFactory> = [hygiene, verifyGate, contextTreeNudge];
+
+/** `true` only when `Actual` and `Expected` are assignable to each other. */
+type Same<Actual, Expected> = [Actual] extends [Expected]
+  ? [Expected] extends [Actual]
+    ? true
+    : false
+  : false;
+/** Compiles only when `Condition` is `true`. */
+type Holds<Condition extends true> = Condition;
+
+type EditDetails = NonNullable<EditToolResultEvent["details"]>;
+type EditFileResult = NonNullable<EditDetails["perFileResults"]>[number];
+type TextBlock = Extract<ToolResultEvent["content"][number], { type: "text" }>;
+
+/** The fields of built-in omp events and of the context that the adapters read. */
+export type ConsumedEventFields = [
+  // verify-gate.ts and hygiene.ts: the bash call.
+  Holds<Same<BashToolCallEvent["toolName"], "bash">>,
+  Holds<Same<BashToolCallEvent["toolCallId"], string>>,
+  Holds<Same<BashToolCallEvent["input"]["command"], string>>,
+  Holds<Same<BashToolCallEvent["input"]["cwd"], string | undefined>>,
+  // hygiene.ts: the bash result, its output text, and its error flag.
+  Holds<Same<ToolResultEvent["toolCallId"], string>>,
+  Holds<Same<ToolResultEvent["input"], Record<string, unknown>>>,
+  Holds<Same<ToolResultEvent["isError"], boolean>>,
+  Holds<Same<TextBlock["text"], string>>,
+  // hygiene.ts: the end of a call, the stop, and the kind of the agent.
+  Holds<Same<ToolExecutionEndEvent["toolCallId"], string>>,
+  Holds<Same<SessionStopEvent["stop_hook_active"], boolean>>,
+  Holds<Same<ExtensionContext["agent"]["kind"], "main" | "sub">>,
+  // Each adapter: the session folder; verify-gate.ts: the session id.
+  Holds<Same<ExtensionContext["cwd"], string>>,
+  Holds<Same<ReturnType<ExtensionContext["sessionManager"]["getSessionId"]>, string>>,
+  // context-tree-nudge.ts: the paths of an edit result and the target of a write call.
+  Holds<Same<EditToolResultEvent["toolName"], "edit">>,
+  Holds<Same<EditFileResult["path"], string>>,
+  Holds<Same<EditFileResult["sourcePath"], string | undefined>>,
+  Holds<Same<EditDetails["path"], string | undefined>>,
+  Holds<Same<WriteToolCallEvent["input"]["path"], string>>,
+];

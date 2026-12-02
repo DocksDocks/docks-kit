@@ -145,3 +145,42 @@ describe("on-demand CI", () => {
     }
   });
 });
+
+describe("SDK check cache", () => {
+  /**
+   * Each job that runs `check:sdk`, directly or through `test:ci`, installs the check package from
+   * a cache keyed by its own lockfile, so a change to that lockfile alone gets a fresh cache entry.
+   */
+  it.each([
+    ["parity.yml", "portable"],
+    ["release-cli.yml", "build"],
+  ])(
+    "restores a cache keyed by cli/sdk-check/bun.lock before the SDK check in %s %s",
+    (file, job) => {
+      const steps = load(file).getIn(["jobs", job, "steps"], true);
+      if (!isSeq(steps)) throw new Error(`Missing ${job} steps in ${file}`);
+      // The text of one field of each step; a missing field gives "".
+      const field = (path: ReadonlyArray<string>) =>
+        steps.items.map((step) => (isMap(step) ? String(step.getIn(path) ?? "") : ""));
+      const uses = field(["uses"]);
+      const runs = field(["run"]);
+      const keys = field(["with", "key"]);
+      const paths = field(["with", "path"]);
+      const cacheDirs = field(["env", "BUN_INSTALL_CACHE_DIR"]);
+      const restore = uses.findIndex(
+        (action, index) =>
+          action.startsWith("actions/cache@") &&
+          keys[index]?.includes("hashFiles('cli/sdk-check/bun.lock')") === true &&
+          keys[index]?.includes("hashFiles('bun.lock')") === false,
+      );
+      expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
+      const check = runs.findIndex((run) => /\bbun run check:sdk\b/.test(run));
+      expect(check, "no step runs bun run check:sdk after the cache").toBeGreaterThan(restore);
+      expect(cacheDirs[check], "the SDK check must use the restored cache").toBe(paths[restore]);
+      const gates = runs.flatMap((run, index) =>
+        /\b(?:check:sdk|test:ci)\b/.test(run) ? [index] : [],
+      );
+      expect(Math.min(...gates), "a gate runs check:sdk before the SDK cache step").toBe(check);
+    },
+  );
+});

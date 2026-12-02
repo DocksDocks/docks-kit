@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -108,6 +109,11 @@ function prove(root: string): void {
 
   // The SDK contract: the check package's compiler and configuration reject an incompatible
   // registration. The checkout installs the locked SDK; the fixture links it and installs nothing.
+  // Without the lockfile, a frozen install resolves a fresh dependency set, so it must exist first.
+  assert(
+    existsSync(join(checkout, "cli/sdk-check/bun.lock")),
+    "cli/sdk-check/bun.lock is missing, so the SDK install would not be locked",
+  );
   const sdkInstall = spawnSync(
     process.execPath,
     ["install", "--frozen-lockfile", "--cwd", join(checkout, "cli/sdk-check")],

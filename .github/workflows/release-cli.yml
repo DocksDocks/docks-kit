@@ -132,6 +132,22 @@ jobs:
             exit 1
           fi
 
+      # The SDK check package has its own lockfile, so it has its own cache,
+      # keyed by that lockfile. This step installs it from that cache, and the
+      # check:sdk run of test:ci then finds the install complete.
+      - name: Restore the SDK check cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-sdk-check-cache
+          key: ${{ runner.os }}-bun-1.4.5-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-1.4.5-sdk-check-
+
+      - name: SDK check
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-sdk-check-cache
+        run: bun run check:sdk
+
       - name: Full test gate
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache

@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { BUNDLE_PATH } from "./build-bundle";
 
@@ -69,6 +69,7 @@ delete CHILD_ENV.DOCKS_KIT_ENGINE;
 delete CHILD_ENV.NODE_OPTIONS;
 
 interface Manifest {
+  readonly name?: string;
   readonly version: string;
   readonly dependencies?: Record<string, string>;
 }
@@ -236,9 +237,11 @@ function assertPinnedVersions(consumerDir: string, pins: ReadonlyArray<Pin>): vo
 // A nested copy is the shape the caret-over-prerelease bug takes: the pinned
 // version stays hoisted while a dependent keeps its own newer copy, so the two
 // halves of the same release load side by side.
-function assertNoNestedDuplicates(consumerDir: string, pins: ReadonlyArray<Pin>): void {
-  const nodeModulesDir = join(consumerDir, "node_modules");
-  const packageDirs = installedPackageDirs(nodeModulesDir);
+function assertNoNestedDuplicates(
+  consumerDir: string,
+  pins: ReadonlyArray<Pin>,
+  packageDirs: ReadonlyArray<string>,
+): void {
   for (const packageDir of packageDirs) {
     for (const pin of pins) {
       const nestedPath = join(packageDir, "node_modules", pin.name);
@@ -263,13 +266,17 @@ function assertNoNestedDuplicates(consumerDir: string, pins: ReadonlyArray<Pin>)
   );
 }
 
+/** Each member of the tarball, directory entries included. */
+function tarballMembers(tarball: string): ReadonlyArray<string> {
+  const list = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8", env: CHILD_ENV });
+  requireSuccess("tar -tzf", list);
+  return list.stdout.split("\n").filter((entry) => entry.length > 0);
+}
+
 // `bun pm pack` ships a file that git ignores, so the tarball itself must show
 // the bundle and no build output that a misplaced build left under cli/src. The
 // talk extension source under cli/talk must stay out of the package.
-function assertTarballContents(tarball: string): void {
-  const list = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8", env: CHILD_ENV });
-  requireSuccess("tar -tzf", list);
-  const members = list.stdout.split("\n").filter((entry) => entry.length > 0);
+function assertTarballContents(members: ReadonlyArray<string>): void {
   // A tar that lists directories ends their entries with "/"; only files count,
   // but a cli/talk/ directory entry is also unwanted.
   const entries = members.filter((entry) => !entry.endsWith("/"));
@@ -299,37 +306,67 @@ function assertTarballContents(tarball: string): void {
   );
 }
 
+/** One installed package of the consumer: its path and the `name` of its installed manifest. */
+export interface InstalledPackage {
+  readonly path: string;
+  readonly name: unknown;
+}
+
 /** What the package smoke observes of the omp SDK boundary. */
 export interface SdkBoundary {
   /** The parsed `package/package.json` of the tarball. */
   readonly packedManifest: unknown;
   /** Each member of the tarball, directory entries included. */
   readonly tarballMembers: ReadonlyArray<string>;
-  /** The consumer path of the `node_modules/@oh-my-pi` folder and of each `@oh-my-pi` package at any depth. */
-  readonly consumerSdkPaths: ReadonlyArray<string>;
+  /** Whether the consumer install has a `node_modules/@oh-my-pi` folder. */
+  readonly consumerHasSdkScope: boolean;
+  /** Each package of the consumer install at any depth. */
+  readonly consumerPackages: ReadonlyArray<InstalledPackage>;
+}
+
+/**
+ * Each declaration of an `@oh-my-pi` package in the `sections` of `manifest`: by its name, or as
+ * the target of an npm alias such as `"omp-wire": "npm:@oh-my-pi/pi-wire@19.2.1"`.
+ */
+export function sdkDeclarations(
+  manifest: unknown,
+  sections: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const fields: Readonly<Record<string, unknown>> = Object(manifest);
+  return sections.flatMap((section) =>
+    Object.entries(Object(fields[section])).flatMap(([name, range]) => {
+      if (name.startsWith(`${SDK_SCOPE}/`)) return [`${section} names ${name}`];
+      if (String(range).startsWith(`npm:${SDK_SCOPE}/`)) {
+        return [`${section} aliases ${name} to ${String(range)}`];
+      }
+      return [];
+    }),
+  );
 }
 
 /**
  * Each way in which the package or its consumer install holds the omp SDK or the SDK check
- * folder; empty when it holds neither.
+ * folder; empty when it holds neither. An installed package counts by the name in its manifest,
+ * so an alias folder cannot hide it.
  */
 export function sdkBoundaryFindings(boundary: SdkBoundary): ReadonlyArray<string> {
-  const manifest: Readonly<Record<string, unknown>> = Object(boundary.packedManifest);
-  const declared = PACKED_DEPENDENCY_SECTIONS.flatMap((section) =>
-    Object.keys(Object(manifest[section]))
-      .filter((name) => name.startsWith(`${SDK_SCOPE}/`))
-      .map((name) => `${section} names ${name}`),
-  );
+  const declared = sdkDeclarations(boundary.packedManifest, PACKED_DEPENDENCY_SECTIONS);
   const packed = boundary.tarballMembers.filter((member) =>
     member.startsWith(PACKED_SDK_CHECK_PREFIX),
   );
-  const installed = boundary.consumerSdkPaths.map((path) => `the consumer installs ${path}`);
-  return [...declared, ...packed, ...installed];
+  const scope = boundary.consumerHasSdkScope ? [`the consumer has node_modules/${SDK_SCOPE}`] : [];
+  const installed = boundary.consumerPackages
+    .filter(({ name }) => String(name).startsWith(`${SDK_SCOPE}/`))
+    .map(({ path, name }) => `the consumer installs ${String(name)} at ${path}`);
+  return [...declared, ...packed, ...scope, ...installed];
 }
 
-function assertSdkBoundary(consumerDir: string, tarball: string): void {
-  const list = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8", env: CHILD_ENV });
-  requireSuccess("tar -tzf", list);
+function assertSdkBoundary(
+  consumerDir: string,
+  tarball: string,
+  members: ReadonlyArray<string>,
+  packageDirs: ReadonlyArray<string>,
+): void {
   const manifest = spawnSync("tar", ["-xzOf", tarball, "package/package.json"], {
     encoding: "utf8",
     env: CHILD_ENV,
@@ -337,15 +374,15 @@ function assertSdkBoundary(consumerDir: string, tarball: string): void {
   requireSuccess("tar -xzOf package/package.json", manifest);
   const findings = sdkBoundaryFindings({
     packedManifest: JSON.parse(manifest.stdout),
-    tarballMembers: list.stdout.split("\n").filter((entry) => entry.length > 0),
-    consumerSdkPaths: [
-      ...(existsSync(join(consumerDir, "node_modules", SDK_SCOPE))
-        ? [`node_modules/${SDK_SCOPE}`]
-        : []),
-      ...installedPackageDirs(join(consumerDir, "node_modules"))
-        .filter((dir) => basename(dirname(dir)) === SDK_SCOPE)
-        .map((dir) => displayPath(consumerDir, dir)),
-    ],
+    tarballMembers: members,
+    consumerHasSdkScope: existsSync(join(consumerDir, "node_modules", SDK_SCOPE)),
+    consumerPackages: packageDirs.map((dir) => ({
+      path: displayPath(consumerDir, dir),
+      // A folder without a manifest, such as an empty scope folder, names no package.
+      name: existsSync(join(dir, "package.json"))
+        ? readManifest(join(dir, "package.json"), `installed ${dir} package.json`).name
+        : undefined,
+    })),
   });
   if (findings.length > 0) {
     fail(
@@ -528,11 +565,14 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   const consumerDir = installConsumer(workDir, tarball);
   console.log(`[package-smoke] consumer install: ${consumerDir}`);
 
+  // Each check below reads the same install and the same tarball, so each is read once.
+  const packageDirs = installedPackageDirs(join(consumerDir, "node_modules"));
+  const members = tarballMembers(tarball);
   assertPinnedVersions(consumerDir, pins);
-  assertNoNestedDuplicates(consumerDir, pins);
+  assertNoNestedDuplicates(consumerDir, pins, packageDirs);
   const binaryPath = assertBinTarget(consumerDir);
-  assertTarballContents(tarball);
-  assertSdkBoundary(consumerDir, tarball);
+  assertTarballContents(members);
+  assertSdkBoundary(consumerDir, tarball, members, packageDirs);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
   assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);

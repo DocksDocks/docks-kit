@@ -29,7 +29,20 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | V3 | Dry-run goldens through the engine and the public CLI | `bun run golden:dryrun` | A line `golden-dryrun: OK (<n> case(s))` and exit 0 |
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | First the sync help on stdout, then `ERROR` and `Unexpected positional argument: "omp"` on stderr, and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2`. Observed 2026-11-19 on Linux x64: exactly these lines |
 | V5 | Trigger rules on a large tool call, in the real omp | `bun .agents/skills/verify/scripts/ttsr-snippet.ts big-reset \| omp ttsr test --rule SoT/.omp/plugin/rules/git-safety.md --source tool --tool eval --file -`, then the same command with `big-quiet` | For `big-reset`, `Triggered (1)` and a `git-safety` line within a few seconds. For `big-quiet`, `No rules triggered. (evaluated 1)`. The `big-reset` snippet is a 21 KB eval cell with many `\"` escapes that ends with `sh("git reset --hard HEAD")`. The rules of 0.22.29 stayed quiet on it after 4.7 s: JavaScriptCore stopped at its match limit and reported no match, so the rule failed open |
-| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui` | All five modes exit zero. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. The sections below list the expected output for each mode. An omp pin bump raises `cli/sdk-check` to the same version, passes `bun run check:sdk`, and runs `hooks --omp <incoming binary>` with the checksum-verified release binary (`sha256sum -c --ignore-missing SHA256SUMS.txt` of that release); the run must print no `FAIL` line. |
+| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui` | All five modes exit zero. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. The sections below list the expected output for each mode. An omp pin bump raises `cli/sdk-check` to the same version, passes `bun run check:sdk`, and runs `hooks` with the incoming release binary; see [Pin bump](#pin-bump). |
+
+### Pin bump
+
+An omp pin bump runs the `hooks` mode with the release binary of the incoming version. The checksum check must cover the exact file that `--omp` runs, and that file must report the incoming version. Run these commands in a docks-kit scratch folder, with `asset` set to `omp-linux-x64` on Linux x64 or `omp-darwin-arm64` on macOS arm64 and `version` set to the incoming version, for example `19.2.1`:
+
+```bash
+curl -fsSLO "https://github.com/can1357/oh-my-pi/releases/download/v${version}/${asset}"
+curl -fsSLO "https://github.com/can1357/oh-my-pi/releases/download/v${version}/SHA256SUMS.txt"
+grep -E "^[0-9a-f]{64}  ${asset}\$" SHA256SUMS.txt | sha256sum -c -
+chmod +x "$asset" && "./$asset" --version
+```
+
+The `grep` gives `sha256sum` only the line of that asset, so the check prints `<asset>: OK` and exits 0 only when the asset is in the list and matches. A list without the asset gives `no properly formatted checksum lines found` and a nonzero exit; `--ignore-missing` would pass that case when another listed file matched. On macOS without `sha256sum`, use `shasum -a 256 -c -` in its place. The version command must print `omp/<version>`. Only then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout; the run must print no `FAIL` line and exit 0.
 
 ## V6 — Kit plugin smoke in an isolated omp state
 
@@ -87,6 +100,9 @@ ok nudge-url-write-none
 ok hygiene-scratch-tool
 ok hygiene-temp-reminder
 ok hygiene-stop-reminder
+ok hygiene-tool-scratch-new
+ok hygiene-tool-tidy-report
+ok hygiene-tool-scratch-remove
 ok extensions-loaded
 ok sessions
 ok isolated
@@ -112,6 +128,9 @@ exit 0
 | `hygiene-scratch-tool` | The requests of a session with one `bash` `mktemp -d` call | A request lists the `scratch_new` tool with `Prefer it over /tmp`. |
 | `hygiene-temp-reminder` | Same session: the `mktemp -d` result | After the tool result, an added-context message holds the reminder `Prefer a directory from the \`scratch_new\` tool`. |
 | `hygiene-stop-reminder` | The same session leaves its temporary directory in place | A new user message at the fixture provider contains the stop reminder and the exact directory. |
+| `hygiene-tool-scratch-new` | A new session: the model calls `scratch_new` with `{ "label": "smoke" }` | The tool result is not an error and is a folder below `<scratch home>/.cache/docks-kit/scratch/`, and the folder exists when the next request arrives. omp checks the arguments against the registered schema, so this line also covers the TypeBox schema of the tool. |
+| `hygiene-tool-tidy-report` | Same session: `tidy_report` with `{}` | The result is not an error and names the scratch folder of the first call. |
+| `hygiene-tool-scratch-remove` | Same session: `scratch_remove` with that folder in `paths` | The result is not an error and names the folder, and the folder no longer exists. The smoke makes its home folders private (0700) whatever the umask, because `docks-kit scratch remove` refuses a path below a folder that another user can change. |
 | `extensions-loaded` | All sessions | omp reported no warning that names the linked plugin folder or `docks-kit-omp`, and no `Failed to load extension` record for a plugin file, `hygiene.ts` included. |
 | `isolated` | The whole run | The `tidy.stamp` of the scratch home kept its modification time, so no hygiene sweep started. |
 | `real-state` | The whole run | The real omp registry files kept their modification times. The real `verify-gate.jsonl` has no new line with a `cwd` inside the scratch folder. Lines that other omp sessions add during the run do not count. |

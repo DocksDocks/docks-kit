@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
+import { sdkDeclarations } from "../../../scripts/package-smoke.ts";
+import { SDK, SDK_COMPANIONS } from "../../../scripts/sdk-check.ts";
 
 /**
  * The docks extension load check (`gateExtensions` of `scripts/ci.mjs`), ported
@@ -62,23 +64,27 @@ describe("kit plugin extensions", () => {
     const fields = (value: unknown): Readonly<Record<string, unknown>> => Object(value);
     const json = (path: string): unknown => JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8"));
     const verified = fields(fields(fields(json("SoT/toolchain.json")).tools).omp).verified;
-    const checkPin = fields(fields(json("cli/sdk-check/package.json")).devDependencies)[
-      "@oh-my-pi/pi-coding-agent"
-    ];
+    const checkDependencies = fields(fields(json("cli/sdk-check/package.json")).devDependencies);
     expect(typeof verified, "SoT/toolchain.json must pin tools.omp.verified").toBe("string");
-    expect(checkPin, "the cli/sdk-check SDK pin must equal tools.omp.verified").toBe(verified);
+    // omp releases the SDK and the packages that tool-schemas.ts imports in one version.
+    for (const name of [SDK, ...SDK_COMPANIONS]) {
+      expect(checkDependencies[name], `the cli/sdk-check pin of ${name}`).toBe(verified);
+    }
 
-    const root = fields(json("package.json"));
-    const sdkPackages = [
+    const root = json("package.json");
+    const sections = [
       "dependencies",
       "devDependencies",
       "optionalDependencies",
       "peerDependencies",
-    ].flatMap((section) =>
-      Object.keys(fields(root[section])).filter((name) => name.startsWith("@oh-my-pi/")),
+    ];
+    expect(
+      sdkDeclarations(root, sections),
+      "a root dependency section names or aliases an @oh-my-pi/ package",
+    ).toEqual([]);
+    expect(Object.keys(fields(root)), "the root manifest has workspaces").not.toContain(
+      "workspaces",
     );
-    expect(sdkPackages, "a root dependency section names an @oh-my-pi/ package").toEqual([]);
-    expect(Object.keys(root), "the root manifest has workspaces").not.toContain("workspaces");
   });
 
   it("passes a file entry and a folder entry with a default function export", async () => {
