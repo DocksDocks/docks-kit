@@ -151,6 +151,7 @@ const REQUIRED_SKILLS = [
   "tdd-workflow",
   "test-coverage",
   "type-safety-discipline",
+  "ultra-yolo",
   "workspace-hygiene",
   "write-skill",
   "yolo",
