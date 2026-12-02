@@ -65,7 +65,7 @@ import {
 } from './score.mjs';
 import {
   AGENT_DIR,
-  AUTOLOAD_KEY,
+  AUTOLOAD_KEYS,
   COMMAND_TOOLS,
   DISPATCH_CAP,
   EFFORT_KEY,
@@ -759,7 +759,7 @@ const frontmatterKey = (line) => /^([\w-]+):/.exec(line)?.[1];
 
 // Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It removes every model and effort key
 // of the source (omp.mjs MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`,
-// the copy reads its skill from that plugin copy: it loses AUTOLOAD_KEY, which would load the installed skill, and
+// the copy reads its skill from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and
 // each skill path names the plugin copy (pluginRootText).
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const frontmatter = AGENT_FRONTMATTER.exec(source);
@@ -768,7 +768,7 @@ export function renderAgent(source, { name, model, effort, pluginRoot }) {
     .split('\n')
     .filter((line) => {
       const key = frontmatterKey(line);
-      return !MODEL_KEYS.includes(key) && (pluginRoot === undefined || key !== AUTOLOAD_KEY);
+      return !MODEL_KEYS.includes(key) && (pluginRoot === undefined || !AUTOLOAD_KEYS.includes(key));
     });
   const nameAt = lines.findIndex((line) => line.startsWith('name:'));
   if (nameAt < 0) throw new Error('the agent frontmatter has no name');

@@ -137,7 +137,7 @@ test('agents --variants writes an agent per variant and configuration from the p
       assert.equal(text, rendered);
       assert.ok(text.includes(`\`${pluginRoot}/skills/plan-reviewer/SKILL.md\``));
       // The copy reads the skill of its plugin root, not the installed skill.
-      assert.doesNotMatch(text, /skill:\/\/|^autoload-skills:/m);
+      assert.doesNotMatch(text, /skill:\/\/|^(?:autoload-skills|autoloadSkills):/m);
       assert.ok(!text.includes(LEGACY_PLUGIN_ROOT));
       assert.equal(overrides[agent], tier);
     }

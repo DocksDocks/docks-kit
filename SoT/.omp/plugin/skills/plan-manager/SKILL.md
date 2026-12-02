@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "8e25cd6983e5052e0bc042e1ddba42b95b8c5a052b506f8c319b9d1d90446fad"
+  content_hash: "1ad9bf1fac992c208dda80f67c66380bd1e89f0f4b1d07211ce0b2ee80f25441"
 ---
 
 # Plan Manager
@@ -142,7 +142,9 @@ Verification Results hold real acceptance results.
 ### 6. Code review
 
 Run the contract's review loop with `code-reviewer`. The contract's Code-review
-rounds section picks the mode of each round and names its inputs. Before each
+rounds section picks the mode of each round and names its inputs. Before round
+1, run the practices Self-review in code review: it commits its fixes and
+posts the `Self-review` comment before you build the round 1 diffs. Before each
 round, commit the candidate on the linked branch, as that section says. Then
 build the full diff in the review scratch directory. It holds every change
 since the merge base with the default branch. Build it for every round, because
@@ -173,12 +175,14 @@ folder, or when a link on it has a target outside the tree or more than 40
 links away. The folder's `MANIFEST` lists each checked path as `copied <path>`
 or `absent <path>`. When git or the command fails, the block writes no
 `MANIFEST`, prints an error, and exits with a non-zero status. Then do not
-dispatch the round; a failed read is not an absent file:
+dispatch the round; a failed read is not an absent file. Each run of the block
+makes a new folder with `mktemp -d` and removes nothing. A failed run leaves a
+folder without `MANIFEST`, which Teardown's worktree removal clears, so name
+the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
-inst="$scratch/code-review-<n>-round-<k>-base-instructions"
 prev="<previous-reviewed-head or empty>"
-rm -rf "$inst" && mkdir -p "$inst" && (
+inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
   { git diff --name-only --no-renames -z "$base" &&
       { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev"; } &&
@@ -203,7 +207,7 @@ rm -rf "$inst" && mkdir -p "$inst" && (
     esac
   done > "$inst/MANIFEST.part"
 ) && mv "$inst/MANIFEST.part" "$inst/MANIFEST" ||
-  { echo "base instructions: a read failed; $inst has no MANIFEST" >&2; false; }
+  { echo "base instructions: a read failed; ${inst:-the folder} has no MANIFEST" >&2; false; }
 ```
 
 Name the folder in every dispatch, because the reviewer reads instruction files
@@ -220,15 +224,18 @@ run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Post one comment per round: the blocks of the
 round, then the manager response to the previous round, as the contract's
 review loop says. Write the reviewer's repair record and rejection files from
-that response. While round 1 runs, run the practices Self-review in code
-review. While any round runs, do the practices Work during a round. Follow the
-practices Delegated work for each dispatch of a round and of its repairs.
+that response. Record the models of each round in the `Models` list of its
+manager response, from the runtime records that the contract names. While any
+round runs, do the practices Work during a round. Follow the practices
+Delegated work for each dispatch of a round and of its repairs.
 
-Before the next round, fix or reject every finding of the round, as the
-contract's Repairs says. A pass can carry MEDIUM and LOW findings. The posted
-comment is their record; do not change reviewed bytes for them. When a finding
-returns after a repair, redesign the fix yourself and ask the user only in the
-cases that item 5 of the contract's review loop names.
+After each code pass, apply the contract's Code pass: it decides whether the
+pass lands. A pass that lands changes no reviewed byte, and its pass response
+follows it as its own comment, as the contract's review loop says. Before the
+next round, fix or reject every finding of the round, as the contract's
+Repairs says. When a finding returns after a repair, redesign the fix yourself
+and ask the user only in the cases that item 5 of the contract's review loop
+names.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
@@ -247,7 +254,8 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`.
+Done when: `show <n>` reports `code=pass`, and that pass lands as the
+contract's Code pass says.
 
 ## Landing and reporting
 

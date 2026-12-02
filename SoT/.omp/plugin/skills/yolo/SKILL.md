@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "3c0835ec941ebda795a2cbc0377c5d5a713c79cb17363a1fd86daeedd634d7c4"
+  content_hash: "7eed8da5a86c811acaeb153fdeae30aa8ca83924df89523a8faa2820ac3f0a6d"
 ---
 
 # Yolo
@@ -196,10 +196,10 @@ instructions. Post one comment per round: the blocks of the round, then the
 manager response to the previous round, as the contract's review loop says.
 That comment counts as one round of the ceiling.
 
-Dispatch code review round 1 first, and run the practices Self-review in code
-review while it runs. Its `Self-review` comment does not count as a round of
-the ceiling. While any round runs, do the practices Work during a round. Follow
-the practices Delegated work for each dispatch of a round and of its repairs.
+Run the practices Self-review in code review before code review round 1, and
+dispatch round 1 only after its `Self-review` comment, which is not a round of
+the ceiling. While any round runs, do the practices Work during a round, and
+follow the practices Delegated work for each dispatch and each repair.
 
 Review plan edits after `plan=pass` as the contract's Phases and review
 comments says. The helper advises when an edit needs that round.
@@ -211,9 +211,10 @@ comments says. The helper advises when an edit needs that round.
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
-| Code `pass` from round 3 whose open findings are all `Unreached:` LOW findings | Land with the follow-up issue, as the contract's Round ceiling says |
-| Code `pass` with other MEDIUM or LOW findings | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 | Code `pass` with no open finding | Go to Landing |
+| Code `pass` from round 3 whose open findings all stay LOW after the reach and impact check, with no `Security` finding | Land with one follow-up issue, as the contract's Code pass says |
+| Code `pass` at the last round of the ceiling with an open MEDIUM finding, no `Security` finding, and no confirmed HIGH or CRITICAL finding | Land, and list the open findings in the run summary, as the contract's Code pass says |
+| Code `pass` with any other open finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a

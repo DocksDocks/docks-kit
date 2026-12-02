@@ -207,7 +207,9 @@ Run this review loop for plan review and for code review:
    From round 2, put the manager response to the previous round after the
    blocks. Never store a review in the body. Run the comment check below
    right before the post.
-3. Run `show <n>` and read the verdict. Stop on pass.
+3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
+   pass ends the loop only when it lands, as Code pass says; otherwise
+   continue with item 4.
 4. Otherwise reproduce each finding. Fix confirmed defects as Repairs says, and
    reject the others with evidence. Write the manager response to round k.
    Then start the next round.
@@ -238,17 +240,38 @@ these lists:
 - `Redesigned`: one entry per finding that returned after a repair (item 5):
   the new approach, the approaches that you rejected with their reasons, and
   the evidence. The finding also gets its `Repaired` line.
+- `Models`: the models of round k. For each dispatch of the round, write
+  `Reviewer model: <provider/model>, <agent>, lens <lens>` and
+  `Effort: <level>` from the runtime record of that dispatch. In omp, that
+  record is the `model` field of the task result, `provider/model:effort`.
+  `<lens>` is the lens of a panel dispatch, or the round mode (`full` or
+  `delta`). Then write `Intended route: <value>` from the agent model
+  settings, in omp `task.agentModelOverrides` and `modelRoles`. Write
+  `Fallback: none` when the runtime record equals the intended route, and
+  `Fallback: <intended> to <observed>` otherwise. Write
+  `Manager model: <provider/model>` once per response, from your own session
+  record: the model that your runtime reports to you. Write `unknown` for a
+  value that no runtime record shows. Never take a model from the reviewer
+  block or from configuration alone, because a runtime can fall back to
+  another model when the configured one fails.
 
-Write no bracketed severity in the response. When a run stops between rounds,
-at a block or before the question of item 5 or of the Round ceiling, first post
-the pending response as its own comment. A v4 plan can keep the separate
-repair and rejection comments of contract v4.
+Write no bracketed severity in the response. No line of the response starts
+with `critical`, `high`, `severity`, `plan review`, or `code review`, so that no
+response line reads as a severity or as a review kind. When a run stops between
+rounds, at a block or before the question of item 5 or of the Round ceiling,
+first post the pending response as its own comment. When a loop ends on a
+pass, post the manager response to that round as its own comment right after
+the pass: the pass response. When a code pass lands with open findings, its
+pass response also holds the rating of each open finding and, when Code pass
+creates one, the follow-up issue URL. A v4 plan can keep the separate repair
+and rejection comments of contract v4.
 
 Comment check: the helper counts a review or another record only when its
 author is the sole assignee of the issue. So right before each issue comment
 that the run posts with `gh`, such as a round comment, a pending response, a
-`Self-review` comment, or a merge record, compare `gh api user --jq .login`
-with every assigned actor, users and bots, of the issue:
+pass response, a `Self-review` comment, or a merge record, compare
+`gh api user --jq .login` with every assigned actor, users and bots, of the
+issue:
 
 ```bash
 gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){assignedActors(first:100){nodes{... on Actor{login}}}}}}' \
@@ -390,7 +413,8 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    record file that you write from that list.
 3. Before round k+1, account for every finding of round k: fixed in the
    `Repaired` list, or rejected in the `Rejected` list. Repair or reject each
-   finding that has neither.
+   finding that has neither. A code pass that lands needs no repair and no
+   rejection; Code pass says what its pass response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.
@@ -438,12 +462,20 @@ Start every panel dispatch with the same shared text: the paths, the issue
 number, the round number, and the plan export. Put the lens line last, so the
 runtime can reuse the prompt prefix.
 
+Before the repairs of a panel round, treat findings of different lens blocks
+whose file and line ranges overlap as candidate duplicates. Merge two reports
+only when the reproduction shows the same defect: the same failure and the
+same fix. The merged finding takes the highest severity of its reports and
+gets one `Repaired` or `Rejected` line. That line names each merged locator
+(round, lens, and line). Separate defects at one location keep their own
+evidence and their own `Repaired` or `Rejected` lines. The posted lens blocks
+stay unchanged.
+
 A later round k is a `delta` round only when all of these hold:
 
 - Round k-1 completed: every reviewer of that round returned a block with a
   verdict line for the round's reviewed head, and no block returned `blocked`.
-- Every change since that head repairs a finding of round k-1 or of the yolo
-  self-review.
+- Every change since that head repairs a finding of round k-1.
 - The delta diff is at most half the size of the full diff.
 
 Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A
@@ -465,6 +497,69 @@ before you request a verdict.
 Dispatch every lens and every delta round as the `code-reviewer` agent. A
 per-agent model setting, such as omp `task.agentModelOverrides.code-reviewer`,
 then applies to each of them.
+
+### Code pass
+
+Apply this rule to every code-review pass, with or without a grant. An open
+finding is a finding of the pass that the manager does not reject with
+evidence.
+
+1. A pass with no open finding lands.
+2. Before a pass lands with open findings, reproduce each open finding. Check
+   its reach and its impact with the Severity and verdict rubric of the
+   `code-reviewer` skill, also for a finding that the reviewer marked
+   `Unreached:`. Search again for callers, fixtures, and documented inputs
+   that reach the fault, such as a documented command that can pass an empty
+   value. Record the rating and its evidence for each open finding in the
+   manager response to that round.
+3. A pass with an open `Security` finding does not land in any run. A
+   `Security` finding never goes to a follow-up issue, also in a private
+   repository, because a private repository can become public. Fix the
+   finding and review again, or stop as Published text in Yolo runs says when
+   a write would make the finding public.
+4. From round 3, a pass without an open `Security` finding lands when every
+   open finding is still `LOW` after the check of item 2, with or without
+   `Unreached:`. Do not change reviewed bytes for these findings. List them in
+   one follow-up issue, as the rules below say, and under Open findings in the
+   run summary.
+5. At the last round of the phase's ceiling in a yolo run (Round ceiling), a
+   pass without an open `Security` finding also lands with open `MEDIUM`
+   findings when no confirmed `HIGH` or `CRITICAL` finding stands after the
+   check. List every open finding of that pass under Open findings in the run
+   summary. It gets no follow-up issue.
+6. Every other pass does not land. A confirmed `HIGH` or `CRITICAL` finding
+   gets a fix and another round in every round. Before the last round of the
+   ceiling, an open `MEDIUM` finding keeps the loop open. Continue the loop as
+   Repairs says: fix each reproduced finding, reject the others with evidence,
+   and review again.
+
+A replay on the plugin's benchmark that applied the rule of item 4 to every
+LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
+others, and no known defect escaped.
+
+Create at most one follow-up issue for each code-review loop, right before the
+pass response:
+
+1. On a resume, find the trusted comment that holds the manager response to
+   the landing round: its author is the sole assignee of the issue, as the
+   comment check says. When that response records a follow-up issue URL,
+   reuse the URL and create nothing. A comment by any other author is no
+   record, also when its text looks the same.
+2. Otherwise create the issue in the plan repository with
+   `gh issue create --repo <owner/repo>`. The title is
+   `Follow-up review findings (#<n>, code round <k>)`. The body links the plan
+   issue and lists each finding with its round, its locator, and its rating.
+   In the next tool call, run the comment check and post the pass response
+   with the line `Follow-up issue: <url>`.
+3. Close no issue. A stop between the create and the post leaves one issue
+   that no response records. Before the in-session final report, read the
+   cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
+   timeline). In that report only, name each issue of the plan repository
+   whose title holds `(#<n>, code round <k>)` and whose URL differs from the
+   recorded one, so that the user can check it. Ignore cross-references from
+   other repositories. Never name such an issue in the run summary or the pull
+   request body: the run summary is the pull request description, and such an
+   issue can be private.
 
 ## Helper commands and output
 
@@ -945,9 +1040,37 @@ for checks, with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
 
 ### Checks and merge
 
-Wait up to five minutes for checks to appear. Then wait for every check to
-finish, for example with `gh pr checks <pr> --repo <owner/repo> --watch`. A
-failed or cancelled check blocks the merge question until its fix passes code
+Wait for the required checks with finite async jobs. A job polls
+`gh pr checks <pr> --repo <owner/repo> --json name,state,bucket`, sleeps
+between polls, and prints one line for each poll at once. Classify a poll that
+exits 0 from its stdout only. The poll is failed when a check is in the `fail`
+or `cancel` bucket. Otherwise it is pending when a check is in the `pending`
+bucket, and it passed when every check is in the `pass` or `skipping` bucket.
+A poll that exits with a nonzero status and
+`no checks reported on the '<branch>' branch` on stderr prints `checks: none`.
+Any other nonzero exit is a query failure, which proves nothing. omp keeps the
+output that a job already printed when the job times out. Keep the latest
+classified result (`none`, pending, passed, or failed) across jobs as the last
+known state. A later query failure or timeout does not replace it.
+
+Two cutoffs run on one clock from the start of the wait, and nothing resets
+the clock. Wait up to five minutes for checks to appear. Once a check appears,
+wait up to 60 minutes from the same start for the checks to finish. Give each
+job an explicit `timeout` in whole seconds that fits in the time left before
+the active cutoff. The fit uses omp's effective timeout after both clamps:
+first the lower of 3600 seconds and a positive `tools.maxTimeout`, then the
+minimum of one second. With less than one second left, start no job, because
+a `timeout` of `0` disables the deadline. A poll that finishes a moment after
+a cutoff still counts as check evidence: the cutoffs bound the wait, and no
+cutoff can make the run merge without evidence. A job that omp ends at its
+deadline is a tool timeout, not a check result. At either cutoff, report the
+last known state, or report that the check status is unavailable when no poll
+was classified. A `none` state at the appearance cutoff allows the rule for a
+repository without configured checks below only with separate proof that the
+repository has no configured checks; otherwise report that no check appeared.
+Never merge without check evidence.
+
+A failed or cancelled check blocks the merge question until its fix passes code
 review. After you push the fix, update the body as Checklist says before you
 wait for checks again. If the repository has no configured checks, use the
 green local gate as the check result and say so in the merge question.
@@ -1471,8 +1594,12 @@ hooks. When it passes, use these commands instead:
 2. Find the plan's branch again and read its name. Run the Branch check of
    Linked branch for it.
 3. Run `git fetch origin <branch>`.
-4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is
-   `${XDG_DATA_HOME:-$HOME/.local/share}/agent-worktrees/<repository-name>/issue-<n>`.
+4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is the
+   literal absolute path
+   `<data>/agent-worktrees/<repository-name>/issue-<n>`. `<data>` is the
+   output of `printenv XDG_DATA_HOME`, or `.local/share` under the output of
+   `printenv HOME` when the first command prints nothing. Write the path out
+   in full, without a shell expansion.
 5. Run the worktree check of Worktree hooks in that worktree.
 
 When a check of Worktree hooks fails or prints a hook, follow its item 3. Set
@@ -1482,31 +1609,17 @@ durable records.
 
 ### Round ceiling
 
-Each review phase gets its ceiling (review loop item 5) without a question. In
-code review, fix every reproduced finding of every severity before the next
-round. A code-review pass lands with open findings only in the two cases below.
-Reject a finding only with evidence, posted as the review loop says.
-
-From code-review round 3, a pass whose open findings are all unreached LOW
-findings lands. The code reviewer marks such a finding `Unreached:` when no
-current caller, fixture, or documented input reaches the fault (the
-`code-reviewer` skill, Severity and verdict). Check that claim when you
-reproduce the finding; when something does reach the fault, fix it and review
-again. Do not change reviewed bytes for the unreached findings. Before you
-write the run summary, list them in one follow-up issue that links the plan
-issue (`gh issue create --repo <owner/repo>`), and list them under Open
-findings in the run summary. A replay on the plugin's benchmark that applied
-this rule to every LOW finding, not only to unreached ones, removed at most 3
-of 73 rounds in one arm and 0 to 2 rounds in the others, and no known defect
-escaped.
+Each review phase gets its ceiling (review loop item 5) without a question.
+Code pass in Phases and review comments decides which code-review pass lands,
+also at the last round of the ceiling. Reject a finding only with evidence,
+posted as the review loop says.
 
 A phase stalls as review loop item 5 says: the last round of the phase's
 ceiling ends without a pass, the same finding returns after two different
-approaches, or dispatch fails twice without a relevant change. Landing stalls
-when the same pull-request check still fails after the third fix attempt, as
-Checks and merge says. When the last round of the phase's ceiling ends on a
-code-review pass that still lists MEDIUM or LOW findings, land, and list those
-findings in the run summary.
+approaches, or dispatch fails twice without a relevant change. A code-review
+pass at the last round of the ceiling that does not land under Code pass also
+stalls the phase. Landing stalls when the same pull-request check still fails
+after the third fix attempt, as Checks and merge says.
 
 On a stall, apply the Stall rule of Delegated decisions first. When it asks,
 run Work preservation first, when implementation changed files. Then ask once,
@@ -1705,7 +1818,8 @@ An ultra-yolo run asks no stall question. On each stall of any kind (the last
 round of a ceiling, a returning finding, a dispatch failure, or a check that
 stays red), apply steps 1 to 3 of the Stall rule while an untried approach has
 evidence. Reject a finding only with evidence against the finding itself,
-never because fixes failed. A phase advances only on a recorded pass. When no
+never because fixes failed. A plan phase advances only on a recorded pass, and
+a code phase only on a pass that lands under Code pass. When no
 untried approach has evidence, run Work preservation, set the plan `blocked`
 with the stall reason, run Teardown's exit without a merge, and report. Ask no
 question.

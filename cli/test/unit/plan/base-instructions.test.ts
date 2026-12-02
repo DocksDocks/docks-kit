@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
@@ -426,22 +426,26 @@ function missingHelperEnv(): Env {
   return { PATH: path.join(delimiter) };
 }
 
-// Runs the plan-manager base-instructions block in `repo` for round 1.
+// Runs the plan-manager base-instructions block in `repo` for round 1. The block makes a new folder with
+// `mktemp -d` in the review scratch folder, which the first block of phase 6 makes.
 function buildFolder(
   { root, repo, base, env }: Repo,
   extraEnv: Env = {},
 ): { readonly result: SpawnSyncReturns<string>; readonly folder: string } {
-  const block = skillSnippet("plan-manager", '-base-instructions"').replace(
+  const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX").replace(
     'prev="<previous-reviewed-head or empty>"',
     'prev=""',
   );
   expect(block.includes('prev=""'), "the block sets prev").toBe(true);
   const scratch = join(root, "scratch");
-  const result = sh(repo, `scratch='${scratch}'\nbase='${base}'\n${block}`, {
-    ...env,
-    ...extraEnv,
-  });
-  return { result, folder: join(scratch, "code-review-<n>-round-<k>-base-instructions") };
+  mkdirSync(scratch, { recursive: true });
+  const instFile = join(root, "inst-path");
+  const script = `scratch='${scratch}'\nbase='${base}'\n${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
+  const result = sh(repo, script, { ...env, ...extraEnv });
+  const folder = readFileSync(instFile, "utf8");
+  expect(basename(folder)).toMatch(/^code-review-<n>-round-<k>-base-instructions\.\w{6}$/);
+  expect(dirname(folder)).toBe(scratch);
+  return { result, folder };
 }
 
 // The code-review base read of `file` at the fixed point `base`.

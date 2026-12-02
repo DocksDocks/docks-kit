@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "83231a0ae93efec04106fa0ff0baf94e10ccb88a27200267184d82e50df18525"
+  content_hash: "83b1dcede7f5d1b1f8417ca05ed0dcaf802cea57f01c6dd932455d6da96d05c1"
 ---
 
 # Ultra-yolo
@@ -134,10 +134,11 @@ as the contract's Ended grant says.
 
 ## Review loops
 
-Follow the yolo Review loops with one change. On each stall, apply the
-contract's Stalls: steps 1 to 3 of the Stall rule while an untried approach has
-evidence, then block without a question. A phase advances only on a recorded
-pass.
+Follow the yolo Review loops, with the contract's Code pass for each code
+pass, and with one change. On each stall, apply the contract's Stalls: steps 1
+to 3 of the Stall rule while an untried approach has evidence, then block
+without a question. A plan phase advances only on a recorded pass, and a code
+phase only on a pass that lands under Code pass.
 
 ## Landing
 
