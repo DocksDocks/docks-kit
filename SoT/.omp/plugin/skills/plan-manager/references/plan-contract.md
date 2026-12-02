@@ -1112,8 +1112,8 @@ An infrastructure re-run is the one exception to that fix path. It applies
 only when the landing rules of the repository allow a re-run of failed jobs,
 every failed job of the run failed outside the candidate (it got no runner or
 lost its runner, and no step of the candidate failed; an aggregate check that
-failed only because of those jobs does not count), and the head and base still
-match the review. Re-run those jobs on the same run. An infrastructure re-run
+checks out no code and decides only from its dependencies does not count), and
+the head and base still match the review. Re-run those jobs on the same run. An infrastructure re-run
 needs no fix, no code review, no push, and no Checklist rebuild. Record the
 run, its attempt before the request, and each failed job with its conclusion,
 its runner, and its started steps. Then wait, within the same 60-minute cutoff

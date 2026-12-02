@@ -64,10 +64,10 @@ If the head or base changes, or the run fails, convert the PR back to draft
 (`gh pr ready <pr> --undo`). Repeat the update, review and request. A failed or
 timed-out step of the candidate and a failed `request` job always take this
 path. The one exception is a run whose failed jobs all got no runner or lost
-their runner, with no failed step of the candidate; **Full CI**, which fails
-because of them, does not count. Those jobs can run again on the same run
-while the head and base match the review. `AGENTS.md` (Landing changes) has
-the full rule.
+their runner, with no failed step of the candidate; **Full CI**, which checks
+out no code and only reads their results, does not count. Those jobs can run
+again on the same run while the head and base match the review. `AGENTS.md`
+(Landing changes) has the full rule.
 After the run completes, save the attempt number and the `databaseId` of each
 job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
 with `gh run rerun --job <databaseId>`, or several jobs with
