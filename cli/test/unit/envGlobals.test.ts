@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 
-import { runEngineNative } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import {
   makePlatform,
@@ -11,6 +11,7 @@ import {
   type EngineServices,
   type Logger,
 } from "../../src/engine-native/services";
+import { runEngine } from "../lib/engineRun";
 
 interface LogRecord {
   readonly level: "change" | "verbose" | "warn" | "err" | "echo";
@@ -26,11 +27,12 @@ function stubServices(records: Array<LogRecord>): EngineServices {
     warn: (message) => void records.push({ level: "warn", message }),
     err: (message) => void records.push({ level: "err", message }),
     echo: (message) => void records.push({ level: "echo", message }),
-    acquireTerminal: () => ({
-      update: () => {},
-      withExclusive: async (action) => await action(),
-      release: () => {},
-    }),
+    acquireTerminal: () =>
+      Effect.succeed({
+        update: () => {},
+        withExclusive: (action) => action,
+        release: () => {},
+      }),
   };
   const platform = makePlatform("linux");
   const deps: DependencyManager = {
@@ -79,14 +81,12 @@ describe("engine env globals", () => {
     const advice = "Restart omp to load any refreshed plugins, skills, or tools.";
 
     const publicRecords: Array<LogRecord> = [];
-    expect(await runEngineNative(["sync", "--dry-run"], stubServices(publicRecords))).toBe(0);
+    expect(await runEngine(["sync", "--dry-run"], stubServices(publicRecords))).toBe(0);
     expect(publicRecords.some(({ message }) => message === advice)).toBe(false);
 
     const rawRecords: Array<LogRecord> = [];
     expect(
-      await runEngineNative(["sync", "--dry-run"], stubServices(rawRecords), {
-        envGlobals: true,
-      }),
+      await runEngine(["sync", "--dry-run"], stubServices(rawRecords), { envGlobals: true }),
     ).toBe(0);
     expect(rawRecords.some(({ message }) => message === advice)).toBe(true);
   });
@@ -94,9 +94,7 @@ describe("engine env globals", () => {
   it("ignores flags when selecting a toolchain operation", async () => {
     const records: Array<LogRecord> = [];
 
-    expect(await runEngineNative(["toolchain", "--verbose", "ensure"], stubServices(records))).toBe(
-      2,
-    );
+    expect(await runEngine(["toolchain", "--verbose", "ensure"], stubServices(records))).toBe(2);
     expect(records).toEqual([{ level: "err", message: "Usage: toolchain ensure <tool>" }]);
   });
 });

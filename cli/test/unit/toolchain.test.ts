@@ -1,16 +1,23 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Ctx } from "../../src/engine-native";
+import { EngineContext } from "../../src/engine-native/engineCtx";
 import { modeToolchain } from "../../src/engine-native/modes";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
 import { BUN_RUNTIME } from "../lib/cliEntry";
+import { runEngine } from "../lib/engineRun";
 import { runPublicCli } from "../lib/goldenExecution";
 import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
+
+/** Run the toolchain mode `args` in the run context `ctx`. */
+const runMode = (ctx: Ctx, args: ReadonlyArray<string>): Promise<number> =>
+  Effect.runPromise(modeToolchain(args).pipe(Effect.provideService(EngineContext, ctx)));
 
 afterAll(cleanupTemporaryDirs);
 
@@ -199,7 +206,7 @@ describe("public toolchain ensure", () => {
         },
       } as unknown as Ctx;
 
-      expect(await modeToolchain(ctx, ["ensure", "bun", "--verbose"])).toBe(0);
+      expect(await runMode(ctx, ["ensure", "bun", "--verbose"])).toBe(0);
       expect(stderr.map(stripVTControlCharacters)).toEqual([`[ok] bun present (${description})\n`]);
     },
   );
@@ -223,7 +230,7 @@ describe("public toolchain ensure", () => {
       },
     } as unknown as Ctx;
 
-    expect(await modeToolchain(ctx, ["ensure", "bun"])).toBe(0);
+    expect(await runMode(ctx, ["ensure", "bun"])).toBe(0);
     expect(stderr.map(stripVTControlCharacters)).toEqual([
       `[warn] bun 1.4.0 is below the kit floor ${floorVersion("bun")}; run bun upgrade\n`,
     ]);
@@ -255,17 +262,14 @@ describe("engine toolchain argument errors", () => {
   ])("exits 2 for $args without printing a report", async ({ args, diagnostic }) => {
     const stdout: Array<string> = [];
     const stderr: Array<string> = [];
-    const ctx = {
-      home: "/unused-invalid-toolchain-home",
-      services: makeEngineServices({
-        sinks: {
-          stdout: (chunk) => void stdout.push(chunk),
-          stderr: (chunk) => void stderr.push(chunk),
-        },
-      }),
-    } as Ctx;
+    const services = makeEngineServices({
+      sinks: {
+        stdout: (chunk) => void stdout.push(chunk),
+        stderr: (chunk) => void stderr.push(chunk),
+      },
+    });
 
-    expect(await modeToolchain(ctx, args)).toBe(2);
+    expect(await runEngine(["toolchain", ...args], services)).toBe(2);
     expect(stdout).toEqual([]);
     expect(stderr).toEqual([expect.stringContaining(diagnostic)]);
   });

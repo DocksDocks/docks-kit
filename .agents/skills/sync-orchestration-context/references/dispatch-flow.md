@@ -26,13 +26,24 @@
     |-- bun install --frozen-lockfile when node_modules/effect is absent
     `-- bun cli/src/main.ts "$@"
         |-- DOCKS_KIT_ENGINE=native-raw
-        |   `-- runEngineNative(rawArgs, undefined, { envGlobals: true })
+        |   `-- runEngineNative(rawArgs, { envGlobals: true })   run with the live layers and
+        |                                                         BunServices.layer
         `-- prepareArgv(argv)                        argv.ts; argvValidate.ts rejects with exit 2
             `-- Effect CLI root command                 subcommands: argv.ts COMMANDS
                 `-- mutating commands call engine(args)
                     `-- cli/src/engine.ts
-                        `-- runEngineNative(args, services, { envGlobals: false })
+                        `-- yield* runEngineNative(args, { envGlobals: false })
 ```
+
+`runEngineNative` is an Effect that succeeds with the exit code. Its services
+come from the layers that `main.ts` provides (`cli/src/services.ts
+engineServicesLayer` and `BunServices.layer`); it takes no services
+parameter. A failed run (`index.ts EngineFailure`) or a defect, such as a
+stream write error, prints the message of the original failure:
+`engine.ts engineFailureDetail` gives it to the `CliError.UserError` of the
+public seam and to the `docks-kit raw operation '<operation>' failed:` line of
+the raw channel.
+(verify: `bunx vitest run cli/test/unit/engine.test.ts -t "maps a defect of the run"`)
 
 `kitHome()` (`kitHome.ts resolveKitHome`) identifies a kit root by a
 `package.json` whose `name` is `docks-kit`. It checks `DOCKS_KIT_HOME` first.
@@ -48,36 +59,52 @@ from the current directory.
 ## Sync Execution Order
 
 ```text
-runEngineNative(argv, services?, options?)        index.ts
-|-- makeCtx(services, { envGlobals })             engineCtx.ts; env globals only when true
-`-- switch (argv[0])
-    |-- toolchain -> modeToolchain(ctx, args)     modes.ts; no lock
-    `-- sync/default -> engineSync(ctx, args)     syncDispatch.ts
-        |-- parseArgs(ctx, args)                  flags only, before any lock; any other
-        |                                         word: Unknown arg, exit 2; -h, --help: exit 0
-        |-- withSyncLock(ctx, ...)                ~/.cache/docks-kit/sync-lock.db; none when
-        |                                         ctx.dryRun (--dry-run or DRY_RUN); held
-        |                                         past the wait bound: held line, returns 1
-        |-- ompWriteFolders(ctx)                  resolved once, before the locks; ompSync
-        |                                         and its omp children use the result
-        |-- withFolderLocks(ctx, folders, ...)    <folder>/.docks-kit-sync-lock.db of the
-        |                                         ompWriteFolders agent and data root
-        |                                         folders; canonical, sorted
-        |                                         ancestor-first; a missing folder is made
-        |                                         under the locks of its ancestors in the
-        |                                         set; none in a dry run
-        `-- runPipeline(ctx, omp)
-            |-- ompSync(ctx, omp)                 ompSync.ts; on a rejection, runPipeline
-            |                                     prints the "--- Failures ---" ledger and
-            |                                     rethrows
-            |-- "--- Sync complete ---" summary
-            |-- omp next steps
-            `-- "--- Failures ---" ledger when recordFailure ran; returns 1
-        releaseKitLock of each lock in finally
+runEngineNative(argv, options?)                   index.ts; an Effect
+|-- makeCtx({ logger, deps, platform }, ...)     engineCtx.ts; env globals only when true;
+|                                                 kitHome() failure: KitHomeInvalid
+|-- mode selection in index.ts runEngineNative, with EngineContext = ctx
+|   |-- toolchain -> modeToolchain(args)          modes.ts; no lock
+|   `-- sync/default -> engineSync(args)          syncDispatch.ts
+|       |-- parseArgs(args)                       flags only, before any lock; any other
+|       |                                         word: UsageRefused; -h, --help: HelpShown
+|       |-- dry run (--dry-run or DRY_RUN): ompWriteFolders, then runPipeline; no lock
+|       `-- Effect.scoped, one scope for every lock
+|           |-- sync lock                         ~/.cache/docks-kit/sync-lock.db; invalid
+|           |                                     wait: LockWaitInvalid
+|           |-- ompWriteFolders()                 resolved once, under the sync lock; ompSync
+|           |                                     and its omp children use the result
+|           |-- folder locks                      <folder>/.docks-kit-sync-lock.db of the
+|           |                                     ompWriteFolders agent and data root
+|           |                                     folders; canonical, sorted
+|           |                                     ancestor-first; a missing folder is made
+|           |                                     under the locks of its ancestors in the
+|           |                                     set
+|           `-- runPipeline(omp)
+|               |-- ompSync(omp)                  ompSync.ts; a failure skips the summary; the
+|               |                                 Effect.onError handler of runPipeline
+|               |                                 prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only;
+|               |                                 the failure ends the run
+|               |-- "--- Sync complete ---" summary
+|               |-- omp next steps
+|               `-- "--- Failures ---" ledger when recordFailure ran; returns 1
+|           the scope releases each lock: after the run, a failure, or an interrupt;
+|           KitLockHeld: held line, returns 1
+`-- HelpShown: 0; UsageRefused and LockWaitInvalid: the message, then 2
 ```
 
+Each call from this Effect code into a module that a later child of plan
+#290 moves (`bun.ts`, `ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
+`ompRemovals.ts`, `ompPaths.ts`, `toolchain.ts`, `home.ts`, `../kitHome.ts`) goes through
+`bridge.ts bridgeSync` or `bridgePromise`. A bridged step runs without
+interruption, so an interrupt of a sync waits until the pass settles, and
+the scope keeps the sync lock and the folder locks until then; a throw or a
+rejection is `LegacyStepFailed`. The ledger stays a plain append
+(`failures.ts recordFailure`), which the Effect code calls through
+`Effect.sync`.
+(verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted bridged pass settles"`)
+
 `ompSync` owns its step order. Read the function body, not a copy here
-(verify: `sed -n '/^export async function ompSync/,/^}/p' cli/src/engine-native/ompSync.ts`).
+(verify: `sed -n '/^export const ompSync/,/^});/p' cli/src/engine-native/ompSync.ts`).
 The order rules that matter:
 
 - `ompSync` starts with `bun.ts bunBootstrap`, which is memoized on

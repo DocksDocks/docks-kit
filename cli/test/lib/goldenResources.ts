@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
+import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
 
 export const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const FIXTURES_DIR = join(REPO_DIR, "cli", "test", "fixtures");
@@ -255,22 +256,53 @@ function reportTemporaryDirCleanup(): void {
   for (const problem of removeTemporaryDirs()) console.error(problem);
 }
 
-function handleSigint(): void {
-  try {
-    reportTemporaryDirCleanup();
-  } finally {
-    process.off("SIGINT", handleSigint);
-    process.kill(process.pid, "SIGINT");
+/**
+ * Work that a test file registers to run on the signal path before the
+ * temporary folders go, such as stopping the processes that still use them.
+ */
+const BEFORE_REMOVAL = new Set<() => Promise<void>>();
+
+/** How long the signal path waits for the registered work before it removes the folders. */
+const BEFORE_REMOVAL_BOUND_MS = 2_000;
+
+/**
+ * Register `stop` to run, and be awaited for up to two seconds, when a
+ * SIGINT or SIGTERM ends the worker, before its temporary folders are removed.
+ */
+export function registerBeforeTemporaryDirRemoval(stop: () => Promise<void>): void {
+  BEFORE_REMOVAL.add(stop);
+}
+
+/** Remove the temporary folders, then raise `signal` again without this handler. */
+function endOnSignal(signal: "SIGINT" | "SIGTERM", handler: () => void): void {
+  const finish = (): void => {
+    try {
+      reportTemporaryDirCleanup();
+    } finally {
+      process.off(signal, handler);
+      process.kill(process.pid, signal);
+    }
+  };
+  if (BEFORE_REMOVAL.size === 0) {
+    finish();
+    return;
   }
+  const { promise: bound, resolve: endWait } = Promise.withResolvers<void>();
+  const timer = setTimeout(endWait, BEFORE_REMOVAL_BOUND_MS);
+  // Each call starts inside the promise, so a synchronous throw cannot skip the removal.
+  const stopping = [...BEFORE_REMOVAL].map((stop) => Promise.resolve().then(stop));
+  void Promise.race([Promise.allSettled(stopping), bound]).then(() => {
+    clearTimeout(timer);
+    finish();
+  });
+}
+
+function handleSigint(): void {
+  endOnSignal("SIGINT", handleSigint);
 }
 
 function handleSigterm(): void {
-  try {
-    reportTemporaryDirCleanup();
-  } finally {
-    process.off("SIGTERM", handleSigterm);
-    process.kill(process.pid, "SIGTERM");
-  }
+  endOnSignal("SIGTERM", handleSigterm);
 }
 
 sweepStaleTemporaryDirs();
@@ -365,14 +397,64 @@ export function readStubHost(stubDir: string): string {
 }
 
 /**
+ * The ticket code of a stub of a supervised fixture (`supervisedRun.ts`).
+ *
+ * At startup, in this order: the stub creates its ticket exclusively, and
+ * ends nonzero without its body when it cannot, so the engine sees a failed
+ * tool; it arms its exit action; it writes its pid into the ticket and closes
+ * it; it records its start as `<id>.started`. Then its body runs.
+ *
+ * On every exit path, its one exit action renames the ticket to its exit
+ * record `<id>.stub-exited`, which releases the ticket and publishes the
+ * record in one step. When that rename fails, the ticket stays and keeps the
+ * root from removal.
+ */
+function supervisedStubPrelude(folders: {
+  readonly tickets: string;
+  readonly records: string;
+}): string {
+  return `import { randomUUID } from "node:crypto"
+import { closeSync, openSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const stubId = randomUUID()
+const ticket = join(${JSON.stringify(folders.tickets)}, stubId)
+const records = ${JSON.stringify(folders.records)}
+let held
+try {
+  held = openSync(ticket, "wx")
+} catch (error) {
+  process.stderr.write(\`golden stub: no ticket in a closed or failed fixture: \${String(error)}\\n\`)
+  process.exit(1)
+}
+process.on("exit", () => {
+  try {
+    renameSync(ticket, join(records, \`\${stubId}${STUB_EXITED_SUFFIX}\`))
+  } catch (error) {
+    process.stderr.write(\`golden stub: the ticket \${ticket} stays: \${String(error)}\\n\`)
+  }
+})
+writeFileSync(held, \`\${process.pid}\\n\`)
+closeSync(held)
+writeFileSync(join(records, \`\${stubId}${STUB_STARTED_SUFFIX}\`), \`\${process.pid}\\n\`)`;
+}
+
+/**
  * `overrides` replaces a stub's JavaScript body per test row; `null` omits the
  * stub entirely (tool missing). `opts.nativeHost` must match the run helper the
  * stubs are handed to: the launcher form is the host's, so a Linux-preloaded
  * child needs extensionless launchers even when recording on Windows.
+ * `opts.dir` plants the stubs in an existing folder that the caller owns;
+ * else they go to a new registered temporary folder. `opts.supervised` makes
+ * each stub hold a ticket in the folders of a supervised fixture root
+ * (`supervisedRun.ts`); other stubs carry no ticket code.
  */
 export function makeStubDir(
   overrides: Record<string, string | null> = {},
-  opts: { readonly nativeHost?: boolean } = {},
+  opts: {
+    readonly nativeHost?: boolean;
+    readonly dir?: string;
+    readonly supervised?: { readonly tickets: string; readonly records: string };
+  } = {},
 ): string {
   const unknownNames = Object.keys(overrides)
     .filter((name) => !Object.hasOwn(STUB_BODIES, name))
@@ -381,7 +463,7 @@ export function makeStubDir(
     throw new Error(`Unknown golden stub override(s): ${unknownNames.join(", ")}`);
   }
   const hostId = childHostId(opts.nativeHost === true);
-  const dir = temporaryDir("golden-stubs-");
+  const dir = opts.dir ?? temporaryDir("golden-stubs-");
   writeFileSync(join(dir, STUB_HOST_MARKER), `${hostId}\n`);
   const runnerPath = join(dir, "golden-stub-runner.mjs");
   const cases: Array<string> = [];
@@ -393,6 +475,7 @@ export function makeStubDir(
   writeFileSync(
     runnerPath,
     `import { appendFileSync } from "node:fs"
+${opts.supervised === undefined ? "" : supervisedStubPrelude(opts.supervised)}
 const [name, ...args] = process.argv.slice(2)
 const argvLog = process.env["GOLDEN_ARGV_LOG"]
 if (argvLog !== undefined) appendFileSync(argvLog, \`\${name}\\t\${args.join(" ")}\\n\`)

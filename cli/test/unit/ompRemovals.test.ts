@@ -34,6 +34,8 @@ vi.mock("../../src/engine-native/bun", () => ({
   bunBootstrap: async () => ({ kind: "ready", executable: "bun" }),
 }));
 
+import { Effect } from "effect";
+import { EngineContext } from "../../src/engine-native/engineCtx";
 import { syncOmpModelRemovals, syncOmpRemovals } from "../../src/engine-native/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
@@ -119,7 +121,9 @@ async function runOmpSync(root: string): Promise<void> {
 
   try {
     const ctx = { ...testCtx(root), home: root };
-    await ompSync(ctx, ompWriteFolders(ctx));
+    await Effect.runPromise(
+      Effect.flatMap(ompWriteFolders(), ompSync).pipe(Effect.provideService(EngineContext, ctx)),
+    );
   } finally {
     for (const [key, value] of Object.entries(restore)) {
       if (value === undefined) delete process.env[key];

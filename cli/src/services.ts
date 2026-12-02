@@ -1,8 +1,9 @@
 /**
- * Effect rim over the engine's injectable capabilities: Context.Tags with
+ * Effect rim over the engine's injectable capabilities: Context.Services with
  * live layers built from the shared factory (engine-native/services.ts) plus
- * named test-layer constructors. Composed ONCE at main.ts — command code
- * accesses services via `yield*`, never by re-providing.
+ * named test-layer constructors. Composed ONCE at main.ts, for the public CLI
+ * and the raw golden channel — command code accesses services via `yield*`,
+ * never by re-providing.
  */
 import { Context, Layer } from "effect";
 import { makeLogger, type Logger, type LoggerSinks } from "./engine-native/logger";
@@ -10,6 +11,7 @@ import {
   makeEngineServices,
   makePlatform,
   type DependencyManager,
+  type EngineServices,
   type Platform,
 } from "./engine-native/services";
 
@@ -24,12 +26,17 @@ export class PlatformService extends Context.Service<PlatformService, Platform>(
   "docks-kit/Platform",
 ) {}
 
-const live = makeEngineServices();
+/** The three engine services of `services` as one layer. */
+export const engineServicesLayer = (
+  services: EngineServices,
+): Layer.Layer<LoggerService | DependencyManagerService | PlatformService> =>
+  Layer.mergeAll(
+    Layer.succeed(LoggerService, services.logger),
+    Layer.succeed(DependencyManagerService, services.deps),
+    Layer.succeed(PlatformService, services.platform),
+  );
 
-export const LoggerLive = Layer.succeed(LoggerService, live.logger);
-export const DependencyManagerLive = Layer.succeed(DependencyManagerService, live.deps);
-export const PlatformLive = Layer.succeed(PlatformService, live.platform);
-export const EngineServicesLive = Layer.mergeAll(LoggerLive, DependencyManagerLive, PlatformLive);
+export const EngineServicesLive = engineServicesLayer(makeEngineServices());
 
 export const LoggerTest = (sinks: LoggerSinks): Layer.Layer<LoggerService> =>
   Layer.succeed(LoggerService, makeLogger(sinks));

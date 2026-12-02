@@ -28,12 +28,12 @@ metadata:
     - path: cli/src/engine-native/processes.ts
       lines: "1-16"
     - path: cli/src/engine-native/logger.ts
-      lines: "1-192"
+      lines: "1-275"
     - path: cli/src/engine-native/services.ts
       lines: "1-88"
     - path: cli/src/services.ts
       lines: "1-42"
-  updated: "2026-11-23"
+  updated: "2026-12-01"
 ---
 
 # Host Platform Layer
@@ -49,7 +49,7 @@ Rewrite a user file through `atomicWrite.ts replaceFile`. It keeps a symlinked t
 </constraint>
 
 <constraint>
-Run an inherited-stdio child (installer, sudo prompt) inside `ctx.terminalLease?.withExclusive`. Do not nest `withExclusive`.
+Run an inherited-stdio child (installer, sudo prompt) as an Effect passed to `ctx.terminalLease.withExclusive`, and yield the Effect that it returns; with no lease, run the child Effect directly. Do not nest `withExclusive`: a nested call fails with `LeaseReentered`.
 </constraint>
 
 ## When to Use

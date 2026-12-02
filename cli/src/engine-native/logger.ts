@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { Context, Effect, Schema, Semaphore, type Scope } from "effect";
 
 /**
  * Leveled stderr logger, one run-scoped terminal lease, and stdout data
@@ -11,11 +11,46 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface TerminalLease {
   /** Replace the coordinator-owned transient line. */
   readonly update: (message: string) => void;
-  /** Serialize actions admitted by this lease. After release, new actions bypass its queue. */
-  readonly withExclusive: <T>(action: () => T | Promise<T>) => Promise<T>;
-  /** Restore ordinary progress without waiting for actions already admitted by this lease. */
+  /**
+   * Run `action` as a terminal-exclusive section, one section of this lease
+   * at a time. After release, a new section runs at once, outside the queue.
+   * A section that starts another section of the same logger fails with
+   * `LeaseReentered` before it waits, so it cannot wait on itself.
+   */
+  readonly withExclusive: <A, E, R>(
+    action: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | LeaseReentered, R>;
+  /** Restore ordinary progress without waiting for sections already admitted by this lease. */
   readonly release: () => void;
 }
+
+/** A second terminal lease of a logger while the first is held. */
+export class LeaseHeld extends Schema.TaggedError<LeaseHeld, { readonly brand: unique symbol }>()(
+  "LeaseHeld",
+  { message: Schema.String },
+) {}
+
+/** A terminal-exclusive section started another section of the same logger. */
+export class LeaseReentered extends Schema.TaggedError<
+  LeaseReentered,
+  { readonly brand: unique symbol }
+>()("LeaseReentered", { message: Schema.String }) {}
+
+/** One terminal-exclusive section: the logger that runs it, and whether it still runs. */
+interface ExclusiveSection {
+  readonly owner: object;
+  active: boolean;
+}
+
+/**
+ * The terminal-exclusive sections that the current fiber runs in, of any
+ * logger. A fiber forked inside a section inherits the list, and the section
+ * ends its own entry when it ends, so a fiber that outlives it is not refused.
+ */
+const ExclusiveSections = Context.Reference<ReadonlyArray<ExclusiveSection>>(
+  "docks-kit/engine-native/logger/ExclusiveSections",
+  { defaultValue: () => [] },
+);
 
 export interface Logger {
   /** `[ok]` green — an operation actually mutated something. Always visible. */
@@ -30,8 +65,13 @@ export interface Logger {
   readonly err: (msg: string) => void;
   /** stdout data line (dry-run report, summary, usage) — never filtered. */
   readonly echo: (line: string) => void;
-  /** Acquire the run-scoped coordinator lease for terminal progress and input. */
-  readonly acquireTerminal: (message: string) => TerminalLease;
+  /**
+   * Hold the run-scoped coordinator lease for terminal progress and input
+   * until the scope closes. Fails with `LeaseHeld` while another lease is held.
+   */
+  readonly acquireTerminal: (
+    message: string,
+  ) => Effect.Effect<TerminalLease, LeaseHeld, Scope.Scope>;
 }
 
 export interface LoggerSinks {
@@ -77,7 +117,8 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   let progressPending = false;
   let activeLease: TerminalLease | undefined;
   let bufferedWrites: Array<() => void> | undefined;
-  const exclusiveContext = new AsyncLocalStorage<{ active: boolean }>();
+  // Identifies the sections of this logger in `ExclusiveSections`.
+  const exclusiveOwner = {};
 
   const eraseProgress = (): void => {
     if (!progressPending || progressWrite === undefined) return;
@@ -102,6 +143,8 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     write();
   };
   const flushDurable = (writes: Array<() => void>): void => {
+    // A sink can throw any value, `undefined` included, so the flag records the throw.
+    let failed = false;
     let firstError: unknown;
     // Drain in batches: sinks can append more writes while the current batch runs.
     while (writes.length > 0) {
@@ -109,55 +152,74 @@ export function makeLogger(sinks: LoggerSinks): Logger {
         try {
           write();
         } catch (error) {
-          firstError ??= error;
+          if (!failed) firstError = error;
+          failed = true;
         }
       }
     }
-    if (firstError !== undefined) throw firstError;
+    if (failed) throw firstError;
   };
   const ok = (msg: string): void => {
     writeDurable(() => errWrite(`\x1b[1;32m[ok]\x1b[0m ${msg}\n`));
   };
 
-  const acquireTerminal = (message: string): TerminalLease => {
-    if (activeLease !== undefined) throw new Error("terminal lease already acquired");
-
+  const openLease = (message: string, permit: Semaphore.Semaphore): TerminalLease => {
     let coordinatorMessage = message;
-    let exclusiveTail = Promise.resolve();
     let exclusivePending = 0;
+    // The section holds the permit from its first buffered write to its flush.
+    const section = <A, E, R>(action: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      permit.withPermits(1)(
+        Effect.acquireUseRelease(
+          Effect.sync((): ExclusiveSection => {
+            eraseProgress();
+            bufferedWrites ??= [];
+            return { owner: exclusiveOwner, active: true };
+          }),
+          (entered) =>
+            Effect.flatMap(ExclusiveSections, (sections) =>
+              Effect.provideService(action, ExclusiveSections, [...sections, entered]),
+            ),
+          (entered) =>
+            Effect.sync(() => {
+              entered.active = false;
+              try {
+                if (bufferedWrites !== undefined) flushDurable(bufferedWrites);
+              } finally {
+                bufferedWrites = undefined;
+              }
+            }),
+        ),
+      );
     const lease: TerminalLease = {
       update: (nextMessage) => {
         if (activeLease !== lease) return;
         coordinatorMessage = nextMessage;
         if (exclusivePending === 0) drawProgress(coordinatorMessage);
       },
-      withExclusive: async <T>(action: () => T | Promise<T>): Promise<T> => {
-        if (exclusiveContext.getStore()?.active === true) {
-          throw new Error("terminal lease withExclusive cannot be re-entered");
-        }
-        if (activeLease !== lease) return await action();
-        exclusivePending += 1;
-        const previous = exclusiveTail;
-        const { promise, resolve: unlock } = Promise.withResolvers<void>();
-        exclusiveTail = promise;
-        await previous;
-        eraseProgress();
-        bufferedWrites ??= [];
-        const owner = { active: true };
-        try {
-          return await exclusiveContext.run(owner, action);
-        } finally {
-          owner.active = false;
-          try {
-            if (bufferedWrites !== undefined) flushDurable(bufferedWrites);
-          } finally {
-            bufferedWrites = undefined;
-            exclusivePending -= 1;
-            unlock();
-            if (activeLease === lease && exclusivePending === 0) drawProgress(coordinatorMessage);
+      withExclusive: (action) =>
+        Effect.gen(function* () {
+          const sections = yield* ExclusiveSections;
+          if (sections.some((entered) => entered.owner === exclusiveOwner && entered.active)) {
+            return yield* new LeaseReentered({
+              message: "terminal lease withExclusive cannot be re-entered",
+            });
           }
-        }
-      },
+          if (activeLease !== lease) return yield* action;
+          // Counted from admission, so `update` draws nothing while a section waits or runs.
+          return yield* Effect.acquireUseRelease(
+            Effect.sync(() => {
+              exclusivePending += 1;
+            }),
+            () => section(action),
+            () =>
+              Effect.sync(() => {
+                exclusivePending -= 1;
+                if (activeLease === lease && exclusivePending === 0) {
+                  drawProgress(coordinatorMessage);
+                }
+              }),
+          );
+        }),
       release: () => {
         if (activeLease !== lease) return;
         activeLease = undefined;
@@ -165,9 +227,30 @@ export function makeLogger(sinks: LoggerSinks): Logger {
       },
     };
     activeLease = lease;
-    drawProgress(coordinatorMessage);
     return lease;
   };
+
+  const acquireTerminal = (message: string): Effect.Effect<TerminalLease, LeaseHeld, Scope.Scope> =>
+    Effect.acquireRelease(
+      // The check and the reservation run in one synchronous step, so two
+      // acquires cannot both pass, and a sink that acquires again during the
+      // first draw gets LeaseHeld. A draw that throws gives the reservation back.
+      Effect.suspend(() => {
+        if (activeLease !== undefined) {
+          return Effect.fail(new LeaseHeld({ message: "terminal lease already acquired" }));
+        }
+        const lease = openLease(message, Semaphore.makeUnsafe(1));
+        return Effect.sync(() => drawProgress(message)).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (activeLease === lease) activeLease = undefined;
+            }),
+          ),
+          Effect.as(lease),
+        );
+      }),
+      (lease) => Effect.sync(() => lease.release()),
+    );
 
   return {
     change: ok,

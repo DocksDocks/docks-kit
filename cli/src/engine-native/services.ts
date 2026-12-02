@@ -1,8 +1,9 @@
 /**
  * Shared service factory — the single construction point for the engine's
  * injectable capabilities (Output Policy in DESIGN.md). The Effect rim wraps
- * these in Layers (cli/src/services.ts); the harness-private native-raw entry
- * calls it directly, so every execution path shares one implementation.
+ * them in Layers (cli/src/services.ts `engineServicesLayer`), which main.ts
+ * provides to the public CLI and to the harness-private native-raw entry, so
+ * every execution path shares one implementation.
  */
 import {
   DEPENDENCIES,
