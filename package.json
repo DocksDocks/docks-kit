@@ -29,6 +29,7 @@
   "scripts": {
     "typecheck": "bun check --no-script -b -p cli",
     "check:types": "effect-tsgo tsc --noEmit -p cli",
+    "check:sdk": "bun cli/scripts/sdk-check.ts",
     "build:bundle": "bun cli/scripts/build-bundle.ts",
     "smoke:package": "bun cli/scripts/package-smoke.ts",
     "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
@@ -39,13 +40,13 @@
     "test:changed": "vitest run --changed",
     "test:since": "vitest run --since-last-run",
     "test:unit:portable": "vitest run --project unit --project backstop",
-    "test:ci": "bun run check:generated && bun run --parallel typecheck test:unit:portable golden:dryrun golden:mutation format:check",
+    "test:ci": "bun run check:generated && bun run --parallel typecheck check:sdk test:unit:portable golden:dryrun golden:mutation format:check",
     "test:integration": "bun run --parallel golden:dryrun golden:mutation",
     "test": "bun run --parallel test:unit test:integration",
     "lint": "oxlint",
-    "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk vitest.config.ts",
-    "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk vitest.config.ts",
-    "check": "bun run --parallel lint check:types format:check check:generated test"
+    "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
+    "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
+    "check": "bun run --parallel lint check:types check:sdk format:check check:generated test"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.7",

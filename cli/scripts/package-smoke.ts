@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { BUNDLE_PATH } from "./build-bundle";
 
@@ -21,6 +21,15 @@ const PACKED_BUNDLE = `package/${BUNDLE_PATH}`;
 const PACKED_STRAY_OUTPUT = /^package\/cli\/src\/.*\.js(\.map)?$/;
 // The talk extension source is not part of the npm package (DocksDocks/docks-kit#249).
 const PACKED_TALK_PREFIX = "package/cli/talk/";
+// The omp SDK and its check package stay out of the npm package and its install (DocksDocks/docks-kit#288).
+// The values are fixed, so a new manifest entry cannot make the assertion pass.
+const SDK_SCOPE = "@oh-my-pi";
+const PACKED_SDK_CHECK_PREFIX = "package/cli/sdk-check/";
+const PACKED_DEPENDENCY_SECTIONS = [
+  "dependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
 const START_TIME_RUNS = 10;
 // Measured on Linux x64 with Bun 1.4.4: 60 ms for the bundle, 162 ms for the
 // TypeScript source, and 4 ms for `bun -e 0`, so half the source's own start
@@ -290,6 +299,66 @@ function assertTarballContents(tarball: string): void {
   );
 }
 
+/** What the package smoke observes of the omp SDK boundary. */
+export interface SdkBoundary {
+  /** The parsed `package/package.json` of the tarball. */
+  readonly packedManifest: unknown;
+  /** Each member of the tarball, directory entries included. */
+  readonly tarballMembers: ReadonlyArray<string>;
+  /** The consumer path of the `node_modules/@oh-my-pi` folder and of each `@oh-my-pi` package at any depth. */
+  readonly consumerSdkPaths: ReadonlyArray<string>;
+}
+
+/**
+ * Each way in which the package or its consumer install holds the omp SDK or the SDK check
+ * folder; empty when it holds neither.
+ */
+export function sdkBoundaryFindings(boundary: SdkBoundary): ReadonlyArray<string> {
+  const manifest: Readonly<Record<string, unknown>> = Object(boundary.packedManifest);
+  const declared = PACKED_DEPENDENCY_SECTIONS.flatMap((section) =>
+    Object.keys(Object(manifest[section]))
+      .filter((name) => name.startsWith(`${SDK_SCOPE}/`))
+      .map((name) => `${section} names ${name}`),
+  );
+  const packed = boundary.tarballMembers.filter((member) =>
+    member.startsWith(PACKED_SDK_CHECK_PREFIX),
+  );
+  const installed = boundary.consumerSdkPaths.map((path) => `the consumer installs ${path}`);
+  return [...declared, ...packed, ...installed];
+}
+
+function assertSdkBoundary(consumerDir: string, tarball: string): void {
+  const list = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8", env: CHILD_ENV });
+  requireSuccess("tar -tzf", list);
+  const manifest = spawnSync("tar", ["-xzOf", tarball, "package/package.json"], {
+    encoding: "utf8",
+    env: CHILD_ENV,
+  });
+  requireSuccess("tar -xzOf package/package.json", manifest);
+  const findings = sdkBoundaryFindings({
+    packedManifest: JSON.parse(manifest.stdout),
+    tarballMembers: list.stdout.split("\n").filter((entry) => entry.length > 0),
+    consumerSdkPaths: [
+      ...(existsSync(join(consumerDir, "node_modules", SDK_SCOPE))
+        ? [`node_modules/${SDK_SCOPE}`]
+        : []),
+      ...installedPackageDirs(join(consumerDir, "node_modules"))
+        .filter((dir) => basename(dirname(dir)) === SDK_SCOPE)
+        .map((dir) => displayPath(consumerDir, dir)),
+    ],
+  });
+  if (findings.length > 0) {
+    fail(
+      `assertion "no ${SDK_SCOPE} package or SDK check folder in the package or the consumer install" failed: ` +
+        `observed ${findings.join(", ")}. Repair: keep the omp SDK in cli/sdk-check/package.json only, never in ` +
+        `a root dependency section, and keep cli/sdk-check out of package.json files.`,
+    );
+  }
+  console.log(
+    `[package-smoke] no ${SDK_SCOPE} package or SDK check folder in the package or the consumer install`,
+  );
+}
+
 function assertBinTarget(consumerDir: string): string {
   const binaryPath = join(consumerDir, "node_modules", ".bin", "docks-kit");
   if (!existsSync(binaryPath)) {
@@ -463,6 +532,7 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   assertNoNestedDuplicates(consumerDir, pins);
   const binaryPath = assertBinTarget(consumerDir);
   assertTarballContents(tarball);
+  assertSdkBoundary(consumerDir, tarball);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
   assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);

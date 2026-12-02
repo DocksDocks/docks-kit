@@ -106,6 +106,38 @@ function prove(root: string): void {
     "check:types: plain error, Effect warning, Effect error and corrected program passed",
   );
 
+  // The SDK contract: the check package's compiler and configuration reject an incompatible
+  // registration. The checkout installs the locked SDK; the fixture links it and installs nothing.
+  const sdkInstall = spawnSync(
+    process.execPath,
+    ["install", "--frozen-lockfile", "--cwd", join(checkout, "cli/sdk-check")],
+    { cwd: checkout, encoding: "utf8" },
+  );
+  if (sdkInstall.error) throw sdkInstall.error;
+  assert.equal(sdkInstall.status, 0, `cli/sdk-check install: ${sdkInstall.stderr}`);
+  mkdirSync(join(repo, "cli/sdk-check"));
+  copyFileSync(
+    join(checkout, "cli/sdk-check/tsconfig.json"),
+    join(repo, "cli/sdk-check/tsconfig.json"),
+  );
+  symlinkSync(
+    realpathSync(join(checkout, "cli/sdk-check/node_modules")),
+    join(repo, "cli/sdk-check/node_modules"),
+    "junction",
+  );
+  const sdkCheck = ["check", "--no-script", "-b", "-p", "cli/sdk-check"];
+  const registration = (value: string) =>
+    `import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";\nexport default function witness(pi: ExtensionAPI): void {\n  pi.on("tool_result", async () => ({ additionalContext: ${value} }));\n}\n`;
+  write("cli/sdk-check/witness.ts", registration("1"));
+  assert.match(run(process.execPath, sdkCheck, false), /TS2769/);
+  write("cli/sdk-check/witness.ts", registration('"x"'));
+  run(process.execPath, sdkCheck);
+  // The later cases see the fixture without the check package.
+  rmSync(join(repo, "cli/sdk-check"), { recursive: true });
+  console.log(
+    "SDK contract: incompatible tool_result registration failed and corrected registration passed in the check package",
+  );
+
   for (const name of tests) {
     write(`lib/${name}.ts`, "export const value = 1;\n");
     write(

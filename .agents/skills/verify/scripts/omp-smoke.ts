@@ -1593,6 +1593,9 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
 const GATE_REASON = "no Verified: trailer";
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
 const NUDGE_PREFIX = "Edited files inside context-tree node(s)";
+/** The new file that the real `write` tool creates inside the `scripts` node, and its content. */
+const NUDGE_WRITE_FILE = "scripts/added.mjs";
+const NUDGE_WRITE_CONTENT = "export const added = true;\n";
 const BARE_COMMIT = "git commit -m 'docs: fix typo'";
 const BARE_SUBJECT = "docs: fix typo";
 const TRAILER_COMMIT = "git commit --allow-empty -m 'x' -m 'Verified: none - probe'";
@@ -1884,9 +1887,10 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       leak === undefined ? null : `a log line holds command or message text: ${leak}`,
     );
 
-  // Nudge: an edit in the `scripts` node adds a context message; an edit of the root README.md, a failed edit,
-  // and a write to a URL add none. The session folder lies inside the `scripts` node, so a `local://` write
-  // resolves to a file inside the node, and only the URL rule keeps the nudge away.
+  // Nudge: an edit and a new-file write in the `scripts` node add a context message; an edit of the root
+  // README.md, a failed edit, and a write to a URL add none. The write runs the real `write` tool, so the check
+  // sees the paths that the host forwards in its result. The session folder lies inside the `scripts` node, so a
+  // `local://` write resolves to a file inside the node, and only the URL rule keeps the nudge away.
   const nudge = await session("nudge", {
     extraArgv: ["--session-dir", join(repoDir, "scripts", ".sessions")],
     turns: [
@@ -1898,6 +1902,13 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
           snapshotTag(request, "nudge-read-node", "scripts/ci.mjs"),
           "export const ok = false;",
         ),
+      [
+        {
+          id: "nudge-write",
+          name: "write",
+          arguments: { path: NUDGE_WRITE_FILE, content: NUDGE_WRITE_CONTENT },
+        },
+      ],
       [{ id: "nudge-read-root", name: "read", arguments: { path: "README.md" } }],
       (request) =>
         hashlineEdit(
@@ -1934,6 +1945,22 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   else
     check(
       "nudge-node-edit",
+      `no separate added-context message with '${NUDGE_TEXT}' after the tool result`,
+    );
+  const written = callOutcome(nudge.messages, "nudge-write");
+  const writtenFile = join(repoDir, NUDGE_WRITE_FILE);
+  if (!written) check("nudge-node-write", "no tool result in the event stream");
+  else if (written.isError) check("nudge-node-write", `the write failed: ${short(written.text)}`);
+  else if (!existsSync(writtenFile) || readFileSync(writtenFile, "utf8") !== NUDGE_WRITE_CONTENT)
+    check("nudge-node-write", `${NUDGE_WRITE_FILE} does not hold the written content`);
+  else if (
+    written.context.some((line) => line.includes(NUDGE_TEXT)) &&
+    !written.text.includes(NUDGE_PREFIX)
+  )
+    check("nudge-node-write", null);
+  else
+    check(
+      "nudge-node-write",
       `no separate added-context message with '${NUDGE_TEXT}' after the tool result`,
     );
   const quiet = (name: string, id: string, expectError: boolean): void => {

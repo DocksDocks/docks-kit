@@ -57,6 +57,30 @@ describe("kit plugin extensions", () => {
     expect(manifest.omp.extensions).toContain("./extensions/talk.js");
   });
 
+  it("pins the SDK check package to the verified omp and keeps the SDK out of the root manifest", () => {
+    // The fields of a JSON value; `Object` gives no fields for a missing section.
+    const fields = (value: unknown): Readonly<Record<string, unknown>> => Object(value);
+    const json = (path: string): unknown => JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8"));
+    const verified = fields(fields(fields(json("SoT/toolchain.json")).tools).omp).verified;
+    const checkPin = fields(fields(json("cli/sdk-check/package.json")).devDependencies)[
+      "@oh-my-pi/pi-coding-agent"
+    ];
+    expect(typeof verified, "SoT/toolchain.json must pin tools.omp.verified").toBe("string");
+    expect(checkPin, "the cli/sdk-check SDK pin must equal tools.omp.verified").toBe(verified);
+
+    const root = fields(json("package.json"));
+    const sdkPackages = [
+      "dependencies",
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+    ].flatMap((section) =>
+      Object.keys(fields(root[section])).filter((name) => name.startsWith("@oh-my-pi/")),
+    );
+    expect(sdkPackages, "a root dependency section names an @oh-my-pi/ package").toEqual([]);
+    expect(Object.keys(root), "the root manifest has workspaces").not.toContain("workspaces");
+  });
+
   it("passes a file entry and a folder entry with a default function export", async () => {
     const root = pluginFixture({ "extensions/one.ts": GOOD, "extensions/two/index.ts": GOOD }, [
       "./extensions/one.ts",

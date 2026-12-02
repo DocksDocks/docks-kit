@@ -81,9 +81,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A dispatch builds the release from the branch, so the lockfile, the
-      # build and proof scripts, and the pinned Bun setup must match the tag
-      # before the job installs or builds anything. A tag push checks out
-      # the tag, so only the tree can drift there.
+      # build and proof scripts, the pinned Bun setup, and the SDK check
+      # (cli/sdk-check and cli/scripts/sdk-check.ts, which test:ci runs) must
+      # match the tag before the job installs or builds anything. A tag push
+      # checks out the tag, so only the tree can drift there.
       - name: Prove the release build inputs are the tag's content
         env:
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -96,6 +97,8 @@ jobs:
             cli/scripts/release-build.sh
             cli/scripts/tarball-proof.sh
             .github/actions/setup-bun-cache/action.yml
+            cli/sdk-check
+            cli/scripts/sdk-check.ts
           )
 
           status="$(git status --porcelain -- "${build_inputs[@]}")"

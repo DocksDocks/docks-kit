@@ -37,6 +37,6 @@
     "test/**/*.ts",
     "scripts/**/*.ts",
     "talk/**/*.ts",
-    "../SoT/.omp/plugin/extensions/*.ts"
+    "../SoT/.omp/plugin/extensions/*-core.ts"
   ]
 }

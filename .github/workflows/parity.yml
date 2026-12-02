@@ -80,7 +80,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bun audit
-          bun run --parallel lint format:check check:types check:generated
+          bun audit --cwd cli/sdk-check
+          bun run --parallel lint format:check check:types check:generated check:sdk
       - name: macOS static checks
         if: runner.os == 'macOS'
         run: bun run --parallel typecheck check:generated

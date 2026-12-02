@@ -1,12 +1,13 @@
 # docks-kit-omp hygiene extension
 
-`SoT/.omp/plugin/extensions/hygiene.ts` — `docksKitOmp` — the omp extension that exposes `docks-kit scratch` and `docks-kit tidy --report` as tools, records the resources that bash commands create, and starts the background sweep (verify: `grep -n "export default function docksKitOmp" SoT/.omp/plugin/extensions/hygiene.ts`).
+`SoT/.omp/plugin/extensions/hygiene.ts` — `docksKitOmp` — the omp extension that exposes `docks-kit scratch` and `docks-kit tidy --report` as tools, records the resources that bash commands create, and starts the background sweep (verify: `grep -n "export default function docksKitOmp" SoT/.omp/plugin/extensions/hygiene.ts`). Its rules (the shell parser, `detectResources`, the reminders, the resource checks, and `claimSweep`) live in `SoT/.omp/plugin/extensions/hygiene-core.ts` (verify: `grep -n -e "export function detectResources" -e "export function claimSweep" SoT/.omp/plugin/extensions/hygiene-core.ts`).
 
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 ## Module rules
 
-- Import only `node:` modules; omp loads the file without a package install.
+- At run time `hygiene.ts` imports only `node:` modules and its relative core `hygiene-core.ts`, and the core imports only `node:` modules. The host types come only through `import type` from `@oh-my-pi/pi-coding-agent`, which Bun erases, so omp loads the files without a package install. `bun run check:sdk` type-checks the adapter against the pinned SDK in `cli/sdk-check/` (`cli/AGENTS.md`, "SDK check package").
+- Build the tool schemas with `pi.typebox.Type`: the SDK `registerTool` types `params` only for a TypeBox schema, and a `pi.zod` schema needs a cast. `bun run check:sdk` compares the label, the description, and the wire schema of each tool with `cli/sdk-check/hygiene-tools.json`. After an intended tool change, record it again with `bun cli/sdk-check/tool-schemas.ts > cli/sdk-check/hygiene-tools.json` and `bun run format`.
 - Start every subprocess without a shell: `run` (`execFile`, `shell: false`) for the tools, the Docker checks, and the git stash reads, and `spawn` with `shell: false` for the sweep. A tool argument never reaches a shell.
 - `resolveDocksKit` takes only an absolute PATH entry; on Windows only `docks-kit.exe`.
 - Each event handler (`tool_call`, `tool_result`, `tool_execution_end`, `session_stop`, `session_start`) catches its errors or cannot throw, so a hygiene failure never stops a session. omp blocks a call when a `tool_call` handler throws, so that catch is required. `session_start` keeps the message of a caught error, except a missing launcher, for the next main-session tool result (see `session_start` handler). A tool rethrows its error through `toError`, which maps ENOENT to the "not on PATH" message.
@@ -101,10 +102,10 @@ Consequences:
 
 ## Interval and limits
 
-Re-derive before you rely on a value: `grep -nE "^const [A-Z_]+(_MS|_BYTES|_LIMIT) =" SoT/.omp/plugin/extensions/hygiene.ts`.
+Re-derive before you rely on a value: `grep -nE "^(export )?const [A-Z_]+(_MS|_BYTES|_LIMIT) =" SoT/.omp/plugin/extensions/hygiene-core.ts`.
 
 ## Shipping an edit
 
-- `hygiene.ts` is part of the generated SoT payload: `cli/scripts/generate-sot-payload.ts` `payloadSourcePaths` takes every file under `SoT/.omp/plugin/`. Follow the payload rule in the root `AGENTS.md` "Regenerate the payload" bullet under `## Engineering rules` (verify: `grep -n "Regenerate the payload" AGENTS.md`). `bun run check:generated`, which `bun run check` also runs, fails until you regenerate (verify: `grep -n '"check":' package.json`).
+- `hygiene.ts` and `hygiene-core.ts` are part of the generated SoT payload: `cli/scripts/generate-sot-payload.ts` `payloadSourcePaths` takes every file under `SoT/.omp/plugin/`. Follow the payload rule in the root `AGENTS.md` "Regenerate the payload" bullet under `## Engineering rules` (verify: `grep -n "Regenerate the payload" AGENTS.md`). `bun run check:generated`, which `bun run check` also runs, fails until you regenerate (verify: `grep -n '"check":' package.json`).
 - Sync deploys the plugin; that path belongs to `omp-sync-context` (`ompKitPlugin.ts syncKitPlugin`, `ompPlugins.ts syncPlugins`).
 - The run-time cleanup rules for agents live in `SoT/.omp/plugin/skills/workspace-hygiene/SKILL.md`, `SoT/.omp/plugin/commands/cleanup.md`, and the trigger rule files in `SoT/.omp/plugin/rules/` (`temp-and-background.md`, `worktree-location.md`, `remote-cleanup.md`).
