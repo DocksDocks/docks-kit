@@ -377,14 +377,20 @@ const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIs
   const { nameWithOwner } = yield* currentRepository();
   const first = grantState(issue, goal, nameWithOwner);
   if (!("readParent" in first)) return first;
-  const parentRead = yield* Effect.result(readSnapshot(first.readParent, { comments: true }));
+  const parentRead = yield* Effect.result(
+    readSnapshot(first.readParent, { comments: true, parent: true }),
+  );
   const second = grantState(
     issue,
     goal,
     nameWithOwner,
     parentRead._tag === "Failure"
       ? { kind: "unreadable" }
-      : { kind: "read", events: authorityEvents(parentRead.success.issue) },
+      : {
+          kind: "read",
+          events: authorityEvents(parentRead.success.issue),
+          hasParent: Boolean(parentRead.success.issue.parent),
+        },
   );
   const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
   return state;

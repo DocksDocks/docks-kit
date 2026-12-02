@@ -2,7 +2,7 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import { liveGoalLines, YOLO_DELEGATION_LINE } from "./records";
+import { liveGoalLines, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
 export type ReviewKind = "plan" | "code";
@@ -253,19 +253,33 @@ export const recorded = (issue: CommentSource, record: string): boolean =>
 // a revocation's first line is read through emphasis, code marks, and case, so a hand-typed revocation still ends
 // the grant; and a parent that the helper cannot read or check gives no grant.
 const GRANT_EVENT = /^Delegation grant: (?:(yolo): )?(.*\S)$/;
+// An ultra-yolo grant holds the merge, so it has its own prefix: no record under the older prefix changes meaning.
+const ULTRA_YOLO_GRANT_EVENT = /^Ultra-yolo grant: (.*\S)$/;
 const PARENT_EVENT = /^Parent event:(.*)$/;
+const PRIOR_EVENT = /^Prior event: (\d+|none)$/;
+const RUN_START = /^Run start: (.*)$/;
 const DELEGATED_LINE =
   /^Delegated: the user delegated the design and tradeoff decisions to the agent\. User: (.*)$/;
 
+type GrantEvent = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly quote: string;
+  readonly parentEvent: string | undefined;
+};
+
 export type AuthorityEvent =
   | { readonly id: string; readonly createdAt: string; readonly kind: "revocation" }
-  | {
-      readonly id: string;
-      readonly createdAt: string;
-      readonly kind: "yolo" | "delegated";
-      readonly quote: string;
-      readonly parentEvent: string | undefined;
-    };
+  | (GrantEvent & { readonly kind: "yolo" | "delegated" })
+  | (GrantEvent & {
+      readonly kind: "ultra-yolo";
+      /** The comment ID of the `Prior event:` line, `null` for `none`, `undefined` when the line is missing or malformed. */
+      readonly priorEvent: string | null | undefined;
+      /** The `Run start:` time in milliseconds, `undefined` when the line is missing or malformed. */
+      readonly runStart: number | undefined;
+    });
+
+type UltraYoloEvent = Extract<AuthorityEvent, { readonly kind: "ultra-yolo" }>;
 
 // A quote compares after trimming and without one pair of surrounding double quotes.
 function delegationQuote(quote: string): string {
@@ -273,26 +287,73 @@ function delegationQuote(quote: string): string {
   return /^".*"$/s.test(text) ? text.slice(1, -1) : text;
 }
 
+// The `Run start:` value is the `Date` header of a GitHub API response, an IMF-fixdate in whole seconds such as
+// `Wed, 02 Dec 2026 10:00:00 GMT`. Only a value that `toUTCString` prints back unchanged counts.
+function runStartTime(line: string): number | undefined {
+  const value = RUN_START.exec(line)?.[1];
+  if (value === undefined) return undefined;
+  const time = Date.parse(value);
+  return Number.isNaN(time) || new Date(time).toUTCString() !== value ? undefined : time;
+}
+
 function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
   if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
-  const [first, second = ""] = body.split(/\r?\n/);
+  const [first, second = "", third = "", fourth = ""] = body.split(/\r?\n/);
+  // A malformed `Parent event:` value still counts as a link, and it never matches a parent event.
+  const ultra = ULTRA_YOLO_GRANT_EVENT.exec(first);
+  if (ultra) {
+    const prior = PRIOR_EVENT.exec(second)?.[1];
+    return {
+      id,
+      createdAt,
+      kind: "ultra-yolo",
+      quote: ultra[1],
+      parentEvent: PARENT_EVENT.exec(fourth)?.[1].trim(),
+      priorEvent: prior === "none" ? null : prior,
+      runStart: runStartTime(third),
+    };
+  }
   const grant = GRANT_EVENT.exec(first);
   if (!grant) return undefined;
-  // A malformed `Parent event:` value still counts as a link, and it never matches a parent event.
-  const parentEvent = PARENT_EVENT.exec(second)?.[1].trim();
   return {
     id,
     createdAt,
     kind: grant[1] ? "yolo" : "delegated",
     quote: grant[2],
-    parentEvent,
+    parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
   };
 }
 
 export const authorityEvents = (issue: CommentSource): Array<AuthorityEvent> =>
   trustedComments(issue).flatMap((comment) => authorityEvent(comment) ?? []);
+
+// Why an ultra-yolo grant fails its prior-event check, or undefined when it passes. The named prior event must be
+// the latest trusted authority event before the grant, or `none` when no such event exists, and `Run start` must
+// lie strictly between that event and the grant. GitHub times have whole seconds, so an equal second cannot prove
+// the order and refuses the grant (fail closed).
+function priorEventFailure(
+  events: ReadonlyArray<AuthorityEvent>,
+  grant: UltraYoloEvent,
+): string | undefined {
+  const { id, priorEvent, runStart } = grant;
+  if (priorEvent === undefined) return `comment ${id} has no valid Prior event line`;
+  if (runStart === undefined) return `comment ${id} has no valid Run start line`;
+  const earlier = events.slice(0, events.indexOf(grant));
+  const before = earlier.at(-1);
+  if (priorEvent === null && before)
+    return `comment ${id} names no prior event, but comment ${before.id} came before it`;
+  if (priorEvent !== null && before?.id !== priorEvent)
+    return before && earlier.some((event) => event.id === priorEvent)
+      ? `comment ${id} names prior event ${priorEvent}, but comment ${before.id} came between`
+      : `comment ${id} names prior event ${priorEvent}, which is not an earlier trusted authority event`;
+  if (before && Date.parse(before.createdAt) >= runStart)
+    return `comment ${id} names prior event ${priorEvent}, which is not older than its run start`;
+  if (Date.parse(grant.createdAt) <= runStart)
+    return `comment ${id} is not newer than its run start`;
+  return undefined;
+}
 
 export interface GrantState {
   readonly line: string;
@@ -304,25 +365,36 @@ export interface GrantSource extends CommentSource {
   readonly parent: ParentLink | null | undefined;
 }
 
-/** The read of the parent plan: its authority events, or a read that failed. */
+/** The read of the parent plan: its authority events and whether it has a parent, or a read that failed. */
 export type ParentRead =
-  | { readonly kind: "read"; readonly events: ReadonlyArray<AuthorityEvent> }
+  | {
+      readonly kind: "read";
+      readonly events: ReadonlyArray<AuthorityEvent>;
+      readonly hasParent: boolean;
+    }
   | { readonly kind: "unreadable" };
 
-// The `grant:` line of `show` and its advice. The plan's latest trusted event decides. A child's grant then holds only
-// while its parent allows it, and the parent is read only for a child whose latest event is a grant. Last, the one
-// live delegation line of Goal must match the deciding event in kind and quote. When the rule needs the parent and
-// `parentRead` is undefined, the result names the parent to read; the caller reads it and calls again.
+// The `grant:` line of `show` and its advice. The plan's latest trusted event decides; an ultra-yolo grant must also
+// pass its prior-event check. A child's grant then holds only while its parent allows it, and the parent is read
+// only for a child whose latest event is a grant. Last, the one live delegation line of Goal must match the deciding
+// event in kind and quote. When the rule needs the parent and `parentRead` is undefined, the result names the parent
+// to read; the caller reads it and calls again.
 export function grantState(
   issue: GrantSource,
   goal: string,
   repositoryName: string,
   parentRead?: ParentRead,
 ): GrantState | { readonly readParent: number } {
-  const latest = authorityEvents(issue).at(-1);
+  const events = authorityEvents(issue);
+  const latest = events.at(-1);
   const lines = liveGoalLines(goal)
     .map(({ text }) => text)
-    .filter((text) => text === YOLO_DELEGATION_LINE || DELEGATED_LINE.test(text));
+    .filter(
+      (text) =>
+        text === YOLO_DELEGATION_LINE ||
+        text === ULTRA_YOLO_DELEGATION_LINE ||
+        DELEGATED_LINE.test(text),
+    );
   const none = (reason?: string): GrantState => ({
     line: reason ? `grant: none; ${reason}` : "grant: none",
     advice: [],
@@ -333,6 +405,8 @@ export function grantState(
     );
   if (latest.kind === "revocation")
     return { line: `grant: ended by revocation comment ${latest.id}`, advice: [] };
+  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
+  if (failure) return none(failure);
   const { parent } = issue;
   if (!parent && latest.parentEvent !== undefined)
     return none(`comment ${latest.id} names a parent event, but the plan has no parent`);
@@ -363,6 +437,23 @@ export function grantState(
             ]
           : [],
       };
+    // An inherited ultra-yolo grant passes the merge one level down only: the parent event must be an ultra-yolo
+    // grant with the same quote that passes its own check, on a parent plan without a parent.
+    if (latest.kind === "ultra-yolo" && parentLatest && latest.parentEvent !== undefined) {
+      if (
+        parentLatest.kind !== "ultra-yolo" ||
+        delegationQuote(parentLatest.quote) !== delegationQuote(latest.quote)
+      )
+        return none(
+          `parent #${parent.number} comment ${parentLatest.id} is not an ultra-yolo grant`,
+        );
+      if (parentRead.hasParent)
+        return none(
+          `parent #${parent.number} has a parent, so its ultra-yolo grant does not pass down`,
+        );
+      const parentFailure = priorEventFailure(parentRead.events, parentLatest);
+      if (parentFailure) return none(`parent #${parent.number}: ${parentFailure}`);
+    }
   }
   if (lines.length !== 1)
     return none(
@@ -374,7 +465,9 @@ export function grantState(
   const matches =
     latest.kind === "yolo"
       ? lines[0] === YOLO_DELEGATION_LINE
-      : quote !== undefined && delegationQuote(quote) === delegationQuote(latest.quote);
+      : latest.kind === "ultra-yolo"
+        ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
+        : quote !== undefined && delegationQuote(quote) === delegationQuote(latest.quote);
   if (!matches) return none(`the Goal delegation line does not match comment ${latest.id}`);
   return { line: `grant: in force (${latest.kind}) by comment ${latest.id}`, advice: [] };
 }

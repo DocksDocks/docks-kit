@@ -123,11 +123,17 @@ const COMMENT_BUDGET = 60;
 const RETIRED_SECTIONS: ReadonlySet<string> = new Set(["review"]);
 // A drafted plan holds this placeholder until research is published (#78).
 export const RESEARCH_PLACEHOLDER = "_Not researched yet._";
-// A plan-review pass covers the body that the reviewer read (#78). In a yolo plan, the Mode line and the
-// delegation line record what the yolo invocation decided, not reviewed work, so they need no new round (#111).
+// A plan-review pass covers the body that the reviewer read (#78). In a yolo or ultra-yolo plan, the Mode line and
+// the delegation line record what the invocation decided, not reviewed work, so they need no new round (#111).
 const PLANNED_WORK_SECTIONS = ["Goal", "Research", "Steps", "Acceptance", "Do not touch"];
 export const YOLO_DELEGATION_LINE =
   "Yolo: the user delegated every decision except the merge to the agent.";
+export const ULTRA_YOLO_DELEGATION_LINE =
+  "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
+const FIXED_DELEGATION_LINES: ReadonlySet<string> = new Set([
+  YOLO_DELEGATION_LINE,
+  ULTRA_YOLO_DELEGATION_LINE,
+]);
 const CONTRACT_MARKER = /^\s*<!-- plan-contract: v([345]) -->/i;
 // A reopen that races GitHub's close can leave an issue closed with reason REOPENED, and GitHub then refuses every
 // state change on it, also in the web page (#90). The derived status stays `unreadable`.
@@ -477,21 +483,17 @@ export const liveGoalLines = (
   blankFencedRegions(goal)
     .split("\n")
     .flatMap((line, index) => (/^(?: {4}|\t)/.test(line) ? [] : [{ index, text: line.trim() }]));
-// The indexes of the live delegation lines of Goal text. A fenced or indented code line that quotes the delegation
-// line is example text, so it stays reviewed work.
-const liveDelegationLines = (goal: string): Set<number> =>
-  new Set(
-    liveGoalLines(goal).flatMap(({ index, text }) =>
-      text === YOLO_DELEGATION_LINE ? [index] : [],
-    ),
-  );
-// Normalization ends Goal with its one canonical Mode line. The comparison removes each live delegation line with the
-// blank line that separated it from the text before it, the blank lines that a leading delegation line leaves at the
-// start, and the blank lines at the end. Every other blank line and indentation stays, because example text can
-// depend on them.
-function goalWork(goal: string): string {
+// The indexes of the live fixed delegation lines of Goal text whose text is in `kinds`. A fenced or indented code
+// line that quotes a delegation line is example text, so it stays reviewed work.
+const liveDelegationLines = (goal: string, kinds: ReadonlySet<string>): Set<number> =>
+  new Set(liveGoalLines(goal).flatMap(({ index, text }) => (kinds.has(text) ? [index] : [])));
+// Normalization ends Goal with its one canonical Mode line. The comparison removes each live delegation line of
+// `kinds` with the blank line that separated it from the text before it, the blank lines that a leading delegation
+// line leaves at the start, and the blank lines at the end. Every other blank line and indentation stays, because
+// example text can depend on them.
+function goalWork(goal: string, kinds: ReadonlySet<string>): string {
   const lines = goal.replace(/(?:^|\n)Mode: [^\n]*$/, "").split("\n");
-  const live = liveDelegationLines(lines.join("\n"));
+  const live = liveDelegationLines(lines.join("\n"), kinds);
   const kept: Array<string> = [];
   let removedAtStart = false;
   lines.forEach((line, index) => {
@@ -504,12 +506,21 @@ function goalWork(goal: string): string {
   return kept.join("\n").trimEnd();
 }
 
+// Only the fixed lines that the edited Goal holds are exempt, so a fixed line added where no line was keeps the
+// exemption, and a live line of another kind that the edit replaces stays a change of reviewed work.
 export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array<string> {
-  const yoloGoal = liveDelegationLines(after.sections.get("Goal") ?? "").size > 0;
+  const afterGoal = after.sections.get("Goal") ?? "";
+  const kinds = new Set(
+    liveGoalLines(afterGoal).flatMap(({ text }) =>
+      FIXED_DELEGATION_LINES.has(text) ? [text] : [],
+    ),
+  );
   return PLANNED_WORK_SECTIONS.filter((name) => {
     const was = before.sections.get(name) ?? "";
     const now = after.sections.get(name) ?? "";
-    return name === "Goal" && yoloGoal ? goalWork(was) !== goalWork(now) : was !== now;
+    return name === "Goal" && kinds.size > 0
+      ? goalWork(was, kinds) !== goalWork(now, kinds)
+      : was !== now;
   });
 }
 

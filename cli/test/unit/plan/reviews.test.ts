@@ -620,10 +620,29 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A yolo run that adopts a passed plan adds the delegation line and sets the Mode; neither changes reviewed work
-  // (#111). Each goal is one case, so the spawns of a case stay near one plan (see spawnTimeout.ts).
+  // A yolo or ultra-yolo run that adopts a passed plan adds the delegation line and sets the Mode; neither changes
+  // reviewed work (#111). Each goal is one case, so the spawns of a case stay near one plan (see spawnTimeout.ts).
   const delegation = "Yolo: the user delegated every decision except the merge to the agent.";
+  const ultra = "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
   const goals: Array<[name: string, goal: string, advises: boolean, reviewedGoal?: string]> = [
+    [
+      "an ultra-yolo run adopts the plan",
+      `Fix the parser.\n\n${ultra}\n\nMode: plan-and-implement`,
+      false,
+    ],
+    // A live line of another kind that the edit replaces changes the reviewed grant.
+    [
+      "the ultra-yolo line replaces a live yolo line",
+      `Fix the parser.\n\n${ultra}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${delegation}`,
+    ],
+    [
+      "the yolo line replaces a live ultra-yolo line",
+      `Fix the parser.\n\n${delegation}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${ultra}`,
+    ],
     [
       "a yolo run adopts the plan",
       `Fix the parser.\n\n${delegation}\n\nmode: plan-and-implement`,
