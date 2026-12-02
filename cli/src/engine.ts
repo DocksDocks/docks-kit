@@ -52,16 +52,34 @@ export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string =
 };
 
 /**
+ * The signal state of `exitOnSignal`: `deferred` counts the open
+ * `deferSignalExit` scopes, `exitPoints` the calls that `signalExitPoint`
+ * runs, and `recorded` is true once a signal came while an exit was deferred.
+ */
+const signals = { deferred: 0, exitPoints: 0, recorded: false };
+
+/** The exit of a signal while `exitOnSignal` is active: 130 for SIGINT and SIGTERM. */
+const exitNow = (): never => process.exit(130);
+
+/**
  * While the engine runs, a SIGINT or SIGTERM ends the process at once with
  * 130, as the Promise seam did: an `omp` or installer child of a bridged pass
  * cannot be stopped from Effect code until #297, so an interrupt would wait
  * for it. The listeners go first, before the interrupt listeners of
  * `BunRuntime.runMain`, and leave when the run ends, so other commands keep
- * that interrupt. The OS releases the SQLite locks with the process.
+ * that interrupt. The OS releases the SQLite locks with the process. Inside a
+ * `deferSignalExit` scope, a signal is recorded instead, unless a
+ * `signalExitPoint` call waits. `docks-kit tidy` runs inside it too.
  */
-const exitOnSignal = Effect.acquireRelease(
+export const exitOnSignal = Effect.acquireRelease(
   Effect.sync(() => {
-    const exit = (): never => process.exit(130);
+    const exit = (): void => {
+      if (signals.deferred > 0 && signals.exitPoints === 0) {
+        signals.recorded = true;
+        return;
+      }
+      exitNow();
+    };
     process.prependListener("SIGINT", exit);
     process.prependListener("SIGTERM", exit);
     return exit;
@@ -72,6 +90,43 @@ const exitOnSignal = Effect.acquireRelease(
       process.off("SIGTERM", exit);
     }),
 );
+
+/**
+ * For the rest of the scope, `exitOnSignal` records a SIGINT or SIGTERM
+ * instead of exiting, so the steps of the scope run to their end; when the
+ * last open scope closes after a recorded signal, the process exits with 130.
+ * The plain steps of `tidy --apply` and the printing of their result run in
+ * it, as they ran without a signal turn before; #297 replaces it with fiber
+ * interruption.
+ */
+export const deferSignalExit = Effect.acquireRelease(
+  Effect.sync(() => {
+    signals.deferred += 1;
+  }),
+  () =>
+    Effect.sync(() => {
+      signals.deferred -= 1;
+      if (signals.deferred === 0 && signals.recorded) exitNow();
+    }),
+);
+
+/**
+ * Run `effect`, a call that can wait on a child process, as an exit point: a
+ * signal recorded before it, or one that comes while it waits, exits with 130
+ * at once, also inside a `deferSignalExit` scope.
+ */
+export const signalExitPoint = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      if (signals.recorded) exitNow();
+      signals.exitPoints += 1;
+    }),
+    () => effect,
+    () =>
+      Effect.sync(() => {
+        signals.exitPoints -= 1;
+      }),
+  );
 
 export const engine = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
