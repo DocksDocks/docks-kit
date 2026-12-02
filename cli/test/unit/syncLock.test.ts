@@ -258,10 +258,14 @@ describe("sync under the sync lock", () => {
       // A progress stream whose write callbacks stay pending, as a stalled terminal.
       const pending: Array<() => void> = [];
       const draws: Array<string> = [];
+      // Once the cleanup starts, every write completes at once, also one that comes later.
+      let draining = false;
       const stalled = {
         write: (chunk: string, callback?: (error?: Error | null) => void) => {
           draws.push(chunk);
-          if (callback !== undefined) pending.push(() => callback(null));
+          if (callback === undefined) return true;
+          if (draining) queueMicrotask(() => callback(null));
+          else pending.push(() => callback(null));
           return true;
         },
       };
@@ -299,7 +303,7 @@ describe("sync under the sync lock", () => {
         const reached = await Promise.race([
           Effect.runPromise(Deferred.await(ompStarted)).then(() => "omp" as const),
           Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
-          sleep(5_000, bound),
+          sleep(3_000, bound),
         ]);
         expect(reached).toBe("omp");
         // The lease drew its progress line, and that write is still pending.
@@ -307,15 +311,16 @@ describe("sync under the sync lock", () => {
         expect(pending.length).toBeGreaterThan(0);
 
         const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-        expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
+        expect(await Promise.race([interrupted, sleep(3_000, bound)])).not.toBe(bound);
 
         const exit = await Effect.runPromise(Fiber.await(fiber));
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
         // The run ended while the draw of the lease still waits for its callback.
         expect(pending.length).toBeGreaterThan(0);
       } finally {
+        draining = true;
         for (const done of pending.splice(0)) done();
-        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(5_000)]);
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
       }
     });
   });

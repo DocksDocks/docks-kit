@@ -51,7 +51,6 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { STOP_GRACE_TEST_ENV } from "../../src/engine-native/exec";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
@@ -177,6 +176,28 @@ const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
 ${ompStubBody()}
 }`;
 
+/**
+ * A test preload of the CLI, after the self-signal preload: it holds back a
+ * `SIGKILL` to a process group until the barrier of the launch exists, and
+ * records each held kill in `<barrier>.kill-held`. The process service then
+ * goes on to check the group, with no deadline, so a stopped stub ends at the
+ * barrier, also when the case takes longer than the grace period of the
+ * stop. The live grace period stays as it is; a case that tests the
+ * escalation does not use this preload.
+ */
+const HOLD_GROUP_KILL_PRELOAD = `import { createRequire } from "node:module"
+const { existsSync, writeFileSync } = createRequire(import.meta.url)("node:fs")
+const barrier = process.env["${BARRIER_FILE}"]
+const kill = process.kill.bind(process)
+process.kill = (pid, signal) => {
+  if (typeof pid === "number" && pid < 0 && (signal === "SIGKILL" || signal === 9) && !existsSync(barrier)) {
+    writeFileSync(\`\${barrier}.kill-held\`, "")
+    return true
+  }
+  return kill(pid, signal)
+}
+`;
+
 /** The timeout of one case; its phases share one deadline inside it. */
 const CASE_TIMEOUT_MS = SPAWN_TIMEOUT_MS;
 /** The time a case keeps after its last phase, to report a phase that ran out. */
@@ -259,7 +280,18 @@ async function stopAndRemove(
 ): Promise<Array<string>> {
   const deadline = performance.now() + budgetMs;
   const pending = [...scope].filter((fixture) => fixtures.has(fixture));
-  for (const fixture of pending) for (const run of fixture.running) run.stop();
+  for (const fixture of pending) {
+    // The teardown owns each barrier: a case that failed before it opened its
+    // barrier leaves a stopped stub waiting there, with the locks of its CLI held.
+    for (const folder of launches(fixture.root)) {
+      try {
+        writeFileSync(join(folder, "barrier"), "");
+      } catch {
+        // The launch folder is gone; its stub has no barrier to wait at.
+      }
+    }
+    for (const run of fixture.running) run.stop();
+  }
   const unconfirmed = (fixture: Fixture): Array<string> =>
     launches(fixture.root).filter((folder) => !launchConfirmed(folder));
   /** Roots whose ticket folder is gone although no teardown closed it. */
@@ -377,6 +409,8 @@ interface LaunchOptions {
   readonly supervisorEnv?: Record<string, string>;
   /** Runs on the new launch folder before the supervisor starts. */
   readonly prepare?: (folder: string) => void;
+  /** Test preloads of `launchSync` after the self-signal preload, such as `HOLD_GROUP_KILL_PRELOAD`. */
+  readonly preloads?: ReadonlyArray<string>;
 }
 
 /**
@@ -500,7 +534,15 @@ function launchSync(
   const entry = resolve(cliEntry());
   return launch(
     fixture,
-    [BUN_RUNTIME, "--no-env-file", "--preload", PRELOAD, entry, "sync"],
+    [
+      BUN_RUNTIME,
+      "--no-env-file",
+      "--preload",
+      PRELOAD,
+      ...(options.preloads ?? []).flatMap((preload) => ["--preload", preload]),
+      entry,
+      "sync",
+    ],
     stubOverrides,
     (folder) => ({
       [MARKER_FILE]: join(folder, "ready"),
@@ -822,13 +864,15 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           const fixture = makeFixture();
           const { env, dataRoot } = xdgDataRoot(fixture);
           const locks = syncLocks(fixture, dataRoot);
-          // A stop grace past the case: the stopped child ends at the barrier, never by the kill.
-          // The wrapper case below keeps the production grace period.
+          // The kill after the grace period waits for the barrier, so the stopped child ends
+          // there. The wrapper case below keeps the escalation of the production stop.
+          const holdKill = join(fixture.root, "hold-group-kill.mjs");
+          writeFileSync(holdKill, HOLD_GROUP_KILL_PRELOAD);
           const waiting = launchSync(
             channel,
             fixture,
             { omp: WAITING_OMP },
-            { cliEnv: { ...env, [STOP_GRACE_TEST_ENV]: String(CASE_TIMEOUT_MS) } },
+            { cliEnv: env, preloads: [holdKill] },
           );
           await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
 

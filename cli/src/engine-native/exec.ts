@@ -34,21 +34,6 @@ export function p(...parts: Array<string>): string {
  */
 export const PROCESS_STOP_GRACE_MS = 3000;
 
-/**
- * The test-only environment key that replaces `PROCESS_STOP_GRACE_MS` with a
- * non-negative safe integer of milliseconds, so a signal test can hold a
- * stopped child at its barrier longer than the grace period. Unset, empty,
- * or another value means `PROCESS_STOP_GRACE_MS`.
- */
-export const STOP_GRACE_TEST_ENV = "DOCKS_KIT_TEST_STOP_GRACE_MS";
-
-/** The grace period of a group stop: `PROCESS_STOP_GRACE_MS`, or the test value. */
-const stopGraceMs = (): number => {
-  const text = process.env[STOP_GRACE_TEST_ENV] ?? "";
-  const value = Number(text);
-  return /^\d+$/.test(text) && Number.isSafeInteger(value) ? value : PROCESS_STOP_GRACE_MS;
-};
-
 /** The interval of the group checks while a stop waits for the group to end. */
 export const PROCESS_GONE_POLL_MS = 50;
 
@@ -302,7 +287,7 @@ const stopGroup = (running: RunningChild, pid: number) =>
     const runs = yield* pollGroupGone(
       running,
       pid,
-      Math.ceil(stopGraceMs() / PROCESS_GONE_POLL_MS),
+      Math.ceil(PROCESS_STOP_GRACE_MS / PROCESS_GONE_POLL_MS),
     );
     if (!runs) return;
     if (!(yield* signalGroup(running, pid, "SIGKILL"))) return;
@@ -645,28 +630,31 @@ function windowsPathEntries(path: string): Array<string> {
  * an absolute path. It does not use `which` as is: the lookup is the PATH
  * search of `which` with a filter. For a bare name, it skips each hit whose
  * folder is the current directory, also through another path to the same
- * folder (a link or a relative entry), and goes on to the next PATH entry, as
+ * folder (a link or a relative entry), and each hit whose folder has no real
+ * path that the host can give, and goes on to the next PATH entry, as
  * CreateProcess would find a file in the current directory first. It gives ""
  * when no allowed hit exists. A command with a folder part is the choice of
  * the caller. Plain `which` keeps the first hit.
  */
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
   const bareName = !command.includes("/") && !command.includes("\\");
-  const current = canonicalFolder(".");
-  const found = findExecutable(
-    command,
-    suffixes,
-    (candidate) => !bareName || canonicalFolder(dirname(candidate)) !== current,
-  );
+  const current = canonicalFolder(".") ?? resolve(".").toLowerCase();
+  // A bare-name hit needs a verified folder identity that is not the current directory.
+  const accepts = (candidate: string): boolean => {
+    if (!bareName) return true;
+    const folder = canonicalFolder(dirname(candidate));
+    return folder !== undefined && folder !== current;
+  };
+  const found = findExecutable(command, suffixes, accepts);
   return found === "" ? "" : resolve(found);
 }
 
-/** The real path of `folder` in lower case, or its resolved path when it has none. */
-function canonicalFolder(folder: string): string {
+/** The real path of `folder` in lower case, or `undefined` when the host cannot give it. */
+function canonicalFolder(folder: string): string | undefined {
   try {
     return realpathSync.native(folder).toLowerCase();
   } catch {
-    return resolve(folder).toLowerCase();
+    return undefined;
   }
 }
 

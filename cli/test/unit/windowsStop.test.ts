@@ -131,6 +131,12 @@ function endChild(child: childProcess.ChildProcess): void {
   endProcess(child.pid);
 }
 
+/** The pid in the record `path`, once it is a complete positive number; else 0. */
+function positivePid(path: string): number {
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  return /^\d+$/.test(text) ? Number(text) : 0;
+}
+
 /** Whether the process `pid` runs; reading it sends no signal. */
 function processRuns(pid: number): boolean {
   try {
@@ -242,9 +248,10 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       // The descendant holds stdout past the deadline; the probe prints its partial output.
       const code = [
         "const { spawn } = require('node:child_process');",
-        "const { writeFileSync } = require('node:fs');",
+        "const { renameSync, writeFileSync } = require('node:fs');",
         `const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
-        `writeFileSync(${JSON.stringify(descendantPid)}, String(descendant.pid));`,
+        `writeFileSync(${JSON.stringify(`${descendantPid}.pending`)}, String(descendant.pid));`,
+        `renameSync(${JSON.stringify(`${descendantPid}.pending`)}, ${JSON.stringify(descendantPid)});`,
         "process.stdout.write('partial\\n');",
         `setTimeout(() => {}, ${lifetime});`,
       ].join(" ");
@@ -261,11 +268,11 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       children.push(child);
       let descendant = 0;
       try {
-        // The case owns the descendant before it waits for the result.
-        await vi.waitFor(() => expect(readFileSync(descendantPid, "utf8")).not.toBe(""), {
-          timeout: TEST_TIMEOUT_MS / 2,
+        // The case owns the descendant, by a complete positive pid, before it waits for the result.
+        await vi.waitFor(() => expect(positivePid(descendantPid)).toBeGreaterThan(0), {
+          timeout: TEST_TIMEOUT_MS / 4,
         });
-        descendant = Number(readFileSync(descendantPid, "utf8"));
+        descendant = positivePid(descendantPid);
         const late = Symbol("late");
         expect(await Promise.race([result, sleep(TEST_TIMEOUT_MS / 2, late)])).toStrictEqual({
           exitCode: null,
@@ -280,7 +287,9 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       } finally {
         releaseExit();
         releaseClose();
-        endProcess(descendant);
+        // The child goes first, so it starts nothing more; a record that came late is read again.
+        endChild(child);
+        endProcess(descendant === 0 ? positivePid(descendantPid) : descendant);
       }
     },
     TEST_TIMEOUT_MS,
@@ -424,11 +433,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         stdout += chunk;
       });
       const closed = once(cli, "close") as Promise<[number | null, NodeJS.Signals | null]>;
-      /** The pid that the preload recorded for the probe, once it is a complete positive number. */
-      const recordedProbe = (): number => {
-        const text = existsSync(probePid) ? readFileSync(probePid, "utf8") : "";
-        return /^\d+$/.test(text) ? Number(text) : 0;
-      };
+      const recordedProbe = (): number => positivePid(probePid);
       let probe = 0;
       try {
         // The case owns the probe before it waits for the exit of the CLI.
@@ -449,11 +454,12 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         expect(processRuns(probe)).toBe(true);
       } finally {
         endProcess(cli.exitCode === null ? cli.pid : undefined);
-        // The release file ends the probe; the case waits until it is gone, before the
-        // hook removes the folder.
+        // The release file ends the probe, also one whose record came late; the case
+        // waits until it is gone, so the hook removes the folder and the file only then.
         writeFileSync(release, "");
+        if (probe === 0) probe = recordedProbe();
         if (probe > 0) {
-          await vi.waitFor(() => expect(processRuns(probe)).toBe(false), { timeout: 10_000 });
+          await vi.waitFor(() => expect(processRuns(probe)).toBe(false), { timeout: 5_000 });
         }
       }
     },

@@ -1004,11 +1004,17 @@ describe("applyTidy", () => {
   it("logs and prints the removed containers of a worktree when an interrupt comes during their network cleanup", async () => {
     const base = stubHost();
     const reached = Deferred.makeUnsafe<void>();
+    // The cleanup of the case opens this gate, so the network call ends also when an
+    // interrupt cannot stop it.
+    const released = Deferred.makeUnsafe<void>();
     const host: TidyHost = {
       ...base,
       docker: (args) =>
         args[2] === "network" && args[3] === "ls"
-          ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+          ? Deferred.succeed(reached, undefined).pipe(
+              Effect.andThen(Deferred.await(released)),
+              Effect.andThen(base.docker(args)),
+            )
           : base.docker(args),
     };
     const tidyPlan = await plan(inputs, host);
@@ -1024,20 +1030,22 @@ describe("applyTidy", () => {
     const fiber = Effect.runFork(
       applyTidy(onlyMerged, inputs, host).pipe(Effect.provide(BunServices.layer)),
     );
+    // Each wait has a bound, so the cleanup restores the spy well before the case timeout.
     const bound = Symbol("bound");
     try {
       // The apply reaches the network cleanup, or the case fails at once when it ends first.
       const at = await Promise.race([
         Effect.runPromise(Deferred.await(reached)).then(() => "cleanup" as const),
         Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
-        sleep(10_000, bound),
+        sleep(3_000, bound),
       ]);
       expect(at).toBe("cleanup");
       expect(
-        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(10_000, bound)]),
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000, bound)]),
       ).not.toBe(bound);
     } finally {
-      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(10_000)]);
+      Deferred.doneUnsafe(released, Effect.void);
+      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
       vi.mocked(console.log).mockRestore();
     }
 

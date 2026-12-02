@@ -404,12 +404,19 @@ describe("HostProcess output budget", () => {
     const lifetime = TEST_TIMEOUT_MS * 2;
     let grandchild = 0;
     let child: childProcess.ChildProcess | undefined;
+    const record = join(dir, "grandchild");
+    // The pid of the grandchild, once its record is complete: the child writes it whole, by rename.
+    const recorded = (): number => {
+      const text = existsSync(record) ? readFileSync(record, "utf8") : "";
+      return /^\d+$/.test(text) ? Number(text) : 0;
+    };
     try {
       const code = [
         "const { spawn } = require('node:child_process');",
-        "const { writeFileSync } = require('node:fs');",
+        "const { renameSync, writeFileSync } = require('node:fs');",
         `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
-        `writeFileSync(${JSON.stringify(join(dir, "grandchild"))}, String(grandchild.pid));`,
+        `writeFileSync(${JSON.stringify(`${record}.pending`)}, String(grandchild.pid));`,
+        `renameSync(${JSON.stringify(`${record}.pending`)}, ${JSON.stringify(record)});`,
         "process.stdout.write('x'.repeat(1_153_434));",
         `setTimeout(() => {}, ${lifetime});`,
       ].join(" ");
@@ -427,12 +434,6 @@ describe("HostProcess output budget", () => {
       if (call?.type !== "return") throw new Error("test child did not start");
       child = call.value;
       // The case owns the grandchild, by a complete positive pid, before it waits for the result.
-      const recorded = (): number => {
-        const text = existsSync(join(dir, "grandchild"))
-          ? readFileSync(join(dir, "grandchild"), "utf8")
-          : "";
-        return /^\d+$/.test(text) ? Number(text) : 0;
-      };
       await vi.waitFor(() => expect(recorded()).toBeGreaterThan(0), {
         timeout: TEST_TIMEOUT_MS / 2,
       });
@@ -446,7 +447,9 @@ describe("HostProcess output budget", () => {
       // The stop of a "shared" child reaches the child alone.
       expect(isRunning(grandchild)).toBe(true);
     } finally {
+      // The child goes first, so it starts nothing more; a record that came late is read again.
       if (child?.pid !== undefined) stopFixtureProcess(child.pid);
+      if (grandchild === 0) grandchild = recorded();
       stopFixtureProcess(grandchild);
       rmSync(dir, { recursive: true, force: true });
     }

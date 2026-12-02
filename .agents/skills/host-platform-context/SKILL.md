@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/exec.ts
-      lines: "1-728"
+      lines: "1-716"
     - path: cli/src/engine-native/deps.ts
       lines: "1-262"
     - path: cli/src/engine-native/os/types.ts
@@ -41,7 +41,7 @@ metadata:
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 <constraint>
-In `cli/src/engine-native`, `cli/src/engine.ts`, `cli/src/kitHome.ts`, and the commands `sync`, `update`, `tidy`, and `scratch`, start every child with the process service `exec.ts HostProcess.run` (an Effect; the live layer is `HostProcess.layer`, and tests give a recording `HostProcess.of`). Never call `node:child_process` there directly for a tool resolved by name. The agent docs, plan, and skill commands keep their own spawns (`cli/src/agentDocs/services.ts`, `cli/src/plan/services.ts`, `cli/src/skills/kitGate.ts`). On a host with executable suffixes (Windows), `run` does not use plain `which`: it runs the PATH search of `which` with a filter (`exec.ts hostExecutable`) and gives an absolute, verified file. A relative PATH entry resolves against the current directory. For a bare name, a hit whose folder is the current directory, also through a link or another path to it, is skipped, and the search goes on to the next PATH entry; a name with no allowed hit is refused. Plain `which` keeps the first hit (verify: `bunx vitest run cli/test/unit/exec.test.ts -t "HostProcess host resolution"`). On a POSIX host, `run` passes the name unchanged, and the spawn looks it up on `PATH`. Unprobed: no unit test spawns a pathless name on a POSIX host (verify: `grep -n "resolvesSuffixes ?" cli/src/engine-native/exec.ts`). `run` also shapes a Windows shim invocation together with its argv.
+In `cli/src/engine-native`, `cli/src/engine.ts`, `cli/src/kitHome.ts`, and the commands `sync`, `update`, `tidy`, and `scratch`, start every child with the process service `exec.ts HostProcess.run` (an Effect; the live layer is `HostProcess.layer`, and tests give a recording `HostProcess.of`). Never call `node:child_process` there directly for a tool resolved by name. The agent docs, plan, and skill commands keep their own spawns (`cli/src/agentDocs/services.ts`, `cli/src/plan/services.ts`, `cli/src/skills/kitGate.ts`). On a host with executable suffixes (Windows), `run` does not use plain `which`: it runs the PATH search of `which` with a filter (`exec.ts hostExecutable`) and gives an absolute, verified file. A relative PATH entry resolves against the current directory. For a bare name, a hit whose folder is the current directory, also through a link or another path to it, or whose folder has no real path that the host can give, is skipped, and the search goes on to the next PATH entry; a name with no allowed hit is refused. Plain `which` keeps the first hit (verify: `bunx vitest run cli/test/unit/exec.test.ts -t "HostProcess host resolution"`). On a POSIX host, `run` passes the name unchanged, and the spawn looks it up on `PATH`. Unprobed: no unit test spawns a pathless name on a POSIX host (verify: `grep -n "resolvesSuffixes ?" cli/src/engine-native/exec.ts`). `run` also shapes a Windows shim invocation together with its argv.
 </constraint>
 
 <constraint>
