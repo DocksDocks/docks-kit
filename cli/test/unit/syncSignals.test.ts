@@ -4,13 +4,16 @@
  * or SIGTERM to the CLI process ends it at once, as before the Effect seam:
  * exit 130 for both on the public channel, and 143 for SIGTERM and 130 for
  * SIGINT on the raw channel. The OS releases the sync lock with the process,
- * so the next sync of the same home runs to its end.
+ * so the next sync of the same home runs to its end. A signal that comes
+ * inside a started mutation, such as a deploy write and its chmod (plan
+ * #296), ends the process with the same code once the mutation settled.
  *
  * No process of these cases signals another process. The test writes the
- * signal that it wants into the request file of a launch; the CLI raises it
- * on itself through `cli/test/lib/signalSelfPreload.ts`, and the
- * listener-order entry `cli/test/lib/signalEngineEntry.ts` raises it on
- * itself at its poll sleep. Each CLI runs under
+ * signal that it wants into the request file of a launch, or names the file
+ * whose chmod raises it; the CLI raises it on itself through
+ * `cli/test/lib/signalSelfPreload.ts`, and the listener-order entry
+ * `cli/test/lib/signalEngineEntry.ts` raises it on itself at its poll sleep.
+ * Each CLI runs under
  * `cli/test/lib/signalSupervisor.ts`, which on teardown asks the CLI the same
  * way to end, waits for it and its stubs, and confirms the shutdown.
  *
@@ -28,6 +31,7 @@
  */
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -40,12 +44,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { syncLockPath } from "../../src/engine-native/scratch";
+import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   REPO_DIR,
@@ -79,6 +84,9 @@ const SUPERVISED_RUN = join(LIB, "supervisedRun.ts");
 
 /** The environment key of the readiness marker of the waiting `omp` stub. */
 const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
+
+/** The environment key that `signalSelfPreload.ts` reads: `<signal>:<path>` of the chmod that raises it. */
+const SIGNAL_AT_CHMOD = "SIGNAL_AT_CHMOD";
 
 /** The hard maximum lifetime of the waiting stub, past the timeout of any case. */
 const STUB_MAX_LIFETIME_MS = 90_000;
@@ -323,6 +331,8 @@ function makeFixture(tracking: "case" | "teardown" | "none" = "case"): Fixture {
 
 /** The options of one supervised launch. */
 interface LaunchOptions {
+  /** Extra environment of the CLI, such as the chmod that raises a signal. */
+  readonly cliEnv?: Record<string, string>;
   /** Extra environment of the supervisor, such as its shutdown bound. */
   readonly supervisorEnv?: Record<string, string>;
   /** Runs on the new launch folder before the supervisor starts. */
@@ -364,6 +374,7 @@ function launch(
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
     SIGNAL_REQUEST_FILE: request,
     ...extraEnv(folder),
+    ...options.cliEnv,
   };
   const supervisor = spawn(BUN_RUNTIME, ["--no-env-file", SUPERVISOR], {
     cwd: fixture.work,
@@ -627,6 +638,43 @@ describe.skipIf(process.platform === "win32")(
           expect(described(await endingWithin(next, deadline - performance.now()))).toBe(
             "exit code 0, signal null",
           );
+        },
+        CASE_TIMEOUT_MS,
+      );
+    }
+
+    for (const [channel, signal, code] of [
+      ["public", "SIGTERM", 130],
+      ["public", "SIGINT", 130],
+      ["raw", "SIGTERM", 143],
+      ["raw", "SIGINT", 130],
+    ] as const) {
+      it(
+        `exits ${code} on a ${signal} between a deploy write and its chmod of the ${channel} sync, after the chmod`,
+        async () => {
+          const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+          const fixture = makeFixture();
+          const agents = join(fixture.home, ".omp", "agent", "AGENTS.md");
+          mkdirSync(dirname(agents), { recursive: true });
+          // Other bytes and a wider mode: the sync rewrites the file, then sets 0600.
+          writeFileSync(agents, "user text\n");
+          chmodSync(agents, 0o644);
+
+          // The chmod of the rewritten AGENTS.md raises the signal on the CLI, before it runs.
+          const run = launchSync(
+            channel,
+            fixture,
+            {},
+            { cliEnv: { [SIGNAL_AT_CHMOD]: `${signal}:${agents}` } },
+          );
+
+          expect(described(await endingWithin(run, deadline - performance.now()))).toBe(
+            `exit code ${code}, signal null`,
+          );
+          expect(readFileSync(agents, "utf8")).toBe(payloadText("SoT/.omp/AGENTS.md"));
+          expect(statSync(agents).mode & 0o777).toBe(0o600);
+          // The signal ended the run once the write settled, before the next file.
+          expect(existsSync(join(dirname(agents), "mcp.json"))).toBe(false);
         },
         CASE_TIMEOUT_MS,
       );

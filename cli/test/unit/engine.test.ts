@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Effect, FileSystem, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as EngineNativeModule from "../../src/engine-native";
 
@@ -141,6 +141,23 @@ describe("EngineNative Effect seam", () => {
       _tag: "UserError",
       message: "engine operation 'sync' failed: write EIO",
     });
+  });
+
+  it("prints the Node error message of a failed file operation, as the bridged pass did", async () => {
+    const owned = mkdtempSync(join(tmpdir(), "docks-kit-engine-test-"));
+    try {
+      const missing = join(owned, "AGENTS.md");
+      mocks.runEngineNative.mockReturnValue(
+        Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFile(missing)).pipe(Effect.as(0)),
+      );
+
+      await expect(runEngine(["sync"])).rejects.toMatchObject({
+        _tag: "UserError",
+        message: `engine operation 'sync' failed: ENOENT: no such file or directory, open '${missing}'`,
+      });
+    } finally {
+      rmSync(owned, { recursive: true, force: true });
+    }
   });
 
   it("reports the default operation and unknown cause when the native engine fails silently", async () => {

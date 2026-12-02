@@ -11,6 +11,7 @@ import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
 import { errorMessage } from "./errorText";
+import { pathMissing } from "./fileText";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
@@ -287,26 +288,6 @@ const missingConfig = (configPath: string) =>
     new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
   );
 
-/**
- * True when a folder of the path is not a folder (`ENOTDIR`). The Effect file
- * system reports that as `BadResource`, with the system error as its cause.
- */
-function notADirectory(error: PlatformError): boolean {
-  const cause = error.reason.cause;
-  return (
-    error.reason._tag === "BadResource" &&
-    typeof cause === "object" &&
-    cause !== null &&
-    "code" in cause &&
-    cause.code === "ENOTDIR"
-  );
-}
-
-/** True when the path names no file now: it is missing, or a folder of it is not a folder. */
-function pathMissing(error: PlatformError): boolean {
-  return error.reason._tag === "NotFound" || notADirectory(error);
-}
-
 /** Refuse the toggle when the deployed config.yml is missing. */
 export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
   configPath: string,
@@ -317,7 +298,7 @@ export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function
     .exists(configPath)
     .pipe(
       Effect.catchTag("PlatformError", (error) =>
-        notADirectory(error) ? Effect.succeed(false) : Effect.fail(error),
+        pathMissing(error) ? Effect.succeed(false) : Effect.fail(error),
       ),
     );
   if (!present) return yield* missingConfig(configPath);

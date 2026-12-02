@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { Cause, Effect, FileSystem, Option, Schema } from "effect";
 
 import { errorMessage } from "./errorText";
+import { nodeError, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
 import { isSameOrInside } from "./scratch";
 import { runBounded } from "./syncConcurrency";
@@ -25,12 +26,10 @@ import {
   lstatOrUndefined,
   localDocker,
   mainRepository,
-  nodeError,
   normalizePath,
   notLocalMessage,
   orphanParents,
   PROCESS_LIST_UNAVAILABLE,
-  readTextKeepingBom,
   repositoryWorktrees,
   shorten,
   shortRef,
@@ -359,7 +358,7 @@ const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) 
   for (const name of yield* sortedEntries(info)) {
     if (!name.endsWith(".trashinfo")) continue;
     // An unreadable entry does not change the oldest date.
-    const text = yield* readTextKeepingBom(join(info, name));
+    const text = yield* readTextKeepingBom(join(info, name)).pipe(Effect.option);
     if (Option.isNone(text)) continue;
     const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
     if (date !== undefined && (oldest === undefined || date < oldest)) oldest = date;
@@ -485,7 +484,9 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
  * its global `package.json`; its `node_modules` also holds their dependencies.
  */
 const bunGlobalPackages = Effect.fnUntraced(function* (home: string) {
-  const text = yield* readTextKeepingBom(join(home, ".bun", "install", "global", "package.json"));
+  const text = yield* readTextKeepingBom(
+    join(home, ".bun", "install", "global", "package.json"),
+  ).pipe(Effect.option);
   const manifest = Option.isNone(text) ? undefined : parseJson(text.value);
   const dependencies =
     typeof manifest === "object" && manifest !== null && "dependencies" in manifest

@@ -3,6 +3,9 @@
  * ledger of the failures recorded before the failure, prints no summary, and
  * fails. When a cleanup step then throws, such as the ledger write or the
  * terminal release, the seams report that later error, as `finally` did.
+ * The test injects a typed failure of the plugin pass: a mock of
+ * `syncPlugins` fails with `LegacyStepFailed`. The ledger, the summary, and
+ * the cleanup are those of the real pipeline.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,10 +13,11 @@ import { join } from "node:path";
 import { Effect, Exit } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../../src/engine-native";
+import type { LegacyStepFailed } from "../../src/engine-native/bridge";
 import type * as OmpPluginsModule from "../../src/engine-native/ompPlugins";
 
 const mocks = vi.hoisted(() => ({
-  syncPlugins: vi.fn<(ctx: Ctx) => Promise<number>>(),
+  syncPlugins: vi.fn<(ctx: Ctx) => Effect.Effect<number | undefined, LegacyStepFailed>>(),
 }));
 
 vi.mock("../../src/engine-native/ompPlugins", async (importOriginal) => ({
@@ -26,6 +30,7 @@ vi.mock("../../src/engine-native/bun", () => ({
 
 import { engineFailureDetail } from "../../src/engine";
 import { runEngineNative } from "../../src/engine-native";
+import { bridgePromise } from "../../src/engine-native/bridge";
 import { recordFailure } from "../../src/engine-native/failures";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { engineLayer } from "../lib/engineRun";
@@ -66,6 +71,15 @@ afterEach(() => {
 
 const LEDGER_ENTRY = "omp plugin link failed";
 const PASS_FAILURE = new Error("plugin pass broke");
+/** The step of the injected failure; the mock names it, so no assertion reads it. */
+const INJECTED_STEP = "injected plugin pass failure";
+
+/** The plugin pass after it recorded `ledger` (when given): it fails with a typed failure. */
+const failingPluginPass = (ctx: Ctx, ledger?: string) =>
+  Effect.suspend(() => {
+    if (ledger !== undefined) recordFailure(ctx, ledger);
+    return bridgePromise(INJECTED_STEP, () => Promise.reject(PASS_FAILURE));
+  });
 
 /** Run a dry-run sync with the logger sinks of `options` and return its exit. */
 function failedSync(options: Parameters<typeof makeEngineServices>[0]) {
@@ -79,10 +93,7 @@ function failedSync(options: Parameters<typeof makeEngineServices>[0]) {
 describe("a failed omp pipeline", () => {
   it("prints the ledger recorded before the failure, no summary, and fails", async () => {
     const stdout: Array<string> = [];
-    mocks.syncPlugins.mockImplementation((ctx) => {
-      recordFailure(ctx, LEDGER_ENTRY);
-      return Promise.reject(PASS_FAILURE);
-    });
+    mocks.syncPlugins.mockImplementation((ctx) => failingPluginPass(ctx, LEDGER_ENTRY));
 
     const exit = await failedSync({
       sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
@@ -92,20 +103,14 @@ describe("a failed omp pipeline", () => {
     expect(stdout).toContain(`- ${LEDGER_ENTRY}\n`);
     expect(stdout).not.toContain("--- Sync complete ---\n");
     expect(Exit.isFailure(exit) && exit.cause.reasons).toEqual([
-      expect.objectContaining({
-        _tag: "Fail",
-        error: expect.objectContaining({ _tag: "LegacyStepFailed", step: "syncPlugins" }),
-      }),
+      expect.objectContaining({ _tag: "Fail" }),
     ]);
     expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("plugin pass broke");
   });
 
   it("reports a ledger write error that follows the failure", async () => {
     const writeFailure = new Error("ledger write failed");
-    mocks.syncPlugins.mockImplementation((ctx) => {
-      recordFailure(ctx, LEDGER_ENTRY);
-      return Promise.reject(PASS_FAILURE);
-    });
+    mocks.syncPlugins.mockImplementation((ctx) => failingPluginPass(ctx, LEDGER_ENTRY));
 
     const exit = await failedSync({
       sinks: {
@@ -122,12 +127,14 @@ describe("a failed omp pipeline", () => {
   it("reports a terminal release error that follows the failure", async () => {
     const releaseFailure = new Error("progress closed");
     let failErase = false;
-    mocks.syncPlugins.mockImplementation((ctx) => {
-      // Draw a progress line, so the release erases it, then fail the pass.
-      ctx.terminalLease?.update("Syncing omp plugins...");
-      failErase = true;
-      return Promise.reject(PASS_FAILURE);
-    });
+    mocks.syncPlugins.mockImplementation((ctx) =>
+      Effect.suspend(() => {
+        // Draw a progress line, so the release erases it, then fail the pass.
+        ctx.terminalLease?.update("Syncing omp plugins...");
+        failErase = true;
+        return failingPluginPass(ctx);
+      }),
+    );
 
     const exit = await failedSync({
       sinks: {

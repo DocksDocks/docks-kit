@@ -32,12 +32,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
 import type * as ExecModule from "../../src/engine-native/exec";
@@ -68,6 +69,7 @@ import {
   type Logger,
 } from "../../src/engine-native/services";
 import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
+import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
 
 const WAIT_MS = "100";
@@ -552,11 +554,13 @@ describe("omp children of a sync", () => {
               expect(existsSync(join(configRoot, FOLDER_LOCK))).toBe(true);
               expect(spawned.omp.length).toBeGreaterThan(0);
               for (const { args, env } of spawned.omp) {
-                const childRoot = ompPaths({
-                  home,
-                  env: env ?? process.env,
-                  platform: process.platform,
-                }).dataRoot;
+                const childRoot = (
+                  await Effect.runPromise(
+                    ompPaths({ home, env: env ?? process.env, platform: process.platform }).pipe(
+                      Effect.provide(BunServices.layer),
+                    ),
+                  )
+                ).dataRoot;
                 expect({ args, childRoot }).toEqual({ args, childRoot: configRoot });
               }
               // The kit wrote nothing into the unlocked candidate.
@@ -570,6 +574,40 @@ describe("omp children of a sync", () => {
     );
   }
 });
+
+/**
+ * The longest wait for a sync to reach a checkpoint; below the test timeout.
+ * The wait is real time: the sync runs on the real file system and the
+ * default clock, so a test clock cannot end it.
+ */
+const CHECKPOINT_BOUND_MS = 5_000;
+
+/**
+ * Wait until the sync `fiber` reaches `checkpoint`. Fail when the sync ends
+ * first or the bound passes, so that the case unwinds through its cleanup and
+ * `withHome` restores the environment before the test timeout.
+ */
+async function reachCheckpoint(
+  checkpoint: Promise<void>,
+  fiber: Fiber.Fiber<unknown, unknown>,
+  name: string,
+): Promise<void> {
+  const late = Promise.withResolvers<"late">();
+  const timer = setTimeout(() => late.resolve("late"), CHECKPOINT_BOUND_MS);
+  try {
+    const outcome = await Promise.race([
+      checkpoint.then(() => "reached" as const),
+      Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+      late.promise,
+    ]);
+    if (outcome === "ended") throw new Error(`the sync ended before ${name}`);
+    if (outcome === "late") {
+      throw new Error(`the sync did not reach ${name} within ${CHECKPOINT_BOUND_MS} ms`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 describe("interrupt of a sync", () => {
   it("keeps the sync lock and the omp folder locks until an interrupted bridged pass settles", async () => {
@@ -595,13 +633,13 @@ describe("interrupt of a sync", () => {
           runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
         );
         try {
-          await entered.promise;
+          await reachCheckpoint(entered.promise, fiber, "the Bun bootstrap");
           // The folder locks of the omp agent folder and the omp data root.
-          const { agentDir, dataRoot } = ompPaths({
-            home,
-            env: process.env,
-            platform: process.platform,
-          });
+          const { agentDir, dataRoot } = await Effect.runPromise(
+            ompPaths({ home, env: process.env, platform: process.platform }).pipe(
+              Effect.provide(BunServices.layer),
+            ),
+          );
           const folderLocks = Effect.runSync(folderLockPaths([agentDir, dataRoot]));
           expect(folderLocks).toHaveLength(2);
 
@@ -628,6 +666,65 @@ describe("interrupt of a sync", () => {
       });
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "finishes a started deploy write with its chmod before an interrupt ends the sync, under the locks",
+    async () => {
+      await withHome(async (home) => {
+        const agentDir = join(home, ".omp", "agent");
+        const target = join(agentDir, "AGENTS.md");
+        mkdirSync(agentDir, { recursive: true });
+        // A deployed file with other bytes and a wider mode: the sync rewrites it and sets 0600.
+        writeFileSync(target, "user text\n");
+        chmodSync(target, 0o644);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const sync = Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          // The write of AGENTS.md waits for the test, inside its started mutation.
+          const gated = FileSystem.FileSystem.of({
+            ...fs,
+            writeFileString: (path, data, options) =>
+              path === target
+                ? Effect.andThen(
+                    Effect.promise(() => {
+                      entered.resolve();
+                      return release.promise;
+                    }),
+                    fs.writeFileString(path, data, options),
+                  )
+                : fs.writeFileString(path, data, options),
+          });
+          return yield* runEngineNative(["sync"]).pipe(
+            Effect.provideService(FileSystem.FileSystem, gated),
+          );
+        });
+        const fiber = Effect.runFork(sync.pipe(Effect.provide(engineLayer(recordingServices([])))));
+        try {
+          await reachCheckpoint(entered.promise, fiber, "the AGENTS.md write");
+          let interruptReturned = false;
+          const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+            interruptReturned = true;
+          });
+          for (let turn = 0; turn < 5; turn += 1) await nextTurn();
+          expect(interruptReturned).toBe(false);
+          expect(probe(home)).toBe("held");
+
+          release.resolve();
+          await interrupted;
+          expect(probe(home)).toBe("acquired");
+          expect(readFileSync(target, "utf8")).toBe(payloadText("SoT/.omp/AGENTS.md"));
+          expect(statSync(target).mode & 0o777).toBe(0o600);
+          // The interrupt ended the run after the started write, before the next file.
+          expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
+        } finally {
+          // A failed assertion must not leave the sync holding its locks during cleanup.
+          release.resolve();
+          await Effect.runPromise(Fiber.interrupt(fiber));
+        }
+      });
+    },
+  );
 });
 
 describe("lock wait deadline", () => {

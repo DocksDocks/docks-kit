@@ -9,6 +9,7 @@ import { rootCommand, TIER_USAGE } from "./commands/root";
 import { engineFailureDetail } from "./engine";
 import { runEngineNative } from "./engine-native";
 import { OmpYamlReader } from "./engine-native/ompFastMode";
+import { exitOnSignal, RAW_SIGNAL_EXIT_CODES } from "./engine-native/signalGuard";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
@@ -41,12 +42,17 @@ if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   const rawOperation = rawArgs.join(" ") || "default";
   // The raw channel bypasses BunRuntime.runMain, which turns a signal into
   // process.exit. Without a handler a signal ends the process without the
-  // `exit` event, and exec.ts then cannot end its bounded probes.
-  process.once("SIGINT", () => process.exit(130));
-  process.once("SIGTERM", () => process.exit(143));
+  // `exit` event, and exec.ts then cannot end its bounded probes. The
+  // handlers of `exitOnSignal` go first, before the layers, and exit 130 on
+  // SIGINT and 143 on SIGTERM, after a started mutation settled.
   const exit = await Effect.runPromiseExit(
-    runEngineNative(rawArgs, { envGlobals: true }).pipe(
-      Effect.provide(Layer.mergeAll(BunServices.layer, EngineServicesLive)),
+    Effect.scoped(
+      Effect.andThen(
+        exitOnSignal(RAW_SIGNAL_EXIT_CODES),
+        runEngineNative(rawArgs, { envGlobals: true }).pipe(
+          Effect.provide(Layer.mergeAll(BunServices.layer, EngineServicesLive)),
+        ),
+      ),
     ),
   );
   if (Exit.isSuccess(exit)) process.exit(exit.value);

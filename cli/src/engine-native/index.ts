@@ -11,12 +11,15 @@
  * existing import paths keep working.
  */
 import { Effect, type FileSystem } from "effect";
+import type { PlatformError } from "effect/PlatformError";
 
 import { DependencyManagerService, LoggerService, PlatformService } from "../services";
 import type { LegacyStepFailed } from "./bridge";
 import { EngineContext, makeCtx, type KitHomeInvalid } from "./engineCtx";
 import type { LeaseHeld } from "./logger";
 import { modeToolchain } from "./modes";
+import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "./ompKitPlugin";
+import type { OmpYamlInvalid } from "./ompYaml";
 import type { Logger } from "./services";
 import { engineSync, type LockAcquireError } from "./syncDispatch";
 
@@ -24,8 +27,22 @@ export type { Ctx } from "./engineCtx";
 export { runBounded } from "./syncConcurrency";
 export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
 
-/** A run that failed: each failure keeps the original value that the seam prints. */
-export type EngineFailure = LegacyStepFailed | LockAcquireError | KitHomeInvalid | LeaseHeld;
+/**
+ * A run that failed: each failure keeps the original value that the seam
+ * prints. An unrecovered file operation of an omp pass fails with its
+ * `PlatformError` (a failed upgrade-log removal only warns), a YAML merge or
+ * prune with `OmpYamlInvalid`, and a kit plugin prune removal with
+ * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`.
+ */
+export type EngineFailure =
+  | LegacyStepFailed
+  | LockAcquireError
+  | KitHomeInvalid
+  | LeaseHeld
+  | PlatformError
+  | OmpYamlInvalid
+  | PluginFolderRemoveFailed
+  | PluginFileRemoveFailed;
 
 /**
  * Run one engine operation and succeed with its exit code. Help, a refused

@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1487"
+      lines: "1-1464"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-586"
     - path: cli/src/engine-native/kitLock.ts
@@ -16,7 +16,7 @@ metadata:
     - path: cli/src/engine-native/scratch.ts
       lines: "1-206"
     - path: cli/src/commands/tidy.ts
-      lines: "1-193"
+      lines: "1-199"
     - path: cli/src/commands/scratch.ts
       lines: "1-75"
     - path: SoT/.omp/plugin/extensions/hygiene.ts
@@ -144,7 +144,7 @@ Probe: `bunx vitest run cli/test/unit/tidy.test.ts -t "removes the merged idle w
 
 Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "containers first, then the worktree"` asserts the order, the `--host` prefix, and no git `--force`. `bunx vitest run cli/test/unit/tidy.test.ts -t "prints the held line and plans nothing while another run holds the lock"` asserts step 1. `bunx vitest run cli/test/unit/tidy.test.ts -t "releases the lock before the report runs"` asserts step 6.
 
-Signals: `tidyCommand` runs inside `exitOnSignal` (`cli/src/engine.ts`), so SIGINT or SIGTERM exits 130 at once, as the base `BunRuntime.runMain` interrupt did. `applyTidy` takes `deferSignalExit` in a scope that closes after its result is printed and before `--report`; each `git` and `docker` call of the apply runs in `signalExitPoint`. A signal that arrives during a waiting `git` or `docker` call exits 130 at once. A signal recorded during a plain apply step has one of two outcomes: when a later `git` or `docker` call of the apply remains, the CLI exits 130 before it starts the next `git` or `docker` call, and the lines of the apply are not printed; when no such call remains, the apply prints its lines and writes the log, and the CLI then exits 130. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "defers a SIGTERM at the"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`.
+Signals: `tidyCommand` runs inside `exitOnSignal` (`cli/src/engine-native/signalGuard.ts`), so SIGINT or SIGTERM exits 130 at once, as the base `BunRuntime.runMain` interrupt did. `applyTidy` takes `deferSignalExit` in a scope that closes after its result is printed and before `--report`; each `git` and `docker` call of the apply runs in `signalExitPoint`. A signal that arrives during a waiting `git` or `docker` call exits 130 at once. A signal recorded during a plain apply step has one of two outcomes: when a later `git` or `docker` call of the apply remains, the CLI exits 130 before it starts the next `git` or `docker` call, and the lines of the apply are not printed; when no such call remains, the apply prints its lines and writes the log, and the CLI then exits 130. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "defers a SIGTERM at the"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`.
 
 ### Temporary-path removal
 

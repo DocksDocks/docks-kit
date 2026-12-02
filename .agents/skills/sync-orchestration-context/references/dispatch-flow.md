@@ -93,14 +93,23 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 ```
 
 Each call from this Effect code into a module that a later child of plan
-#290 moves (`bun.ts`, `ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
-`ompRemovals.ts`, `ompPaths.ts`, `toolchain.ts`, `home.ts`, `../kitHome.ts`) goes through
-`bridge.ts bridgeSync` or `bridgePromise`. A bridged step runs without
-interruption, so an interrupt of a sync waits until the pass settles, and
-the scope keeps the sync lock and the folder locks until then; a throw or a
-rejection is `LegacyStepFailed`. The ledger stays a plain append
-(`failures.ts recordFailure`), which the Effect code calls through
-`Effect.sync`.
+#290 moves (`bun.ts`, `toolchain.ts`, `home.ts`, `../kitHome.ts`, and the
+logger, the atomic writer, the `exec.ts` spawns, and the dependency probes
+that the omp passes call) goes through `bridge.ts bridgeSync` or
+`bridgePromise`. A bridged step runs without interruption, so an interrupt
+of a sync waits until it settles, and the scope keeps the sync lock and the
+folder locks until then; a throw or a rejection is `LegacyStepFailed`.
+The omp passes themselves are Effect code since #296 and are not bridged:
+`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`, `ompRemovals.ts`,
+`ompPaths.ts`, and `ompChild.ts`. The YAML merges `ompYaml.ts
+mergeOmpConfig` and `mergeOmpModels` are not Effect passes: they are plain
+functions that return an `effect/Result` with an `OmpYamlInvalid` failure,
+and `ompFileDeploy.ts syncMergedYaml` converts that result with
+`Effect.fromResult`. Each started mutation of a pass runs in
+`signalGuard.ts mutationRegion`, uninterruptible and inside
+`deferSignalExit`. The ledger stays a plain append (`failures.ts
+recordFailure`); the plugin pass and `ompSync` call it through `bridgeSync`
+until #297, because its warning goes through the logger.
 (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted bridged pass settles"`)
 
 `ompSync` owns its step order. Read the function body, not a copy here

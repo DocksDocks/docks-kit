@@ -6,27 +6,27 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-122"
+      lines: "1-151"
     - path: cli/src/engine-native/ompFileDeploy.ts
-      lines: "1-116"
+      lines: "1-131"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-374"
+      lines: "1-436"
     - path: cli/src/engine-native/ompKitPlugin.ts
-      lines: "1-99"
+      lines: "1-164"
     - path: cli/src/engine-native/ompRemovals.ts
-      lines: "1-385"
+      lines: "1-466"
     - path: cli/src/engine-native/failures.ts
       lines: "1-16"
     - path: cli/src/engine-native/ompPaths.ts
-      lines: "1-123"
+      lines: "1-128"
     - path: cli/src/engine-native/ompYaml.ts
-      lines: "1-213"
+      lines: "1-255"
     - path: cli/src/engine-native/home.ts
       lines: "1-15"
     - path: cli/src/engine-native/kitDb.ts
       lines: "1-177"
     - path: cli/src/commands/root.ts
-      lines: "1-133"
+      lines: "1-150"
     - path: cli/src/engine-native/syncDispatch.ts
       lines: "1-215"
     - path: cli/src/engine-native/atomicWrite.ts
@@ -34,8 +34,10 @@ metadata:
     - path: cli/src/engine-native/ompFastMode.ts
       lines: "1-63"
     - path: cli/src/engine-native/ompChild.ts
-      lines: "1-26"
-  updated: "2026-12-01"
+      lines: "1-32"
+    - path: cli/src/engine-native/fileText.ts
+      lines: "1-65"
+  updated: "2026-12-02"
 ---
 
 # omp Sync Context
@@ -56,8 +58,46 @@ Preserve the two deployment roots and all private modes.
 Create directories with mode `0700`.
 Write files with mode `0600`.
 Run `chmod` after each creation or write.
-`mkdirSync` and `writeFileSync` apply `mode` only when they create a path.
+`FileSystem.makeDirectory` and `writeFileString` apply `mode` only when they
+create a path.
+Run each write or copy with its chmod, each directory creation with its
+chmod, each removal, and each `replaceFile` call as one started mutation
+(`signalGuard.ts mutationRegion`), so neither an interrupt nor a handled signal
+ends the run between the write and its chmod.
 </constraint>
+
+The omp passes (`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
+`ompRemovals.ts`, `ompChild.ts`, `ompPaths.ts`) are Effect code on the
+`FileSystem` service, with typed failures. A failed `FileSystem` read, write,
+copy, chmod, directory creation, listing, or `lstat` of a pass fails the run
+with its `PlatformError`, and a YAML merge or prune fails with
+`OmpYamlInvalid`. These failures do not fail the run:
+
+- An existence probe counts every failure as absent.
+- A failed read of the marketplace registry: `ENOENT` and `ENOTDIR` mean that
+  the registry is missing, and any other error only warns.
+- A failed removal of the retired upgrade log, or a failure of its status
+  line, only warns (`ompPlugins.ts removeUpgradeLog`).
+
+The kit plugin prune removes a stale file with `unlinkSync` and an empty
+folder with `rmdirSync`, each inside `Effect.try`. A failed file removal fails
+the run with `PluginFileRemoveFailed`, and a failed folder removal with
+`PluginFolderRemoveFailed`; each keeps the Node error and its message.
+`FileSystem` has no removal of an empty folder alone, and the
+`FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
+
+The calls of the passes into `atomicWrite.ts`, `exec.ts` (through
+`ompChild.ts spawnOmp`), the dependency probes, and the logger (also through
+`recordFailure` and `deps.warnMissing`) stay behind `bridge.ts bridgeSync` or
+`bridgePromise` until #297 and #298.
+Every text read that a comparison or a parser uses goes through
+`fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as
+`readFileSync(path, "utf8")` did; `FileSystem.readFileString` drops it.
+Every existence probe goes through `fileText.ts pathExists`, which follows a
+symlink on every platform (`FileSystem.stat`), so a link to a missing target
+is absent, and counts every failure as absent, as the synchronous `node:fs`
+probe did. Do not use `FileSystem.exists`: on Windows it sees the link and
+not its target.
 
 <constraint>
 Resolve every omp path through `ompPaths.ts ompPaths`, which mirrors upstream
@@ -74,7 +114,12 @@ The agent directory never moves under XDG; only `dataRoot` does, on Linux and
 macOS, and only when the probed omp directory already exists.
 Deploy `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to `agentDir`, and read
 the active `marketplaces.json` from `dataRoot`.
-Resolution stays env plus `existsSync` so a dry run runs no omp subcommand.
+Resolution stays env plus an existence probe of the final candidate
+(`fileText.ts pathExists`), so a dry run runs no omp subcommand. The probe
+checks existence only, not the type: when a folder above the candidate is a
+file, the candidate is absent and `dataRoot` falls back to the config root,
+but when the candidate itself is a file, `dataRoot` is that path.
+`ompPaths` is an Effect; the path math stays plain.
 </constraint>
 
 Plugin identity, the marketplace registry states of the retirement, the probe
@@ -256,20 +301,27 @@ and `bunx vitest run cli/test/unit/ompFastMode.test.ts -t "--fast under the fold
 ### Private Mode Pattern
 
 ```ts
-// BAD — mode does not repair an existing permissive path.
-mkdirSync(directory, { recursive: true, mode: 0o700 })
-writeFileSync(target, content, { mode: 0o600 })
+// BAD — mode does not repair an existing permissive path, and an interrupt
+// or a signal can end the run between the write and the chmod.
+yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
+yield* fs.writeFileString(target, content, { mode: 0o600 })
+yield* fs.chmod(target, 0o600)
 
-// GOOD — chmod enforces the private mode after each operation.
-mkdirSync(directory, { recursive: true, mode: 0o700 })
-chmodSync(directory, 0o700)
-writeFileSync(target, content, { mode: 0o600 })
-chmodSync(target, 0o600)
+// GOOD — chmod enforces the private mode, and each pair is one started mutation.
+yield* mutationRegion(
+  Effect.andThen(fs.makeDirectory(directory, { recursive: true, mode: 0o700 }), fs.chmod(directory, 0o700)),
+)
+yield* mutationRegion(
+  Effect.andThen(fs.writeFileString(target, content, { mode: 0o600 }), fs.chmod(target, 0o600)),
+)
 ```
 
 Verify the private modes and the kit plugin rules:
 `bunx vitest run cli/test/unit/ompKitPlugin.test.ts -t "writes the plugin package with the kit version and private modes"`
 and `bunx vitest run cli/test/unit/ompKitPlugin.test.ts -t "removes stale files and empty directories from the plugin directory"`.
+Verify the mutation region:
+`bunx vitest run cli/test/unit/syncLock.test.ts -t "finishes a started deploy write with its chmod"`
+and `bunx vitest run cli/test/unit/syncSignals.test.ts -t "between a deploy write and its chmod"`.
 
 ## References
 

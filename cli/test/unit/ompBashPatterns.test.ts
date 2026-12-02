@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -446,12 +447,16 @@ describe("omp bash.patterns sync merge", () => {
   const byApproval = (approval: OmpApproval): Array<OmpBashRule> =>
     KIT_RULES.filter((rule) => rule.approval === approval);
 
+  /** The merged config.yml text; a refused merge fails the case. */
+  const merge = (sot: string, deployed: string): string =>
+    Result.getOrThrow(mergeOmpConfig(sot, deployed));
+
   it("deploys the kit rules unchanged into a config without bash.patterns", () => {
-    expect(bashPatterns(mergeOmpConfig(SOT_TEXT, "userOnly: true\n"))).toEqual(KIT_RULES);
+    expect(bashPatterns(merge(SOT_TEXT, "userOnly: true\n"))).toEqual(KIT_RULES);
   });
 
   it("puts user denies and prompts ahead of every kit allow, and user allows ahead of kit allows", () => {
-    const merged = mergeOmpConfig(SOT_TEXT, userRules);
+    const merged = merge(SOT_TEXT, userRules);
     const rules = bashPatterns(merged);
 
     expect(rules).toEqual([
@@ -483,7 +488,7 @@ describe("omp bash.patterns sync merge", () => {
     ].join("\n");
     expect(ompApproval(bashPatterns(shadowed), "git clean -x -f")).toBe("prompt");
 
-    const rules = bashPatterns(mergeOmpConfig(SOT_TEXT, shadowed));
+    const rules = bashPatterns(merge(SOT_TEXT, shadowed));
 
     expect(ompYoloOutcome(rules, "git clean -x -f")).toBe("deny");
     expect(rules.filter(({ match }) => match === "git clean -x *")).toEqual([
@@ -511,7 +516,7 @@ describe("omp bash.patterns sync merge", () => {
       "",
     ].join("\n");
 
-    expect(bashPatterns(mergeOmpConfig(sot, deployed)).map(({ match }) => match)).toEqual([
+    expect(bashPatterns(merge(sot, deployed)).map(({ match }) => match)).toEqual([
       "kit-deny *",
       "user-deny *",
       "user-prompt *",
@@ -522,8 +527,8 @@ describe("omp bash.patterns sync merge", () => {
   });
 
   it("is idempotent and does not duplicate a deployed kit rule", () => {
-    const once = mergeOmpConfig(SOT_TEXT, userRules);
-    const twice = mergeOmpConfig(SOT_TEXT, once);
+    const once = merge(SOT_TEXT, userRules);
+    const twice = merge(SOT_TEXT, once);
 
     expect(twice).toBe(once);
     expect(bashPatterns(twice)).toHaveLength(KIT_RULES.length + 4);
@@ -532,6 +537,6 @@ describe("omp bash.patterns sync merge", () => {
   it("treats a respaced or recased copy of a kit rule as the kit rule", () => {
     const deployed = 'bash:\n  patterns:\n    - match: " rm  *   ~"\n      approval: DENY\n';
 
-    expect(bashPatterns(mergeOmpConfig(SOT_TEXT, deployed))).toEqual(KIT_RULES);
+    expect(bashPatterns(merge(SOT_TEXT, deployed))).toEqual(KIT_RULES);
   });
 });

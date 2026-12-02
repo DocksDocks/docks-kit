@@ -729,7 +729,7 @@ describe("planTidy without a verified local Docker endpoint", () => {
  *     options: { readonly apply: boolean; readonly report: boolean },
  *     inputs: TidyInputs,
  *     host: TidyHost,
- *   ): Effect.Effect<void, LegacyStepFailed | TidyLockFailed, FileSystem>
+ *   ): Effect.Effect<void, LegacyStepFailed | PlatformError | TidyLockFailed, FileSystem>
  *
  * `tidyCommand` resolves `--repo` into `inputs.repo` and then runs
  * `runTidy({ apply, report }, inputs, defaultTidyHost())`. With `apply`,
