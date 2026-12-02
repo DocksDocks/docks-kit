@@ -20,7 +20,7 @@
  * worker dies for any reason), or when it cannot write a report, it writes
  * `SIGTERM` into the signal request file of the launch, which the preload of
  * the CLI reads to signal its own process. It then waits for the CLI to end
- * and until no stub of the root holds a ticket, writes `shutdown-confirmed`,
+ * and until every stub of the root has ended (`stubsEnded`), writes `shutdown-confirmed`,
  * and exits. A wait past the bound ends it without the confirmation.
  */
 import { spawn } from "node:child_process";
@@ -32,7 +32,7 @@ import {
   SHUTDOWN_CONFIRMED,
   SIGNAL_REQUEST,
   SUPERVISOR_PID,
-  ticketsReleased,
+  stubsEnded,
 } from "./supervisedRun";
 
 /** How long the shutdown waits for the CLI and its stubs; past it, no confirmation. */
@@ -81,7 +81,7 @@ const shutDown = (): void => {
   }
   const deadline = performance.now() + SHUTDOWN_BOUND_MS;
   const confirm = (): void => {
-    if (cliEnded && ticketsReleased(root)) {
+    if (cliEnded && stubsEnded(root)) {
       writeFileSync(join(launch, SHUTDOWN_CONFIRMED), "");
       process.exit(0);
     }
@@ -98,7 +98,12 @@ process.stdin.once("close", shutDown);
 process.stdin.resume();
 
 const cli = spawn(command, args, { env, stdio: "ignore" });
-if (cli.pid !== undefined) writeFileSync(join(launch, CLI_PID), String(cli.pid));
+if (cli.pid !== undefined) {
+  // A reader sees the whole record or none: the waiting stub may read it before this line runs.
+  const record = join(launch, CLI_PID);
+  writeFileSync(`${record}.pending`, String(cli.pid));
+  renameSync(`${record}.pending`, record);
+}
 cli.once("exit", (code, signal) => {
   cliEnded = true;
   if (!report({ exit: { code, signal } })) shutDown();

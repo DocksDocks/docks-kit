@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
+import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
 
 export const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const FIXTURES_DIR = join(REPO_DIR, "cli", "test", "fixtures");
@@ -396,16 +397,58 @@ export function readStubHost(stubDir: string): string {
 }
 
 /**
+ * The ticket code of a stub of a supervised fixture (`supervisedRun.ts`). The
+ * stub creates its ticket exclusively and ends nonzero, without its body, when
+ * it cannot, so the engine sees a failed tool. Right after the create it arms
+ * its release for every exit path: it records its exit, then removes its
+ * ticket. Only then it writes its pid into the ticket and records its start.
+ */
+function supervisedStubPrelude(folders: {
+  readonly tickets: string;
+  readonly records: string;
+}): string {
+  return `import { randomUUID } from "node:crypto"
+import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const stubId = randomUUID()
+const ticket = join(${JSON.stringify(folders.tickets)}, stubId)
+const records = ${JSON.stringify(folders.records)}
+let held
+try {
+  held = openSync(ticket, "wx")
+} catch (error) {
+  process.stderr.write(\`golden stub: no ticket in a closed or failed fixture: \${String(error)}\\n\`)
+  process.exit(1)
+}
+process.on("exit", () => {
+  try {
+    writeFileSync(join(records, \`\${stubId}${STUB_EXITED_SUFFIX}\`), "")
+  } finally {
+    unlinkSync(ticket)
+  }
+})
+writeFileSync(held, \`\${process.pid}\\n\`)
+closeSync(held)
+writeFileSync(join(records, \`\${stubId}${STUB_STARTED_SUFFIX}\`), \`\${process.pid}\\n\`)`;
+}
+
+/**
  * `overrides` replaces a stub's JavaScript body per test row; `null` omits the
  * stub entirely (tool missing). `opts.nativeHost` must match the run helper the
  * stubs are handed to: the launcher form is the host's, so a Linux-preloaded
  * child needs extensionless launchers even when recording on Windows.
  * `opts.dir` plants the stubs in an existing folder that the caller owns;
- * else they go to a new registered temporary folder.
+ * else they go to a new registered temporary folder. `opts.supervised` makes
+ * each stub hold a ticket in the folders of a supervised fixture root
+ * (`supervisedRun.ts`); other stubs carry no ticket code.
  */
 export function makeStubDir(
   overrides: Record<string, string | null> = {},
-  opts: { readonly nativeHost?: boolean; readonly dir?: string } = {},
+  opts: {
+    readonly nativeHost?: boolean;
+    readonly dir?: string;
+    readonly supervised?: { readonly tickets: string; readonly records: string };
+  } = {},
 ): string {
   const unknownNames = Object.keys(overrides)
     .filter((name) => !Object.hasOwn(STUB_BODIES, name))
@@ -425,26 +468,9 @@ export function makeStubDir(
   }
   writeFileSync(
     runnerPath,
-    `import { randomUUID } from "node:crypto"
-import { appendFileSync, closeSync, openSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+    `import { appendFileSync } from "node:fs"
+${opts.supervised === undefined ? "" : supervisedStubPrelude(opts.supervised)}
 const [name, ...args] = process.argv.slice(2)
-// A supervised fixture counts its running stubs by tickets (supervisedRun.ts). A stub that
-// cannot create its ticket, because the teardown closed the folder, ends at once without its
-// body; one that holds a ticket removes it as its last act, on every exit path.
-const tickets = process.env["GOLDEN_STUB_TICKETS"]
-if (tickets !== undefined) {
-  const ticket = join(tickets, randomUUID())
-  let held
-  try {
-    held = openSync(ticket, "wx")
-  } catch {
-    process.exit(0)
-  }
-  writeFileSync(held, \`\${process.pid}\\n\`)
-  closeSync(held)
-  process.on("exit", () => unlinkSync(ticket))
-}
 const argvLog = process.env["GOLDEN_ARGV_LOG"]
 if (argvLog !== undefined) appendFileSync(argvLog, \`\${name}\\t\${args.join(" ")}\\n\`)
 switch (name) {

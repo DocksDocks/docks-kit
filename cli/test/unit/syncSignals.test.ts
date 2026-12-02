@@ -55,6 +55,7 @@ import {
   TICKETS_DIR,
   launchConfirmed,
   launches,
+  supervisedStubFolders,
 } from "../lib/supervisedRun";
 
 const LIB = join(REPO_DIR, "cli", "test", "lib");
@@ -85,7 +86,21 @@ const CLI_PID_FILE = "SYNC_SIGNAL_CLI_PID_FILE";
 const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   // The body goes inside the switch of the generated runner, which takes no other static import.
   const { readFileSync, writeFileSync } = await import("node:fs")
-  const cli = Number(readFileSync(process.env["${CLI_PID_FILE}"], "utf8").trim())
+  setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
+  // The supervisor publishes the record by rename, possibly after the CLI started this stub.
+  const recordedCli = () => {
+    try {
+      const text = readFileSync(process.env["${CLI_PID_FILE}"], "utf8").trim()
+      return /^\\d+$/.test(text) && Number(text) > 0 ? Number(text) : undefined
+    } catch {
+      return undefined
+    }
+  }
+  let cli = recordedCli()
+  while (cli === undefined) {
+    await new Promise((settle) => setTimeout(settle, 20))
+    cli = recordedCli()
+  }
   const parentGone = () => {
     if (process.ppid !== cli) return true
     try {
@@ -100,7 +115,6 @@ const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   setInterval(() => {
     if (parentGone()) process.exit(0)
   }, 100)
-  setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
   writeFileSync(process.env["${MARKER_FILE}"], String(process.pid))
 } else {
 ${ompStubBody()}
@@ -130,6 +144,8 @@ interface Fixture {
   readonly home: string;
   readonly bunCache: string;
   readonly transpilerCache: string;
+  /** The launches of this root whose supervisor has not closed. */
+  readonly running: Set<Launch>;
   launchCount: number;
 }
 
@@ -143,25 +159,31 @@ interface Launch {
   readonly stop: () => void;
 }
 
+/** Every root that is still tracked: not removed, and not reported as kept. */
 const fixtures = new Set<Fixture>();
-const running = new Set<Launch>();
+/** The roots of the current case. */
+const caseFixtures = new Set<Fixture>();
 
 /**
- * Stop every supervisor and wait within `budgetMs` until each launch
- * confirmed its shutdown. Then close the ticket folder of the root with a
- * non-recursive `rmdir`, retried while a stub still holds a ticket; once it
- * succeeds, no stub can start its body in the root. A root goes only then.
- * Return one line for each root that does not get there; it stays, and no
- * sweep removes it. It sends no signal.
+ * Stop the supervisors of `scope` and wait within `budgetMs` until each
+ * launch confirmed its shutdown. Then close the ticket folder of the root
+ * with a non-recursive `rmdir`, retried while a stub still holds a ticket;
+ * once it succeeds, no stub can start its body in the root. A root goes only
+ * then. Return one line for each root that does not get there: it stays on
+ * disk, leaves the tracking, and no sweep removes it. It sends no signal.
  */
-async function stopAndRemove(budgetMs: number): Promise<Array<string>> {
+async function stopAndRemove(
+  scope: ReadonlySet<Fixture>,
+  budgetMs: number,
+): Promise<Array<string>> {
   const deadline = performance.now() + budgetMs;
-  for (const run of running) run.stop();
+  const pending = [...scope].filter((fixture) => fixtures.has(fixture));
+  for (const fixture of pending) for (const run of fixture.running) run.stop();
   const unconfirmed = (fixture: Fixture): Array<string> =>
     launches(fixture.root).filter((folder) => !launchConfirmed(folder));
   const closed = new Set<Fixture>();
   for (;;) {
-    for (const fixture of fixtures) {
+    for (const fixture of pending) {
       if (closed.has(fixture) || unconfirmed(fixture).length > 0) continue;
       try {
         // It fails while a stub holds a ticket; after it, no ticket can be created.
@@ -171,11 +193,12 @@ async function stopAndRemove(budgetMs: number): Promise<Array<string>> {
         // A stub still holds a ticket: retry within the budget.
       }
     }
-    if (closed.size === fixtures.size || performance.now() >= deadline) break;
+    if (closed.size === pending.length || performance.now() >= deadline) break;
     await sleep(20);
   }
   const problems: Array<string> = [];
-  for (const fixture of [...fixtures]) {
+  for (const fixture of pending) {
+    fixtures.delete(fixture);
     if (!closed.has(fixture)) {
       const open = unconfirmed(fixture);
       problems.push(
@@ -185,7 +208,6 @@ async function stopAndRemove(budgetMs: number): Promise<Array<string>> {
       );
       continue;
     }
-    fixtures.delete(fixture);
     try {
       rmSync(fixture.root, { recursive: true, force: true });
     } catch (error) {
@@ -195,12 +217,15 @@ async function stopAndRemove(budgetMs: number): Promise<Array<string>> {
   return problems;
 }
 
-// A cancelled worker stops the supervisors before its sweep, within its bound.
+// A cancelled worker stops the supervisors of every tracked root before its sweep, within its bound.
 registerBeforeTemporaryDirRemoval(async () => {
-  await stopAndRemove(SIGNAL_PATH_BUDGET_MS);
+  const problems = await stopAndRemove(fixtures, SIGNAL_PATH_BUDGET_MS);
+  if (problems.length > 0) process.stderr.write(`syncSignals teardown:\n${problems.join("\n")}\n`);
 });
 afterEach(async () => {
-  const problems = await stopAndRemove(TEARDOWN_BUDGET_MS);
+  const scope = new Set(caseFixtures);
+  caseFixtures.clear();
+  const problems = await stopAndRemove(scope, TEARDOWN_BUDGET_MS);
   if (problems.length > 0) throw new Error(`teardown:\n${problems.join("\n")}`);
 }, TEARDOWN_HOOK_TIMEOUT_MS);
 
@@ -213,13 +238,28 @@ function makeFixture(): Fixture {
     home: join(root, "home"),
     bunCache: join(root, "bun-cache"),
     transpilerCache: join(root, "bun-transpiler"),
+    running: new Set(),
     launchCount: 0,
   };
-  for (const folder of [fixture.work, fixture.home, fixture.bunCache, fixture.transpilerCache]) {
-    mkdirSync(folder);
+  const { tickets, records } = supervisedStubFolders(root);
+  try {
+    for (const folder of [
+      fixture.work,
+      fixture.home,
+      fixture.bunCache,
+      fixture.transpilerCache,
+      tickets,
+      records,
+    ]) {
+      mkdirSync(folder);
+    }
+  } catch (error) {
+    // No process has started in it yet, so the partial root goes at once.
+    rmSync(root, { recursive: true, force: true });
+    throw error;
   }
-  mkdirSync(join(root, TICKETS_DIR));
   fixtures.add(fixture);
+  caseFixtures.add(fixture);
   return fixture;
 }
 
@@ -241,7 +281,11 @@ function launch(
   writeFileSync(request, "");
   const stubs = join(fixture.root, `stubs-${fixture.launchCount}`);
   mkdirSync(stubs);
-  makeStubDir(stubOverrides, { nativeHost: true, dir: stubs });
+  makeStubDir(stubOverrides, {
+    nativeHost: true,
+    dir: stubs,
+    supervised: supervisedStubFolders(fixture.root),
+  });
   const cliEnv: Record<string, string> = {
     HOME: fixture.home,
     USERPROFILE: fixture.home,
@@ -251,7 +295,6 @@ function launch(
     BUN_INSTALL_CACHE_DIR: fixture.bunCache,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
     SIGNAL_REQUEST_FILE: request,
-    GOLDEN_STUB_TICKETS: join(fixture.root, TICKETS_DIR),
     ...extraEnv(folder),
   };
   const supervisor = spawn(BUN_RUNTIME, ["--no-env-file", SUPERVISOR], {
@@ -294,13 +337,13 @@ function launch(
     stop: () => supervisor.stdin?.end(),
   };
   supervisor.once("close", (code, signal) => {
-    running.delete(started);
+    fixture.running.delete(started);
     ended.resolve({
       kind: "error",
       error: `the supervisor closed (code ${String(code)}, signal ${String(signal)})`,
     });
   });
-  running.add(started);
+  fixture.running.add(started);
   return started;
 }
 
