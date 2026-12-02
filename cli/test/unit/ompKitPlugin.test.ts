@@ -40,10 +40,9 @@ function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<strin
     platform: makePlatform("linux"),
     deps: {
       spec: (id) => DEPENDENCIES[id],
-      probe: vi.fn(() => ({ state: "missing" as const })),
-      version: async () => "",
-      versionReading: async () => ({ kind: "version" as const, value: "" }),
-      path: async () => "",
+      probe: vi.fn(() => Effect.succeed({ state: "missing" as const })),
+      version: () => Effect.succeed(""),
+      path: () => Effect.succeed(""),
       warnMissing: () => {},
     },
   };

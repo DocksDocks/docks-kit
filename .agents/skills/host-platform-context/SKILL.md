@@ -1,6 +1,6 @@
 ---
 name: host-platform-context
-description: "Use when modifying cli/src/engine-native/exec.ts spawnHost, spawnProcess, capture, captureWithin, which; os/*.ts HostOs facts (invoke, executableSuffixes, installHint, bunInstaller) or os/targets.ts HOST_TARGETS; deps.ts DEPENDENCIES, findBun, resolveVersionReading; services.ts makeDependencyManager or the cli/src/services.ts Effect layers; atomicWrite.ts replaceFile, replaceTextIfChanged, or removeStaleTemporaries; processes.ts processExited; or logger.ts terminal lease. Covers Windows cmd-shim encoding, pathless-spawn refusal, bounded process-group kills, version-probe time limits, symlink-preserving atomic writes and the cleanup of their killed-write leftovers, and the host support matrix. Not for golden harness rules (use engine-native-context) or toolchain pins and the doctor table (use toolchain-context)."
+description: "Use when modifying cli/src/engine-native/exec.ts spawnHost, spawnProcess, capture, captureWithin, which; os/*.ts HostOs facts (invoke, executableSuffixes, installHint, bunInstaller) or os/targets.ts HOST_TARGETS; deps.ts DEPENDENCIES, findBun, resolveVersion; services.ts makeDependencyManager or the cli/src/services.ts Effect layers; atomicWrite.ts replaceFile, replaceTextIfChanged, or removeStaleTemporaries; processes.ts processExited; or logger.ts terminal lease. Covers Windows cmd-shim encoding, pathless-spawn refusal, bounded process-group kills, version-probe time limits, symlink-preserving atomic writes and the cleanup of their killed-write leftovers, and the host support matrix. Not for golden harness rules (use engine-native-context) or toolchain pins and the doctor table (use toolchain-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
@@ -8,7 +8,7 @@ metadata:
     - path: cli/src/engine-native/exec.ts
       lines: "1-351"
     - path: cli/src/engine-native/deps.ts
-      lines: "1-224"
+      lines: "1-247"
     - path: cli/src/engine-native/os/types.ts
       lines: "1-40"
     - path: cli/src/engine-native/os/index.ts
@@ -30,10 +30,10 @@ metadata:
     - path: cli/src/engine-native/logger.ts
       lines: "1-275"
     - path: cli/src/engine-native/services.ts
-      lines: "1-88"
+      lines: "1-92"
     - path: cli/src/services.ts
       lines: "1-42"
-  updated: "2026-12-01"
+  updated: "2026-12-02"
 ---
 
 # Host Platform Layer
@@ -68,8 +68,8 @@ Output channels, change detection, the missing-dependency warn shape, and the li
 | Sync child | `spawnHost(cmd, args, overrides, host)` | `cli/src/engine-native/exec.ts` — `spawnHost` — resolves suffixes, applies `host.invoke`, and passes that invocation's `windowsVerbatimArguments`. Only a `.cmd`/`.bat` shim sets the flag (verify: `bunx vitest run cli/test/unit/os/windows.test.ts -t "normalizes and escapes the Windows command shim path"`; verify: `bunx vitest run cli/test/unit/os/windows.test.ts -t "invokes an executable directly with its arguments untouched"`). Unprobed: no unit test reads the options that `spawnHost` gives `spawnSync` (verify: `grep -n "windowsVerbatimArguments: invocation" cli/src/engine-native/exec.ts`) |
 | Async child | `spawnProcess(cmd, args, { stdio, cwd, env, host, timeoutMs })` | `exec.ts` — `spawnProcess` — default stdio discards stderr; pass `["ignore","pipe","pipe"]` when the caller prints `processFailureSummary`; `env` replaces the child environment, else the child gets the environment of the process |
 | Bounded probe | `captureWithin(cmd, args, ms)` → `output`/`failed`/`timed-out` | `exec.ts` — `captureWithin`, `killProcessTree` — POSIX children lead their own group (`detached`) and die by negative pid; Windows runs `taskkill /T /F` from `SystemRoot\System32` (`C:\Windows` when unset; unlike `commandInterpreter`, the value is not checked for an absolute path) |
-| Version read | `deps.resolveVersionReading` | `cli/src/engine-native/deps.ts` — `VERSION_PROBE_LIMIT_MS` — keeps "no answer in time" apart from "no version" (verify: `grep -n VERSION_PROBE_LIMIT_MS cli/src/engine-native/deps.ts`) |
-| Presence | `ctx.services.deps.probe(id)` | `deps.ts` — `pathProbe`, `findBun` — Bun must resolve to an absolute path because callers run it outside the sync working directory |
+| Version read | `deps.resolveVersion` (an Effect) | `cli/src/engine-native/deps.ts` — `VERSION_PROBE_LIMIT_MS` — the default bounded reader (`<id> --version` through `captureWithin`) reads a failed command and a probe that does not answer in time as no version (""). A spec with its own `version` reader (Bun, omp) has no time limit. A throw or a rejection of an executor call is not a version: it fails the Effect with `LegacyStepFailed` (verify: `bunx vitest run cli/test/unit/deps.test.ts -t "does not answer within the limit"`) |
+| Presence | `ctx.services.deps.probe(id)` (an Effect) | `deps.ts` — `pathProbe`, `findBun` — Bun must resolve to an absolute path because callers run it outside the sync working directory. `probe`, `version`, and `path` are Effects; their calls into the executor (`exec.ts`) and `home.ts engineHome` go through `bridge.ts bridgeSync` or `bridgePromise` until #297, so a throw or a rejection there is `LegacyStepFailed`. The `ProbeExecutor` test doubles keep the shapes of the `exec.ts` functions |
 | Missing tool warning | `ctx.services.deps.warnMissing(id, logger, context)` | `cli/src/engine-native/services.ts` — `makeDependencyManager` — one warning per tool per manager |
 | Host fact | `hostOs(ctx.services.platform.name())` | `cli/src/engine-native/os/types.ts` — `HostOs` — facts that cannot be probed only |
 | Supported host | `HOST_TARGETS` | `cli/src/engine-native/os/targets.ts` — `HOST_TARGETS` — adding a row adds a host. `hostTargets.test.ts` checks the table against the host checks of the Bash and PowerShell launchers (verify: `bunx vitest run cli/test/unit/hostTargets.test.ts -t "keeps the Bash launcher aligned with every POSIX host target"`; verify: `bunx vitest run cli/test/unit/hostTargets.test.ts -t "keeps the PowerShell launcher aligned with every Windows host target"`) |

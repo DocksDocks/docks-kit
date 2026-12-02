@@ -4,11 +4,11 @@
  * the environment. Code that is not Effect code yet reads and writes the same
  * plain `Ctx`, which the Effect code passes on.
  */
-import { Context, Effect, Schema } from "effect";
+import { Context, type Deferred, Effect, Schema } from "effect";
 
 import { kitHome } from "../kitHome";
 import { bridgeSync } from "./bridge";
-import type { BunRuntimeState } from "./bun";
+import type { BunBootstrapFailure, BunRuntimeState } from "./bun";
 import { engineHome } from "./home";
 import type { TerminalLease } from "./logger";
 import type { EngineServices } from "./services";
@@ -21,7 +21,8 @@ export interface Ctx {
   /** Injected capability seam (logger/deps/platform) — see services.ts. */
   readonly services: EngineServices;
   terminalLease?: TerminalLease;
-  bunRuntime?: Promise<BunRuntimeState>;
+  /** The Bun bootstrap outcome of this run; the first `bun.ts bunBootstrap` call creates it. */
+  bunRuntime?: Deferred.Deferred<BunRuntimeState, BunBootstrapFailure>;
   /** Per-run next-step triggers (Output Policy): advice prints only when its trigger changed or --verbose. */
   readonly nextStepTriggers: {
     ompRestart: boolean;

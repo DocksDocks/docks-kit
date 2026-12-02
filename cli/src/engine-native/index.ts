@@ -15,6 +15,7 @@ import type { PlatformError } from "effect/PlatformError";
 
 import { DependencyManagerService, LoggerService, PlatformService } from "../services";
 import type { LegacyStepFailed } from "./bridge";
+import type { BunInstallFolderFailed } from "./bun";
 import { EngineContext, makeCtx, type KitHomeInvalid } from "./engineCtx";
 import type { LeaseHeld } from "./logger";
 import { modeToolchain } from "./modes";
@@ -31,8 +32,9 @@ export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
  * A run that failed: each failure keeps the original value that the seam
  * prints. An unrecovered file operation of an omp pass fails with its
  * `PlatformError` (a failed upgrade-log removal only warns), a YAML merge or
- * prune with `OmpYamlInvalid`, and a kit plugin prune removal with
- * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`.
+ * prune with `OmpYamlInvalid`, a kit plugin prune removal with
+ * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`, and the temporary
+ * installer folder of the Bun bootstrap with `BunInstallFolderFailed`.
  */
 export type EngineFailure =
   | LegacyStepFailed
@@ -42,7 +44,8 @@ export type EngineFailure =
   | PlatformError
   | OmpYamlInvalid
   | PluginFolderRemoveFailed
-  | PluginFileRemoveFailed;
+  | PluginFileRemoveFailed
+  | BunInstallFolderFailed;
 
 /**
  * Run one engine operation and succeed with its exit code. Help, a refused

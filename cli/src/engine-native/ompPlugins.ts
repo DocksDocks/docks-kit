@@ -338,9 +338,8 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
 
   if (!ctx.dryRun) yield* removeUpgradeLog(ctx);
 
-  // The dependency probes move with #298; until then they are bridged.
-  if ((yield* bridgeSync("deps.probe omp", () => deps.probe("omp"))).state === "missing") {
-    yield* bridgeSync("deps.warnMissing omp", () =>
+  if ((yield* deps.probe("omp")).state === "missing") {
+    yield* bridgeSync("logger", () =>
       deps.warnMissing(
         "omp",
         ctx.services.logger,
@@ -349,10 +348,9 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
     );
     return undefined;
   }
-  const gitMissing =
-    (yield* bridgeSync("deps.probe git", () => deps.probe("git"))).state === "missing";
+  const gitMissing = (yield* deps.probe("git")).state === "missing";
   if (gitMissing) {
-    yield* bridgeSync("deps.warnMissing git", () =>
+    yield* bridgeSync("logger", () =>
       deps.warnMissing(
         "git",
         ctx.services.logger,

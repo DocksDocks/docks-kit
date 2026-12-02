@@ -6,10 +6,17 @@
  * policy, and the doctor report, while bun.ts bunBootstrap owns the one managed
  * install; this registry owns WHICH external tools exist and the one-line
  * command that installs a missing one.
+ *
+ * The probes are Effects. Their calls into the executor (`exec.ts`) and into
+ * `home.ts engineHome`, which a later child of plan #290 moves, run through
+ * the bridge, so a probe fails with `LegacyStepFailed` when such a call throws
+ * or rejects.
  */
 import { isAbsolute } from "node:path";
+import { Effect } from "effect";
 
-import { capture, captureWithin, commandExists, p, which, type CaptureOutcome } from "./exec";
+import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
+import { capture, captureWithin, commandExists, p, which } from "./exec";
 import { engineHome } from "./home";
 import { hostOs, platformName, rawPlatform } from "./os";
 import type { HostOs, Invocation } from "./os/types";
@@ -21,22 +28,14 @@ export type ProbeResult =
   | { readonly state: "present"; readonly path?: string }
   | { readonly state: "missing" };
 
+/** The calls of a probe into the process layer, with the shapes of the `exec.ts` functions. */
 export interface ProbeExecutor {
   readonly commandExists: (name: string) => boolean;
-  readonly capture: (cmd: string, args: ReadonlyArray<string>) => Promise<string>;
+  readonly capture: typeof capture;
   /** `capture` with a time limit. Without it, a version probe has no limit. */
-  readonly captureWithin?: (
-    cmd: string,
-    args: ReadonlyArray<string>,
-    timeoutMs: number,
-  ) => Promise<CaptureOutcome>;
+  readonly captureWithin?: typeof captureWithin;
   readonly which: (name: string) => string;
 }
-
-/** The version text ("" when the tool is absent or prints none), or no answer in time. */
-export type VersionReading =
-  | { readonly kind: "version"; readonly value: string }
-  | { readonly kind: "timed-out" };
 
 /**
  * The longest wait for a `<tool> --version` answer. A cold rust-analyzer start
@@ -45,22 +44,34 @@ export type VersionReading =
  */
 export const VERSION_PROBE_LIMIT_MS = 60_000;
 
+/** How a spec finds its tool, for the host of `platform`. */
+type Resolver = (
+  exec: ProbeExecutor,
+  platform: NodeJS.Platform,
+) => Effect.Effect<ProbeResult, LegacyStepFailed>;
+
+/** How a spec reads its version, for the host of `platform`. */
+type VersionReader = (
+  exec: ProbeExecutor,
+  platform: NodeJS.Platform,
+) => Effect.Effect<string, LegacyStepFailed>;
+
 export interface DependencySpec {
   readonly id: ToolId;
   readonly versionArgs: ReadonlyArray<string>;
   /** Platform-correct one-line install command (param injectable for tests). */
   readonly installHint: (platform?: NodeJS.Platform) => string;
-  readonly resolve?: (exec: ProbeExecutor, platform: NodeJS.Platform) => ProbeResult;
+  readonly resolve?: Resolver;
   /**
    * Reads the version in a different way than `<id> <versionArgs>`, for the host of `platform`.
    * This reader has no time limit.
    */
-  readonly version?: (exec: ProbeExecutor, platform: NodeJS.Platform) => Promise<string>;
+  readonly version?: VersionReader;
 }
 
 interface SpecOptions {
-  readonly resolve?: (exec: ProbeExecutor, platform: NodeJS.Platform) => ProbeResult;
-  readonly version?: (exec: ProbeExecutor, platform: NodeJS.Platform) => Promise<string>;
+  readonly resolve?: Resolver;
+  readonly version?: VersionReader;
 }
 
 const spec = (
@@ -102,15 +113,29 @@ function bunInstallHint(pf: NodeJS.Platform = rawPlatform()): string {
   return `tmp=$(mktemp -d) && ${commandLine(download)} && ${commandLine(run)}`;
 }
 
+const MISSING: ProbeResult = { state: "missing" };
+
+const whichOf = (exec: ProbeExecutor, name: string) => bridgeSync("which", () => exec.which(name));
+
+const captureOf = (exec: ProbeExecutor, cmd: string, args: ReadonlyArray<string>) =>
+  bridgePromise("capture", () => exec.capture(cmd, args));
+
 // Presence is the injected executor's verdict; `which` only resolves WHERE the
 // tool is, which on Windows is the `.cmd`/`.exe` candidate rather than the name.
 const pathProbe =
-  (id: string): ((exec: ProbeExecutor) => ProbeResult) =>
-  (exec) => {
-    if (!exec.commandExists(id)) return { state: "missing" };
-    const path = exec.which(id);
-    return path === "" ? { state: "present" } : { state: "present", path };
-  };
+  (id: string) =>
+  (exec: ProbeExecutor): Effect.Effect<ProbeResult, LegacyStepFailed> =>
+    Effect.gen(function* () {
+      if (!(yield* bridgeSync("commandExists", () => exec.commandExists(id)))) return MISSING;
+      const path = yield* whichOf(exec, id);
+      const found: ProbeResult = path === "" ? { state: "present" } : { state: "present", path };
+      return found;
+    });
+
+interface FoundBun {
+  readonly command: string;
+  readonly path: string;
+}
 
 /**
  * Bun on PATH, else the first folder of the host's Bun search (`HostOs.bunSearch`), the list that
@@ -121,25 +146,31 @@ const pathProbe =
 const findBun = (
   exec: ProbeExecutor,
   host: HostOs,
-): { command: string; path: string } | undefined => {
-  const onPath = exec.which("bun");
-  if (onPath !== "" && isAbsolute(onPath)) {
-    return { command: "bun", path: onPath };
-  }
-  const home = engineHome();
-  const bunInstall = process.env["BUN_INSTALL"];
-  const bunRoot = bunInstall !== undefined && bunInstall !== "" ? bunInstall : p(home, ".bun");
-  for (const entry of host.bunSearch) {
-    const found = exec.which(p(entry.base === "bunRoot" ? bunRoot : home, ...entry.rest));
-    if (found !== "" && isAbsolute(found)) return { command: found, path: found };
-  }
-  return undefined;
-};
+): Effect.Effect<FoundBun | undefined, LegacyStepFailed> =>
+  Effect.gen(function* () {
+    const onPath = yield* whichOf(exec, "bun");
+    if (onPath !== "" && isAbsolute(onPath)) {
+      return { command: "bun", path: onPath };
+    }
+    const home = yield* bridgeSync("engineHome", () => engineHome());
+    const bunInstall = process.env["BUN_INSTALL"];
+    const bunRoot = bunInstall !== undefined && bunInstall !== "" ? bunInstall : p(home, ".bun");
+    for (const entry of host.bunSearch) {
+      const found = yield* whichOf(
+        exec,
+        p(entry.base === "bunRoot" ? bunRoot : home, ...entry.rest),
+      );
+      if (found !== "" && isAbsolute(found)) return { command: found, path: found };
+    }
+    return undefined;
+  });
 
-const resolveBun = (exec: ProbeExecutor, platform: NodeJS.Platform): ProbeResult => {
-  const bun = findBun(exec, hostOs(platformName(platform)));
-  return bun === undefined ? { state: "missing" } : { state: "present", path: bun.path };
-};
+const resolveBun: Resolver = (exec, platform) =>
+  findBun(exec, hostOs(platformName(platform))).pipe(
+    Effect.map((bun): ProbeResult =>
+      bun === undefined ? MISSING : { state: "present", path: bun.path },
+    ),
+  );
 
 export const defaultProbeExecutor: ProbeExecutor = { commandExists, capture, captureWithin, which };
 
@@ -156,74 +187,61 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
     () =>
       "install omp from https://github.com/can1357/oh-my-pi (an existing install updates with `omp update`, or through the tool that manages it, such as Tern)",
     {
-      version: async (exec) =>
-        (await exec.capture("omp", ["--version"])).trim().replace(/^omp[/v]/, ""),
+      version: (exec) =>
+        captureOf(exec, "omp", ["--version"]).pipe(
+          Effect.map((out) => out.trim().replace(/^omp[/v]/, "")),
+        ),
     },
   ),
   bun: spec("bun", bunInstallHint, {
     resolve: resolveBun,
-    version: async (exec, platform) => {
-      const bun = findBun(exec, hostOs(platformName(platform)));
-      if (bun === undefined) return "";
-      return await exec.capture(bun.command, ["--version"]);
-    },
+    version: (exec, platform) =>
+      findBun(exec, hostOs(platformName(platform))).pipe(
+        Effect.flatMap((bun) =>
+          bun === undefined ? Effect.succeed("") : captureOf(exec, bun.command, ["--version"]),
+        ),
+      ),
   }),
 };
 
-export function resolveDependency(
+export const resolveDependency = Effect.fn("resolveDependency")(function* (
   specification: DependencySpec,
   exec: ProbeExecutor,
   platform: NodeJS.Platform = rawPlatform(),
-): ProbeResult {
-  return (specification.resolve ?? pathProbe(specification.id))(exec, platform);
-}
+) {
+  return yield* (specification.resolve ?? pathProbe(specification.id))(exec, platform);
+});
 
 /**
  * Reads the version with `<id> <versionArgs>` under `VERSION_PROBE_LIMIT_MS`,
- * or with the spec's own `version` reader. An executor without
- * `captureWithin` reads without a limit and never reports `timed-out`.
+ * or with the spec's own `version` reader. An absent tool, a failed probe,
+ * and a probe that does not answer in time read as no version (""). An
+ * executor without `captureWithin` reads without a limit.
  */
-export async function resolveVersionReading(
+export const resolveVersion = Effect.fn("resolveVersion")(function* (
   specification: DependencySpec,
   exec: ProbeExecutor,
   platform: NodeJS.Platform = rawPlatform(),
-): Promise<VersionReading> {
-  if (resolveDependency(specification, exec, platform).state !== "present") {
-    return { kind: "version", value: "" };
+) {
+  if ((yield* resolveDependency(specification, exec, platform)).state !== "present") return "";
+  if (specification.version !== undefined) return yield* specification.version(exec, platform);
+  const bounded = exec.captureWithin;
+  if (bounded === undefined) {
+    return yield* captureOf(exec, specification.id, specification.versionArgs);
   }
-  if (specification.version !== undefined) {
-    return { kind: "version", value: await specification.version(exec, platform) };
-  }
-  if (exec.captureWithin === undefined) {
-    return {
-      kind: "version",
-      value: await exec.capture(specification.id, specification.versionArgs),
-    };
-  }
-  const outcome = await exec.captureWithin(
-    specification.id,
-    specification.versionArgs,
-    VERSION_PROBE_LIMIT_MS,
+  // The executor stays the receiver, as a method call of `exec` would keep it.
+  const outcome = yield* bridgePromise("captureWithin", () =>
+    bounded.call(exec, specification.id, specification.versionArgs, VERSION_PROBE_LIMIT_MS),
   );
-  if (outcome.kind === "timed-out") return outcome;
-  return { kind: "version", value: outcome.kind === "output" ? outcome.stdout : "" };
-}
+  return outcome.kind === "output" ? outcome.stdout : "";
+});
 
-/** `resolveVersionReading` as text: a probe that timed out reads as no version. */
-export async function resolveVersion(
+export const resolvePath = Effect.fn("resolvePath")(function* (
   specification: DependencySpec,
   exec: ProbeExecutor,
   platform: NodeJS.Platform = rawPlatform(),
-): Promise<string> {
-  const reading = await resolveVersionReading(specification, exec, platform);
-  return reading.kind === "version" ? reading.value : "";
-}
-
-export async function resolvePath(
-  specification: DependencySpec,
-  exec: ProbeExecutor,
-  platform: NodeJS.Platform = rawPlatform(),
-): Promise<string> {
-  const result = resolveDependency(specification, exec, platform);
-  return result.state === "present" ? (result.path ?? exec.which(specification.id)) : "";
-}
+) {
+  const result = yield* resolveDependency(specification, exec, platform);
+  if (result.state !== "present") return "";
+  return result.path ?? (yield* whichOf(exec, specification.id));
+});

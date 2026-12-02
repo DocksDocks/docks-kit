@@ -5,31 +5,35 @@
  * provides to the public CLI and to the harness-private native-raw entry, so
  * every execution path shares one implementation.
  */
+import type { Effect } from "effect";
+
+import type { LegacyStepFailed } from "./bridge";
 import {
   DEPENDENCIES,
   defaultProbeExecutor,
   resolveDependency,
   resolvePath,
   resolveVersion,
-  resolveVersionReading,
   type DependencySpec,
   type ProbeExecutor,
   type ProbeResult,
   type ToolId,
-  type VersionReading,
 } from "./deps";
 import { makeLogger, type Logger, type LoggerSinks } from "./logger";
 import { platformName, rawPlatform, type PlatformName } from "./os";
 
 export type { Logger } from "./logger";
 
+/**
+ * The dependency methods. `probe`, `version`, and `path` are Effects that
+ * fail with `LegacyStepFailed` when a bridged call into the process layer or
+ * the home lookup throws or rejects.
+ */
 export interface DependencyManager {
   readonly spec: (id: ToolId) => DependencySpec;
-  readonly probe: (id: ToolId) => ProbeResult;
-  readonly version: (id: ToolId) => Promise<string>;
-  /** Like `version`, but keeps a probe that did not answer in time apart from no version. */
-  readonly versionReading: (id: ToolId) => Promise<VersionReading>;
-  readonly path: (id: ToolId) => Promise<string>;
+  readonly probe: (id: ToolId) => Effect.Effect<ProbeResult, LegacyStepFailed>;
+  readonly version: (id: ToolId) => Effect.Effect<string, LegacyStepFailed>;
+  readonly path: (id: ToolId) => Effect.Effect<string, LegacyStepFailed>;
   readonly warnMissing: (id: ToolId, logger: Logger, context?: string) => void;
 }
 
@@ -67,7 +71,6 @@ export const makeDependencyManager = (
     },
     probe: (id) => resolveDependency(DEPENDENCIES[id], exec, platform.raw()),
     version: (id) => resolveVersion(DEPENDENCIES[id], exec, platform.raw()),
-    versionReading: (id) => resolveVersionReading(DEPENDENCIES[id], exec, platform.raw()),
     path: (id) => resolvePath(DEPENDENCIES[id], exec, platform.raw()),
     warnMissing: (id, logger, context) => {
       if (warned.has(id)) return;

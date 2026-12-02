@@ -610,7 +610,7 @@ async function reachCheckpoint(
 }
 
 describe("interrupt of a sync", () => {
-  it("keeps the sync lock and the omp folder locks until an interrupted bridged pass settles", async () => {
+  it("keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles", async () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
         process.env["PI_CODING_AGENT_DIR"] = shared;
@@ -621,12 +621,14 @@ describe("interrupt of a sync", () => {
           ...base,
           deps: {
             ...base.deps,
-            // The Bun bootstrap, the first bridged pass of the pipeline, waits here.
-            path: (id) => {
-              if (id !== "bun") return base.deps.path(id);
-              entered.resolve();
-              return bunPath.promise;
-            },
+            // The Bun bootstrap, the first uninterruptible pass of the pipeline, waits here.
+            path: (id) =>
+              id !== "bun"
+                ? base.deps.path(id)
+                : Effect.promise(() => {
+                    entered.resolve();
+                    return bunPath.promise;
+                  }),
           },
         };
         const fiber = Effect.runFork(

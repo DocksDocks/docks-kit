@@ -17,7 +17,7 @@
 
 import { Effect } from "effect";
 
-import { bridgePromise, bridgeSync } from "./bridge";
+import { bridgeSync } from "./bridge";
 import { bunBootstrap } from "./bun";
 import { EngineContext, type Ctx } from "./engineCtx";
 import { p } from "./exec";
@@ -60,13 +60,14 @@ export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
 /**
  * Run the omp pipeline in `folders`, the folders that `engineSync` resolved
  * and locked. The passes are Effect code; only their calls into code that a
- * later child of plan #290 moves run through the bridge (`bunBootstrap` here,
- * the logger, the atomic writer, the dependency probes, and the omp
- * children inside the passes), so an interrupt waits until that call settles.
+ * later child of plan #290 moves run through the bridge (the logger, the
+ * atomic writer, and the omp children inside the passes), so an interrupt
+ * waits until that call settles. The Bun bootstrap runs without
+ * interruption.
  */
 export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders) {
   const ctx = yield* EngineContext;
-  yield* bridgePromise("bunBootstrap", () => bunBootstrap(ctx, ctx.services));
+  yield* bunBootstrap(ctx, ctx.services);
 
   const { paths } = folders;
   const agentDir = paths.agentDir;
