@@ -16,7 +16,6 @@
  */
 import { Effect, FileSystem, Option, Result } from "effect";
 
-import { mutationRegion } from "../engine";
 import { bridgeSync } from "./bridge";
 import { errorMessage } from "./errorText";
 import { p, processFailureSummary } from "./exec";
@@ -28,6 +27,7 @@ import { spawnOmp } from "./ompChild";
 import { KIT_PLUGIN_NAME, kitPluginDir } from "./ompKitPlugin";
 import type { OmpPaths } from "./ompPaths";
 import { kitCacheDir } from "./scratch";
+import { mutationRegion } from "./signalGuard";
 
 /** The marketplace plugins whose content the kit plugin now ships. */
 const RETIRED_PLUGIN_IDS = ["docks@docks", "plan-lifecycle@docks"] as const;
@@ -235,7 +235,8 @@ function unreadableRegistryWarning(file: string): string {
 /**
  * Removes the folder of the retired plugin upgrade log, which only the
  * marketplace plugin upgrades wrote. The kit owns the folder. The removal is
- * one started mutation; a failed removal only warns.
+ * one started mutation. When the removal or its status line fails, the pass
+ * only warns, as the base `catch` did; a failed warning fails the pass.
  */
 const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   const { verbose, warn } = ctx.services.logger;
@@ -243,12 +244,16 @@ const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   const dir = p(kitCacheDir(ctx.home), "omp-plugin-upgrades");
   if (!(yield* pathExists(dir))) return;
   const removed = yield* Effect.result(
-    mutationRegion(fs.remove(dir, { recursive: true, force: true })),
+    Effect.andThen(
+      mutationRegion(fs.remove(dir, { recursive: true, force: true })),
+      bridgeSync("logger", () => verbose(`removed the retired omp plugin upgrade log ${dir}`)),
+    ),
   );
-  if (Result.isSuccess(removed)) {
-    yield* bridgeSync("logger", () => verbose(`removed the retired omp plugin upgrade log ${dir}`));
-  } else {
-    const detail = errorMessage(nodeError(removed.failure));
+  if (Result.isFailure(removed)) {
+    const { failure } = removed;
+    const detail = errorMessage(
+      failure._tag === "PlatformError" ? nodeError(failure) : failure.cause,
+    );
     yield* bridgeSync("logger", () =>
       warn(`retired omp plugin upgrade log not removed: ${detail}`),
     );

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -138,6 +139,43 @@ describe("omp kit plugin files", () => {
     expect(existsSync(join(pluginDir, "retired"))).toBe(false);
     expect(existsSync(join(pluginDir, "extensions", "hygiene.ts"))).toBe(true);
   });
+
+  // A read-only folder refuses the unlink; root and Windows ignore the mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails with the Node error of a stale file that the prune cannot remove",
+    async () => {
+      const ctx = testCtx();
+      const retired = join(kitPluginDir(ctx.home), "retired");
+      mkdirSync(retired, { recursive: true });
+      const stale = join(retired, "old.md");
+      writeFileSync(stale, "old\n");
+      chmodSync(retired, 0o500);
+      try {
+        const exit = await Effect.runPromiseExit(
+          syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer)),
+        );
+
+        expect(exit).toMatchObject({
+          _tag: "Failure",
+          cause: {
+            reasons: [
+              {
+                _tag: "Fail",
+                error: {
+                  _tag: "PluginFileRemoveFailed",
+                  path: stale,
+                  message: `EACCES: permission denied, unlink '${stale}'`,
+                },
+              },
+            ],
+          },
+        });
+        expect(existsSync(stale)).toBe(true);
+      } finally {
+        chmodSync(retired, 0o700);
+      }
+    },
+  );
 
   it("changes nothing on a second run", async () => {
     const ctx = testCtx();

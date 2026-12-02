@@ -10,9 +10,9 @@ metadata:
     - path: cli/src/engine-native/ompFileDeploy.ts
       lines: "1-131"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-431"
+      lines: "1-436"
     - path: cli/src/engine-native/ompKitPlugin.ts
-      lines: "1-139"
+      lines: "1-164"
     - path: cli/src/engine-native/ompRemovals.ts
       lines: "1-466"
     - path: cli/src/engine-native/failures.ts
@@ -36,7 +36,7 @@ metadata:
     - path: cli/src/engine-native/ompChild.ts
       lines: "1-32"
     - path: cli/src/engine-native/fileText.ts
-      lines: "1-59"
+      lines: "1-65"
   updated: "2026-12-02"
 ---
 
@@ -62,22 +62,42 @@ Run `chmod` after each creation or write.
 create a path.
 Run each write or copy with its chmod, each directory creation with its
 chmod, each removal, and each `replaceFile` call as one started mutation
-(`engine.ts mutationRegion`), so neither an interrupt nor a handled signal
+(`signalGuard.ts mutationRegion`), so neither an interrupt nor a handled signal
 ends the run between the write and its chmod.
 </constraint>
 
 The omp passes (`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`,
 `ompRemovals.ts`, `ompChild.ts`, `ompPaths.ts`) are Effect code on the
-`FileSystem` service, with typed failures: a file operation fails with its
-`PlatformError`, a YAML merge or prune with `OmpYamlInvalid`. Their calls into
-`atomicWrite.ts`, `exec.ts` (through `ompChild.ts spawnOmp`), the dependency
-probes, and the logger (also through `recordFailure` and `deps.warnMissing`)
-stay behind `bridge.ts bridgeSync` or `bridgePromise` until #297 and #298.
+`FileSystem` service, with typed failures. A failed `FileSystem` read, write,
+copy, chmod, directory creation, listing, or `lstat` of a pass fails the run
+with its `PlatformError`, and a YAML merge or prune fails with
+`OmpYamlInvalid`. These failures do not fail the run:
+
+- An existence probe counts every failure as absent.
+- A failed read of the marketplace registry: `ENOENT` and `ENOTDIR` mean that
+  the registry is missing, and any other error only warns.
+- A failed removal of the retired upgrade log, or a failure of its status
+  line, only warns (`ompPlugins.ts removeUpgradeLog`).
+
+The kit plugin prune removes a stale file with `unlinkSync` and an empty
+folder with `rmdirSync`, each inside `Effect.try`. A failed file removal fails
+the run with `PluginFileRemoveFailed`, and a failed folder removal with
+`PluginFolderRemoveFailed`; each keeps the Node error and its message.
+`FileSystem` has no removal of an empty folder alone, and the
+`FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
+
+The calls of the passes into `atomicWrite.ts`, `exec.ts` (through
+`ompChild.ts spawnOmp`), the dependency probes, and the logger (also through
+`recordFailure` and `deps.warnMissing`) stay behind `bridge.ts bridgeSync` or
+`bridgePromise` until #297 and #298.
 Every text read that a comparison or a parser uses goes through
 `fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as
 `readFileSync(path, "utf8")` did; `FileSystem.readFileString` drops it.
-Every existence probe goes through `fileText.ts pathExists`, which counts
-every failure as absent, as the synchronous `node:fs` probe did.
+Every existence probe goes through `fileText.ts pathExists`, which follows a
+symlink on every platform (`FileSystem.stat`), so a link to a missing target
+is absent, and counts every failure as absent, as the synchronous `node:fs`
+probe did. Do not use `FileSystem.exists`: on Windows it sees the link and
+not its target.
 
 <constraint>
 Resolve every omp path through `ompPaths.ts ompPaths`, which mirrors upstream
@@ -94,10 +114,12 @@ The agent directory never moves under XDG; only `dataRoot` does, on Linux and
 macOS, and only when the probed omp directory already exists.
 Deploy `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to `agentDir`, and read
 the active `marketplaces.json` from `dataRoot`.
-Resolution stays env plus `FileSystem.exists` (through `fileText.ts
-pathExists`, so a folder of the path that is a file counts as absent), so a
-dry run runs no omp subcommand. `ompPaths` is an Effect; the path math stays
-plain.
+Resolution stays env plus an existence probe of the final candidate
+(`fileText.ts pathExists`), so a dry run runs no omp subcommand. The probe
+checks existence only, not the type: when a folder above the candidate is a
+file, the candidate is absent and `dataRoot` falls back to the config root,
+but when the candidate itself is a file, `dataRoot` is that path.
+`ompPaths` is an Effect; the path math stays plain.
 </constraint>
 
 Plugin identity, the marketplace registry states of the retirement, the probe

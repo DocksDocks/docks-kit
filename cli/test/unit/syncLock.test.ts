@@ -575,6 +575,40 @@ describe("omp children of a sync", () => {
   }
 });
 
+/**
+ * The longest wait for a sync to reach a checkpoint; below the test timeout.
+ * The wait is real time: the sync runs on the real file system and the
+ * default clock, so a test clock cannot end it.
+ */
+const CHECKPOINT_BOUND_MS = 5_000;
+
+/**
+ * Wait until the sync `fiber` reaches `checkpoint`. Fail when the sync ends
+ * first or the bound passes, so that the case unwinds through its cleanup and
+ * `withHome` restores the environment before the test timeout.
+ */
+async function reachCheckpoint(
+  checkpoint: Promise<void>,
+  fiber: Fiber.Fiber<unknown, unknown>,
+  name: string,
+): Promise<void> {
+  const late = Promise.withResolvers<"late">();
+  const timer = setTimeout(() => late.resolve("late"), CHECKPOINT_BOUND_MS);
+  try {
+    const outcome = await Promise.race([
+      checkpoint.then(() => "reached" as const),
+      Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+      late.promise,
+    ]);
+    if (outcome === "ended") throw new Error(`the sync ended before ${name}`);
+    if (outcome === "late") {
+      throw new Error(`the sync did not reach ${name} within ${CHECKPOINT_BOUND_MS} ms`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe("interrupt of a sync", () => {
   it("keeps the sync lock and the omp folder locks until an interrupted bridged pass settles", async () => {
     await withHome(async (home) => {
@@ -599,7 +633,7 @@ describe("interrupt of a sync", () => {
           runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
         );
         try {
-          await entered.promise;
+          await reachCheckpoint(entered.promise, fiber, "the Bun bootstrap");
           // The folder locks of the omp agent folder and the omp data root.
           const { agentDir, dataRoot } = await Effect.runPromise(
             ompPaths({ home, env: process.env, platform: process.platform }).pipe(
@@ -667,7 +701,7 @@ describe("interrupt of a sync", () => {
         });
         const fiber = Effect.runFork(sync.pipe(Effect.provide(engineLayer(recordingServices([])))));
         try {
-          await entered.promise;
+          await reachCheckpoint(entered.promise, fiber, "the AGENTS.md write");
           let interruptReturned = false;
           const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
             interruptReturned = true;

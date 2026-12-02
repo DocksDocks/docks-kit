@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -90,11 +91,12 @@ function deployConfig(content: string): { file: string; root: string } {
 }
 
 /**
- * Runs ompSync with home at `root` and the omp env keys cleared.
- * PI_CODING_AGENT_DIR relocates the whole agent directory, so an ambient
- * value would send these writes outside the temporary root.
+ * Runs ompSync with home at `root` and the omp env keys cleared; resolves
+ * with the stdout chunks of the run. PI_CODING_AGENT_DIR relocates the whole
+ * agent directory, so an ambient value would send these writes outside the
+ * temporary root.
  */
-async function runOmpSync(root: string): Promise<void> {
+async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> {
   const ompEnvKeys = [
     "XDG_DATA_HOME",
     "OMP_PROFILE",
@@ -121,13 +123,15 @@ async function runOmpSync(root: string): Promise<void> {
   });
 
   try {
-    const ctx = { ...testCtx(root), home: root };
+    const stdout: Array<string> = [];
+    const ctx = { ...testCtx(root, dryRun, stdout), home: root };
     await Effect.runPromise(
       Effect.flatMap(ompWriteFolders(), ompSync).pipe(
         Effect.provideService(EngineContext, ctx),
         Effect.provide(BunServices.layer),
       ),
     );
+    return stdout;
   } finally {
     for (const [key, value] of Object.entries(restore)) {
       if (value === undefined) delete process.env[key];
@@ -403,6 +407,43 @@ describe("retired omp config keys", () => {
     expect(parse(readFileSync(linkTarget, "utf8"))).toEqual({
       userOnly: 1,
       startup: { quiet: true },
+    });
+  });
+
+  describe("a symlinked config.yml whose target is missing", () => {
+    /** A config.yml link in the agent folder of `root` to a missing file; returns both paths. */
+    const danglingConfig = (root: string) => {
+      mkdirSync(join(root, "dotfiles"));
+      const linkTarget = join(root, "dotfiles", "config.yml");
+      const agentDir = join(root, ".omp", "agent");
+      mkdirSync(agentDir, { recursive: true });
+      const file = join(agentDir, "config.yml");
+      symlinkSync(linkTarget, file);
+      return { file, linkTarget };
+    };
+
+    it("previews the installation in a dry run", async () => {
+      const root = mkdtempSync(join(tmpdir(), "omp-removals-dangling-"));
+      roots.push(root);
+      const { file, linkTarget } = danglingConfig(root);
+
+      const stdout = await runOmpSync(root, true);
+
+      expect(stdout.join("")).toContain(`[dry-run] cp embedded:SoT/.omp/config.yml -> ${file}\n`);
+      expect(existsSync(linkTarget)).toBe(false);
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    });
+
+    it("installs the SoT file at the link target in a writing sync and keeps the link", async () => {
+      const root = mkdtempSync(join(tmpdir(), "omp-removals-dangling-"));
+      roots.push(root);
+      const { file, linkTarget } = danglingConfig(root);
+
+      await runOmpSync(root);
+
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(readFileSync(linkTarget, "utf8")).toBe("startup:\n  quiet: true\n");
+      expect(existsSync(`${file}.bak`)).toBe(false);
     });
   });
 

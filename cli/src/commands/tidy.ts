@@ -4,12 +4,13 @@ import { Command, Flag } from "effect/cli";
 import { Console, Effect, type FileSystem, Option, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { bail, exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "../engine";
+import { bail } from "../engine";
 import { bridgeSync, type LegacyStepFailed } from "../engine-native/bridge";
 import { errorMessage } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
 import { releaseKitLock, tryAcquireKitLock } from "../engine-native/kitLock";
 import { scratchRoot, tidyApplyLockPath } from "../engine-native/scratch";
+import { exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "../engine-native/signalGuard";
 import {
   actionSubject,
   actionVerb,

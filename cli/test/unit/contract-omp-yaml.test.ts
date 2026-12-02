@@ -31,9 +31,11 @@ describe("omp YAML document boundaries", () => {
   });
 
   it("fails with the YAML library message when the merge leaves an alias before its anchor", () => {
-    // The SoT key replaces the anchored deployed value, so the kept alias names no anchor.
-    expect(mergeOmpConfig("a: 2\n", "a: &x 1\nb: *x\n")).toMatchObject(
-      refused("Unresolved alias (the anchor must be set before the alias): x"),
-    );
+    // The deployed file is valid: its anchor comes first. The merge keeps both
+    // nodes but emits the SoT key order, so the managed mapping with the kept
+    // alias comes before the deployed-only anchored key.
+    expect(
+      mergeOmpConfig("managed:\n  key: 1\n", "user: &x 1\nmanaged:\n  ref: *x\n"),
+    ).toMatchObject(refused("Unresolved alias (the anchor must be set before the alias): x"));
   });
 });

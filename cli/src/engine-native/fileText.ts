@@ -23,13 +23,19 @@ export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
 });
 
 /**
- * Whether `path` exists, as `existsSync` answers: every failure of the probe,
- * such as a folder of the path that is a file, counts as absent.
- * `FileSystem.exists` is false only for a missing path and fails otherwise.
+ * Whether `path` exists, as `existsSync` answers: the probe follows a
+ * symlink, so a link to a missing target is absent, and every failure of the
+ * probe, such as a folder of the path that is a file, counts as absent.
+ * `FileSystem.stat` follows the link on every platform. Do not use
+ * `FileSystem.exists`: it fails on an error other than a missing path, and on
+ * Windows its access call sees the link and not the target.
  */
 export const pathExists = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
-  return yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false));
+  return yield* fs.stat(path).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
 });
 
 /**

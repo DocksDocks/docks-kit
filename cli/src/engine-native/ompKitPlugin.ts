@@ -6,11 +6,10 @@
  * the payload no longer lists. Split from ompSync.ts; the orchestration still
  * lives there.
  */
-import { rmdirSync } from "node:fs";
+import { rmdirSync, unlinkSync } from "node:fs";
 import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { mutationRegion } from "../engine";
 import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
 import { payloadBytes, payloadPaths } from "../payload";
 import { replaceFile } from "./atomicWrite";
@@ -20,6 +19,7 @@ import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
 import { ensureDirectory } from "./ompFileDeploy";
+import { mutationRegion } from "./signalGuard";
 
 export const KIT_PLUGIN_NAME = "docks-kit-omp";
 
@@ -38,6 +38,19 @@ export class PluginFolderRemoveFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
+/**
+ * The prune could not remove a stale file of the kit plugin; `message` is the
+ * message of the Node error, which `cause` keeps, with its errno code.
+ */
+export class PluginFileRemoveFailed extends Schema.TaggedError<
+  PluginFileRemoveFailed,
+  { readonly brand: unique symbol }
+>()("PluginFileRemoveFailed", {
+  path: Schema.String,
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
 export function kitPluginDir(home: string): string {
   return p(home, ".docks-kit", "omp-plugin");
 }
@@ -45,12 +58,18 @@ export function kitPluginDir(home: string): string {
 /**
  * Removes every entry under `directory` that is not a target, then empty
  * directories. Each removal is one started mutation. `FileSystem` has no
- * removal of an empty folder alone, so that removal stays `rmdirSync`.
+ * removal of an empty folder alone, so that removal stays `rmdirSync`. A file
+ * removal stays `unlinkSync`, because the `FileSystem.remove` adapter of Bun
+ * 1.4.5 reports `EPERM` as `EFAULT`.
  */
 const pruneStale = (
   directory: string,
   targets: ReadonlySet<string>,
-): Effect.Effect<boolean, PlatformError | PluginFolderRemoveFailed, FileSystem.FileSystem> =>
+): Effect.Effect<
+  boolean,
+  PlatformError | PluginFolderRemoveFailed | PluginFileRemoveFailed,
+  FileSystem.FileSystem
+> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     let changed = false;
@@ -70,7 +89,13 @@ const pruneStale = (
           changed = true;
         }
       } else if (!targets.has(entry)) {
-        yield* mutationRegion(fs.remove(entry));
+        yield* mutationRegion(
+          Effect.try({
+            try: () => unlinkSync(entry),
+            catch: (cause) =>
+              new PluginFileRemoveFailed({ path: entry, message: failureText(cause), cause }),
+          }),
+        );
         changed = true;
       }
     }

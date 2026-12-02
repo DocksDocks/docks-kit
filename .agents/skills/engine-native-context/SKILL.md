@@ -6,11 +6,11 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/index.ts
-      lines: "1-96"
+      lines: "1-98"
     - path: cli/src/engine.ts
-      lines: "1-195"
+      lines: "1-92"
     - path: cli/src/main.ts
-      lines: "1-83"
+      lines: "1-84"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/engine-native/jq.ts

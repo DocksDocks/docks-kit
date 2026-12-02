@@ -11,7 +11,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { Cause, Effect, FileSystem, Option, Result, Schema, type Scope } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { deferSignalExit, signalExitPoint } from "../engine";
 import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
 import { errorMessage } from "./errorText";
 import { spawnProcess, type AsyncProcessResult } from "./exec";
@@ -19,6 +18,7 @@ import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
 import { processExited } from "./processes";
 import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
+import { deferSignalExit, signalExitPoint } from "./signalGuard";
 import { runBounded } from "./syncConcurrency";
 
 export const HOUR_MS = 3_600_000;

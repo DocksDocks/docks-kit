@@ -144,15 +144,20 @@ describe("EngineNative Effect seam", () => {
   });
 
   it("prints the Node error message of a failed file operation, as the bridged pass did", async () => {
-    const missing = join(tmpdir(), "docks-kit-engine-test-missing", "AGENTS.md");
-    mocks.runEngineNative.mockReturnValue(
-      Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFile(missing)).pipe(Effect.as(0)),
-    );
+    const owned = mkdtempSync(join(tmpdir(), "docks-kit-engine-test-"));
+    try {
+      const missing = join(owned, "AGENTS.md");
+      mocks.runEngineNative.mockReturnValue(
+        Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFile(missing)).pipe(Effect.as(0)),
+      );
 
-    await expect(runEngine(["sync"])).rejects.toMatchObject({
-      _tag: "UserError",
-      message: `engine operation 'sync' failed: ENOENT: no such file or directory, open '${missing}'`,
-    });
+      await expect(runEngine(["sync"])).rejects.toMatchObject({
+        _tag: "UserError",
+        message: `engine operation 'sync' failed: ENOENT: no such file or directory, open '${missing}'`,
+      });
+    } finally {
+      rmSync(owned, { recursive: true, force: true });
+    }
   });
 
   it("reports the default operation and unknown cause when the native engine fails silently", async () => {

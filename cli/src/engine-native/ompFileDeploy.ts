@@ -4,19 +4,19 @@
  * orchestration still lives there.
  *
  * Each write or copy with its chmod and each directory creation with its
- * chmod is one started mutation (`engine.ts mutationRegion`): neither an
+ * chmod is one started mutation (`signalGuard.ts mutationRegion`): neither an
  * interrupt nor a handled signal ends the run between the two calls.
  */
 import { basename } from "node:path";
 import { Effect, FileSystem, type Result } from "effect";
 
-import { mutationRegion } from "../engine";
 import { payloadDisplayPath, payloadText, type PayloadPath } from "../payload";
 import { replaceFile } from "./atomicWrite";
 import { bridgeSync } from "./bridge";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import type { OmpYamlInvalid } from "./ompYaml";
+import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
 
@@ -69,12 +69,12 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
     return;
   }
 
-  const present = yield* pathExists(target);
-  if (present && (yield* readTextKeepingBom(target)) === content) {
+  if ((yield* pathExists(target)) && (yield* readTextKeepingBom(target)) === content) {
     yield* bridgeSync("logger", () => verbose(alreadyMessage));
     return;
   }
-  if (present) yield* backupPrivateFile(target);
+  // Probe again: another writer can create or remove the file after the comparison probe.
+  if (yield* pathExists(target)) yield* backupPrivateFile(target);
   yield* writePrivateFile(target, content);
   yield* bridgeSync("logger", () => change(syncedMessage));
   ctx.nextStepTriggers.ompRestart = true;

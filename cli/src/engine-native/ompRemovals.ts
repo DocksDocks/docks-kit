@@ -13,13 +13,13 @@ import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
 
-import { mutationRegion } from "../engine";
 import { replaceFile } from "./atomicWrite";
 import { bridgeSync } from "./bridge";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { backupPrivateFile } from "./ompFileDeploy";
 import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
+import { mutationRegion } from "./signalGuard";
 
 /** A retired leaf value: a scalar, or a sequence the kit shipped as one value. */
 type RetiredValue = string | number | boolean | ReadonlyArray<string>;

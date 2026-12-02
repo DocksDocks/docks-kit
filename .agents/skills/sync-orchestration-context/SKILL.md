@@ -8,7 +8,7 @@ metadata:
     - path: docks-kit
       lines: "1-100"
     - path: cli/src/main.ts
-      lines: "1-83"
+      lines: "1-84"
     - path: cli/src/commands/root.ts
       lines: "1-150"
     - path: cli/src/argv.ts
@@ -18,7 +18,9 @@ metadata:
     - path: cli/src/argvSurface.ts
       lines: "1-351"
     - path: cli/src/engine.ts
-      lines: "1-195"
+      lines: "1-92"
+    - path: cli/src/engine-native/signalGuard.ts
+      lines: "1-113"
     - path: cli/src/kitHome.ts
       lines: "1-99"
     - path: cli/src/payload.ts
@@ -30,7 +32,7 @@ metadata:
     - path: cli/src/commands/update.ts
       lines: "1-282"
     - path: cli/src/engine-native/index.ts
-      lines: "1-96"
+      lines: "1-98"
     - path: cli/src/engine-native/engineCtx.ts
       lines: "1-86"
     - path: cli/src/engine-native/syncDispatch.ts
@@ -52,7 +54,7 @@ metadata:
     - path: cli/src/engine-native/ompSync.ts
       lines: "1-151"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-431"
+      lines: "1-436"
     - path: cli/src/engine-native/bun.ts
       lines: "1-120"
     - path: cli/src/engine-native/toolchain.ts
@@ -138,7 +140,7 @@ For the doctor report and Bun managed install, use
 | Invocation | Path | Notes |
 |-----------|------|-------|
 | `./docks-kit <args>` | Host check, then Bun-from-source | The launcher rejects a host outside the support matrix, finds or installs Bun, runs `bun install --frozen-lockfile` when `node_modules/effect` is absent, and then runs `cli/src/main.ts`. It never runs a file in `cli/dist/`, so a leftover binary cannot mask newer source. |
-| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` bypasses `prepareArgv` and the Effect CLI: it runs the `runEngineNative` Effect with `{ envGlobals: true }`, the live engine layers, and `BunServices.layer` inside `engine.ts exitOnSignal(RAW_SIGNAL_EXIT_CODES)`, and exits with its code; a SIGINT exits 130 and a SIGTERM 143 at once, except inside a started mutation, which `deferSignalExit` lets settle first. Otherwise `sync` and `toolchain` run through `engine(args)`. Some other commands call engine-native modules directly, for example: the root tier toggles in `commands/root.ts` call `syncDispatch.ts homeAndFolderLocks` and `ompFastMode.ts toggleDeployedOpenAiTier`, and `tidy` and `scratch` call their own modules. `main.ts` adds `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use, to `commands/root.ts rootCommand` through `Command.withSubcommands`. A new subcommand needs an entry there and a line in the hand-written root overview `root.ts SUMMARY`. A new engine mode also needs a branch in the mode selection of `index.ts runEngineNative`, which picks `modeToolchain` for `toolchain` and `engineSync` otherwise. |
+| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` bypasses `prepareArgv` and the Effect CLI: it runs the `runEngineNative` Effect with `{ envGlobals: true }`, the live engine layers, and `BunServices.layer` inside `signalGuard.ts exitOnSignal(RAW_SIGNAL_EXIT_CODES)`, and exits with its code; a SIGINT exits 130 and a SIGTERM 143 at once, except inside a started mutation, which `deferSignalExit` lets settle first. Otherwise `sync` and `toolchain` run through `engine(args)`. Some other commands call engine-native modules directly, for example: the root tier toggles in `commands/root.ts` call `syncDispatch.ts homeAndFolderLocks` and `ompFastMode.ts toggleDeployedOpenAiTier`, and `tidy` and `scratch` call their own modules. `main.ts` adds `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use, to `commands/root.ts rootCommand` through `Command.withSubcommands`. A new subcommand needs an entry there and a line in the hand-written root overview `root.ts SUMMARY`. A new engine mode also needs a branch in the mode selection of `index.ts runEngineNative`, which picks `modeToolchain` for `toolchain` and `engineSync` otherwise. |
 | `cli/src/argv.ts` | `prepareArgv` | Validates and normalizes argv before Effect parses it. See § Public Argv Layer. |
 | `cli/src/engine.ts` | `engine` | Exits 2 on an unsupported host or `DOCKS_KIT_ENGINE=bash`, then yields EngineNative in-process with `{ envGlobals: false }`, and maps a failed run or a defect to `engine operation '<args>' failed: <message>` (`engineFailureDetail`). `native-raw` is the harness-private golden channel. |
 | `cli/src/engine-native/index.ts` | `runEngineNative(argv, options?)` | An Effect that reads `LoggerService`, `DependencyManagerService`, `PlatformService`, and `FileSystem` from its layers, builds `ctx` through `engineCtx.ts makeCtx`, provides it as `EngineContext`, then dispatches `toolchain` and `sync`. Any other first word also runs sync. It succeeds with the exit code and fails with `EngineFailure`. `options.envGlobals` defaults to false; only the `main.ts` `native-raw` branch passes `{ envGlobals: true }`. |
@@ -225,19 +227,22 @@ the dependency probes are bridged. The bridge text of a failure is
 `bridge.ts failureText`, which never coerces the thrown value. `kitHome()`
 (`cli/src/kitHome.ts`, #297) is bridged the same way, and `makeCtx` maps its
 `LegacyStepFailed` to `KitHomeInvalid` with the original message and cause.
-A failed file operation of a pass fails the run with its `PlatformError`, and
-a YAML merge or prune with `OmpYamlInvalid`; `engine.ts engineFailureDetail`
-prints the message of the Node error or of the YAML failure, as the bridge
-did.
+A failed `FileSystem` operation of a pass fails the run with its
+`PlatformError`, a YAML merge or prune with `OmpYamlInvalid`, and a removal of
+the kit plugin prune with `PluginFileRemoveFailed` or
+`PluginFolderRemoveFailed`; `engine.ts engineFailureDetail` prints the
+message of the Node error or of the YAML failure, as the bridge did. An
+existence probe, the marketplace registry read, and the removal of the retired
+upgrade log do not fail the run (`omp-sync-context`).
 
 While an engine run is active, a SIGINT or SIGTERM ends the process at once,
 as before the Effect seam, because a bridged pass cannot stop its `omp` or
-installer child until #297: exit 130 on the public channel (`engine.ts
-exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES)`, installed only for the run) and 130
-or 143 on the raw channel (`exitOnSignal(RAW_SIGNAL_EXIT_CODES)` in
-`main.ts`). The exception is a started mutation of a pass (a write or copy
+installer child until #297: exit 130 on the public channel (`signalGuard.ts
+exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES)` in `engine.ts`, installed only for the
+run) and 130 or 143 on the raw channel (`exitOnSignal(RAW_SIGNAL_EXIT_CODES)`
+in `main.ts`). The exception is a started mutation of a pass (a write or copy
 with its chmod, a directory creation with its chmod, a removal, or a
-`replaceFile` call): it runs in `engine.ts mutationRegion`, which is
+`replaceFile` call): it runs in `signalGuard.ts mutationRegion`, which is
 uninterruptible and inside `deferSignalExit`, so a signal during it is
 recorded and the process exits with that code once the mutation settled. The
 OS releases the locks with the process.

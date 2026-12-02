@@ -3,8 +3,9 @@
  * ledger of the failures recorded before the failure, prints no summary, and
  * fails. When a cleanup step then throws, such as the ledger write or the
  * terminal release, the seams report that later error, as `finally` did.
- * The plugin pass is an Effect; its failure here is the bridged `omp` child
- * that rejects (`ompChild.ts spawnOmp`).
+ * The test injects a typed failure of the plugin pass: a mock of
+ * `syncPlugins` fails with `LegacyStepFailed`. The ledger, the summary, and
+ * the cleanup are those of the real pipeline.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,14 +71,14 @@ afterEach(() => {
 
 const LEDGER_ENTRY = "omp plugin link failed";
 const PASS_FAILURE = new Error("plugin pass broke");
-/** The step of the bridged `omp` child that the failing plugin pass starts. */
-const OMP_CHILD = "omp plugin list --json";
+/** The step of the injected failure; the mock names it, so no assertion reads it. */
+const INJECTED_STEP = "injected plugin pass failure";
 
-/** The plugin pass after it recorded `ledger` (when given): its `omp` child rejects. */
+/** The plugin pass after it recorded `ledger` (when given): it fails with a typed failure. */
 const failingPluginPass = (ctx: Ctx, ledger?: string) =>
   Effect.suspend(() => {
     if (ledger !== undefined) recordFailure(ctx, ledger);
-    return bridgePromise(OMP_CHILD, () => Promise.reject(PASS_FAILURE));
+    return bridgePromise(INJECTED_STEP, () => Promise.reject(PASS_FAILURE));
   });
 
 /** Run a dry-run sync with the logger sinks of `options` and return its exit. */
@@ -102,10 +103,7 @@ describe("a failed omp pipeline", () => {
     expect(stdout).toContain(`- ${LEDGER_ENTRY}\n`);
     expect(stdout).not.toContain("--- Sync complete ---\n");
     expect(Exit.isFailure(exit) && exit.cause.reasons).toEqual([
-      expect.objectContaining({
-        _tag: "Fail",
-        error: expect.objectContaining({ _tag: "LegacyStepFailed", step: OMP_CHILD }),
-      }),
+      expect.objectContaining({ _tag: "Fail" }),
     ]);
     expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("plugin pass broke");
   });

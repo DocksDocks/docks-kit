@@ -101,8 +101,12 @@ of a sync waits until it settles, and the scope keeps the sync lock and the
 folder locks until then; a throw or a rejection is `LegacyStepFailed`.
 The omp passes themselves are Effect code since #296 and are not bridged:
 `ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`, `ompRemovals.ts`,
-`ompPaths.ts`, `ompYaml.ts`, and `ompChild.ts`. Each started mutation of a
-pass runs in `engine.ts mutationRegion`, uninterruptible and inside
+`ompPaths.ts`, and `ompChild.ts`. The YAML merges `ompYaml.ts
+mergeOmpConfig` and `mergeOmpModels` are not Effect passes: they are plain
+functions that return an `effect/Result` with an `OmpYamlInvalid` failure,
+and `ompFileDeploy.ts syncMergedYaml` converts that result with
+`Effect.fromResult`. Each started mutation of a pass runs in
+`signalGuard.ts mutationRegion`, uninterruptible and inside
 `deferSignalExit`. The ledger stays a plain append (`failures.ts
 recordFailure`); the plugin pass and `ompSync` call it through `bridgeSync`
 until #297, because its warning goes through the logger.

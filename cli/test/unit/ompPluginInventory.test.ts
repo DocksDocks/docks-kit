@@ -12,11 +12,13 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -582,6 +584,17 @@ describe("omp plugin inventory", () => {
       await syncOmp(makeCtx(root, { dryRun: true }));
 
       expect(existsSync(upgradeLog(root))).toBe(true);
+    });
+
+    it("leaves a link at the retired upgrade log path alone when its target is missing", async () => {
+      const root = makeRoot();
+      mkdirSync(join(root, ".cache", "docks-kit"), { recursive: true });
+      symlinkSync(join(root, "missing-upgrades"), upgradeLog(root), "junction");
+      respondWithInventory(inventory(root));
+
+      await syncOmp(makeCtx(root));
+
+      expect(lstatSync(upgradeLog(root)).isSymbolicLink()).toBe(true);
     });
 
     it.each([

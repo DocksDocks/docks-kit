@@ -6,9 +6,10 @@ import { EngineServicesLive } from "./services";
 import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
 import { COMMANDS, prepareArgv } from "./argv";
 import { rootCommand, TIER_USAGE } from "./commands/root";
-import { engineFailureDetail, exitOnSignal, RAW_SIGNAL_EXIT_CODES } from "./engine";
+import { engineFailureDetail } from "./engine";
 import { runEngineNative } from "./engine-native";
 import { OmpYamlReader } from "./engine-native/ompFastMode";
+import { exitOnSignal, RAW_SIGNAL_EXIT_CODES } from "./engine-native/signalGuard";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
