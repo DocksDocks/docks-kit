@@ -8,7 +8,7 @@
  * The command and the checkout launcher are POSIX-only: on Windows the command exits 2 with the line
  * `omp-qualify.ts runs on Linux and macOS only`, and that is the only case that runs there.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -52,6 +52,7 @@ const INSTALL_REFUSED = 97;
 interface Run {
   readonly code: number | null;
   readonly lines: readonly string[];
+  readonly stderr: string;
   readonly report: JsonObject;
 }
 
@@ -167,8 +168,74 @@ function qualify(
   return {
     code: result.status,
     lines: result.stdout.split("\n").filter(Boolean),
+    stderr: result.stderr,
     report: report !== undefined && isObject(report) ? report : {},
   };
+}
+
+/** The `ttsr test` processes that run at a time in the command (`RULE_PARALLELISM`). */
+const RULE_PARALLELISM = 8;
+
+/** The lines of a file that stubs append to, or none when it does not exist yet. */
+function fileLines(path: string): string[] {
+  return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
+}
+
+/** True when no process with the id `pid` is left. */
+function processGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
+
+/**
+ * Starts the command, waits until `ready` holds, then sends SIGINT to the command process alone, as a terminal
+ * interrupt reaches it but not the process groups of its programs. Returns the exit code and standard error.
+ */
+async function interruptWhen(
+  omp: string,
+  extra: readonly string[],
+  version: string,
+  pathFirst: string | undefined,
+  ready: () => boolean,
+): Promise<{ code: number | null; stderr: string }> {
+  const path = [pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
+  const child = spawn(BUN_RUNTIME, [SCRIPT, "--omp", omp, "--omp-version", version, ...extra], {
+    cwd: REPO_DIR,
+    env: { ...process.env, HOME: home, PATH: path },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+  const started = Date.now();
+  // The stubs are other processes that report through files, so no fake clock or event can replace this poll.
+  while (!ready()) {
+    if (Date.now() - started > CASE_TIMEOUT_MS / 2) {
+      child.kill("SIGKILL");
+      throw new Error(`the command did not reach the interrupt point: ${stderr}`);
+    }
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  child.kill("SIGINT");
+  return { code: await closed, stderr };
+}
+
+/** The version of the SDK that `cli/sdk-check/package.json` pins. */
+function pinnedSdkVersion(): Json | undefined {
+  const manifest = parseJson(
+    readFileSync(join(REPO_DIR, "cli", "sdk-check", "package.json"), "utf8"),
+  );
+  const devDependencies =
+    manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
+  return devDependencies !== undefined && isObject(devDependencies)
+    ? devDependencies["@oh-my-pi/pi-coding-agent"]
+    : undefined;
 }
 
 /**
@@ -307,9 +374,12 @@ describe.skipIf(WINDOWS)(
       expect(
         run.lines.filter((line) => /^(PASS|MISMATCH|INVALID|UNAVAILABLE) /.test(line)),
       ).toEqual(["INVALID version"]);
-      expect(check(run, "version")["details"]).toMatchObject({
+      expect(check(run, "version")["details"]).toEqual({
         expected: "omp/9.9.9",
         observed: "omp/1.0.0",
+        exit: 0,
+        stdout: "omp/1.0.0\n",
+        stderr: "",
       });
       expect(ompCalls(stub)).toEqual(["--version"]);
     });
@@ -381,14 +451,22 @@ describe.skipIf(WINDOWS)(
       expect(toolArgumentText(pretty!)).toContain('{\n  "');
     });
 
-    it("exits 1 and leaves no partial file when the report cannot be renamed into place", () => {
+    it("exits 1 with a diagnostic without paths and leaves no temporary file when the report cannot be renamed into place", () => {
       const reportPath = join(root, "report-folder");
       mkdirSync(reportPath);
-      const run = qualify(stubOmp({ version: "echo omp/1.0.0" }), [], "9.9.9", { reportPath });
-      expect(run.code).toBe(1);
-      expect(run.lines.some((line) => line.startsWith("the report could not be written:"))).toBe(
-        true,
+      // Without the report error, the command exits 3: the SDK check pins another version.
+      const run = qualify(
+        stubOmp({ version: "echo omp/19.2.1" }),
+        ["--checks", "approval"],
+        "19.2.1",
+        { reportPath },
       );
+      expect(run.lines).toContain("UNAVAILABLE approval");
+      expect(run.code).toBe(1);
+      expect(run.stderr).toMatch(
+        /^the report could not be written: rename the temporary file into place failed with E[A-Z]+$/m,
+      );
+      expect(run.stderr).not.toContain(root);
       expect(readdirSync(root).filter((name) => name.startsWith(".report-folder."))).toEqual([]);
     });
 
@@ -495,15 +573,7 @@ describe.skipIf(WINDOWS)(
     });
 
     it("reports approval as unavailable without an install when the SDK pins another version", () => {
-      const manifest = parseJson(
-        readFileSync(join(REPO_DIR, "cli", "sdk-check", "package.json"), "utf8"),
-      );
-      const devDependencies =
-        manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
-      const pinned =
-        devDependencies !== undefined && isObject(devDependencies)
-          ? devDependencies["@oh-my-pi/pi-coding-agent"]
-          : undefined;
+      const pinned = pinnedSdkVersion();
       expect(pinned).not.toBe("19.2.1");
       stubCount += 1;
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
@@ -518,6 +588,118 @@ describe.skipIf(WINDOWS)(
         `pins @oh-my-pi/pi-coding-agent ${String(pinned)}`,
       );
       expect(installCalls(bunLog)).toEqual([]);
+    });
+
+    it("on SIGINT during rules cases, starts no new case, stops each case, removes its home, and exits 130", async () => {
+      stubCount += 1;
+      const pids = join(root, `ttsr-pids-${String(stubCount)}.txt`);
+      const homes = join(root, `ttsr-homes-${String(stubCount)}.txt`);
+      const stub = stubOmp({
+        ttsr: `echo "$HOME" >> ${shellQuote(homes)}; echo $$ >> ${shellQuote(pids)}; exec sleep 60`,
+      });
+      const run = await interruptWhen(
+        stub,
+        ["--checks", "rules"],
+        "9.9.9",
+        undefined,
+        () => fileLines(pids).length >= RULE_PARALLELISM,
+      );
+      expect(run.code).toBe(130);
+      expect(run.stderr).toContain("SIGINT: stopping the running programs");
+      expect(run.stderr).not.toContain(root);
+      expect(fileLines(pids)).toHaveLength(RULE_PARALLELISM);
+      expect(
+        fileLines(pids)
+          .map(Number)
+          .filter((pid) => !processGone(pid)),
+      ).toEqual([]);
+      const folders = [...new Set(fileLines(homes).map((path) => dirname(path)))];
+      expect(folders).toHaveLength(1);
+      expect(folders.filter((folder) => existsSync(folder))).toEqual([]);
+    });
+
+    it("on SIGINT during the SDK install, stops the install, removes its home, and exits 130", async () => {
+      const pinned = pinnedSdkVersion();
+      expect(typeof pinned).toBe("string");
+      const pids = join(root, "install-pids.txt");
+      const folders = join(root, "install-folders.txt");
+      const bin = dirname(
+        writeExecutable(
+          "bun",
+          [
+            `if [ "$1" = install ]; then pwd >> ${shellQuote(folders)}; echo $$ >> ${shellQuote(pids)}; exec sleep 60; fi`,
+            `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
+          ].join("\n"),
+        ),
+      );
+      const run = await interruptWhen(
+        stubOmp({ version: `echo omp/${String(pinned)}` }),
+        ["--checks", "approval"],
+        String(pinned),
+        bin,
+        () => fileLines(pids).length >= 1,
+      );
+      expect(run.code).toBe(130);
+      expect(fileLines(pids)).toHaveLength(1);
+      expect(
+        fileLines(pids)
+          .map(Number)
+          .filter((pid) => !processGone(pid)),
+      ).toEqual([]);
+      // The install runs in `<home folder>/checkout/cli/sdk-check`.
+      const [stage] = fileLines(folders);
+      expect(stage).toBeDefined();
+      expect(existsSync(dirname(dirname(dirname(stage!))))).toBe(false);
+    });
+
+    it("at the smoke deadline, gives the V6 driver its grace time after SIGTERM and leaves no process", () => {
+      const pids = join(root, "smoke-pids.txt");
+      const terms = join(root, "smoke-terms.txt");
+      const qualifier = readFileSync(SCRIPT, "utf8");
+      const deadline = "const SMOKE_TIMEOUT_MS = 1_800_000;";
+      expect(qualifier).toContain(deadline);
+      // The stub driver is a real process that must get real signals, so its cleanup takes real time.
+      const copy = checkoutCopy({
+        "cli/scripts/omp-qualify.ts": qualifier.replace(
+          deadline,
+          "const SMOKE_TIMEOUT_MS = 2_000;",
+        ),
+        // A driver that runs until a signal, and on SIGTERM takes 1 s for its cleanup before it exits.
+        ".agents/skills/verify/scripts/omp-smoke.ts": [
+          'import { appendFileSync } from "node:fs";',
+          `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
+          'process.on("SIGTERM", () => {',
+          `  appendFileSync(${JSON.stringify(terms)}, "term\\n");`,
+          "  setTimeout(() => process.exit(143), 1_000);",
+          "});",
+          "setInterval(() => undefined, 1_000);",
+          "",
+        ].join("\n"),
+      });
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const details = check(run, "smoke")["details"];
+      const modes = details !== undefined && isObject(details) ? details["modes"] : undefined;
+      expect(
+        Array.isArray(modes)
+          ? modes.map((mode) => (isObject(mode) ? [mode["mode"], mode["exit"] ?? null] : mode))
+          : modes,
+      ).toEqual([
+        ["load", "timeout"],
+        ["hooks", "timeout"],
+        ["agents", "timeout"],
+        ["talk", null],
+        ["talk-ui", null],
+      ]);
+      expect(fileLines(pids)).toHaveLength(3);
+      expect(fileLines(terms)).toHaveLength(3);
+      expect(
+        fileLines(pids)
+          .map(Number)
+          .filter((pid) => !processGone(pid)),
+      ).toEqual([]);
     });
 
     it("writes a scratch docks-kit script that runs a launcher whose path holds an apostrophe", () => {

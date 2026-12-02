@@ -87,12 +87,17 @@ as `omp/<x.y.z>-rc.1` fails. When it fails, no other check runs. `--checks`
 selects a comma-separated subset of the other checks; a check named twice is
 a usage error. Each check runs omp in a disposable home in a scratch folder
 that the checkout launcher `./docks-kit` creates and removes when the check
-ends, also after a setup error. A program that reaches its deadline gets
-SIGKILL with its whole process group, and the gate waits until that group is
-gone. The `rules` and `discovery` checks start no new case after 20 minutes,
-and the cases that did not start make the check `invalid`. An interrupted run,
-or a smoke mode that reaches its deadline, can leave scratch folders;
-`docks-kit tidy` removes idle scratch folders.
+ends, also after a setup error. Each program runs in its own process group.
+At its deadline, the group gets SIGTERM, a grace time, then SIGKILL, and the
+gate waits until the group is gone; a group that does not end makes the
+result `invalid`. The grace time is 30 seconds for a smoke mode, so that the
+V6 driver stops its own processes and removes its folders through the
+checkout launcher, and 5 seconds for the other programs. The `rules` and
+`discovery` checks start no new case after 20 minutes, and the cases that did
+not start make the check `invalid`. On SIGINT or SIGTERM, the gate starts no
+new program, stops each running process group in the same way, removes each
+scratch folder of the run through the checkout launcher, writes the report
+when `--report` is given, and exits with 130 or 143.
 
 | Check | What it compares |
 |-------|------------------|

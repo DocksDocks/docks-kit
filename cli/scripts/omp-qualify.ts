@@ -12,8 +12,10 @@
  * `approval`, and `smoke`, each at most once. Each check runs omp in a disposable home in a scratch folder that the
  * checkout launcher `./docks-kit` creates and removes when the check ends, also after a setup error, with the
  * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
- * (missing, malformed, or unexpected output). An interrupted run, or a smoke mode that reaches its deadline, can
- * leave scratch folders; `docks-kit tidy` removes idle scratch folders.
+ * (missing, malformed, or unexpected output). Each program runs in its own process group. At its deadline, or on
+ * SIGINT or SIGTERM, the group gets SIGTERM, a grace time (30 s for a smoke mode, so that the V6 driver removes its
+ * own folders, and 5 s for the others), then SIGKILL, and the gate waits until the group is gone. On SIGINT or
+ * SIGTERM, no new program starts, the gate removes each scratch home of the run, and it exits with 130 or 143.
  *
  * The command prints one summary line per check (`PASS`, `MISMATCH`, `UNAVAILABLE`, or `INVALID`, the check name,
  * and its counts) and `launcher ./docks-kit <version>`. Printed text shows the checkout, scratch, and home paths as
@@ -26,7 +28,7 @@ if (process.platform === "win32") {
   process.exit(2);
 }
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   closeSync,
   copyFileSync,
@@ -94,8 +96,16 @@ const COMMAND_TIMEOUT_MS = 120_000;
 const SMOKE_TIMEOUT_MS = 1_800_000;
 /** After its exit, a process gets this long to close its output pipes; a descendant can keep them open. */
 const DRAIN_MS = 2_000;
-/** After SIGKILL, the gate waits at most this long for the process group to end, checking every `POLL_MS`. */
-const GROUP_END_MS = 10_000;
+/** A process group that the gate stops gets this long to end after SIGTERM, before SIGKILL. */
+const GRACE_MS = 5_000;
+/**
+ * The grace time of a smoke mode: after SIGTERM, the V6 driver stops its own process groups and removes its scratch
+ * folders through the checkout launcher before it exits.
+ */
+const SMOKE_GRACE_MS = 30_000;
+/** After SIGKILL, the gate waits at most this long for the process group to end. */
+const KILL_WAIT_MS = 5_000;
+/** The interval of the checks that a process group is gone. */
 const POLL_MS = 50;
 /** At most this many `ttsr test` processes run at a time. */
 const RULE_PARALLELISM = 8;
@@ -145,50 +155,117 @@ for (const name of parsed.checks === undefined ? CHECKS : parsed.checks.split(",
 /** The candidate binary, resolved once as a filesystem path; a bare name is a file in the current folder. */
 const omp = resolve(ompOption);
 
-// ---------- processes and disposable homes ----------
+// ---------- processes, disposable homes, and shutdown ----------
+
+/**
+ * How a program ended: its exit code, null after a signal, `timeout` when its deadline ended it, `not-stopped` when
+ * its process group did not end after SIGKILL, and `not-started` when the run was interrupted before it started.
+ */
+type ExitStatus = number | null | "timeout" | "not-stopped" | "not-started";
 
 interface RunResult {
-  readonly code: number | "timeout" | null;
+  readonly code: ExitStatus;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-/**
- * Sends SIGKILL to the process group `pgid` and resolves after the group is gone (`kill(-pgid, 0)` fails with
- * ESRCH), or after `GROUP_END_MS`; returns false when the group still exists then.
- */
-async function killGroup(pgid: number): Promise<boolean> {
-  const gone = (): boolean => {
-    try {
-      process.kill(-pgid, 0);
-      return false;
-    } catch (error) {
-      return error instanceof Error && "code" in error && error.code === "ESRCH";
-    }
+/** A failed program, as the local report keeps it: the exit status and both output streams. */
+interface Failure {
+  readonly exit: ExitStatus;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function failure(run: RunResult): Failure {
+  return { exit: run.code, stdout: run.stdout, stderr: run.stderr };
+}
+
+/** The failure record of a launcher call; a start error goes after the standard error text. */
+function launcherFailure(result: SpawnSyncReturns<string>): Failure {
+  return {
+    exit: result.status,
+    stdout: result.stdout ?? "",
+    stderr: `${result.stderr ?? ""}${result.error === undefined ? "" : String(result.error)}`,
   };
-  try {
-    process.kill(-pgid, "SIGKILL");
-  } catch {
-    // The group already ended; `gone` confirms it.
-  }
-  for (let waited = 0; waited < GROUP_END_MS; waited += POLL_MS) {
-    if (gone()) return true;
-    await new Promise((done) => setTimeout(done, POLL_MS));
-  }
-  return gone();
 }
 
 /**
- * Runs one program to its exit in its own process group; the exit code is `timeout` when the deadline ended it.
- * At the deadline the whole group gets SIGKILL, and the result settles only after the group is gone, whatever the
- * state of the output pipes. Without a deadline, the result settles at the close of the output pipes, or `DRAIN_MS`
- * after the exit when a descendant keeps a pipe open; that descendant's group then gets SIGKILL the same way.
+ * The one owner of shutdown. `cancelled` is set on SIGINT or SIGTERM; after that, no program and no check starts.
+ * `groups` holds each live process group that the run started, with its grace time; a group leaves it once it is
+ * confirmed gone. `homes` holds each scratch home from the moment `./docks-kit scratch new` gives its path; the
+ * one that takes a home out of the set removes it.
+ */
+const shutdown = {
+  cancelled: false,
+  groups: new Map<number, number>(),
+  homes: new Set<string>(),
+};
+
+/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
+function groupGone(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
+
+/** Resolves true once the group `pgid` is gone, or false after `limitMs`. */
+async function awaitGone(pgid: number, limitMs: number): Promise<boolean> {
+  for (let waited = 0; waited < limitMs; waited += POLL_MS) {
+    if (groupGone(pgid)) return true;
+    await new Promise((done) => setTimeout(done, POLL_MS));
+  }
+  return groupGone(pgid);
+}
+
+function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // The group ended; `awaitGone` confirms it.
+  }
+}
+
+/**
+ * Stops the process group `pgid`: SIGTERM, then at most `graceMs` for the group to end, then SIGKILL and at most
+ * `KILL_WAIT_MS`. Resolves true once the group is confirmed gone, and the group then leaves `shutdown.groups`.
+ */
+async function stopGroup(pgid: number, graceMs: number): Promise<boolean> {
+  let gone = groupGone(pgid);
+  if (!gone) {
+    signalGroup(pgid, "SIGTERM");
+    gone = await awaitGone(pgid, graceMs);
+  }
+  if (!gone) {
+    signalGroup(pgid, "SIGKILL");
+    gone = await awaitGone(pgid, KILL_WAIT_MS);
+  }
+  if (gone) shutdown.groups.delete(pgid);
+  return gone;
+}
+
+/**
+ * Runs one program in its own process group, which stays in `shutdown.groups` until it is confirmed gone. The run
+ * ends on one path (`end`), from the first of these: the close of the output pipes, `DRAIN_MS` after the exit when
+ * a descendant keeps a pipe open, or the deadline. `end` takes the status of that first event, so a deadline that
+ * fired first stays the result (`timeout`); it then stops what is left of the group (`stopGroup` with `graceMs`)
+ * and gives the result once. A group that does not end makes the result `not-stopped`, never the exit code.
  */
 function runProgram(
   program: string,
   argv: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdin?: string;
+    timeoutMs?: number;
+    graceMs?: number;
+  },
 ): Promise<RunResult> {
+  if (shutdown.cancelled) return Promise.resolve({ code: "not-started", stdout: "", stderr: "" });
+  const graceMs = options.graceMs ?? GRACE_MS;
   const { promise, resolve: done } = Promise.withResolvers<RunResult>();
   const child = spawn(program, argv, {
     cwd: options.cwd,
@@ -196,31 +273,21 @@ function runProgram(
     detached: true,
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
+  const pgid = child.pid;
+  if (pgid !== undefined) shutdown.groups.set(pgid, graceMs);
   let stdout = "";
   let stderr = "";
-  let timedOut = false;
-  let settled = false;
+  let ending = false;
   const timers: Array<ReturnType<typeof setTimeout>> = [];
-  const settle = (code: number | "timeout" | null): void => {
-    if (settled) return;
-    settled = true;
+  const end = (code: ExitStatus): void => {
+    if (ending) return;
+    ending = true;
     for (const timer of timers) clearTimeout(timer);
-    done({ code, stdout, stderr });
+    void (pgid === undefined ? Promise.resolve(true) : stopGroup(pgid, graceMs)).then((gone) =>
+      done({ code: gone ? code : "not-stopped", stdout, stderr }),
+    );
   };
-  /** SIGKILL to the group of the child, then settle once the group is gone. */
-  const endGroup = (code: number | "timeout" | null): void => {
-    if (child.pid === undefined) return settle(code);
-    void killGroup(child.pid).then((ended) => {
-      if (!ended) stderr += `\nthe process group ${String(child.pid)} did not end after SIGKILL`;
-      settle(code);
-    });
-  };
-  timers.push(
-    setTimeout(() => {
-      timedOut = true;
-      endGroup("timeout");
-    }, options.timeoutMs ?? COMMAND_TIMEOUT_MS),
-  );
+  timers.push(setTimeout(() => end("timeout"), options.timeoutMs ?? COMMAND_TIMEOUT_MS));
   child.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
   });
@@ -229,18 +296,12 @@ function runProgram(
   });
   child.on("error", (error) => {
     stderr += String(error);
-    timers.push(setTimeout(() => settle(null), DRAIN_MS));
+    end(null);
   });
   child.on("exit", (code) => {
-    timers.push(
-      setTimeout(() => {
-        if (!timedOut) endGroup(code);
-      }, DRAIN_MS),
-    );
+    if (!ending) timers.push(setTimeout(() => end(code), DRAIN_MS));
   });
-  child.on("close", (code) => {
-    if (!timedOut) settle(code);
-  });
+  child.on("close", (code) => end(code));
   // A program can exit before it reads its input; the decoder then judges its output, so the broken pipe is no error.
   child.stdin?.on("error", () => undefined);
   child.stdin?.end(options.stdin);
@@ -250,22 +311,10 @@ function runProgram(
 /** The scratch folders that the run created, for the redaction of printed text. */
 const scratchRoots = new Set<string>();
 
-/** A failed program, as the local report keeps it: the exit status and both output streams. */
-interface Failure {
-  readonly exit: number | "timeout" | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
 /** Removes a scratch folder with `./docks-kit scratch remove`; returns the failure, or undefined. */
 function removeScratch(folder: string): Failure | undefined {
   const removed = spawnSync(launcher, ["scratch", "remove", folder], { encoding: "utf8" });
-  if (removed.status === 0 && !existsSync(folder)) return undefined;
-  return {
-    exit: removed.status,
-    stdout: removed.stdout ?? "",
-    stderr: `${removed.stderr ?? ""}${removed.error === undefined ? "" : String(removed.error)}`,
-  };
+  return removed.status === 0 && !existsSync(folder) ? undefined : launcherFailure(removed);
 }
 
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
@@ -279,58 +328,61 @@ interface Home {
 
 /**
  * Runs `body` in a disposable home that `./docks-kit scratch new` creates and `./docks-kit scratch remove` removes.
- * The run owns the folder as soon as it exists, so a setup error or an error of `body` still removes it. A folder
- * that stays makes the check invalid.
+ * The home goes into `shutdown.homes` as soon as the launcher gives its path, so a setup error, an error of `body`,
+ * or an interruption still removes it. A folder that stays makes the check invalid.
  */
 async function withHome(
   label: string,
   body: (home: Home) => Promise<CheckOutcome>,
 ): Promise<CheckOutcome> {
+  if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
   const created = spawnSync(launcher, ["scratch", "new", `omp-qualify-${label}`], {
     encoding: "utf8",
   });
   const folder = created.stdout?.trim().split("\n").pop();
   if (!folder || !existsSync(folder))
-    return invalid("./docks-kit scratch new failed", {
-      exit: created.status,
-      stdout: created.stdout ?? "",
-      stderr: `${created.stderr ?? ""}${created.error === undefined ? "" : String(created.error)}`,
-    });
+    return invalid("./docks-kit scratch new failed", launcherFailure(created));
+  shutdown.homes.add(folder);
   scratchRoots.add(dirname(folder));
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
     if (created.status !== 0)
-      throw new Error(`./docks-kit scratch new exited ${String(created.status)}`);
-    const homeDir = join(folder, "home");
-    const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
-    const workDir = join(folder, "work");
-    for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
-      mkdirSync(dir, { recursive: true });
-    const env: NodeJS.ProcessEnv = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
-        env[key] = value;
+      outcome = invalid(
+        `./docks-kit scratch new exited ${String(created.status)}`,
+        launcherFailure(created),
+      );
+    else {
+      const homeDir = join(folder, "home");
+      const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
+      const workDir = join(folder, "work");
+      for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
+        mkdirSync(dir, { recursive: true });
+      const env: NodeJS.ProcessEnv = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
+          env[key] = value;
+      }
+      Object.assign(env, {
+        HOME: homeDir,
+        PI_CONFIG_DIR: CONFIG_DIR_NAME,
+        XDG_STATE_HOME: join(folder, "state"),
+        TMPDIR: join(folder, "tmp"),
+      });
+      outcome = await body({
+        folder,
+        agentDir,
+        workDir,
+        env,
+        omp: (argv, stdin) =>
+          runProgram(omp, argv, { cwd: workDir, env, ...(stdin === undefined ? {} : { stdin }) }),
+      });
     }
-    Object.assign(env, {
-      HOME: homeDir,
-      PI_CONFIG_DIR: CONFIG_DIR_NAME,
-      XDG_STATE_HOME: join(folder, "state"),
-      TMPDIR: join(folder, "tmp"),
-    });
-    outcome = await body({
-      folder,
-      agentDir,
-      workDir,
-      env,
-      omp: (argv, stdin) =>
-        runProgram(omp, argv, { cwd: workDir, env, ...(stdin === undefined ? {} : { stdin }) }),
-    });
   } catch (error) {
     outcome = invalid(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
-    const removal = removeScratch(folder);
+    const removal = shutdown.homes.delete(folder) ? removeScratch(folder) : undefined;
     if (removal !== undefined)
       outcome = {
         ...outcome,
@@ -391,13 +443,13 @@ async function versionCheck(): Promise<CheckOutcome> {
     const run = await home.omp(["--version"]);
     const observed = run.stdout.trim();
     const expected = `omp/${expectedVersion}`;
-    const details = { expected, observed, exit: run.code, stderr: run.stderr };
     return run.code === 0 && observed === expected
-      ? { result: "pass", counts: {}, details }
-      : invalid(
-          `--version printed ${firstLine(observed) || "nothing"}, expected ${expected}`,
-          details,
-        );
+      ? { result: "pass", counts: {}, details: { expected, observed } }
+      : invalid(`--version printed ${firstLine(observed) || "nothing"}, expected ${expected}`, {
+          expected,
+          observed,
+          ...failure(run),
+        });
   });
 }
 
@@ -489,6 +541,7 @@ async function configCheck(): Promise<CheckOutcome> {
         "global layer (config list --scope global --json): what the global file sets, not effective parity",
       exit: scoped.code,
       listing: parseJson(scoped.stdout) ?? scoped.stdout,
+      stderr: scoped.stderr,
     };
     if (listing === undefined)
       return invalid(
@@ -567,7 +620,8 @@ function ttsrArgv(call: TriggerToolCall, rule: string | undefined): string[] {
 
 /**
  * Runs `work` on each item with at most `limit` items at a time, and keeps the order of the results. No item starts
- * after `deadline` (a `Date.now()` value); the result of an item that did not start is undefined.
+ * after `deadline` (a `Date.now()` value) or after `shutdown.cancelled` is set; the result of an item that did not
+ * start is undefined.
  */
 async function pooled<T, R>(
   items: readonly T[],
@@ -578,7 +632,7 @@ async function pooled<T, R>(
   const results: Array<R | undefined> = Array.from({ length: items.length });
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < items.length && Date.now() < deadline) {
+    while (!shutdown.cancelled && next < items.length && Date.now() < deadline) {
       const index = next++;
       results[index] = await work(items[index]!);
     }
@@ -673,7 +727,7 @@ async function discoveryCheck(): Promise<CheckOutcome> {
     if (link.code !== 0)
       return invalid(
         `plugin link exited ${String(link.code)}: ${firstLine(link.stderr || link.stdout)}`,
-        { stderr: link.stderr },
+        { link: failure(link) },
       );
     const calls = TRIGGER_RULE_NAMES.flatMap((rule): RuleCall[] => {
       const cases = CASES[rule];
@@ -763,7 +817,7 @@ async function catalogCheck(): Promise<CheckOutcome> {
   if (controlRows === undefined)
     return invalid(
       `the control models --json exited ${String(control.code)} without a valid catalog: ${firstLine(control.stderr || control.stdout)}`,
-      { control: controlDetails },
+      { control: failure(control) },
     );
   const known = new Set(configLines(control.stderr));
   return withHome("catalog-shipped", async (home) => {
@@ -773,7 +827,8 @@ async function catalogCheck(): Promise<CheckOutcome> {
     const rejectedLines = configLines(shipped.stderr).filter((line) => !known.has(line));
     const base = {
       control: { ...controlDetails, valid: true },
-      shipped: { exit: shipped.code, stderr: shipped.stderr },
+      shipped:
+        rows === undefined ? failure(shipped) : { exit: shipped.code, stderr: shipped.stderr },
     };
     if (rows === undefined || rejectedLines.length > 0)
       return {
@@ -903,6 +958,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     stderr?: string;
   }> = [];
   for (const mode of SMOKE_MODES) {
+    if (shutdown.cancelled) break;
     if (parsed["no-talk"] === true && TALK_MODES.includes(mode)) {
       modes.push({ mode, status: "unavailable" });
       continue;
@@ -910,7 +966,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     const run = await runProgram(
       process.execPath,
       [smokeScript, ...(mode === "load" ? [] : [mode]), "--repo", repo, "--omp", omp],
-      { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS },
+      { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS },
     );
     const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
     modes.push({
@@ -963,13 +1019,131 @@ function summaryLine(name: CheckName, outcome: CheckOutcome): string {
   return redact([outcome.result.toUpperCase(), name, ...counts].join(" "));
 }
 
+/** The error code of a failed file system call, without its message, which names paths. */
+function errorCode(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : "no error code";
+}
+
+/**
+ * Writes the report as a private file (mode 0600): a temporary file that this run creates under a fresh name, written
+ * in full, then renamed into place, so the report never follows a link at its path. When a step fails, it removes
+ * only a temporary file that this run created and prints the step and the error code on standard error, without
+ * paths. Returns false then.
+ */
+function writeReport(path: string, report: Readonly<Record<string, unknown>>): boolean {
+  let step = "create the report folder";
+  let temporary: string | undefined;
+  let descriptor: number | undefined;
+  try {
+    const reportPath = resolve(path);
+    mkdirSync(dirname(reportPath), { recursive: true });
+    step = "create the temporary file";
+    const candidate = join(
+      dirname(reportPath),
+      `.${basename(reportPath)}.${String(process.pid)}.tmp`,
+    );
+    descriptor = openSync(candidate, "wx", 0o600);
+    temporary = candidate;
+    step = "write the temporary file";
+    const bytes = Buffer.from(`${JSON.stringify(report, null, 2)}\n`);
+    for (let written = 0; written < bytes.length;) {
+      const count = writeSync(descriptor, bytes, written, bytes.length - written);
+      if (count <= 0) throw new Error("the write made no progress");
+      written += count;
+    }
+    step = "close the temporary file";
+    closeSync(descriptor);
+    descriptor = undefined;
+    step = "rename the temporary file into place";
+    renameSync(temporary, reportPath);
+    return true;
+  } catch (error) {
+    let cleanup = "";
+    if (descriptor !== undefined)
+      try {
+        closeSync(descriptor);
+      } catch (closeError) {
+        cleanup += `; the close of the temporary file failed with ${errorCode(closeError)}`;
+      }
+    if (temporary !== undefined)
+      try {
+        unlinkSync(temporary);
+      } catch (removeError) {
+        cleanup += `; the removal of the temporary file failed with ${errorCode(removeError)}`;
+      }
+    console.error(
+      `the report could not be written: ${step} failed with ${errorCode(error)}${cleanup}`,
+    );
+    return false;
+  }
+}
+
 const outcomes = new Map<CheckName, CheckOutcome>();
+
+/** The fields of the report beside the exit code. */
+function reportFields(launcherVersion: string | null): Record<string, unknown> {
+  return {
+    omp,
+    ompVersion: expectedVersion,
+    launcher: { path: launcher, version: launcherVersion },
+    checks: Object.fromEntries(outcomes),
+    effective,
+    globalLayer,
+  };
+}
+
+/**
+ * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; stop each live process group
+ * (`stopGroup`: SIGTERM, its grace time, SIGKILL); then remove each scratch home of the run through the checkout
+ * launcher; then write the report when `--report` is given, and exit with 130 or 143. The messages on standard
+ * error name no path; the report keeps the details.
+ */
+async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
+  shutdown.cancelled = true;
+  console.error(
+    `${signal}: stopping the running programs and removing the scratch folders of the run`,
+  );
+  const stops = await Promise.all(
+    [...shutdown.groups].map(([pgid, graceMs]) => stopGroup(pgid, graceMs)),
+  );
+  const notStopped = stops.filter((gone) => !gone).length;
+  const removals: Array<{ folder: string; removal: Failure }> = [];
+  for (const folder of [...shutdown.homes]) {
+    shutdown.homes.delete(folder);
+    const removal = removeScratch(folder);
+    if (removal !== undefined) removals.push({ folder, removal });
+  }
+  if (notStopped > 0) console.error(`${notStopped} process group(s) did not end after SIGKILL`);
+  if (removals.length > 0)
+    console.error(`${removals.length} scratch folder(s) could not be removed`);
+  if (parsed.report !== undefined)
+    writeReport(parsed.report, {
+      ...reportFields(null),
+      interrupted: { signal, notStopped, removals },
+      exitCode: code,
+    });
+  process.exit(code);
+}
+
+let interruption: Promise<never> | undefined;
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const)
+  process.on(signal, () => {
+    interruption ??= interrupt(signal, code);
+  });
+
 const version = await versionCheck();
+if (interruption !== undefined) await interruption;
 outcomes.set("version", version);
 console.log(summaryLine("version", version));
 if (version.result === "pass") {
   for (const name of selected) {
     const outcome = await RUNNERS[name]();
+    if (interruption !== undefined) await interruption;
     outcomes.set(name, outcome);
     console.log(summaryLine(name, outcome));
   }
@@ -977,6 +1151,7 @@ if (version.result === "pass") {
 const launcherVersion = firstLine(
   spawnSync(launcher, ["--version"], { encoding: "utf8" }).stdout ?? "",
 );
+if (interruption !== undefined) await interruption;
 console.log(`launcher ./docks-kit ${launcherVersion}`);
 
 const results = [...outcomes.values()].map((outcome) => outcome.result);
@@ -985,50 +1160,9 @@ const exitCode = results.some((result) => result === "mismatch" || result === "i
   : results.some((result) => result === "unavailable")
     ? 3
     : 0;
-if (parsed.report !== undefined) {
-  // A private file (mode 0600) created under a fresh name, written in full, then renamed into place: the report never
-  // follows a link at its path, and a failed write or rename leaves no partial file behind.
-  const reportPath = resolve(parsed.report);
-  mkdirSync(dirname(reportPath), { recursive: true });
-  const temporary = join(
-    dirname(reportPath),
-    `.${basename(reportPath)}.${String(process.pid)}.tmp`,
-  );
-  const bytes = Buffer.from(
-    `${JSON.stringify(
-      {
-        omp,
-        ompVersion: expectedVersion,
-        launcher: { path: launcher, version: launcherVersion },
-        checks: Object.fromEntries(outcomes),
-        effective,
-        globalLayer,
-        exitCode,
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  const descriptor = openSync(temporary, "wx", 0o600);
-  try {
-    try {
-      for (let written = 0; written < bytes.length;) {
-        const count = writeSync(descriptor, bytes, written, bytes.length - written);
-        if (count <= 0) throw new Error("the report write made no progress");
-        written += count;
-      }
-    } finally {
-      closeSync(descriptor);
-    }
-    renameSync(temporary, reportPath);
-  } catch (error) {
-    unlinkSync(temporary);
-    console.log(
-      redact(
-        `the report could not be written: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    );
-    process.exit(1);
-  }
-}
+if (
+  parsed.report !== undefined &&
+  !writeReport(parsed.report, { ...reportFields(launcherVersion), exitCode })
+)
+  process.exit(1);
 process.exit(exitCode);
