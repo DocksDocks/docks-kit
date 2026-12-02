@@ -27,6 +27,8 @@ const WORKTREE_IDLE_MS = 24 * HOUR_MS;
 const STACK_IDLE_MS = 24 * HOUR_MS;
 const SCRATCH_IDLE_MS = 7 * DAY_MS;
 const LOG_ROTATE_BYTES = 262_144;
+/** How many process cwd reads run at a time. */
+const CWD_READ_CONCURRENCY = 8;
 
 export const PROCESS_LIST_UNAVAILABLE = "process list unavailable";
 const PROCESS_LIST_UNAVAILABLE_NOTE =
@@ -44,7 +46,7 @@ const PROTECTED_NAMES = ["omp", "tern", "docks-kit"] as const;
  * `message` is the text of the check (`cannot check <path>: <code>`) or the
  * message of the Node error; `cause` is that Node error when one exists.
  */
-export class TidyCheckFailed extends Schema.TaggedError<
+class TidyCheckFailed extends Schema.TaggedError<
   TidyCheckFailed,
   { readonly brand: unique symbol }
 >()("TidyCheckFailed", {
@@ -123,6 +125,21 @@ export const normalizePath = Effect.fnUntraced(function* (path: string) {
   return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
 });
 
+const UTF8_KEEPING_BOM = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/**
+ * The UTF-8 text of `path`; none when it cannot be read. A leading byte order
+ * mark stays in the text, as `readFileSync(path, "utf8")` kept it, so a
+ * parser that expects a prefix rejects such a file, as it did before.
+ */
+export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readFile(path).pipe(
+    Effect.map((bytes) => UTF8_KEEPING_BOM.decode(bytes)),
+    Effect.option,
+  );
+});
+
 // ------------------------------------------------------------------ host ----
 
 export interface TidyProcess {
@@ -143,7 +160,7 @@ export interface ProcessRow {
 }
 
 /** One tool call of the host; a bridged call fails when the spawn throws or rejects. */
-export type ToolCall = Effect.Effect<TidyProcess, LegacyStepFailed>;
+type ToolCall = Effect.Effect<TidyProcess, LegacyStepFailed>;
 
 export interface TidyHost {
   readonly git: (args: ReadonlyArray<string>) => ToolCall;
@@ -297,14 +314,20 @@ const UNREADABLE_CWD_NAMES: ReadonlyArray<string> = [
  * `cwd: undefined`: it keeps its PID, so `orphanParents` still finds the
  * `systemd` subreaper, and it protects no directory. Any other unreadable cwd
  * returns `undefined`, because that process could use an agent directory.
+ * The cwd reads overlap, up to `CWD_READ_CONCURRENCY` at a time, and none of
+ * them stops or interrupts another; the rows are then taken in input order,
+ * so the first failed read in that order fails the call.
  */
 export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   rows: ReadonlyArray<ListedProcess>,
   readCwd: (pid: number) => Effect.Effect<CwdProbe, E, R>,
 ): Effect.fn.Return<ReadonlyArray<ProcessRow> | undefined, E, R> {
+  const probes = yield* Effect.forEach(rows, (row) => Effect.exit(readCwd(row.pid)), {
+    concurrency: CWD_READ_CONCURRENCY,
+  });
   const resolved: Array<ProcessRow> = [];
-  for (const row of rows) {
-    const probe = yield* readCwd(row.pid);
+  for (const [index, row] of rows.entries()) {
+    const probe = yield* probes[index]!;
     if (probe.kind === "exited") continue;
     if (probe.kind === "cwd") {
       resolved.push({ ...row, cwd: probe.path });
@@ -614,8 +637,7 @@ export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
 
 /** The admin directory from a `gitdir: <path>` file at `<worktree>/.git`. */
 const adminDirectory = Effect.fnUntraced(function* (worktree: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs.readFileString(join(worktree, ".git")).pipe(Effect.option);
+  const text = yield* readTextKeepingBom(join(worktree, ".git"));
   if (Option.isNone(text) || !text.value.startsWith("gitdir: ")) return undefined;
   return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()));
 });
@@ -821,7 +843,10 @@ function mtimeOf(
   });
 }
 
-/** Latest `lstat` mtime of the paths that exist; `undefined` when none exists. */
+/**
+ * Latest `lstat` mtime of the paths that exist; `undefined` when none exists.
+ * The reads run one after another and the first failure stops the scan.
+ */
 const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   let latest: number | undefined;
   for (const path of paths) {
@@ -833,16 +858,33 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   return latest;
 });
 
-/** Latest mtime of a scratch entry and its immediate children; it fails when unknown. */
+/**
+ * Latest mtime of a scratch entry and its immediate children; it fails when
+ * unknown. A directory is read again after the scan of its children: a file
+ * created during the scan changes its mtime, so a changed mtime or inode, or
+ * an entry that is gone, is unknown, and the entry stays.
+ */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
   const stats = yield* lstatIfPresent(path);
   if (stats === undefined) return undefined;
-  if (stats.type !== "Directory") return yield* mtimeOf(path, stats);
+  const entryMtime = yield* mtimeOf(path, stats);
+  if (stats.type !== "Directory") return entryMtime;
   const fs = yield* FileSystem.FileSystem;
   const children = yield* fs
     .readDirectory(path)
     .pipe(Effect.mapError((error) => checkFailed(path, error)));
-  return yield* latestMtime([path, ...children.map((entry) => join(path, entry))]);
+  const latest = yield* latestMtime(children.map((entry) => join(path, entry)));
+  const again = yield* lstatIfPresent(path);
+  if (
+    again === undefined ||
+    (yield* mtimeOf(path, again)) !== entryMtime ||
+    Option.getOrUndefined(again.ino) !== Option.getOrUndefined(stats.ino)
+  ) {
+    return yield* new TidyCheckFailed({
+      message: `cannot check ${path}: changed during the check`,
+    });
+  }
+  return latest === undefined || latest < entryMtime ? entryMtime : latest;
 });
 
 /**
@@ -953,7 +995,10 @@ const checkWorktree = Effect.fnUntraced(function* (
   if (ref === undefined) return keep("no remote default branch", latest);
   const merged = yield* host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
   if (merged.code !== 0) return keep(`not merged into ${shortRef(ref)}`, latest);
-  const idle = activity === undefined ? 0 : now - activity;
+  // The newest activity of both scans: a write that only the second scan sees keeps it.
+  const newest =
+    activity === undefined || (latest !== undefined && latest > activity) ? latest : activity;
+  const idle = newest === undefined ? 0 : now - newest;
   if (idle < WORKTREE_IDLE_MS) return keep(`active ${hours(idle)} h ago`, latest);
   const blocked = inUseReason(path, context.inUse);
   if (blocked !== undefined) return keep(blocked, latest);
@@ -1248,14 +1293,16 @@ const appendLog = Effect.fnUntraced(function* (
 ) {
   if (lines.length === 0) return;
   const fs = yield* FileSystem.FileSystem;
-  yield* fs.stat(log).pipe(
-    Effect.flatMap((info) =>
-      info.size > BigInt(LOG_ROTATE_BYTES) ? fs.rename(log, `${log}.1`) : Effect.void,
-    ),
+  const size = yield* fs.stat(log).pipe(
+    Effect.map((info) => info.size),
     Effect.catchTag("PlatformError", (error) =>
-      errorCode(nodeError(error)) === "ENOENT" ? Effect.void : Effect.fail(logFailed(error)),
+      errorCode(nodeError(error)) === "ENOENT" ? Effect.undefined : Effect.fail(logFailed(error)),
     ),
   );
+  // Only a log that the stat does not find is normal; a failed rotation is a log failure.
+  if (size !== undefined && size > BigInt(LOG_ROTATE_BYTES)) {
+    yield* fs.rename(log, `${log}.1`).pipe(Effect.mapError(logFailed));
+  }
   const stamp = new Date(now).toISOString();
   yield* fs
     .writeFileString(log, lines.map((line) => `${stamp} ${line}\n`).join(""), {
@@ -1410,7 +1457,12 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       continue;
     }
     const activity = checked.success;
-    if (activity !== undefined && host.now() - activity < SCRATCH_IDLE_MS) {
+    // Only a positive idle result permits the removal; a missing entry is not removed.
+    if (activity === undefined) {
+      failed(subject, "does not exist");
+      continue;
+    }
+    if (host.now() - activity < SCRATCH_IDLE_MS) {
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }
@@ -1421,7 +1473,15 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
     else failed(subject, outcome.reason);
   }
 
-  const logged = yield* Effect.result(appendLog(tidyLogPath(inputs.home), lines, host.now()));
-  if (Result.isFailure(logged)) failed(`log ${tidyLogPath(inputs.home)}`, logged.failure.message);
+  // Every failure and defect of the log, not an interruption, is one failed line.
+  const logFailure = yield* Effect.suspend(() =>
+    appendLog(tidyLogPath(inputs.home), lines, host.now()),
+  ).pipe(
+    Effect.as(undefined),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(causeMessage(cause)),
+    ),
+  );
+  if (logFailure !== undefined) failed(`log ${tidyLogPath(inputs.home)}`, logFailure);
   return { failures, lines };
 });

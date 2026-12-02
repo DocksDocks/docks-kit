@@ -42,9 +42,16 @@ export const runBounded = <A, E, R>(
     const worker = Effect.gen(function* () {
       while (pool.state.kind === "accepting" && pool.state.nextIndex < tasks.length) {
         const index = pool.state.nextIndex++;
-        const exit = yield* Effect.exit(tasks[index]!);
-        if (Exit.isSuccess(exit)) results[index] = exit.value;
-        else pool.state = drainAfterFailure(pool.state, index, exit.cause);
+        // The exit callback records the outcome before it returns, so no
+        // scheduler yield lets a sibling take a queued task after a failure.
+        yield* tasks[index]!.pipe(
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit)) results[index] = exit.value;
+            else pool.state = drainAfterFailure(pool.state, index, exit.cause);
+            return Effect.void;
+          }),
+          Effect.exit,
+        );
       }
     });
     const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker);

@@ -1,8 +1,9 @@
 /**
  * The records of a fixture root of the spawned signal cases. Each supervised
  * launch has a folder below `<root>/launches/`, which the test creates before
- * it starts `signalSupervisor.ts`; the supervisor records its pid and the pid
- * of the CLI, and writes `shutdown-confirmed` once the CLI has ended, no stub
+ * it starts `signalSupervisor.ts`; the supervisor records its pid, the CLI
+ * records its own pid (`publishPidRecord`) before its entry runs, and the
+ * supervisor writes `shutdown-confirmed` once the CLI has ended, no stub
  * holds a ticket, and each stub that took one recorded its exit.
  *
  * Stubs generated for the root (`goldenResources.ts makeStubDir`,
@@ -19,9 +20,10 @@
  * root goes only when every launch is confirmed and that `rmdir` succeeded;
  * no sweep removes it.
  *
- * Only `node:` imports, so the supervisor can load this module alone.
+ * Only `node:` imports, so the supervisor and the CLI preload can load this
+ * module alone.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** The folder of a fixture root that holds one record folder per supervised launch. */
@@ -30,8 +32,12 @@ export const LAUNCHES_DIR = "launches";
 export const SHUTDOWN_CONFIRMED = "shutdown-confirmed";
 /** The pid of the supervisor of the launch. */
 export const SUPERVISOR_PID = "supervisor.pid";
-/** The pid of the CLI of the launch, published whole by rename. */
+/** The pid of the CLI of the launch, which the CLI publishes before its entry runs. */
 export const CLI_PID = "cli.pid";
+/** The environment key that names the pid record of a CLI (`publishPidRecord`). */
+export const PID_RECORD_ENV = "SIGNAL_PID_RECORD";
+/** The exit code of a CLI whose preload or test entry cannot publish its pid record. */
+export const PID_RECORD_FAILED_EXIT = 86;
 /** The file that the CLI preload reads: `SIGTERM` or `SIGINT` asks the CLI to signal itself. */
 export const SIGNAL_REQUEST = "signal-request";
 /** The ticket folder of a root: one entry per running stub. */
@@ -83,4 +89,29 @@ export function launchConfirmed(launch: string): boolean {
   return [SUPERVISOR_PID, CLI_PID, SHUTDOWN_CONFIRMED].every((record) =>
     existsSync(join(launch, record)),
   );
+}
+
+/**
+ * Publish the pid of this process at `record`, whole, by rename: a reader sees
+ * the whole record or none. It throws when either step fails.
+ */
+function publishPidRecord(record: string): void {
+  writeFileSync(`${record}.pending`, String(process.pid));
+  renameSync(`${record}.pending`, record);
+}
+
+/**
+ * Publish the pid record that `PID_RECORD_ENV` names, when it names one. When
+ * that fails, write the error to stderr and exit with
+ * `PID_RECORD_FAILED_EXIT` at once, so the caller's entry never runs.
+ */
+export function publishPidRecordOrExit(label: string): void {
+  const record = process.env[PID_RECORD_ENV] ?? "";
+  if (record === "") return;
+  try {
+    publishPidRecord(record);
+  } catch (error) {
+    process.stderr.write(`${label}: cannot publish ${record}: ${String(error)}\n`);
+    process.exit(PID_RECORD_FAILED_EXIT);
+  }
 }

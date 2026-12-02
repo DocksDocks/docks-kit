@@ -175,4 +175,22 @@ describe("buildTidyReport", () => {
     expect(dockerCalls.length).toBeGreaterThan(0);
     for (const args of dockerCalls) expect(args.slice(0, 2)).toEqual(["--host", LOCAL_ENDPOINT]);
   });
+
+  it.skipIf(WINDOWS)(
+    "gives a section that dies its unavailable line and prints the other sections",
+    async () => {
+      const local: DockerAccess = { kind: "local", endpoint: LOCAL_ENDPOINT };
+      const host: TidyHost = {
+        ...stubHost([]),
+        docker: () => Effect.die(new Error("docker stub died")),
+      };
+
+      const sections = await report(host, local);
+
+      expect(sectionLines(sections, "Docker")).toEqual(["unavailable: docker stub died"]);
+      expect(sectionLines(sections, "Git")).toContain(
+        `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
+      );
+    },
+  );
 });
