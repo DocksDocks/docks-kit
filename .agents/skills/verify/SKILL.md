@@ -29,7 +29,17 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | V3 | Dry-run goldens through the engine and the public CLI | `bun run golden:dryrun` | A line `golden-dryrun: OK (<n> case(s))` and exit 0 |
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | First the sync help on stdout, then `ERROR` and `Unexpected positional argument: "omp"` on stderr, and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2`. Observed 2026-11-19 on Linux x64: exactly these lines |
 | V5 | Trigger rules on a large tool call, in the real omp | `bun .agents/skills/verify/scripts/ttsr-snippet.ts big-reset \| omp ttsr test --rule SoT/.omp/plugin/rules/git-safety.md --source tool --tool eval --file -`, then the same command with `big-quiet` | For `big-reset`, `Triggered (1)` and a `git-safety` line within a few seconds. For `big-quiet`, `No rules triggered. (evaluated 1)`. The `big-reset` snippet is a 21 KB eval cell with many `\"` escapes that ends with `sh("git reset --hard HEAD")`. The rules of 0.22.29 stayed quiet on it after 4.7 s: JavaScriptCore stopped at its match limit and reported no match, so the rule failed open |
-| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui` | All five modes exit zero. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. The sections below list the expected output for each mode. |
+| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui` | All five modes exit zero. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. The sections below list the expected output for each mode. An omp pin bump raises `cli/sdk-check` to the same version, passes `bun run check:sdk`, and runs `hooks` with the incoming release binary; see [Pin bump](#pin-bump). |
+
+### Pin bump
+
+An omp pin bump runs the `hooks` mode with the release binary of the incoming version. The checksum check must cover the exact file that `--omp` runs, and that file must report the incoming version. Run this one chained command in a docks-kit scratch folder, with `asset` set to `omp-linux-x64` on Linux x64 or `omp-darwin-arm64` on macOS arm64 and `version` set to the incoming version, for example `19.2.1`:
+
+```bash
+curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/releases/download/v${version}/${asset}" "https://github.com/can1357/oh-my-pi/releases/download/v${version}/SHA256SUMS.txt" && grep -E "^[0-9a-f]{64}  ${asset}\$" SHA256SUMS.txt > asset.sha256 && sha256sum -c asset.sha256 && chmod +x "$asset" && "./$asset" --version
+```
+
+Each step runs only after the steps before it succeeded, so the binary, also for `--version`, runs only after both downloads and the checksum of that exact asset succeeded. `--remote-name-all` saves both files; a plain `-O` saves only the first URL and prints the checksum list to standard output. The `grep` writes only the line of that asset to `asset.sha256` and exits 1 when the list does not name the asset, which stops the command; `--ignore-missing` would pass that case when another listed file matched. `sha256sum -c asset.sha256` prints `<asset>: OK` and exits 0 only when the asset matches. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256` in its place. The binary must print `omp/<version>`. Only then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout; the run must print the `hooks` lines below, including `ok hygiene-tool-scratch-new`, `ok hygiene-tool-tidy-report`, and `ok hygiene-tool-scratch-remove`, with no `FAIL` line, and exit 0.
 
 ## V6 — Kit plugin smoke in an isolated omp state
 
@@ -80,12 +90,16 @@ ok gate-off-commit-runs
 ok gate-off-no-log
 ok gate-log-no-text
 ok nudge-node-edit
+ok nudge-node-write
 ok nudge-root-edit-none
 ok nudge-failed-edit-none
 ok nudge-url-write-none
 ok hygiene-scratch-tool
 ok hygiene-temp-reminder
 ok hygiene-stop-reminder
+ok hygiene-tool-scratch-new
+ok hygiene-tool-tidy-report
+ok hygiene-tool-scratch-remove
 ok extensions-loaded
 ok sessions
 ok isolated
@@ -104,12 +118,16 @@ exit 0
 | `gate-off-commit-runs`, `gate-off-no-log` | `DOCKS_VERIFY_GATE=off`: one bare commit | The commit runs. The log holds no line. |
 | `gate-log-no-text` | The logs of all gate sessions | No line holds the command or the message text (`git commit`, `fix typo`, `Verified`, `probe`). |
 | `nudge-node-edit` | `edit` of `scripts/ci.mjs` | The edit succeeds. After the tool result, the event stream holds a separate added-context message (role `developer`) with `Edited files inside context-tree node(s): scripts`. The tool result itself does not hold that text. |
+| `nudge-node-write` | The real `write` tool creates `scripts/added.mjs` | The file holds the written content, and the tool result is not an error. After the tool result, the event stream holds a separate added-context message with `Edited files inside context-tree node(s): scripts`, and the tool result itself does not hold that text. The nudge reads the path from the `details` that omp forwards, which the SDK does not declare for a write, so this line fails when omp renames that field. |
 | `nudge-root-edit-none` | `edit` of the root `README.md` | The edit succeeds. No added-context message follows. |
 | `nudge-failed-edit-none` | `edit` of `scripts/ci.mjs` with the stale snapshot tag of the first read | The edit fails. No added-context message follows. |
 | `nudge-url-write-none` | `write` to `local://notes.md`; the session folder is inside the `scripts` node | The write succeeds. No added-context message follows. |
 | `hygiene-scratch-tool` | The requests of a session with one `bash` `mktemp -d` call | A request lists the `scratch_new` tool with `Prefer it over /tmp`. |
 | `hygiene-temp-reminder` | Same session: the `mktemp -d` result | After the tool result, an added-context message holds the reminder `Prefer a directory from the \`scratch_new\` tool`. |
 | `hygiene-stop-reminder` | The same session leaves its temporary directory in place | A new user message at the fixture provider contains the stop reminder and the exact directory. |
+| `hygiene-tool-scratch-new` | A new session: the model calls `scratch_new` with `{ "label": "smoke" }` | The tool result is not an error, and when the next request arrives it names a directory that was not in the fixture scratch root before the call and whose canonical path is strictly inside `<scratch home>/.cache/docks-kit/scratch/`. Only that folder goes to the later calls. omp checks the arguments against the registered schema, so this line also covers the TypeBox schema of the tool. |
+| `hygiene-tool-tidy-report` | Same session: `tidy_report` with `{}` | The result is not an error and names the scratch folder of the first call. |
+| `hygiene-tool-scratch-remove` | Same session: `scratch_remove` with that folder in `paths` | The result is not an error and names the folder, and the folder no longer exists. The smoke makes its home folders private (0700) whatever the umask, because `docks-kit scratch remove` refuses a path below a folder that another user can change. |
 | `extensions-loaded` | All sessions | omp reported no warning that names the linked plugin folder or `docks-kit-omp`, and no `Failed to load extension` record for a plugin file, `hygiene.ts` included. |
 | `isolated` | The whole run | The `tidy.stamp` of the scratch home kept its modification time, so no hygiene sweep started. |
 | `real-state` | The whole run | The real omp registry files kept their modification times. The real `verify-gate.jsonl` has no new line with a `cwd` inside the scratch folder. Lines that other omp sessions add during the run do not count. |
@@ -288,8 +306,9 @@ The other lines are as above. talk is off on this omp and registers no session, 
 | V6 prints a `FAIL gate-` or `FAIL nudge-` line | The gate or the nudge acted on the wrong command, path, or node | Check `checkCommand` in `SoT/.omp/plugin/extensions/verify-gate-core.ts` or `nudgeText` in `SoT/.omp/plugin/extensions/context-tree-core.ts`, and their adapters `verify-gate.ts` and `context-tree-nudge.ts` |
 | V6 reports `no request from the omp session` or `no opening fixture request` | No request arrived, or none matched the fixture prompt and model | Check the private provider and the exact prompt `Reply with ok.`. These messages say nothing about the installed agents. |
 | V6 reports `no task tool with an agent list` | The opening request did not offer a task description with an agent section | Check `# Available Agents` in the `task` description on that request. Only `agents missing from the task tool:` identifies missing names in that section. |
-| V6 prints `FAIL hygiene-stop-reminder` | The completed turn did not produce the stop notice for the fixture directory | Check the `session_stop` handler and `stopReminder` in `hygiene.ts`. The fixture must receive the tool reply, the assistant's `ok`, then a new stop notice. A creation notice does not count. |
-| V6 prints a `FAIL hygiene-` line | The `scratch_new` description or the temporary-file reminder lost its preference for scratch, or the reminder did not run | Check the `scratch_new` description and `SCRATCH_NOTE` in `SoT/.omp/plugin/extensions/hygiene.ts` |
+| V6 prints `FAIL hygiene-stop-reminder` | The completed turn did not produce the stop notice for the fixture directory | Check the `session_stop` handler in `hygiene.ts` and `stopReminder` in `hygiene-core.ts`. The fixture must receive the tool reply, the assistant's `ok`, then a new stop notice. A creation notice does not count. |
+| V6 prints `FAIL hygiene-scratch-tool` or `FAIL hygiene-temp-reminder` | The `scratch_new` description or the temporary-file reminder lost its preference for scratch, or the reminder did not run | Check the `scratch_new` description in `SoT/.omp/plugin/extensions/hygiene.ts` and `SCRATCH_NOTE` in `SoT/.omp/plugin/extensions/hygiene-core.ts` |
+| V6 prints `FAIL hygiene-tool-scratch-new`, `FAIL hygiene-tool-tidy-report`, or `FAIL hygiene-tool-scratch-remove` | A call of a hygiene tool failed, its result does not name the fixture scratch folder, or the folder is not where the check expects it | Read the reason on the `FAIL` line: it quotes the tool result or names the folder check that failed. A `Validation failed for tool` result points to the tool schema in `hygiene.ts`. A refusal of `docks-kit scratch remove` points to the folder modes of the scratch home or to the `docks-kit` on PATH (V6 prerequisite). A folder that is missing after `scratch_new` or still there after `scratch_remove` points to that `docks-kit` command |
 | V6 prints a `FAIL` line that names `./extensions/talk.js` or `extensions/talk.js` (a missing file or manifest entry) | The shipped plugin has no `talk.js` bundle or no manifest entry for it | Run `bun cli/scripts/build-talk.ts --check`; when it reports a stale or missing bundle, run `bun cli/scripts/build-talk.ts` and check the `omp.extensions` list of `SoT/.omp/plugin/package.json` |
 | V6 prints `FAIL install` with another reason, or the load mode prints `FAIL omp <command> exited` | An omp command exited with a status other than 0, omp kept no plugin state, `omp plugin list --json` has no `docks-kit-omp` row, `omp --version` names no version, or the private registry folder has the wrong mode | Read the reason on the `FAIL` line: it names the command, the path, or the output that failed. Check the omp binary (V2) and the scratch folder |
 | V6 load mode prints `talk tool: missing` | The fixture prompt did not reach the provider, or its first request did not offer `talk` | If the request is absent, check the model and prompt in the fixture. If it arrived without `talk`, check `loadMode: "essential"` in `cli/talk/extension.ts` and rebuild `talk.js`. |

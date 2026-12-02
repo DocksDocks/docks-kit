@@ -149,9 +149,9 @@ Two cross-platform primitives need no platform branch:
 - `processes.ts` `processExited`: `process.kill(pid, 0)` throws ESRCH for an
   exited PID on every host (`kill(2)` on POSIX, libuv `uv_kill` on Windows).
 
-The omp extension `SoT/.omp/plugin/extensions/hygiene.ts` is outside the
-engine. Its `isWindowsContention` reads `process.platform` and runs an EPERM
-probe on win32 only.
+The omp extension `SoT/.omp/plugin/extensions/hygiene.ts` and its core
+`hygiene-core.ts` are outside the engine. The `isWindowsContention` of the core
+reads `process.platform` and runs an EPERM probe on win32 only.
 
 Per-OS facts live in `os/linux.ts`, `os/darwin.ts`, and `os/windows.ts` behind
 `HostOs`; consumers select those facts through the package rather than branching

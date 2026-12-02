@@ -1,6 +1,6 @@
 ---
 name: tidy-context
-description: "Use when modifying the docks-kit agent-leftover sweep or checked temporary-path removal: tidy.ts planTidy, applyTidy, agentRoots, checkWorktree, isLocalDockerEndpoint, localDocker, resolveProcessCwds, or isProtectedProcess; kitLock.ts tryAcquireKitLock, which takes the tidy-lock.db apply lock; processes.ts processExited; tidyReport.ts buildTidyReport; scratch.ts createScratchDir, allowedRemovalRoots, or removeTemporaryPath; commands tidy.ts runTidy and scratch.ts (docks-kit tidy --apply, --repo, --report; docks-kit scratch new and remove); or the omp extension hygiene.ts with scratch_new, scratch_remove, tidy_report, detectResources, claimSweep over tidy.stamp.claim, and its Windows EPERM probe. Not for agent cleanup conduct inside a session (use workspace-hygiene) or deployment and linking of the docks-kit-omp plugin (use omp-sync-context)."
+description: "Use when modifying the docks-kit agent-leftover sweep or checked temporary-path removal: tidy.ts planTidy, applyTidy, agentRoots, checkWorktree, isLocalDockerEndpoint, localDocker, resolveProcessCwds, or isProtectedProcess; kitLock.ts tryAcquireKitLock, which takes the tidy-lock.db apply lock; processes.ts processExited; tidyReport.ts buildTidyReport; scratch.ts createScratchDir, allowedRemovalRoots, or removeTemporaryPath; commands tidy.ts runTidy and scratch.ts (docks-kit tidy --apply, --repo, --report; docks-kit scratch new and remove); or the omp extension hygiene.ts and its core hygiene-core.ts with scratch_new, scratch_remove, tidy_report, detectResources, claimSweep over tidy.stamp.claim, and its Windows EPERM probe. Not for agent cleanup conduct inside a session (use workspace-hygiene) or deployment and linking of the docks-kit-omp plugin (use omp-sync-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
@@ -20,7 +20,9 @@ metadata:
     - path: cli/src/commands/scratch.ts
       lines: "1-77"
     - path: SoT/.omp/plugin/extensions/hygiene.ts
-      lines: "1-2291"
+      lines: "1-345"
+    - path: SoT/.omp/plugin/extensions/hygiene-core.ts
+      lines: "1-1951"
     - path: cli/test/unit/tidy.test.ts
       lines: "1-1946"
     - path: cli/test/unit/kitLock.test.ts
@@ -60,7 +62,7 @@ Pointers here name concepts, not coordinates — if a path or symbol moved, trus
 | `--report` sections, hints, process filters | `cli/src/engine-native/tidyReport.ts` — `buildTidyReport` |
 | Scratch creation, removal roots, path trust | `cli/src/engine-native/scratch.ts` — `createScratchDir`, `removeTemporaryPath` |
 | CLI flags, output lines, exit status | `cli/src/commands/tidy.ts` — `runTidy`, `tidyCommand`; `cli/src/commands/scratch.ts` — `scratchCommand` |
-| omp tools, reminders, the background sweep | `SoT/.omp/plugin/extensions/hygiene.ts`; see `references/hygiene-extension.md` |
+| omp tools, reminders, the background sweep | `SoT/.omp/plugin/extensions/hygiene.ts` (the omp handlers and tools) and `hygiene-core.ts` (the rules); see `references/hygiene-extension.md` |
 
 ## Core Patterns
 
@@ -194,7 +196,7 @@ Re-derive before you rely on a value.
 | `LOG_ROTATE_BYTES` | `tidy.log` size that triggers rotation | `grep -n "LOG_ROTATE_BYTES =" cli/src/engine-native/tidy.ts` |
 | `KIT_LOCK_POLL_MS` | The longest sleep between two tries of the sync lock poll (`syncDispatch.ts`) | `grep -n "KIT_LOCK_POLL_MS =" cli/src/engine-native/kitLock.ts` |
 | `REPORT_PROCESS_AGE_MS`, `RECENT_MS` | Report process age and "recent" window | `grep -n -e "REPORT_PROCESS_AGE_MS =" -e "RECENT_MS =" cli/src/engine-native/tidyReport.ts` |
-| `SWEEP_INTERVAL_MS`, `CLAIM_STALE_MS` | Background sweep interval and claim staleness | `grep -n -e "SWEEP_INTERVAL_MS =" -e "CLAIM_STALE_MS =" SoT/.omp/plugin/extensions/hygiene.ts` |
+| `SWEEP_INTERVAL_MS`, `CLAIM_STALE_MS` | Background sweep interval and claim staleness | `grep -n -e "SWEEP_INTERVAL_MS =" -e "CLAIM_STALE_MS =" SoT/.omp/plugin/extensions/hygiene-core.ts` |
 
 ## Key Decisions
 
@@ -227,7 +229,7 @@ Re-derive before you rely on a value.
 | `isSameOrInside(parent, child)` order | A swapped call reverses a guard without a type error | `bunx vitest run cli/test/unit/tidy.test.ts -t "refuses a root that contains the home directory"` |
 | `isProtectedProcess` matches `/.omp/` or `/tern/` anywhere in `args` | An orphan started with a config path under `~/.omp/` is never stopped | `bunx vitest run cli/test/unit/tidyReport.test.ts -t "lists old orphaned tools"` |
 | `removeProjectNetworks` ignores a failed `network rm` | A network that another container uses stays with no `failed` line | By design; do not count it as a failure |
-| `hygiene.ts` copies `kitCacheDir`, `LABEL_PATTERN`, and `processes.ts processExited` (as `hasExited`) | A change on one side splits `tidy.stamp` from `tidy-lock.db`, lets the tool accept a label that the CLI rejects, or makes the probe cleanup and the CLI disagree on when a PID has exited | `grep -n -e "kitCacheDir" -e "LABEL_PATTERN =" -e "function hasExited" -e "function processExited" SoT/.omp/plugin/extensions/hygiene.ts cli/src/engine-native/scratch.ts cli/src/engine-native/processes.ts` |
+| `hygiene.ts` copies `kitCacheDir`, and `hygiene-core.ts` copies `LABEL_PATTERN` and `processes.ts processExited` (as `hasExited`) | A change on one side splits `tidy.stamp` from `tidy-lock.db`, lets the tool accept a label that the CLI rejects, or makes the probe cleanup and the CLI disagree on when a PID has exited | `grep -n -e "kitCacheDir" -e "LABEL_PATTERN =" -e "function hasExited" -e "function processExited" SoT/.omp/plugin/extensions/hygiene.ts SoT/.omp/plugin/extensions/hygiene-core.ts cli/src/engine-native/scratch.ts cli/src/engine-native/processes.ts` |
 | Untested paths | The `tidyCommand` resolution of the home and the worktree root, and the `session_start` spawn, have no unit test | Add a should-fail case with any change there |
 | `runBounded` is not `Effect.forEach` | `Effect.forEach` with `concurrency` interrupts the started siblings when one task fails, so a half-done probe loses its result; `runBounded` drains the started tasks and reports the lowest-index failure | `bunx vitest run cli/test/unit/syncConcurrency.test.ts -t "reports the lowest-index failure"` |
 
