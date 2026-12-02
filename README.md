@@ -65,7 +65,7 @@ If the head or base changes, or the run fails, convert the PR back to draft
 timed-out step of the candidate and a failed `request` job always take this
 path. The one exception is a run whose failed jobs all got no runner or lost
 their runner, with no failed step of the candidate; **Full CI**, which checks
-out no code and only reads their results, does not count. Those jobs can run
+out no code and only reads their failed results, does not count. Those jobs can run
 again on the same run while the head and base match the review. `AGENTS.md`
 (Landing changes) has the full rule.
 After the run completes, save the attempt number and the `databaseId` of each

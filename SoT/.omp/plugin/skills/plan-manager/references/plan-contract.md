@@ -1112,19 +1112,20 @@ An infrastructure re-run is the one exception to that fix path. It applies
 only when the landing rules of the repository allow a re-run of failed jobs,
 every failed job of the run failed outside the candidate (it got no runner or
 lost its runner, and no step of the candidate failed; an aggregate check that
-checks out no code and decides only from its dependencies does not count), and
-the head and base still match the review. Re-run those jobs on the same run. An infrastructure re-run
-needs no fix, no code review, no push, and no Checklist rebuild. Record the
-run, its attempt before the request, and each failed job with its conclusion,
-its runner, and its started steps. Then wait, within the same 60-minute cutoff
-of this section, until the run reports a completed attempt higher than the
-recorded one, and record that attempt number with its result. A check result
-that a poll reads before then belongs to the old attempt and decides nothing.
-At the cutoff without such an attempt, report the last known state of the
-re-run, or `unavailable`, ask no merge question, and leave the pull request
-open. Act on the result of the higher attempt, and verify the checks before
-the merge question as this section says. Each infrastructure re-run counts as
-a fix attempt of that check. Any other failure keeps the fix path.
+checks out no code and decides only from its failed dependencies does not
+count), and the head and base still match the review. Re-run those jobs on the
+same run. An infrastructure re-run needs no fix, no code review, no push, and
+no Checklist rebuild. Record the run, its attempt before the request, and each
+failed job with its conclusion, its runner, and its started steps. Then wait,
+within the same 60-minute cutoff of this section, until the run reports a
+completed attempt higher than the recorded one, and record that attempt number
+with its result. A check result that a poll reads before then belongs to the
+old attempt and decides nothing. At the cutoff without such an attempt, report
+the last known state of the re-run, or `unavailable`, ask no merge question,
+and leave the pull request open. Act on the result of the higher attempt, and
+verify the checks before the merge question as this section says. Each
+infrastructure re-run counts as a fix attempt of that check. Any other failure
+keeps the fix path.
 
 When the same check still fails after the third fix attempt on one plan, stop
 fixing it. That is a stall. In a yolo run, follow Round ceiling; in an
