@@ -754,22 +754,40 @@ export function pluginRootText(text, pluginRoot) {
 
 // The frontmatter of an agent file; group 1 holds its lines. The text after it is the body, the prompt of the agent.
 const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
-// The key of a top-level frontmatter line, or undefined for another line, such as an indented line of a mapping.
-const frontmatterKey = (line) => /^([\w-]+):/.exec(line)?.[1];
+// A top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or single-quoted.
+const FRONTMATTER_KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#"'-][^:]*?|-[^\s:][^:]*?))[ \t]*:(?:[ \t]|$)/;
+// The key of a top-level frontmatter line, unquoted, or undefined for another line, such as an indented line of a
+// mapping.
+function frontmatterKey(line) {
+  const match = FRONTMATTER_KEY.exec(line);
+  if (!match) return undefined;
+  if (match[1] !== undefined) return match[1].replace(/\\(.)/g, '$1');
+  return match[2] !== undefined ? match[2].replaceAll("''", "'") : match[3];
+}
+// The top-level entries of agent frontmatter lines, in order. An entry starts at a line with a key at the first
+// column and holds each later line that is indented, empty, or starts a block sequence item (`- item`), so an
+// entry holds the whole value of its key, also a block list.
+function frontmatterEntries(lines) {
+  const entries = [];
+  for (const line of lines) {
+    const continues = entries.length > 0 && /^(?:[ \t]|-(?:[ \t]|$)|$)/.test(line);
+    if (continues) entries.at(-1).lines.push(line);
+    else entries.push({ key: frontmatterKey(line), lines: [line] });
+  }
+  return entries;
+}
 
 // Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It removes every model and effort key
 // of the source (omp.mjs MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`,
 // the copy reads its skill from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and
-// each skill path names the plugin copy (pluginRootText).
+// each skill path names the plugin copy (pluginRootText). Each key goes with its whole value, and a quoted key counts
+// as the same key. The body stays byte for byte.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const frontmatter = AGENT_FRONTMATTER.exec(source);
   if (!frontmatter) throw new Error('the agent file has no frontmatter');
-  const lines = frontmatter[1]
-    .split('\n')
-    .filter((line) => {
-      const key = frontmatterKey(line);
-      return !MODEL_KEYS.includes(key) && (pluginRoot === undefined || !AUTOLOAD_KEYS.includes(key));
-    });
+  const lines = frontmatterEntries(frontmatter[1].split('\n'))
+    .filter(({ key }) => !MODEL_KEYS.includes(key) && (pluginRoot === undefined || !AUTOLOAD_KEYS.includes(key)))
+    .flatMap((entry) => entry.lines);
   const nameAt = lines.findIndex((line) => line.startsWith('name:'));
   if (nameAt < 0) throw new Error('the agent frontmatter has no name');
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);

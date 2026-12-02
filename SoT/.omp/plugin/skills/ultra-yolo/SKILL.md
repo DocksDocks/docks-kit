@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "83b1dcede7f5d1b1f8417ca05ed0dcaf802cea57f01c6dd932455d6da96d05c1"
+  content_hash: "5efd1d1bf3eb82f0fe672a4f9cfe3c6c1af836716d3742fadc518a0ab2d84a85"
 ---
 
 # Ultra-yolo
@@ -109,7 +109,9 @@ with evidence against the finding itself, never because fixes failed.
    the step 3 event is the startup event. For a named parent, replace the
    child adoption of yolo adoption step 1 with the child selection of the
    contract's Continuation: make no Goal edit and no post on a child that it
-   does not select.
+   does not select. An adopted `code=pass` counts as done only with the
+   `Landing:` line of the contract's Code pass for the current reviewed head,
+   as the yolo Run order says.
 
 ## Grant events
 

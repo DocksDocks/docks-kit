@@ -513,6 +513,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run.
+  it(
+    "two runs of the plan-manager block in one fixture keep two folders with a MANIFEST each",
+    () => {
+      const fixture = instructionRepo();
+      const first = buildFolder(fixture);
+      const second = buildFolder(fixture);
+      for (const run of [first, second]) expect(run.result.status, run.result.stderr).toBe(0);
+      expect(second.folder).not.toBe(first.folder);
+      const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
+      expect(manifest).toMatch(/^copied AGENTS\.md$/m);
+      expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.each(FIXTURES)(
     "the code-review base read prints the target text of a symlink and exits 1 for a bad link: $name",
     (fixture) => {

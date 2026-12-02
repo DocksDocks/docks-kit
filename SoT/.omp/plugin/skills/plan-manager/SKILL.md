@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "1ad9bf1fac992c208dda80f67c66380bd1e89f0f4b1d07211ce0b2ee80f25441"
+  content_hash: "9b78372fe79a7fd4aa4951b333c32fc68101a7ac1e891e5812ba9e3fd05a7b9a"
 ---
 
 # Plan Manager
@@ -254,12 +254,13 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`, and that pass lands as the
-contract's Code pass says.
+Done when: `show <n>` reports `code=pass`, and the trusted pass response of
+that round holds the `Landing:` line of the contract's Code pass for the
+current reviewed head.
 
 ## Landing and reporting
 
-After code review passes, follow the contract's Landing and archive proof:
+After the code pass lands, follow the contract's Landing and archive proof:
 commit and push the reviewed bytes, open or update the pull request, wait for
 checks, ask afresh for `Merge now` or `Leave pull request open`, and merge only
 on `Merge now`. Write the description from `references/run-summary.md`, as the

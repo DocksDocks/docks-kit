@@ -409,6 +409,9 @@ run, the final report after the merge lists what the run removed, as
 The issue is the run record. Name it by its issue reference (`<owner>/<repo>#<n>`),
 not by its number alone. Run `show <n>` for the status and verdicts, and
 confirm the plan target as the contract's Plan target says before any write.
+`code=pass` ends code review only when the trusted pass response of that round
+holds the `Landing:` line for the current reviewed head (the contract's Code
+pass); otherwise continue the code-review loop at that round.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head

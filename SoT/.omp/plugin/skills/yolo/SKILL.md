@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "7eed8da5a86c811acaeb153fdeae30aa8ca83924df89523a8faa2820ac3f0a6d"
+  content_hash: "de786115adf45839d3075f13a592707bd309afc9ef927a2ecb3f7324f8d55645"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass` |
+| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -239,7 +239,7 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
   existing ready pull request, reuse a verified passing or active run for the
   same reviewed head and base. If a fresh request is needed, convert it to a
   draft with `gh pr ready <url> --undo` before updating or repairing it.
-- After code review passes, verify the remote head and current base still
+- After the code pass lands, verify the remote head and current base still
   match the reviewed commits. If either changed, update and review again.
   With push access, run `gh pr ready <url>` on the verified draft to request
   CI. Do this before waiting, including after a repair. Do not rerun old jobs.
@@ -266,7 +266,11 @@ trigger, follow the repository's documented request procedure instead.
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
 6. Request manual CI as above, then wait for checks as the contract says.
-   If a check fails, fix it, rerun acceptance, review again, and push.
+   When the last poll is still pending at the 60-minute cutoff of the
+   contract's Checks and merge, or no poll was classified, report the last
+   known state or `unavailable`, ask no merge question, and leave the pull
+   request open, before any later step. If a check fails, fix it, rerun
+   acceptance, review again, and push.
    Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
    with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request

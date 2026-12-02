@@ -2031,12 +2031,54 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 /** The final text of each dispatched agent. */
 const AGENT_ANSWER = "agent smoke done";
 const TASK_TOOL = "task";
+/**
+ * The `agents` mode turns off background task execution, so each `task` call waits for its subagent before the
+ * parent session goes on. omp 19.2.1 runs a spawn as a background job only "When `async.enabled` is on"
+ * (https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/task/index.ts#L670-L671), and its
+ * print mode does not wait for background jobs, so a fast parent could end a subagent before its first request.
+ */
+const AGENTS_SETUP: InstallSetup = {
+  ...DEFAULT_SETUP,
+  configYaml: "async:\n  enabled: false\n",
+};
 
-/** The text of a Markdown file after its frontmatter, trimmed. */
-function markdownBody(file: string): string {
+/**
+ * The text of a Markdown file after its frontmatter, trimmed, with LF line ends as omp sends it; null when the
+ * file does not exist.
+ */
+function markdownBody(file: string): string | null {
+  if (!existsSync(file)) return null;
   return readFileSync(file, "utf8")
-    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/^---\n[\s\S]*?\n---\n/, "")
     .trim();
+}
+
+/** The expected agent body and skill body of one required agent, or the problem that stops its check. */
+interface AgentExpectation {
+  readonly agent: string;
+  readonly body: string;
+  readonly skill: string;
+  readonly problem: string;
+}
+
+/** Reads the agent file and the skill file of `agent` in the plugin `root`; a missing or empty file is a problem. */
+function agentExpectation(root: string, agent: string): AgentExpectation {
+  const agentFile = join(root, "agents", `${agent}.md`);
+  const skillFile = join(root, "skills", agent, "SKILL.md");
+  const body = markdownBody(agentFile);
+  const skill = markdownBody(skillFile);
+  const problem =
+    body === null
+      ? `the agent file ${agentFile} does not exist`
+      : body === ""
+        ? `the agent file ${agentFile} has no body`
+        : skill === null
+          ? `the skill file ${skillFile} does not exist`
+          : skill === ""
+            ? `the skill file ${skillFile} has no body`
+            : "";
+  return { agent, body: body ?? "", skill: skill ?? "", problem };
 }
 
 /** The function object of the tool `name` that a request offers, or undefined. */
@@ -2105,7 +2147,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   }
   const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
-  const run = await install(installFailures);
+  const run = await install(installFailures, AGENTS_SETUP);
   check("install", installFailures.join("; "));
   const plugin = run.plugin;
   if (plugin === null) {
@@ -2114,13 +2156,13 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     return { lines: checks, registry: run.isolation.registry };
   }
 
-  // A subagent request has the agent body in its system prompt and offers no task tool.
-  const agentBodies = REQUIRED_AGENTS.map(
-    (agent) => [agent, markdownBody(join(plugin.realPath, "agents", `${agent}.md`))] as const,
-  );
+  // Each agent is checked on its own: a missing or empty file fails only the check of its agent.
+  const expectations = REQUIRED_AGENTS.map((agent) => agentExpectation(plugin.realPath, agent));
+  const dispatched = expectations.filter((expectation) => expectation.problem === "");
   const firstRequests = new Map<string, JsonObject>();
   let taskSchema: Json | undefined;
   const dispatchProblems: string[] = [];
+  // A subagent request has the agent body in its system prompt and offers no task tool.
   const mainRequest = (request: JsonObject): boolean =>
     offeredTool(request, TASK_TOOL) !== undefined;
   const assistantCount = (request: JsonObject): number =>
@@ -2129,7 +2171,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     if (mainRequest(request)) {
       const calls = assistantCount(request);
       if (calls === 0) taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
-      const agent = REQUIRED_AGENTS[calls];
+      const agent = dispatched[calls]?.agent;
       if (agent === undefined) return PLAIN_ANSWER;
       const taskArgs = taskArguments(taskSchema, agent);
       if (typeof taskArgs === "string") {
@@ -2139,16 +2181,16 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
       return [{ id: `agents-${agent}`, name: TASK_TOOL, arguments: taskArgs }];
     }
     const system = messageTexts(request, true);
-    const agent = agentBodies.find(([, body]) => system.some((part) => part.includes(body)))?.[0];
+    const agent = dispatched.find(({ body }) => system.some((part) => part.includes(body)))?.agent;
     if (agent === undefined) return PLAIN_ANSWER;
     if (!firstRequests.has(agent)) firstRequests.set(agent, request);
     return AGENT_ANSWER;
   };
-  // The last answer of the session comes after each subagent answered.
+  // The last answer of the session comes after each dispatched subagent answered.
   run.script.final = (request) =>
     mainRequest(request) &&
-    assistantCount(request) >= REQUIRED_AGENTS.length &&
-    firstRequests.size === REQUIRED_AGENTS.length;
+    assistantCount(request) >= dispatched.length &&
+    firstRequests.size === dispatched.length;
   const registry = printSessionRegistry(run, "agents", run.workDir);
   const result = await run.omp(
     [
@@ -2167,16 +2209,17 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   run.script.final = undefined;
   const registryProblem = await registry.problem();
 
-  for (const agent of REQUIRED_AGENTS) {
+  for (const { agent, skill, problem } of expectations) {
     const first = firstRequests.get(agent);
-    const skill = markdownBody(join(plugin.realPath, "skills", agent, "SKILL.md"));
     check(
       `agent-autoload ${agent}`,
-      first === undefined
-        ? [`no request of a ${agent} subagent reached the fake model`, ...dispatchProblems].join("; ")
-        : messageTexts(first, false).some((part) => part.includes(skill))
-          ? ""
-          : `the first request of the ${agent} subagent does not hold the body of skill://${agent}/SKILL.md`,
+      problem !== ""
+        ? problem
+        : first === undefined
+          ? [`no request of a ${agent} subagent reached the fake model`, ...dispatchProblems].join("; ")
+          : messageTexts(first, false).some((part) => part.includes(skill))
+            ? ""
+            : `the first request of the ${agent} subagent does not hold the body of skill://${agent}/SKILL.md`,
     );
   }
   const warnings = countWarnings([], run.results, run.isolation.stateDir, pluginMarkers(plugin));

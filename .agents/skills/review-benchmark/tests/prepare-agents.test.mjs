@@ -274,7 +274,8 @@ test('agents CLI rejects --runtime', () => {
 });
 // Plan #315: omp reads an agent frontmatter key in kebab case and in camelCase. A reviewer copy of the `agents` command
 // reads the skill of its own plugin root, so it loses both spellings of the skill key, and it keeps only the pinned
-// effort, so it loses `thinkingLevel` too. An agent at an old ref or in the work tree can hold each of them.
+// effort, so it loses `thinkingLevel` too. An agent at an old ref or in the work tree can hold each of them, as a bare
+// or a quoted key, and with a block list as its value. The copy loses the whole entry and keeps the next key.
 test('agents CLI drops both skill key spellings and thinkingLevel from the reviewer copies', () => {
   isolateGit();
   const root = neutralScratch();
@@ -284,26 +285,25 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
   fs.mkdirSync(project);
   gitIn(root, 'init', '-q', '-b', 'main', repo);
   const roles = ['code', 'plan'];
+  const agentText = (skill, keys) =>
+    ['---', `name: ${skill}`, 'description: Reviews.', ...keys, 'tools: read, glob, grep', '---', '']
+      .concat([`Follow \`skill://${skill}/SKILL.md\`.`, ''])
+      .join('\n');
+  // The baseline ref: a bare kebab key, a camelCase key with an indented block list, and a quoted effort key.
+  const atRef = (skill) => [`autoload-skills: ${skill}`, 'autoloadSkills:', `  - ${skill}`, '"thinkingLevel": low'];
+  // The work tree: a quoted camelCase key, a kebab key with a block list at the first column, and a bare effort key.
+  const inTree = (skill) => [`'autoloadSkills': ${skill}`, 'autoload-skills:', `- ${skill}`, 'thinkingLevel: low'];
   for (const role of roles) {
     const skill = `${role}-reviewer`;
-    const agent = [
-      '---',
-      `name: ${skill}`,
-      'description: Reviews.',
-      'tools: read, glob, grep',
-      `autoload-skills: ${skill}`,
-      `autoloadSkills: ${skill}`,
-      'thinkingLevel: low',
-      '---',
-      '',
-      `Follow \`skill://${skill}/SKILL.md\`.`,
-      '',
-    ].join('\n');
-    put(repo, `${KIT_ROOT}/agents/${skill}.md`, agent);
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, agentText(skill, atRef(skill)));
     put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
   }
   gitIn(repo, 'add', '-A');
   gitIn(repo, 'commit', '-q', '-m', 'agents');
+  for (const role of roles) {
+    const skill = `${role}-reviewer`;
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, agentText(skill, inTree(skill)));
+  }
   const script = copyScripts(repo);
   const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
   const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
@@ -315,14 +315,29 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
   const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
   assert.ok(configs.length > 0);
   const pluginRoots = { baseline: baselineDir, candidate: path.join(repo, KIT_ROOT) };
+  // The frontmatter of a written agent as omp's parser reads it: Bun.YAML runs in a Bun child.
+  const parsedFrontmatter = (file) => {
+    const code =
+      'const t = await Bun.file(process.argv[1]).text(); console.log(JSON.stringify(Bun.YAML.parse(/^---\\n([\\s\\S]*?)\\n---\\n/.exec(t)[1])))';
+    const child = spawnSync(BUN_RUNTIME, ['-e', code, file], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
   for (const { name } of configs) {
     for (const [side, pluginRoot] of Object.entries(pluginRoots)) {
       for (const role of roles) {
         const file = path.join(agentDir, `review-bench-${side}-${role}-${name}.md`);
         const text = readText(file);
-        assert.doesNotMatch(text, /^(?:autoload-skills|autoloadSkills|thinkingLevel):/m, file);
-        assert.match(text, /^thinking-level: high$/m, file);
-        assert.ok(text.includes(`\`${pluginRoot}/skills/${role}-reviewer/SKILL.md\``), text);
+        const fields = parsedFrontmatter(file);
+        assert.deepEqual(
+          ['autoload-skills', 'autoloadSkills', 'thinkingLevel'].filter((key) => Object.hasOwn(fields, key)),
+          [],
+          file,
+        );
+        assert.equal(fields['thinking-level'], 'high', file);
+        assert.equal(fields.tools, 'read, glob, grep', `${file} keeps the tools after a removed block list`);
+        assert.doesNotMatch(text, /^\s*- /m, `${file} keeps an item of a removed block list`);
+        assert.ok(text.endsWith(`\n---\n\nFollow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.\n`), text);
       }
     }
   }

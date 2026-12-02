@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-02"
-  content_hash: "e2f490ded8faa81a518ab02950a25fde594f7d6729fa2b6fef5c4cd5480a63e5"
+  content_hash: "8eba9a84c4524b44ccc14e7c041af0f2fef7bec45a886605eec0a07e88da9bed"
 ---
 
 # Code Reviewer
@@ -183,10 +183,11 @@ Rate by reach and blast radius, not by how alarming the code looks.
 Rate a fault as `LOW` when no current caller, fixture, or documented input
 reaches it, whatever its impact would be. Start the defect text of that finding
 with `Unreached:` and name the callers, fixtures, and documented inputs that
-you checked. From round 3, the manager can land a pass whose open findings all
-stay `LOW` after its own reach and impact check, so use the mark only after
-that check. When the reach is uncertain, rate by the scenario and say what is
-uncertain.
+you checked. Use the mark only after your own search for callers, fixtures,
+and documented inputs found none. When the reach is uncertain, rate by the
+scenario and say what is uncertain. The manager checks reach and impact again
+and decides which pass lands, as Code pass in the plan contract says; an open
+`Security` finding never lands there.
 
 - `pass`: no `CRITICAL` or `HIGH` finding stands. `MEDIUM` and `LOW` findings can stand on a pass.
 - `fixes-required`: at least one `CRITICAL` or `HIGH` finding stands.

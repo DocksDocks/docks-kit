@@ -218,7 +218,9 @@ Run this review loop for plan review and for code review:
    `Redesigned`. The ceiling of a phase is 10 rounds, plus 10 for each
    extension. A phase stalls when the same finding returns after two
    different approaches, the last round of the phase's ceiling ends without a
-   pass, or dispatch fails twice without a relevant change. Without a grant
+   pass that ends the loop (item 3), or dispatch fails twice without a
+   relevant change. A code pass at the last round that does not land under
+   Code pass is such a round too. Without a grant
    (Delegated decisions), ask the user to continue or block only for a fix
    that needs a tradeoff the user owns (accepting a known limit, changing the
    Goal or the scope, or a non-local effect), or on a stall. A continue answer
@@ -226,7 +228,9 @@ Run this review loop for plan review and for code review:
    reason and block. Under a grant, decide each tradeoff that the answered
    list of Delegated decisions holds, and ask each question of its kept list,
    as that section says. On a stall under a grant, apply the Stall rule of
-   Delegated decisions.
+   Delegated decisions. After a stall, dispatch the next round only when the
+   answer or the Stall rule extended the ceiling; otherwise stop as that
+   answer or rule says.
 
 Each round adds one issue comment. The manager response to round k starts with
 the heading line `#### Manager response to round <k>`, exactly so, and holds
@@ -512,11 +516,13 @@ evidence.
    that reach the fault, such as a documented command that can pass an empty
    value. Record the rating and its evidence for each open finding in the
    manager response to that round.
-3. A pass with an open `Security` finding does not land in any run. A
-   `Security` finding never goes to a follow-up issue, also in a private
-   repository, because a private repository can become public. Fix the
-   finding and review again, or stop as Published text in Yolo runs says when
-   a write would make the finding public.
+3. A pass with an open `Security` finding does not land in any run, also at
+   the last round of the ceiling. A `Security` finding never goes to a
+   follow-up issue, also in a private repository, because a private
+   repository can become public. Fix the finding and review again, or stop as
+   Published text in Yolo runs says when a write would make the finding
+   public. The review after the repair follows the ceiling and the stall rule
+   of review loop item 5.
 4. From round 3, a pass without an open `Security` finding lands when every
    open finding is still `LOW` after the check of item 2, with or without
    `Unreached:`. Do not change reviewed bytes for these findings. List them in
@@ -528,10 +534,19 @@ evidence.
    check. List every open finding of that pass under Open findings in the run
    summary. It gets no follow-up issue.
 6. Every other pass does not land. A confirmed `HIGH` or `CRITICAL` finding
-   gets a fix and another round in every round. Before the last round of the
-   ceiling, an open `MEDIUM` finding keeps the loop open. Continue the loop as
-   Repairs says: fix each reproduced finding, reject the others with evidence,
-   and review again.
+   gets a fix and another round in every round. An open `MEDIUM` finding keeps
+   the loop open, except as item 5 says. Continue the loop as Repairs says: fix
+   each reproduced finding, reject the others with evidence, and review again.
+
+The pass response of a pass that lands holds the line
+`Landing: Code pass item <i>, reviewed head <sha>`, where `<i>` is the item
+that lands it and `<sha>` is the reviewed head of that round. `show <n>`
+reports only the verdict of the reviewers, so `code=pass` alone does not end
+code review. Code review is done, also on an adoption or a recovery, only when
+`show <n>` reports `code=pass` and the trusted pass response of that round
+holds the `Landing:` line for the current reviewed head. A raw `code=pass`
+without that line, or with another head, continues the loop: apply Code pass
+to that round.
 
 A replay on the plugin's benchmark that applied the rule of item 4 to every
 LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
@@ -544,13 +559,16 @@ pass response:
    the landing round: its author is the sole assignee of the issue, as the
    comment check says. When that response records a follow-up issue URL,
    reuse the URL and create nothing. A comment by any other author is no
-   record, also when its text looks the same.
-2. Otherwise create the issue in the plan repository with
-   `gh issue create --repo <owner/repo>`. The title is
-   `Follow-up review findings (#<n>, code round <k>)`. The body links the plan
-   issue and lists each finding with its round, its locator, and its rating.
-   In the next tool call, run the comment check and post the pass response
-   with the line `Follow-up issue: <url>`.
+   record, also when its text looks the same. A failed read of the comments
+   proves nothing: create nothing, and read again or stop.
+2. Create the issue only after a successful read of the plan comments finds no
+   trusted follow-up URL for the round. Then run the comment check, and create
+   the issue only when it passes. Create it in the plan repository with
+   `gh issue create --repo <owner/repo>`.
+   The title is `Follow-up review findings (#<n>, code round <k>)`. The body
+   links the plan issue and lists each finding with its round, its locator,
+   and its rating. In the next tool call, run the comment check again and post
+   the pass response with the line `Follow-up issue: <url>`.
 3. Close no issue. A stop between the create and the post leaves one issue
    that no response records. Before the in-session final report, read the
    cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
@@ -915,7 +933,8 @@ and prints nothing.
 
 ### Pull requests
 
-Open every plan pull request from the linked branch, after code review passes.
+Open every plan pull request from the linked branch, after the code pass
+lands (Code pass).
 Commit and push only reviewed bytes. The landing pull request completes the
 plan. Its description holds the summary, then the `## Checklist` section
 (Checklist below), then `Closes #<issue>` on its own line. `archive` needs
@@ -1018,9 +1037,10 @@ push now:
   as the practices Research order says. A template item that names the
   `verify` skill also needs each named row to run through a flow of that
   skill;
-- the code-review item: `show <n>` reports `code=pass`, and the passing round
-  reviewed that head;
-- a template item: a Verification Results entry or the code-review verdict for
+- the code-review item: `show <n>` reports `code=pass`, the passing round
+  reviewed that head, and its trusted pass response holds the `Landing:` line
+  of Code pass for that head. A pass that did not land ticks nothing;
+- a template item: a Verification Results entry or the landed code pass for
   that head proves what its text says.
 
 Otherwise keep the item unticked, and end its line with ` - <reason>`, for
@@ -1040,35 +1060,41 @@ for checks, with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
 
 ### Checks and merge
 
-Wait for the required checks with finite async jobs. A job polls
+Wait up to five minutes for checks to appear. Then wait for every check to
+finish, with finite async jobs. A job polls
 `gh pr checks <pr> --repo <owner/repo> --json name,state,bucket`, sleeps
 between polls, and prints one line for each poll at once. Classify a poll that
-exits 0 from its stdout only. The poll is failed when a check is in the `fail`
-or `cancel` bucket. Otherwise it is pending when a check is in the `pending`
-bucket, and it passed when every check is in the `pass` or `skipping` bucket.
-A poll that exits with a nonzero status and
-`no checks reported on the '<branch>' branch` on stderr prints `checks: none`.
-Any other nonzero exit is a query failure, which proves nothing. omp keeps the
-output that a job already printed when the job times out. Keep the latest
-classified result (`none`, pending, passed, or failed) across jobs as the last
+exits 0 from its stdout only: it is failed when a check is in the `fail` or
+`cancel` bucket, pending when a check is in the `pending` bucket, and done when
+every reported check finished and none failed. A poll that exits with a
+nonzero status and `no checks reported on the '<branch>' branch` on stderr
+prints `checks: none`. Any other nonzero exit is a query failure, which proves
+nothing. The poll shows progress only and is never merge evidence. omp keeps
+the output that a job already printed when the job times out. Keep the latest
+classified result (`none`, pending, done, or failed) across jobs as the last
 known state. A later query failure or timeout does not replace it.
 
-Two cutoffs run on one clock from the start of the wait, and nothing resets
-the clock. Wait up to five minutes for checks to appear. Once a check appears,
-wait up to 60 minutes from the same start for the checks to finish. Give each
-job an explicit `timeout` in whole seconds that fits in the time left before
-the active cutoff. The fit uses omp's effective timeout after both clamps:
-first the lower of 3600 seconds and a positive `tools.maxTimeout`, then the
-minimum of one second. With less than one second left, start no job, because
-a `timeout` of `0` disables the deadline. A poll that finishes a moment after
-a cutoff still counts as check evidence: the cutoffs bound the wait, and no
-cutoff can make the run merge without evidence. A job that omp ends at its
-deadline is a tool timeout, not a check result. At either cutoff, report the
-last known state, or report that the check status is unavailable when no poll
-was classified. A `none` state at the appearance cutoff allows the rule for a
-repository without configured checks below only with separate proof that the
-repository has no configured checks; otherwise report that no check appeared.
-Never merge without check evidence.
+One clock runs from the start of the wait, and nothing resets it: the
+five-minute wait for checks to appear and the 60-minute cutoff below both count
+from that start. Give each job an explicit `timeout` in whole seconds that
+fits in the time left before the active cutoff. The fit uses omp's effective
+timeout after both clamps: first the lower of 3600 seconds and a positive
+`tools.maxTimeout`, then the minimum of one second. With less than one second
+left, start no job, because a `timeout` of `0` disables the deadline. A job
+that omp ends at its deadline is a tool timeout, not a progress result.
+
+At the 60-minute cutoff, when the last classified poll is pending, or when no
+poll was classified because every query failed or timed out, report the last
+known state, or `unavailable` when no poll was classified. Then ask no merge
+question, and leave the pull request open. Every landing path, also a yolo or
+an ultra-yolo run, honors this stop before any later gate. Only when no poll
+was classified, never after a pending result, can the repository's own landing
+procedure complete the wait first: when it establishes the coverage and the
+result of every applicable check and commit status, all finished with no
+failure. A partial read, such as the check runs of the head alone, is no
+evidence, a check that stays unverified keeps the stop, and every merge gate
+stays as it is. A `none` state follows the rules of this section for checks
+that do not appear and for a repository without configured checks.
 
 A failed or cancelled check blocks the merge question until its fix passes code
 review. After you push the fix, update the body as Checklist says before you
@@ -1615,11 +1641,11 @@ also at the last round of the ceiling. Reject a finding only with evidence,
 posted as the review loop says.
 
 A phase stalls as review loop item 5 says: the last round of the phase's
-ceiling ends without a pass, the same finding returns after two different
-approaches, or dispatch fails twice without a relevant change. A code-review
-pass at the last round of the ceiling that does not land under Code pass also
-stalls the phase. Landing stalls when the same pull-request check still fails
-after the third fix attempt, as Checks and merge says.
+ceiling ends without a pass that ends the loop, also on a code pass that does
+not land under Code pass, the same finding returns after two different
+approaches, or dispatch fails twice without a relevant change. Landing stalls
+when the same pull-request check still fails after the third fix attempt, as
+Checks and merge says.
 
 On a stall, apply the Stall rule of Delegated decisions first. When it asks,
 run Work preservation first, when implementation changed files. Then ask once,
