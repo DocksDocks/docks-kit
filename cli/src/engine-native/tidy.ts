@@ -6,19 +6,13 @@
  * check fails closed: a candidate that a check cannot prove safe stays, with
  * its reason.
  */
-import {
-  appendFileSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  type Stats,
-} from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
+import { Cause, Effect, FileSystem, Option, Result, Schema, type Scope } from "effect";
+import type { PlatformError } from "effect/PlatformError";
+
+import { deferSignalExit, signalExitPoint } from "../engine";
+import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
 import { errorMessage } from "./errorText";
 import { spawnProcess, type AsyncProcessResult } from "./exec";
 import { ensureDirectory } from "./ompFileDeploy";
@@ -43,6 +37,68 @@ const DOCKER_PS_FORMAT =
 /** Process names that tidy never stops: the agent harness, its launcher, and the kit. */
 const PROTECTED_NAMES = ["omp", "tern", "docks-kit"] as const;
 
+// ---------------------------------------------------------------- errors ----
+
+/**
+ * A path or activity check, the log rotation, or the log append failed.
+ * `message` is the text of the check (`cannot check <path>: <code>`) or the
+ * message of the Node error; `cause` is that Node error when one exists.
+ */
+export class TidyCheckFailed extends Schema.TaggedError<
+  TidyCheckFailed,
+  { readonly brand: unique symbol }
+>()("TidyCheckFailed", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A failure of a tidy step: a check, or a bridged tool call. */
+export type TidyFailure = TidyCheckFailed | LegacyStepFailed;
+
+function errorCode(cause: unknown): string | undefined {
+  return cause instanceof Error && "code" in cause && typeof cause.code === "string"
+    ? cause.code
+    : undefined;
+}
+
+/**
+ * The Node error of a failed file operation: the cause that the
+ * `PlatformError` keeps, else the `PlatformError`. Its errno code and its
+ * message are the ones that the synchronous `node:fs` call threw.
+ */
+export function nodeError(error: PlatformError): unknown {
+  return error.cause ?? error;
+}
+
+/** A typed failure of tidy or of its report: a check, a report section, or a bridged call. */
+interface TaggedFailure {
+  readonly _tag: string;
+  readonly message: string;
+  readonly cause?: unknown;
+}
+
+/**
+ * The text of the first failure or defect of `cause`, as `errorMessage` gave
+ * it for the value that the Promise code threw: the message of a check or a
+ * section, or of the value that a bridged call threw or rejected with.
+ */
+export function causeMessage(cause: Cause.Cause<TaggedFailure>): string {
+  const reason = cause.reasons.find((entry) => !Cause.isInterruptReason(entry));
+  if (reason === undefined) return errorMessage(undefined);
+  if (!Cause.isFailReason(reason)) return errorMessage(reason.defect);
+  const error = reason.error;
+  return error._tag === "LegacyStepFailed" ? errorMessage(error.cause) : error.message;
+}
+
+/** `cannot check <path>: <code>`, with the message when the error has no code. */
+function checkFailed(path: string, error: PlatformError): TidyCheckFailed {
+  const cause = nodeError(error);
+  return new TidyCheckFailed({
+    message: `cannot check ${path}: ${errorCode(cause) ?? errorMessage(cause)}`,
+    cause,
+  });
+}
+
 // ----------------------------------------------------------------- paths ----
 
 /** The plan-lifecycle worktree root: `$XDG_DATA_HOME/agent-worktrees`. */
@@ -61,14 +117,11 @@ export function tidyLogPath(home: string): string {
  * Resolve a path, then take its real path when it exists. Tidy compares only
  * these forms, so macOS `/private` and Windows drive spellings agree.
  */
-export function normalizePath(path: string): string {
+export const normalizePath = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
   const resolved = resolve(path);
-  try {
-    return realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
+  return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+});
 
 // ------------------------------------------------------------------ host ----
 
@@ -89,28 +142,29 @@ export interface ProcessRow {
   readonly cwd: string | undefined;
 }
 
+/** One tool call of the host; a bridged call fails when the spawn throws or rejects. */
+export type ToolCall = Effect.Effect<TidyProcess, LegacyStepFailed>;
+
 export interface TidyHost {
-  readonly git: (args: ReadonlyArray<string>) => Promise<TidyProcess>;
+  readonly git: (args: ReadonlyArray<string>) => ToolCall;
   /**
    * Runs `docker <args>`. Tidy calls it only through `localDocker`, which puts
    * `--host <verified local endpoint>` first.
    */
-  readonly docker: (args: ReadonlyArray<string>) => Promise<TidyProcess>;
+  readonly docker: (args: ReadonlyArray<string>) => ToolCall;
   /**
    * Prints the endpoint that a plain docker command uses, after `DOCKER_HOST`,
    * `DOCKER_CONTEXT`, and the current context apply. It does not connect.
    */
-  readonly dockerEndpoint: () => Promise<TidyProcess>;
-  readonly run: (command: string, args: ReadonlyArray<string>) => Promise<TidyProcess>;
+  readonly dockerEndpoint: () => ToolCall;
+  readonly run: (command: string, args: ReadonlyArray<string>) => ToolCall;
   /** `undefined` when the host cannot list processes with their working directories. */
-  readonly processes: () => Promise<ReadonlyArray<ProcessRow> | undefined>;
+  readonly processes: () => Effect.Effect<
+    ReadonlyArray<ProcessRow> | undefined,
+    LegacyStepFailed,
+    FileSystem.FileSystem
+  >;
   readonly now: () => number;
-}
-
-function errorCode(cause: unknown): string | undefined {
-  return cause instanceof Error && "code" in cause && typeof cause.code === "string"
-    ? cause.code
-    : undefined;
 }
 
 function isMissingCommand(result: AsyncProcessResult): boolean {
@@ -119,16 +173,18 @@ function isMissingCommand(result: AsyncProcessResult): boolean {
   return errorCode(error) === "ENOENT" || error.message.startsWith("command not found on PATH");
 }
 
-async function runTool(command: string, args: ReadonlyArray<string>): Promise<TidyProcess> {
-  const result = await spawnProcess(command, args, { stdio: ["ignore", "pipe", "pipe"] });
-  const stderr =
-    result.stderr === "" && result.error !== undefined ? result.error.message : result.stderr;
-  return {
-    code: result.exitCode,
-    stdout: result.stdout,
-    stderr,
-    missing: isMissingCommand(result),
-  };
+function runTool(command: string, args: ReadonlyArray<string>): ToolCall {
+  return bridgePromise(`run ${command}`, () =>
+    spawnProcess(command, args, { stdio: ["ignore", "pipe", "pipe"] }),
+  ).pipe(
+    Effect.map((result) => ({
+      code: result.exitCode,
+      stdout: result.stdout,
+      stderr:
+        result.stderr === "" && result.error !== undefined ? result.error.message : result.stderr,
+      missing: isMissingCommand(result),
+    })),
+  );
 }
 
 /** First non-empty output line of a failed command, for a one-line reason. */
@@ -242,13 +298,13 @@ const UNREADABLE_CWD_NAMES: ReadonlyArray<string> = [
  * `systemd` subreaper, and it protects no directory. Any other unreadable cwd
  * returns `undefined`, because that process could use an agent directory.
  */
-export function resolveProcessCwds(
+export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   rows: ReadonlyArray<ListedProcess>,
-  readCwd: (pid: number) => CwdProbe,
-): ReadonlyArray<ProcessRow> | undefined {
+  readCwd: (pid: number) => Effect.Effect<CwdProbe, E, R>,
+): Effect.fn.Return<ReadonlyArray<ProcessRow> | undefined, E, R> {
   const resolved: Array<ProcessRow> = [];
   for (const row of rows) {
-    const probe = readCwd(row.pid);
+    const probe = yield* readCwd(row.pid);
     if (probe.kind === "exited") continue;
     if (probe.kind === "cwd") {
       resolved.push({ ...row, cwd: probe.path });
@@ -262,7 +318,7 @@ export function resolveProcessCwds(
     resolved.push({ ...row, cwd: undefined });
   }
   return resolved;
-}
+});
 
 /**
  * Join the two `ps` reads by PID. Two reads keep `comm` unambiguous: as the
@@ -283,51 +339,67 @@ function joinRows(
 }
 
 /** `readlink /proc/<pid>/cwd`; ENOENT or ESRCH means that the process exited. */
-function readLinuxCwd(pid: number): CwdProbe {
-  try {
-    return { kind: "cwd", path: readlinkSync(`/proc/${pid}/cwd`) };
-  } catch (cause) {
-    const code = errorCode(cause);
-    return code === "ENOENT" || code === "ESRCH" ? { kind: "exited" } : { kind: "unreadable" };
-  }
-}
+const readLinuxCwd = Effect.fnUntraced(function* (pid: number) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readLink(`/proc/${pid}/cwd`).pipe(
+    Effect.map((path): CwdProbe => ({ kind: "cwd", path })),
+    Effect.catchTag("PlatformError", (error) => {
+      const code = errorCode(nodeError(error));
+      return Effect.succeed<CwdProbe>(
+        code === "ENOENT" || code === "ESRCH" ? { kind: "exited" } : { kind: "unreadable" },
+      );
+    }),
+  );
+});
 
-async function linuxProcesses(uid: number): Promise<ReadonlyArray<ProcessRow> | undefined> {
+const linuxProcesses = Effect.fnUntraced(function* (uid: number) {
   const user = ["-u", String(uid)];
-  const [fields, names] = await Promise.all([
-    runTool("ps", [...user, "-o", "pid=,ppid=,etimes=,rss=,args="]),
-    runTool("ps", [...user, "-o", "pid=,comm="]),
-  ]);
+  const [fields, names] = yield* Effect.all(
+    [
+      runTool("ps", [...user, "-o", "pid=,ppid=,etimes=,rss=,args="]),
+      runTool("ps", [...user, "-o", "pid=,comm="]),
+    ],
+    { concurrency: "unbounded" },
+  );
   if (fields.code !== 0 || names.code !== 0) return undefined;
   const rows = joinRows(parsePsFields(fields.stdout, parseSeconds), parsePsNames(names.stdout));
-  return rows === undefined ? undefined : resolveProcessCwds(rows, readLinuxCwd);
-}
+  return rows === undefined ? undefined : yield* resolveProcessCwds(rows, readLinuxCwd);
+});
 
-async function darwinProcesses(uid: number): Promise<ReadonlyArray<ProcessRow> | undefined> {
+const darwinProcesses = Effect.fnUntraced(function* (uid: number) {
   const user = ["-x", "-U", String(uid)];
-  const [fields, names, lsof] = await Promise.all([
-    runTool("ps", [...user, "-o", "pid=,ppid=,etime=,rss=,args="]),
-    runTool("ps", [...user, "-o", "pid=,comm="]),
-    runTool("lsof", ["-nP", "-a", "-u", String(uid), "-d", "cwd", "-Fpn"]),
-  ]);
+  const [fields, names, lsof] = yield* Effect.all(
+    [
+      runTool("ps", [...user, "-o", "pid=,ppid=,etime=,rss=,args="]),
+      runTool("ps", [...user, "-o", "pid=,comm="]),
+      runTool("lsof", ["-nP", "-a", "-u", String(uid), "-d", "cwd", "-Fpn"]),
+    ],
+    { concurrency: "unbounded" },
+  );
   if (fields.code !== 0 || names.code !== 0 || lsof.code !== 0) return undefined;
   const cwds = parseLsofCwd(lsof.stdout);
   const rows = joinRows(parsePsFields(fields.stdout, parseElapsed), parsePsNames(names.stdout));
   if (cwds === undefined || rows === undefined) return undefined;
   // A PID without an `lsof` cwd exited (ESRCH) or is alive but unreadable (EPERM).
-  return resolveProcessCwds(rows, (pid) => {
+  return yield* resolveProcessCwds(rows, (pid) => {
     const cwd = cwds.get(pid);
-    if (cwd !== undefined) return { kind: "cwd", path: cwd };
-    return processExited(pid) ? { kind: "exited" } : { kind: "unreadable" };
+    if (cwd !== undefined) return Effect.succeed<CwdProbe>({ kind: "cwd", path: cwd });
+    return bridgeSync("processExited", () => processExited(pid)).pipe(
+      Effect.map((exited): CwdProbe => (exited ? { kind: "exited" } : { kind: "unreadable" })),
+    );
   });
-}
+});
 
-async function listProcesses(): Promise<ReadonlyArray<ProcessRow> | undefined> {
+function listProcesses(): Effect.Effect<
+  ReadonlyArray<ProcessRow> | undefined,
+  LegacyStepFailed,
+  FileSystem.FileSystem
+> {
   const uid = process.getuid?.();
-  if (uid === undefined) return undefined;
+  if (uid === undefined) return Effect.undefined;
   if (process.platform === "linux") return linuxProcesses(uid);
   if (process.platform === "darwin") return darwinProcesses(uid);
-  return undefined;
+  return Effect.undefined;
 }
 
 export function defaultTidyHost(): TidyHost {
@@ -372,20 +444,22 @@ export type DockerAccess =
   | { readonly kind: "not-local"; readonly endpoint: string };
 
 /** Resolve the effective endpoint once per run; the plan carries it to the apply. */
-export async function resolveDockerAccess(host: TidyHost): Promise<DockerAccess> {
-  const result = await host.dockerEndpoint();
+export const resolveDockerAccess = Effect.fnUntraced(function* (
+  host: TidyHost,
+): Effect.fn.Return<DockerAccess, LegacyStepFailed> {
+  const result = yield* host.dockerEndpoint();
   if (result.missing) return { kind: "missing", reason: firstLine(result) };
   const endpoint = result.code === 0 ? result.stdout.trim() : "";
   return isLocalDockerEndpoint(endpoint)
     ? { kind: "local", endpoint }
     : { kind: "not-local", endpoint };
-}
+});
 
 export function notLocalMessage(endpoint: string): string {
   return `docker endpoint ${endpoint === "" ? "<empty>" : endpoint} is not local`;
 }
 
-export type DockerRunner = (args: ReadonlyArray<string>) => Promise<TidyProcess>;
+export type DockerRunner = (args: ReadonlyArray<string>) => ToolCall;
 
 /**
  * The only path from tidy to a Docker call. It checks the endpoint again and
@@ -490,22 +564,24 @@ interface AgentRoots {
 }
 
 /** Normalize both roots and drop a root that equals or contains the home directory. */
-export function agentRoots(inputs: TidyInputs): AgentRoots {
-  const home = normalizePath(inputs.home);
+export const agentRoots = Effect.fnUntraced(function* (
+  inputs: TidyInputs,
+): Effect.fn.Return<AgentRoots, never, FileSystem.FileSystem> {
+  const home = yield* normalizePath(inputs.home);
   const notes: Array<string> = [];
-  const guard = (root: string): string | undefined => {
-    const path = normalizePath(root);
+  const guard = Effect.fnUntraced(function* (root: string) {
+    const path = yield* normalizePath(root);
     if (!isSameOrInside(path, home)) return path;
     notes.push(`refusing root ${path}: it contains the home directory`);
     return undefined;
-  };
+  });
   return {
-    worktreeRoot: guard(inputs.worktreeRoot),
-    scratchRoot: guard(inputs.scratchRoot),
+    worktreeRoot: yield* guard(inputs.worktreeRoot),
+    scratchRoot: yield* guard(inputs.scratchRoot),
     home,
     notes,
   };
-}
+});
 
 // -------------------------------------------------------------- worktrees ----
 
@@ -521,61 +597,58 @@ export interface WorktreeListing {
   readonly notes: ReadonlyArray<string>;
 }
 
-export function lstatOrUndefined(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch {
-    return undefined;
-  }
-}
+/** The `lstat` information of `path`; `undefined` when `lstat` fails for any reason. */
+export const lstatOrUndefined = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.lstat(path).pipe(Effect.orElseSucceed(() => undefined));
+});
 
-export function sortedEntries(directory: string): Array<string> {
-  try {
-    return readdirSync(directory).sort();
-  } catch {
-    return [];
-  }
-}
+/** The sorted names in `directory`; none when it cannot be read. */
+export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readDirectory(directory).pipe(
+    Effect.map((names) => names.sort()),
+    Effect.orElseSucceed((): Array<string> => []),
+  );
+});
 
 /** The admin directory from a `gitdir: <path>` file at `<worktree>/.git`. */
-function adminDirectory(worktree: string): string | undefined {
-  try {
-    const text = readFileSync(join(worktree, ".git"), "utf8");
-    if (!text.startsWith("gitdir: ")) return undefined;
-    return normalizePath(resolve(worktree, text.slice("gitdir: ".length).trim()));
-  } catch {
-    return undefined;
-  }
-}
+const adminDirectory = Effect.fnUntraced(function* (worktree: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(join(worktree, ".git")).pipe(Effect.option);
+  if (Option.isNone(text) || !text.value.startsWith("gitdir: ")) return undefined;
+  return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()));
+});
 
 /**
  * Scan `<root>/<a>` and `<root>/<a>/<b>` with `lstat`. Never follow a symbolic
  * link, and never descend into a directory that has a `.git` entry.
  */
-function scanWorktreeRoot(root: string): {
-  readonly candidates: Array<WorktreeCandidate>;
-  readonly kept: Array<TidyKept>;
-} {
+const scanWorktreeRoot = Effect.fnUntraced(function* (root: string) {
   const candidates: Array<WorktreeCandidate> = [];
   const kept: Array<TidyKept> = [];
-  const visit = (directory: string, depth: number): void => {
-    for (const entry of sortedEntries(directory)) {
-      const path = join(directory, entry);
-      if (lstatOrUndefined(path)?.isDirectory() !== true) continue;
-      const marker = lstatOrUndefined(join(path, ".git"));
-      if (marker === undefined) {
-        if (depth === 0) visit(path, 1);
-        continue;
+  const visit = (
+    directory: string,
+    depth: number,
+  ): Effect.Effect<void, never, FileSystem.FileSystem> =>
+    Effect.gen(function* () {
+      for (const entry of yield* sortedEntries(directory)) {
+        const path = join(directory, entry);
+        if ((yield* lstatOrUndefined(path))?.type !== "Directory") continue;
+        const marker = yield* lstatOrUndefined(join(path, ".git"));
+        if (marker === undefined) {
+          if (depth === 0) yield* visit(path, 1);
+          continue;
+        }
+        const admin = marker.type === "File" ? yield* adminDirectory(path) : undefined;
+        if (admin === undefined)
+          kept.push({ subject: `directory ${path}`, reason: "not a linked worktree" });
+        else candidates.push({ path, admin });
       }
-      const admin = marker.isFile() ? adminDirectory(path) : undefined;
-      if (admin === undefined)
-        kept.push({ subject: `directory ${path}`, reason: "not a linked worktree" });
-      else candidates.push({ path, admin });
-    }
-  };
-  visit(root, 0);
+    });
+  yield* visit(root, 0);
   return { candidates, kept };
-}
+});
 
 /** One entry of `git worktree list --porcelain`. */
 export interface WorktreeEntry {
@@ -585,60 +658,64 @@ export interface WorktreeEntry {
   readonly branch: string | undefined;
 }
 
-function parseWorktreeList(stdout: string): Array<WorktreeEntry> {
-  return stdout
+function parseWorktreeList(
+  stdout: string,
+): Effect.Effect<Array<WorktreeEntry>, never, FileSystem.FileSystem> {
+  const blocks = stdout
     .split(/\r?\n\r?\n/)
     .map((block) => block.split(/\r?\n/).filter((line) => line !== ""))
-    .filter((lines) => lines.length > 0 && lines[0]!.startsWith("worktree "))
-    .map((lines) => ({
-      path: normalizePath(lines[0]!.slice("worktree ".length)),
-      prunable: lines.some((line) => line === "prunable" || line.startsWith("prunable ")),
-      branch: lines.find((line) => line.startsWith("branch "))?.slice("branch ".length),
-    }));
+    .filter((lines) => lines.length > 0 && lines[0]!.startsWith("worktree "));
+  return Effect.forEach(blocks, (lines) =>
+    normalizePath(lines[0]!.slice("worktree ".length)).pipe(
+      Effect.map((path) => ({
+        path,
+        prunable: lines.some((line) => line === "prunable" || line.startsWith("prunable ")),
+        branch: lines.find((line) => line.startsWith("branch "))?.slice("branch ".length),
+      })),
+    ),
+  );
 }
 
 /** Every worktree entry of a repository, the main worktree first. */
-export async function repositoryWorktrees(
-  repo: string,
-  host: TidyHost,
-): Promise<ReadonlyArray<WorktreeEntry> | undefined> {
-  const result = await host.git(["-C", repo, "worktree", "list", "--porcelain"]);
-  return result.code === 0 ? parseWorktreeList(result.stdout) : undefined;
-}
+export const repositoryWorktrees = Effect.fnUntraced(function* (repo: string, host: TidyHost) {
+  const result = yield* host.git(["-C", repo, "worktree", "list", "--porcelain"]);
+  return result.code === 0 ? yield* parseWorktreeList(result.stdout) : undefined;
+});
 
 /**
  * Worktree candidates (rule 4): a scan of the worktree root by default, or the
  * linked worktrees of `inputs.repo`, at any location.
  */
-export async function listWorktreeCandidates(
+export const listWorktreeCandidates = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
-): Promise<WorktreeListing> {
+): Effect.fn.Return<WorktreeListing, LegacyStepFailed, FileSystem.FileSystem> {
   if (inputs.repo !== undefined) {
-    const entries = await repositoryWorktrees(inputs.repo, host);
+    const entries = yield* repositoryWorktrees(inputs.repo, host);
     if (entries === undefined) {
       return { candidates: [], kept: [], notes: [`git worktree list failed in ${inputs.repo}`] };
     }
-    const candidates = entries
-      .slice(1)
-      .filter((entry) => !entry.prunable)
-      .map((entry) => ({ path: entry.path, admin: adminDirectory(entry.path) }));
+    const candidates = yield* Effect.forEach(
+      entries.slice(1).filter((entry) => !entry.prunable),
+      (entry) =>
+        adminDirectory(entry.path).pipe(Effect.map((admin) => ({ path: entry.path, admin }))),
+    );
     return { candidates, kept: [], notes: [] };
   }
-  const root = agentRoots(inputs).worktreeRoot;
+  const root = (yield* agentRoots(inputs)).worktreeRoot;
   if (root === undefined) return { candidates: [], kept: [], notes: [] };
-  if (lstatOrUndefined(root)?.isDirectory() !== true) {
+  if ((yield* lstatOrUndefined(root))?.type !== "Directory") {
     return { candidates: [], kept: [], notes: [`worktree root ${root} does not exist`] };
   }
-  return { ...scanWorktreeRoot(root), notes: [] };
-}
+  return { ...(yield* scanWorktreeRoot(root)), notes: [] };
+});
 
 /** The default branch ref: `origin/HEAD`, else `origin/main`, else `origin/master`. */
-export async function defaultBranchRef(
+export const defaultBranchRef = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
-): Promise<string | undefined> {
-  const symbolic = await host.git([
+): Effect.fn.Return<string | undefined, LegacyStepFailed> {
+  const symbolic = yield* host.git([
     "-C",
     directory,
     "symbolic-ref",
@@ -648,7 +725,7 @@ export async function defaultBranchRef(
   const refs = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
   if (symbolic.code === 0 && symbolic.stdout.trim() !== "") refs.unshift(symbolic.stdout.trim());
   for (const ref of refs) {
-    const verify = await host.git([
+    const verify = yield* host.git([
       "-C",
       directory,
       "rev-parse",
@@ -659,7 +736,7 @@ export async function defaultBranchRef(
     if (verify.code === 0) return ref;
   }
   return undefined;
-}
+});
 
 export function shortRef(ref: string): string {
   return ref.replace(/^refs\/(remotes|heads)\//, "");
@@ -672,8 +749,11 @@ interface GitLocation {
   readonly repo: string;
 }
 
-async function gitLocation(directory: string, host: TidyHost): Promise<GitLocation | undefined> {
-  const result = await host.git([
+const gitLocation = Effect.fnUntraced(function* (
+  directory: string,
+  host: TidyHost,
+): Effect.fn.Return<GitLocation | undefined, LegacyStepFailed, FileSystem.FileSystem> {
+  const result = yield* host.git([
     "-C",
     directory,
     "rev-parse",
@@ -681,75 +761,89 @@ async function gitLocation(directory: string, host: TidyHost): Promise<GitLocati
     "--git-common-dir",
   ]);
   if (result.code !== 0 || result.stdout.trim() === "") return undefined;
-  const common = normalizePath(result.stdout.trim());
+  const common = yield* normalizePath(result.stdout.trim());
   return { common, repo: basename(common) === ".git" ? dirname(common) : common };
-}
+});
 
 /** The main repository of any checkout or worktree of it; `undefined` outside git. */
-export async function mainRepository(
+export const mainRepository = Effect.fn("mainRepository")(function* (
   directory: string,
   host: TidyHost,
-): Promise<string | undefined> {
-  return (await gitLocation(directory, host))?.repo;
-}
+) {
+  return (yield* gitLocation(directory, host))?.repo;
+});
 
 /**
  * The main repository of a linked worktree. `undefined` unless the admin
  * directory lies in `<common>/worktrees`, so a submodule never matches.
  */
-export async function worktreeRepository(
+export const worktreeRepository = Effect.fnUntraced(function* (
   worktree: string,
   admin: string,
   host: TidyHost,
-): Promise<string | undefined> {
-  const location = await gitLocation(worktree, host);
+) {
+  const location = yield* gitLocation(worktree, host);
   if (location === undefined) return undefined;
-  const expected = normalizePath(join(location.common, "worktrees"));
-  return normalizePath(dirname(admin)) === expected ? location.repo : undefined;
-}
+  const expected = yield* normalizePath(join(location.common, "worktrees"));
+  return (yield* normalizePath(dirname(admin))) === expected ? location.repo : undefined;
+});
 
 /**
- * `lstat` with three outcomes: the stats; `undefined` when the path is absent
- * (ENOENT or ENOTDIR); or a thrown `cannot check <path>: <code>` for any other
- * error. An unknown state never counts as absent, so it never permits an action.
+ * `lstat` with three outcomes: the information; `undefined` when the path is
+ * absent (ENOENT or ENOTDIR); or a `cannot check <path>: <code>` failure for
+ * any other error. An unknown state never counts as absent, so it never
+ * permits an action.
  */
-function lstatIfPresent(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch (cause) {
-    const code = errorCode(cause);
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
-    throw new Error(`cannot check ${path}: ${code ?? errorMessage(cause)}`, { cause });
-  }
+const lstatIfPresent = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.lstat(path).pipe(
+    Effect.catchTag("PlatformError", (error) => {
+      const code = errorCode(nodeError(error));
+      return code === "ENOENT" || code === "ENOTDIR"
+        ? Effect.undefined
+        : Effect.fail(checkFailed(path, error));
+    }),
+  );
+});
+
+/**
+ * The `lstat` mtime of `path` in ms. Information without a modification time
+ * is an unknown state, which keeps the candidate.
+ */
+function mtimeOf(
+  path: string,
+  info: { readonly mtime: Option.Option<Date> },
+): Effect.Effect<number, TidyCheckFailed> {
+  return Option.match(info.mtime, {
+    onNone: () =>
+      Effect.fail(new TidyCheckFailed({ message: `cannot check ${path}: no modification time` })),
+    onSome: (mtime) => Effect.succeed(mtime.getTime()),
+  });
 }
 
 /** Latest `lstat` mtime of the paths that exist; `undefined` when none exists. */
-function latestMtime(paths: ReadonlyArray<string>): number | undefined {
+const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   let latest: number | undefined;
   for (const path of paths) {
-    const stats = lstatIfPresent(path);
-    if (stats !== undefined && (latest === undefined || stats.mtimeMs > latest)) {
-      latest = stats.mtimeMs;
-    }
+    const stats = yield* lstatIfPresent(path);
+    if (stats === undefined) continue;
+    const mtime = yield* mtimeOf(path, stats);
+    if (latest === undefined || mtime > latest) latest = mtime;
   }
   return latest;
-}
+});
 
-/** Latest mtime of a scratch entry and its immediate children; it throws when unknown. */
-function entryActivity(path: string): number | undefined {
-  const stats = lstatIfPresent(path);
+/** Latest mtime of a scratch entry and its immediate children; it fails when unknown. */
+const entryActivity = Effect.fnUntraced(function* (path: string) {
+  const stats = yield* lstatIfPresent(path);
   if (stats === undefined) return undefined;
-  if (!stats.isDirectory()) return stats.mtimeMs;
-  let children: Array<string>;
-  try {
-    children = readdirSync(path);
-  } catch (cause) {
-    throw new Error(`cannot check ${path}: ${errorCode(cause) ?? errorMessage(cause)}`, {
-      cause,
-    });
-  }
-  return latestMtime([path, ...children.map((entry) => join(path, entry))]);
-}
+  if (stats.type !== "Directory") return yield* mtimeOf(path, stats);
+  const fs = yield* FileSystem.FileSystem;
+  const children = yield* fs
+    .readDirectory(path)
+    .pipe(Effect.mapError((error) => checkFailed(path, error)));
+  return yield* latestMtime([path, ...children.map((entry) => join(path, entry))]);
+});
 
 /**
  * Paths that `git status --porcelain -z` lists, resolved against the worktree.
@@ -797,28 +891,33 @@ function inUseReason(path: string, inUse: ReadonlyArray<string> | undefined): st
   return inUse.some((cwd) => isSameOrInside(path, cwd)) ? IN_USE : undefined;
 }
 
-/** Candidate checks (rule 5); a path that tidy cannot check keeps the worktree. */
-async function inspectWorktree(
+/**
+ * Candidate checks (rule 5); a path that tidy cannot check, and any other
+ * failure or defect of the checks, keeps the worktree with its message.
+ */
+function inspectWorktree(
   candidate: WorktreeCandidate,
   context: PlanContext,
-): Promise<InspectedWorktree> {
-  try {
-    return await checkWorktree(candidate, context);
-  } catch (cause) {
-    return {
-      path: candidate.path,
-      repo: undefined,
-      stackActivity: undefined,
-      verdict: { remove: false, reason: errorMessage(cause) },
-    };
-  }
+): Effect.Effect<InspectedWorktree, never, FileSystem.FileSystem> {
+  return checkWorktree(candidate, context).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({
+            path: candidate.path,
+            repo: undefined,
+            stackActivity: undefined,
+            verdict: { remove: false, reason: causeMessage(cause) },
+          }),
+    ),
+  );
 }
 
 /** The checks in order; the first failed check keeps the worktree. */
-async function checkWorktree(
+const checkWorktree = Effect.fnUntraced(function* (
   candidate: WorktreeCandidate,
   context: PlanContext,
-): Promise<InspectedWorktree> {
+): Effect.fn.Return<InspectedWorktree, TidyFailure, FileSystem.FileSystem> {
   const { path, admin } = candidate;
   const { host, now } = context;
   const keep = (reason: string, stackActivity?: number): InspectedWorktree => ({
@@ -828,26 +927,37 @@ async function checkWorktree(
     verdict: { remove: false, reason },
   });
   if (isSameOrInside(path, context.home)) return keep("contains the home directory");
-  if (admin === undefined || lstatIfPresent(admin) === undefined) {
+  if (admin === undefined || (yield* lstatIfPresent(admin)) === undefined) {
     return keep("main repository is missing");
   }
   const adminFiles = [join(admin, "HEAD"), join(admin, "index"), join(admin, "logs", "HEAD")];
-  const activity = latestMtime(adminFiles) ?? lstatIfPresent(path)?.mtimeMs;
-  const status = await host.git(["-C", path, "--no-optional-locks", "status", "--porcelain", "-z"]);
+  let activity = yield* latestMtime(adminFiles);
+  if (activity === undefined) {
+    const stats = yield* lstatIfPresent(path);
+    if (stats !== undefined) activity = yield* mtimeOf(path, stats);
+  }
+  const status = yield* host.git([
+    "-C",
+    path,
+    "--no-optional-locks",
+    "status",
+    "--porcelain",
+    "-z",
+  ]);
   const changed = status.code === 0 ? changedPaths(path, status.stdout) : [];
-  const latest = latestMtime([...adminFiles, ...changed]) ?? activity;
-  if (lstatIfPresent(join(admin, "locked")) !== undefined) return keep("locked", latest);
+  const latest = (yield* latestMtime([...adminFiles, ...changed])) ?? activity;
+  if ((yield* lstatIfPresent(join(admin, "locked"))) !== undefined) return keep("locked", latest);
   if (status.code !== 0) return keep(`git status failed: ${firstLine(status)}`, latest);
   if (changed.length > 0) return keep("has changes", latest);
-  const ref = await defaultBranchRef(path, host);
+  const ref = yield* defaultBranchRef(path, host);
   if (ref === undefined) return keep("no remote default branch", latest);
-  const merged = await host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
+  const merged = yield* host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
   if (merged.code !== 0) return keep(`not merged into ${shortRef(ref)}`, latest);
   const idle = activity === undefined ? 0 : now - activity;
   if (idle < WORKTREE_IDLE_MS) return keep(`active ${hours(idle)} h ago`, latest);
   const blocked = inUseReason(path, context.inUse);
   if (blocked !== undefined) return keep(blocked, latest);
-  const repo = await worktreeRepository(path, admin, host);
+  const repo = yield* worktreeRepository(path, admin, host);
   if (repo === undefined) return keep("not a linked worktree", latest);
   return {
     path,
@@ -855,7 +965,7 @@ async function checkWorktree(
     stackActivity: latest,
     verdict: { remove: true, reason: `merged into ${shortRef(ref)}, idle ${hours(idle)} h` },
   };
-}
+});
 
 // ------------------------------------------------------------- containers ----
 
@@ -866,15 +976,15 @@ interface ContainerRow {
   readonly workingDir: string;
 }
 
-function parseContainerRows(stdout: string): Array<ContainerRow> {
+const parseContainerRows = Effect.fnUntraced(function* (stdout: string) {
   const rows: Array<ContainerRow> = [];
   for (const line of stdout.split("\n")) {
     const [id = "", state = "", project = "", workingDir = ""] = line.trim().split("\t");
     if (id === "" || workingDir.trim() === "") continue;
-    rows.push({ id, state, project, workingDir: normalizePath(workingDir.trim()) });
+    rows.push({ id, state, project, workingDir: yield* normalizePath(workingDir.trim()) });
   }
   return rows;
-}
+});
 
 /** The first-level scratch entry that holds `path`, or `undefined`. */
 function scratchEntryOf(scratchRoot: string | undefined, path: string): string | undefined {
@@ -883,27 +993,39 @@ function scratchEntryOf(scratchRoot: string | undefined, path: string): string |
   return first === undefined || first === "" ? undefined : join(scratchRoot, first);
 }
 
+/** The activity of a first-level scratch entry; `symbolic link` for a link, which stays. */
+const scratchEntryActivity = Effect.fnUntraced(function* (path: string) {
+  if ((yield* lstatIfPresent(path))?.type === "SymbolicLink") return "symbolic link" as const;
+  return yield* entryActivity(path);
+});
+
 // ------------------------------------------------------------------ plan ----
 
 /** Build the sweep plan. Read-only: it runs only listing commands. */
-export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<TidyPlan> {
-  const roots = agentRoots(inputs);
+export const planTidy = Effect.fn("planTidy")(function* (
+  inputs: TidyInputs,
+  host: TidyHost,
+): Effect.fn.Return<TidyPlan, LegacyStepFailed, FileSystem.FileSystem> {
+  const roots = yield* agentRoots(inputs);
   const notes: Array<string> = [...roots.notes];
   const kept: Array<TidyKept> = [];
   const now = host.now();
-  const rows = await host.processes();
+  const rows = yield* host.processes();
   if (rows === undefined) notes.push(PROCESS_LIST_UNAVAILABLE_NOTE);
   const inUse =
     rows === undefined
       ? undefined
-      : rows.flatMap((row) => (row.cwd === undefined ? [] : [normalizePath(row.cwd)]));
+      : yield* Effect.forEach(
+          rows.flatMap((row) => (row.cwd === undefined ? [] : [row.cwd])),
+          (cwd) => normalizePath(cwd),
+        );
   const context: PlanContext = { home: roots.home, now, inUse, host };
 
-  const listing = await listWorktreeCandidates(inputs, host);
+  const listing = yield* listWorktreeCandidates(inputs, host);
   kept.push(...listing.kept);
   notes.push(...listing.notes);
-  const inspected = await runBounded(
-    listing.candidates.map((candidate) => () => inspectWorktree(candidate, context)),
+  const inspected = yield* runBounded(
+    listing.candidates.map((candidate) => inspectWorktree(candidate, context)),
     3,
   );
   const removals = new Map<
@@ -925,7 +1047,7 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
 
   const stopContainers: Array<TidyAction> = [];
   const removeContainers: Array<TidyAction> = [];
-  const docker = await resolveDockerAccess(host);
+  const docker = yield* resolveDockerAccess(host);
   const runDocker = localDocker(host, docker);
   // A worktree with an unknown container list stays: removing it could leave
   // a running stack without its directory. A host without docker has no stack.
@@ -936,7 +1058,7 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
     notes.push(`${notLocalMessage(docker.endpoint)}; skipped container rules`);
     containersUnknown = "docker endpoint not local";
   } else {
-    const listed = await runDocker(["ps", "-a", "--no-trunc", "--format", DOCKER_PS_FORMAT]);
+    const listed = yield* runDocker(["ps", "-a", "--no-trunc", "--format", DOCKER_PS_FORMAT]);
     if (listed.code !== 0) {
       notes.push(`docker unavailable: ${firstLine(listed)}`);
       containersUnknown = "container list unavailable";
@@ -947,7 +1069,7 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
       ...(inputs.repo === undefined ? [] : listing.candidates.map((candidate) => candidate.path)),
     ].filter((path): path is string => path !== undefined);
     const groups = new Map<string, Array<ContainerRow>>();
-    for (const row of listed.code === 0 ? parseContainerRows(listed.stdout) : []) {
+    for (const row of listed.code === 0 ? yield* parseContainerRows(listed.stdout) : []) {
       const key = `${row.project}\0${row.workingDir}`;
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
@@ -963,14 +1085,12 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
       }
       if (!territory.some((root) => isSameOrInside(root, workingDir))) continue;
       // Only a path that `lstat` reports absent is gone; an unknown state keeps the rows.
-      let present: boolean;
-      try {
-        present = lstatIfPresent(workingDir) !== undefined;
-      } catch (cause) {
-        notes.push(errorMessage(cause));
+      const presence = yield* Effect.result(lstatIfPresent(workingDir));
+      if (Result.isFailure(presence)) {
+        notes.push(presence.failure.message);
         continue;
       }
-      if (!present) {
+      if (presence.success === undefined) {
         removeContainers.push({
           kind: "remove-containers",
           project,
@@ -988,13 +1108,14 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
         kept.push({ subject, reason: "not in a linked worktree or a scratch entry" });
         continue;
       }
-      let activity: number | undefined;
-      try {
-        activity = worktree !== undefined ? worktree.stackActivity : entryActivity(owner);
-      } catch (cause) {
-        kept.push({ subject, reason: errorMessage(cause) });
+      const checked = yield* Effect.result(
+        worktree !== undefined ? Effect.succeed(worktree.stackActivity) : entryActivity(owner),
+      );
+      if (Result.isFailure(checked)) {
+        kept.push({ subject, reason: checked.failure.message });
         continue;
       }
+      const activity = checked.success;
       if (activity === undefined) {
         kept.push({ subject, reason: "idle time unknown" });
         continue;
@@ -1034,7 +1155,7 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
     for (const row of rows) {
       if (!parents.has(row.ppid) || row.ageMs < STACK_IDLE_MS || row.cwd === undefined) continue;
       if (isProtectedProcess(row)) continue;
-      const cwd = normalizePath(row.cwd);
+      const cwd = yield* normalizePath(row.cwd);
       if (!processRoots.some((root) => isSameOrInside(root, cwd))) continue;
       stopProcesses.push({
         kind: "stop-process",
@@ -1048,19 +1169,18 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
 
   const removeScratch: Array<TidyAction> = [];
   const scratch = roots.scratchRoot;
-  if (scratch !== undefined && lstatOrUndefined(scratch)?.isDirectory() === true) {
-    for (const entry of sortedEntries(scratch)) {
+  if (scratch !== undefined && (yield* lstatOrUndefined(scratch))?.type === "Directory") {
+    for (const entry of yield* sortedEntries(scratch)) {
       const path = join(scratch, entry);
       const subject = `scratch ${path}`;
-      let activity: number | undefined;
-      try {
-        if (lstatIfPresent(path)?.isSymbolicLink() === true) {
-          kept.push({ subject, reason: "is a symbolic link" });
-          continue;
-        }
-        activity = entryActivity(path);
-      } catch (cause) {
-        kept.push({ subject, reason: errorMessage(cause) });
+      const checked = yield* Effect.result(scratchEntryActivity(path));
+      if (Result.isFailure(checked)) {
+        kept.push({ subject, reason: checked.failure.message });
+        continue;
+      }
+      const activity = checked.success;
+      if (activity === "symbolic link") {
+        kept.push({ subject, reason: "is a symbolic link" });
         continue;
       }
       if (activity === undefined) continue;
@@ -1095,7 +1215,7 @@ export async function planTidy(inputs: TidyInputs, host: TidyHost): Promise<Tidy
     notes,
     docker,
   };
-}
+});
 
 /**
  * True for the agent harness, its launcher, and the kit: by process name, and
@@ -1115,23 +1235,42 @@ export function isProtectedProcess(row: ProcessRow): boolean {
 
 // ----------------------------------------------------------------- apply ----
 
-function appendLog(log: string, lines: ReadonlyArray<string>, now: number): void {
-  if (lines.length === 0) return;
-  try {
-    if (statSync(log).size > LOG_ROTATE_BYTES) renameSync(log, `${log}.1`);
-  } catch (cause) {
-    if (errorCode(cause) !== "ENOENT") throw cause;
-  }
-  const stamp = new Date(now).toISOString();
-  appendFileSync(log, lines.map((line) => `${stamp} ${line}\n`).join(""), { mode: 0o600 });
+/** A failed log rotation or append, with the message of its Node error. */
+function logFailed(error: PlatformError): TidyCheckFailed {
+  const cause = nodeError(error);
+  return new TidyCheckFailed({ message: errorMessage(cause), cause });
 }
 
-async function removeProjectNetworks(
+const appendLog = Effect.fnUntraced(function* (
+  log: string,
+  lines: ReadonlyArray<string>,
+  now: number,
+) {
+  if (lines.length === 0) return;
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.stat(log).pipe(
+    Effect.flatMap((info) =>
+      info.size > BigInt(LOG_ROTATE_BYTES) ? fs.rename(log, `${log}.1`) : Effect.void,
+    ),
+    Effect.catchTag("PlatformError", (error) =>
+      errorCode(nodeError(error)) === "ENOENT" ? Effect.void : Effect.fail(logFailed(error)),
+    ),
+  );
+  const stamp = new Date(now).toISOString();
+  yield* fs
+    .writeFileString(log, lines.map((line) => `${stamp} ${line}\n`).join(""), {
+      flag: "a",
+      mode: 0o600,
+    })
+    .pipe(Effect.mapError(logFailed));
+});
+
+const removeProjectNetworks = Effect.fnUntraced(function* (
   projects: ReadonlyArray<string>,
   runDocker: DockerRunner,
-): Promise<void> {
+) {
   for (const project of projects) {
-    const list = await runDocker([
+    const list = yield* runDocker([
       "network",
       "ls",
       "-q",
@@ -1146,9 +1285,9 @@ async function removeProjectNetworks(
             .filter((id) => id !== "")
         : [];
     // A network that another container still uses stays; that failure is not a tidy failure.
-    if (ids.length > 0) await runDocker(["network", "rm", ...ids]);
+    if (ids.length > 0) yield* runDocker(["network", "rm", ...ids]);
   }
-}
+});
 
 /**
  * Perform a plan. The caller holds the tidy lock from before `planTidy`. Order:
@@ -1156,16 +1295,23 @@ async function removeProjectNetworks(
  * touched repository, stop containers, remove containers, remove scratch
  * entries. Never `git worktree remove --force`. Every Docker call uses the
  * endpoint that the plan verified.
+ *
+ * It defers a signal exit for the rest of the scope of its caller
+ * (`deferSignalExit`), so its plain steps, the log rotation and the log
+ * append included, run to their end; only a `git` or `docker` call that waits
+ * is a signal exit point (`signalExitPoint`), as the awaited tool calls were.
  */
-export async function applyTidy(
+export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,
   inputs: TidyInputs,
   host: TidyHost,
-): Promise<{
-  readonly failures: number;
-  readonly lines: ReadonlyArray<string>;
-}> {
-  ensureDirectory(kitCacheDir(inputs.home));
+): Effect.fn.Return<
+  { readonly failures: number; readonly lines: ReadonlyArray<string> },
+  LegacyStepFailed,
+  FileSystem.FileSystem | Scope.Scope
+> {
+  yield* deferSignalExit;
+  yield* bridgeSync("ensureDirectory", () => ensureDirectory(kitCacheDir(inputs.home)));
   const lines: Array<string> = [];
   let failures = 0;
   const done = (outcome: "removed" | "stopped", subject: string): void => {
@@ -1179,19 +1325,26 @@ export async function applyTidy(
     plan.actions.filter(
       (action): action is Extract<TidyAction, { kind: K }> => action.kind === kind,
     );
+  const git = (args: ReadonlyArray<string>) => signalExitPoint(host.git(args));
 
   for (const action of byKind("stop-process")) {
     const subject = actionSubject(action);
-    try {
-      process.kill(action.pid, "SIGTERM");
+    const sent = yield* Effect.result(
+      Effect.try({
+        try: () => process.kill(action.pid, "SIGTERM"),
+        catch: (cause) => new TidyCheckFailed({ message: errorMessage(cause), cause }),
+      }),
+    );
+    if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
       done("stopped", subject);
-    } catch (cause) {
-      if (errorCode(cause) === "ESRCH") done("stopped", subject);
-      else failed(subject, errorMessage(cause));
+    } else {
+      failed(subject, sent.failure.message);
     }
   }
   // A container action without a verified local endpoint fails and changes nothing.
-  const runDocker = localDocker(host, plan.docker);
+  const verified = localDocker(host, plan.docker);
+  const runDocker: DockerRunner | undefined =
+    verified === undefined ? undefined : (args) => signalExitPoint(verified(args));
   const noDocker =
     plan.docker.kind === "missing" ? "docker unavailable" : notLocalMessage(plan.docker.endpoint);
 
@@ -1203,20 +1356,20 @@ export async function applyTidy(
         failed(subject, noDocker);
         continue;
       }
-      const removed = await runDocker(["rm", "--force", "--volumes", ...action.containerIds]);
+      const removed = yield* runDocker(["rm", "--force", "--volumes", ...action.containerIds]);
       if (removed.code !== 0) {
         failed(subject, `docker rm: ${firstLine(removed)}`);
         continue;
       }
-      await removeProjectNetworks(action.projects, runDocker);
+      yield* removeProjectNetworks(action.projects, runDocker);
     }
     touched.add(action.repo);
-    const result = await host.git(["-C", action.repo, "worktree", "remove", "--", action.path]);
+    const result = yield* git(["-C", action.repo, "worktree", "remove", "--", action.path]);
     if (result.code === 0) done("removed", subject);
     else failed(subject, firstLine(result));
   }
   for (const repo of touched) {
-    const result = await host.git(["-C", repo, "worktree", "prune"]);
+    const result = yield* git(["-C", repo, "worktree", "prune"]);
     if (result.code !== 0) failed(`worktree prune in ${repo}`, firstLine(result));
   }
 
@@ -1225,7 +1378,7 @@ export async function applyTidy(
       failed(actionSubject(action), noDocker);
       continue;
     }
-    const result = await runDocker(["stop", ...action.ids]);
+    const result = yield* runDocker(["stop", ...action.ids]);
     if (result.code === 0) done("stopped", actionSubject(action));
     else failed(actionSubject(action), firstLine(result));
   }
@@ -1235,42 +1388,40 @@ export async function applyTidy(
       failed(actionSubject(action), noDocker);
       continue;
     }
-    const result = await runDocker(["rm", "--force", "--volumes", ...action.ids]);
+    const result = yield* runDocker(["rm", "--force", "--volumes", ...action.ids]);
     if (result.code !== 0) {
       failed(actionSubject(action), firstLine(result));
       continue;
     }
-    await removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
+    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
     done("removed", actionSubject(action));
   }
 
-  const scratch = agentRoots(inputs).scratchRoot;
+  const scratch = (yield* agentRoots(inputs)).scratchRoot;
   for (const action of byKind("remove-scratch")) {
     const subject = actionSubject(action);
     if (scratch === undefined) {
       failed(subject, "the scratch root is refused");
       continue;
     }
-    let activity: number | undefined;
-    try {
-      activity = entryActivity(action.path);
-    } catch (cause) {
-      lines.push(`kept ${subject}: ${errorMessage(cause)}`);
+    const checked = yield* Effect.result(entryActivity(action.path));
+    if (Result.isFailure(checked)) {
+      lines.push(`kept ${subject}: ${checked.failure.message}`);
       continue;
     }
+    const activity = checked.success;
     if (activity !== undefined && host.now() - activity < SCRATCH_IDLE_MS) {
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }
-    const outcome = removeTemporaryPath(action.path, [scratch], inputs.home);
+    const outcome = yield* bridgeSync("removeTemporaryPath", () =>
+      removeTemporaryPath(action.path, [scratch], inputs.home),
+    );
     if (outcome.kind === "removed") done("removed", subject);
     else failed(subject, outcome.reason);
   }
 
-  try {
-    appendLog(tidyLogPath(inputs.home), lines, host.now());
-  } catch (cause) {
-    failed(`log ${tidyLogPath(inputs.home)}`, errorMessage(cause));
-  }
+  const logged = yield* Effect.result(appendLog(tidyLogPath(inputs.home), lines, host.now()));
+  if (Result.isFailure(logged)) failed(`log ${tidyLogPath(inputs.home)}`, logged.failure.message);
   return { failures, lines };
-}
+});
