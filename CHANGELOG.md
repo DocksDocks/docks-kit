@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
+
+Ctrl-C or a SIGTERM during `docks-kit sync`, `docks-kit update`, or
+`docks-kit tidy` now stops the child that runs, such as `omp`, `git`,
+`docker`, `du`, or the Bun installer, and waits for it before the CLI exits
+(DocksDocks/docks-kit#297). On Linux and macOS the CLI sends SIGTERM to the
+process group of the child, sends SIGKILL after three seconds when a process
+of the group still runs, and waits until the group is gone. On Windows it ends
+the child and waits for a child that writes. The sync locks and the tidy apply
+lock stay held until then, so a second sync waits or reports the held lock
+instead of running beside a child that still writes. A write that started,
+such as a deployed file and its mode, still finishes first. The exit code
+stays 130, also when the signal comes during the update check at the start of
+`sync`. Before, the CLI ended at once, and a child could keep running after the
+locks were released.
+
+`docks-kit tidy --apply` now stops at the next step after a signal, and it
+prints and logs to `tidy.log` every step that finished before the signal, a
+`docker rm` included. Before, it ended without the lines of the apply.
+
+Other changes:
+
+- On Windows the CLI runs a tool that a relative `PATH` entry finds by its full
+  path, and it does not run a tool that it finds in the current folder.
+- The update check of `sync` stops a `git fetch` that does not end in four
+  seconds; on Windows it does not wait for that fetch then. It ignores a
+  `git rev-list` output larger than 1 MiB.
+- `docks-kit update` and the update check of `sync` print the reason and exit
+  2 for a path or an argument that a Windows command line cannot hold, as
+  before.
+
 ## 2026-12-02 - docks-kit 0.33.1: a code-review pass with only LOW findings lands from round 3
 
 The plan-manager, yolo, and ultra-yolo skills now follow one code-pass rule
