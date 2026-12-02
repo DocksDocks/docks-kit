@@ -326,22 +326,23 @@ describe("logger terminal lease", () => {
   });
 
   it("refuses an acquire that a sink starts during the first draw with LeaseHeld", async () => {
-    const nested: Array<Exit.Exit<unknown, unknown>> = [];
+    let reacquired = false;
+    let nested: Exit.Exit<unknown, unknown> | undefined;
     const logger = makeLogger({
       progress: () => {
-        if (nested.length === 0) {
-          nested.push(Effect.runSyncExit(Effect.scoped(logger.acquireTerminal("nested"))));
-        }
+        if (reacquired) return;
+        // Set before the nested acquire, so its own draw, if it got one, cannot recurse.
+        reacquired = true;
+        nested = Effect.runSyncExit(Effect.scoped(logger.acquireTerminal("nested")));
       },
     });
 
     const outer = await Effect.runPromiseExit(Effect.scoped(logger.acquireTerminal("Syncing...")));
 
     expect(Exit.isSuccess(outer)).toBe(true);
-    expect(nested).toHaveLength(1);
-    expect(Exit.isFailure(nested[0]!) && Cause.squash(nested[0]!.cause)).toMatchObject({
-      _tag: "LeaseHeld",
-    });
+    expect(
+      nested !== undefined && Exit.isFailure(nested) && Cause.squash(nested.cause),
+    ).toMatchObject({ _tag: "LeaseHeld" });
   });
 
   it("leaves no lease behind when its first draw throws", async () => {

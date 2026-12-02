@@ -29,21 +29,44 @@ import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 /** The environment key that names the marker file of the waiting `omp` stub. */
 const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
 
+/** The hard maximum lifetime of the waiting stub, past the timeout of any case. */
+const STUB_MAX_LIFETIME_MS = 90_000;
+
 /**
  * The `omp` stub: `plugin list`, the first `omp` child of a sync pass, writes
- * its pid as a marker and then waits until it is killed, so the bridged
- * plugin pass of the sync never settles. Every other command answers as the
- * golden stub does.
+ * its pid as a marker and then waits, so the bridged plugin pass of the sync
+ * never settles. It exits by itself when the CLI that started it is gone and
+ * after a hard maximum lifetime, so a cancelled test run leaves no stub that
+ * keeps its CLI waiting. Every other command answers as the golden stub does.
  */
 const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   // The body goes inside the switch of the generated runner, which takes no other static import.
   const { writeFileSync } = await import("node:fs")
   writeFileSync(process.env["${MARKER_FILE}"], String(process.pid))
-  // A keep-alive, not a test delay: the stub waits until the teardown kills it.
-  setInterval(() => {}, 1000)
+  const parent = process.ppid
+  const started = Date.now()
+  const parentGone = () => {
+    if (process.ppid !== parent) return true
+    try {
+      process.kill(parent, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
+  // A watch, not a test delay: the stub waits until its CLI ends or the lifetime passes.
+  setInterval(() => {
+    if (parentGone() || Date.now() - started > ${STUB_MAX_LIFETIME_MS}) process.exit(0)
+  }, 100)
 } else {
 ${ompStubBody()}
 }`;
+
+/** The timeout of one case; its phases share one deadline inside it. */
+const CASE_TIMEOUT_MS = SPAWN_TIMEOUT_MS;
+
+/** The time a case keeps after its last phase, to report a phase that ran out. */
+const CASE_REPORT_MARGIN_MS = 1_000;
 
 /** How long a signalled CLI may take to exit; a wait for the stub would never end. */
 const EXIT_BOUND_MS = 10_000;
@@ -59,14 +82,22 @@ interface Launched {
   readonly ended: Promise<Ending>;
 }
 
-/** The CLI process groups that a case started; the teardown ends each one. */
-const groups: Array<number> = [];
+/** A CLI process group that a case started, with whether its leader has ended. */
+interface Group {
+  readonly pid: number;
+  readonly leaderEnded: () => boolean;
+}
+
+const groups: Array<Group> = [];
 
 afterEach(() => {
-  for (const pid of groups.splice(0)) {
+  for (const group of groups.splice(0)) {
+    // Only a live leader keeps its pid, and so the group id, from reuse. After
+    // it ends, the stub of its group exits by itself.
+    if (group.leaderEnded()) continue;
     try {
       // The negative pid names the group that the CLI leads, the `omp` stub included.
-      process.kill(-pid, "SIGKILL");
+      process.kill(-group.pid, "SIGKILL");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
@@ -97,10 +128,17 @@ function launchSync(
     // Its own process group, which the teardown can end as a whole.
     detached: true,
   });
-  if (child.pid !== undefined) groups.push(child.pid);
+  let ended = false;
   const { promise, resolve } = Promise.withResolvers<Ending>();
-  child.once("exit", (code, signal) => resolve({ kind: "exit", code, signal }));
-  child.once("error", (error) => resolve({ kind: "error", error }));
+  child.once("exit", (code, signal) => {
+    ended = true;
+    resolve({ kind: "exit", code, signal });
+  });
+  child.once("error", (error) => {
+    ended = true;
+    resolve({ kind: "error", error });
+  });
+  if (child.pid !== undefined) groups.push({ pid: child.pid, leaderEnded: () => ended });
   return { child, ended: promise };
 }
 
@@ -122,15 +160,14 @@ function markerPid(path: string): number | undefined {
 
 /**
  * Wait until the stub writes a valid marker, so its sync waits in the plugin
- * pass; fail at once when the CLI ends first, and after the spawn bound. The
- * stub gives no other signal, so the wait polls the file.
+ * pass; fail at once when the CLI ends first, and at `deadline`. The stub
+ * gives no other signal, so the wait polls the file.
  */
-async function waitForStub(launched: Launched, marker: string): Promise<void> {
+async function waitForStub(launched: Launched, marker: string, deadline: number): Promise<void> {
   let ending: Ending | undefined;
   void launched.ended.then((value) => {
     ending = value;
   });
-  const deadline = Date.now() + SPAWN_TIMEOUT_MS;
   while (markerPid(marker) === undefined) {
     if (ending !== undefined) {
       throw new Error(`the sync ended before its omp stub ran: ${described(ending)}`);
@@ -144,7 +181,7 @@ async function waitForStub(launched: Launched, marker: string): Promise<void> {
 async function endingWithin(launched: Launched, boundMs: number): Promise<Ending | "timed out"> {
   const { promise, resolve } = Promise.withResolvers<"timed out">();
   // The bound only caps a CLI that waits for the stub; a prompt exit resolves first.
-  const timer = setTimeout(() => resolve("timed out"), boundMs);
+  const timer = setTimeout(() => resolve("timed out"), Math.max(0, boundMs));
   try {
     return await Promise.race([launched.ended, promise]);
   } finally {
@@ -172,6 +209,8 @@ describe.skipIf(process.platform === "win32")(
       it(
         `exits ${code} on one ${signal} while an omp child of the ${channel} sync waits, and the next sync runs to its end`,
         async () => {
+          // One deadline for every phase of the case, inside the case timeout.
+          const deadline = Date.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
           const nativeHost = { nativeHost: true } as const;
           const home = temporaryDir("sync-signals-home-");
           const marker = join(temporaryDir("sync-signals-marker-"), "omp.pid");
@@ -181,27 +220,25 @@ describe.skipIf(process.platform === "win32")(
             makeStubDir({ omp: WAITING_OMP }, nativeHost),
             marker,
           );
-          await waitForStub(waiting, marker);
+          await waitForStub(waiting, marker, deadline);
           // The sync holds its lock while the plugin pass waits for the stub.
           expect(syncLockFree(home)).toBe(false);
 
           // The signal goes to the CLI process only, not to its process group.
           waiting.child.kill(signal);
 
-          expect(await endingWithin(waiting, EXIT_BOUND_MS)).toEqual({
-            kind: "exit",
-            code,
-            signal: null,
-          });
+          expect(
+            await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - Date.now())),
+          ).toEqual({ kind: "exit", code, signal: null });
 
           // The next sync of the same home takes the lock and runs to its end.
           const next = launchSync(channel, home, makeStubDir({}, nativeHost), marker);
-          const ending = await endingWithin(next, SPAWN_TIMEOUT_MS);
+          const ending = await endingWithin(next, deadline - Date.now());
           expect(ending === "timed out" ? ending : described(ending)).toBe(
             "exit code 0, signal null",
           );
         },
-        SPAWN_TIMEOUT_MS * 2,
+        CASE_TIMEOUT_MS,
       );
     }
   },
