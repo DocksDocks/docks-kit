@@ -33,7 +33,12 @@
  * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH, and
  * its omp processes find a scratch `docks-kit` script first on PATH that runs the same launcher.
  *
+ * `--owner-file <file>` is for a supervisor such as `cli/scripts/omp-qualify.ts`: before the smoke uses a folder or a
+ * process group of its own other than its own group, it appends one JSON line to that file and syncs it
+ * (`ownedResources.ts`), so that the supervisor can release the resource after it stopped the smoke.
+ *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
+ *   [--owner-file <file>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -57,6 +62,13 @@ import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
+import {
+  appendOwned,
+  groupGone,
+  type OwnedResource,
+  stopWorkerDaemons,
+  waitUntil,
+} from "./ownedResources.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -219,6 +231,7 @@ const { values: args, positionals } = parseArgs({
   options: {
     repo: { type: "string" },
     omp: { type: "string" },
+    "owner-file": { type: "string" },
     help: { type: "boolean", short: "h" },
   },
   allowPositionals: true,
@@ -230,7 +243,9 @@ if (
   args.help === true ||
   (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
 ) {
-  console.log("usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]");
+  console.log(
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--owner-file <file>]",
+  );
   process.exit(args.help === true ? 0 : 2);
 }
 // omp resolves the home folder from HOME only on Linux and macOS. On Windows the scratch home would not
@@ -252,6 +267,8 @@ const ompBinary =
     : args.omp.includes(sep) && !isAbsolute(args.omp)
       ? resolve(args.omp)
       : args.omp;
+/** The owner file of a supervisor (`--owner-file`), resolved once, or undefined when the smoke runs alone. */
+const ownerFile = args["owner-file"] === undefined ? undefined : resolve(args["owner-file"]);
 
 // ---------- process and scratch lifecycle ----------
 
@@ -310,59 +327,22 @@ function removeFolder(path: string): boolean {
   return false;
 }
 
-/** The argument of the omp worker daemon process. */
-const DAEMON_ARGUMENT = "__omp_worker_daemon";
 /** After SIGTERM, a worker daemon of the run gets this long to end, before SIGKILL. */
 const DAEMON_GRACE_MS = 5_000;
 
 /**
- * The process ids of the omp worker daemons whose HOME lies in `folder`. omp starts its worker daemon in a new
- * session, so the daemon outlives the omp process and each process group of the smoke, and it can write into its
- * home again after the cleanup removed the folder. `ps axeww` shows the environment of each process of the user on
- * Linux and macOS.
+ * Records `resource` in the owner file of `--owner-file`, when a supervisor gave one, before the smoke uses the
+ * resource: a supervisor that outlives the smoke then releases it also when the smoke cannot (`ownedResources.ts`).
+ * The omp processes of the smoke stay in the process group of the smoke, which the supervisor stops itself.
  */
-function runDaemons(folder: string): number[] {
-  const listed = spawnSync("ps", ["axeww", "-o", "pid=,command="], { encoding: "utf8" });
-  const home = ` HOME=${folder}${sep}`;
-  return (listed.stdout ?? "")
-    .split("\n")
-    .filter((line) => line.includes(` ${DAEMON_ARGUMENT}`) && line.includes(home))
-    .map((line) => Number.parseInt(line.trim(), 10))
-    .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
-}
-
-/** Resolves true once `ended()` holds, or false after `limitMs`. */
-async function waitUntil(ended: () => boolean, limitMs: number): Promise<boolean> {
-  for (let waited = 0; waited < limitMs && !ended(); waited += 50)
-    await new Promise((done) => setTimeout(done, 50));
-  return ended();
+function recordOwned(resource: OwnedResource): void {
+  if (ownerFile !== undefined) appendOwned(ownerFile, resource);
 }
 
 /**
- * Stops each omp worker daemon of `folder` and its session group: SIGTERM, at most `DAEMON_GRACE_MS`, then SIGKILL
- * and at most `STOP_WAIT_MS`. Returns the process ids of the daemons that did not end.
- */
-async function stopRunDaemons(folder: string): Promise<number[]> {
-  const daemons = runDaemons(folder);
-  const signal = (name: NodeJS.Signals) => {
-    for (const pid of daemons.filter((daemon) => !groupGone(daemon)))
-      try {
-        process.kill(-pid, name);
-      } catch {
-        // The group ended.
-      }
-  };
-  signal("SIGTERM");
-  if (!(await waitUntil(() => daemons.every(groupGone), DAEMON_GRACE_MS))) {
-    signal("SIGKILL");
-    await waitUntil(() => daemons.every(groupGone), STOP_WAIT_MS);
-  }
-  return daemons.filter((pid) => !groupGone(pid));
-}
-
-/**
- * Stops children and the fake model, stops the omp worker daemons of the scratch folder, and removes the scratch
- * folder and the talk registry folder. Returns the problems: each daemon that did not end and each folder that stays.
+ * Stops children and the fake model, stops the omp worker daemons of the scratch folder (`stopWorkerDaemons`), and
+ * removes the scratch folder and the talk registry folder. Returns the problems: a failed process scan, each daemon
+ * that did not end, and each folder that stays.
  */
 async function cleanup(): Promise<string[]> {
   for (const child of children) child.kill("SIGKILL");
@@ -374,9 +354,10 @@ async function cleanup(): Promise<string[]> {
   server?.close();
   server = null;
   const problems: string[] = [];
-  if (scratch !== null)
-    for (const pid of await stopRunDaemons(scratch))
-      problems.push(`the omp worker daemon ${pid} of the scratch folder did not end`);
+  if (scratch !== null) {
+    const daemons = await stopWorkerDaemons(scratch, DAEMON_GRACE_MS, STOP_WAIT_MS);
+    if (daemons !== undefined) problems.push(`the scratch folder: ${daemons}`);
+  }
   const folders = [scratch, talkDir].filter((path) => path !== null);
   scratch = null;
   talkDir = null;
@@ -393,16 +374,6 @@ async function reportCleanup(): Promise<boolean> {
 
 /** After SIGKILL, the smoke waits at most this long for its own processes and process groups to end. */
 const STOP_WAIT_MS = 5_000;
-
-/** True when no process of the group `pgid` is left. */
-function groupGone(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
-}
 
 /**
  * Stops each process and process group that the smoke started: SIGKILL to the omp children, to the process group of
@@ -432,6 +403,8 @@ async function stopOwned(): Promise<void> {
       ),
     STOP_WAIT_MS,
   );
+  for (const pid of [...scans, ...terminals.map((child) => child.pid)])
+    if (groupGone(pid)) recordOwned({ ended: pid });
 }
 
 /**
@@ -464,7 +437,10 @@ function createScratch(): string {
   assertRunning();
   const result = spawnSync(launcher, ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
   const path = result.stdout?.trim().split("\n").pop();
-  if (path && existsSync(path)) scratch = path;
+  if (path && existsSync(path)) {
+    recordOwned({ folder: path });
+    scratch = path;
+  }
   if (result.status !== 0 || !path || !existsSync(path)) {
     throw new Error(
       [
@@ -831,6 +807,7 @@ function checkLine(name: string, problem: string): string {
  */
 function privateRegistry(failures: string[]): string {
   const registry = mkdtempSync(join(tmpdir(), TALK_DIR_PREFIX));
+  recordOwned({ folder: registry });
   talkDir = registry;
   const mode = statSync(registry).mode & PERMISSION_BITS;
   if (mode !== PRIVATE_FOLDER_MODE)
@@ -1193,7 +1170,10 @@ function scanInChild<T>(
     stdio: ["ignore", "pipe", "ignore"],
   });
   const pid = child.pid;
-  if (pid !== undefined) scanGroups.add(pid);
+  if (pid !== undefined) {
+    recordOwned({ pgid: pid });
+    scanGroups.add(pid);
+  }
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   const scanned = Promise.withResolvers<ScanOutcome<T>>();
@@ -1203,8 +1183,10 @@ function scanInChild<T>(
     settled = true;
     clearTimeout(timer);
     if (pid !== undefined) {
-      if ("value" in outcome) scanGroups.delete(pid);
-      else killScanGroup(pid);
+      if ("value" in outcome) {
+        scanGroups.delete(pid);
+        if (groupGone(pid)) recordOwned({ ended: pid });
+      } else killScanGroup(pid);
     }
     scanned.resolve(outcome);
   };
@@ -1842,7 +1824,9 @@ function short(line: string): string {
   return flat.length > 160 ? `${flat.slice(0, 160)}...` : flat;
 }
 
+/** Runs one git command; after a signal, it throws instead (`assertRunning`), so a fixture flow stops there. */
 function gitIn(cwd: string, env: Record<string, string>, gitArgs: readonly string[]): string {
+  assertRunning();
   const result = spawnSync("git", gitArgs, { cwd, env, encoding: "utf8" });
   if (result.status !== 0)
     throw new Error(
@@ -3602,8 +3586,12 @@ class TerminalOmp {
       },
     });
     this.#process = child;
+    recordOwned({ pgid: child.pid });
     terminalChildren.add(child);
-    void child.exited.then(() => terminalChildren.delete(child));
+    void child.exited.then(() => {
+      terminalChildren.delete(child);
+      if (groupGone(child.pid)) recordOwned({ ended: child.pid });
+    });
   }
 
   /** The process id of the omp process. */

@@ -87,17 +87,27 @@ as `omp/<x.y.z>-rc.1` fails. When it fails, no other check runs. `--checks`
 selects a comma-separated subset of the other checks; a check named twice is
 a usage error. Each check runs omp in a disposable home in a scratch folder
 that the checkout launcher `./docks-kit` creates and removes when the check
-ends, also after a setup error. Each program runs in its own process group.
-At its deadline, the group gets SIGTERM, a grace time, then SIGKILL, and the
-gate waits until the group is gone; a group that does not end makes the
-result `invalid`. The grace time is 30 seconds for a smoke mode, so that the
-V6 driver stops its own processes and removes its folders through the
-checkout launcher, and 5 seconds for the other programs. The `rules` and
-`discovery` checks start no new case after 20 minutes, and the cases that did
-not start make the check `invalid`. On SIGINT or SIGTERM, the gate starts no
-new program, stops each running process group in the same way, removes each
+ends, also after a setup error. Before it removes a folder, the gate stops
+each omp worker daemon whose `HOME` lies in it; when `ps` fails or prints a
+line without a process id, the check is `invalid`. Each program runs in its
+own process group. At its deadline, the group gets SIGTERM, a grace time,
+then SIGKILL, and the gate waits until the group is gone; a group that does
+not end makes the result `invalid`. The grace time is 30 seconds for a smoke
+mode, so that the V6 driver stops its own processes and removes its folders
+through the checkout launcher, and 5 seconds for the other programs. Each
+smoke mode also gets an owner file (`--owner-file`), in which the V6 driver
+records each folder and each process group of its own before it uses it.
+After the group of the driver is gone, the gate stops each recorded group and
+removes each recorded folder through the checkout launcher, also when the
+driver did not finish its own cleanup; a resource that the gate cannot
+release makes the mode `invalid`. The `rules` and `discovery` checks start no
+new case after 20 minutes, and the cases that did not start make the check
+`invalid`. On SIGINT or SIGTERM, the gate starts no new program, stops each
+running process group in the same way, releases what each owner file
+records, waits for the stopped result of the active check, removes each
 scratch folder of the run through the checkout launcher, writes the report
-when `--report` is given, and exits with 130 or 143.
+(with that result and each cleanup problem) when `--report` is given, and
+exits with 130 or 143.
 
 | Check | What it compares |
 |-------|------------------|

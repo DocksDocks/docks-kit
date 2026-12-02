@@ -14,8 +14,11 @@
  * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
  * (missing, malformed, or unexpected output). Each program runs in its own process group. At its deadline, or on
  * SIGINT or SIGTERM, the group gets SIGTERM, a grace time (30 s for a smoke mode, so that the V6 driver removes its
- * own folders, and 5 s for the others), then SIGKILL, and the gate waits until the group is gone. On SIGINT or
- * SIGTERM, no new program starts, the gate removes each scratch home of the run, and it exits with 130 or 143.
+ * own folders, and 5 s for the others), then SIGKILL, and the gate waits until the group is gone. After each smoke
+ * mode, the gate also stops each process group and removes each folder that the V6 driver recorded in its owner file
+ * (`--owner-file`), so a driver that did not finish its own cleanup leaves nothing. Before it removes a folder, the
+ * gate stops each omp worker daemon whose HOME lies in it. On SIGINT or SIGTERM, no new program starts, the gate
+ * releases the same way what each owner file records and each scratch folder of the run, and it exits with 130 or 143.
  *
  * The command prints one summary line per check (`PASS`, `MISMATCH`, `UNAVAILABLE`, or `INVALID`, the check name,
  * and its counts) and `launcher ./docks-kit <version>`. Printed text shows the checkout, scratch, and home paths as
@@ -57,6 +60,12 @@ import {
   toolArgumentText,
   type TriggerToolCall,
 } from "../test/lib/ompTriggerRules.ts";
+import {
+  groupGone,
+  readOwned,
+  stopWorkerDaemons,
+  waitUntil,
+} from "../../.agents/skills/verify/scripts/ownedResources.ts";
 
 const USAGE =
   "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
@@ -105,8 +114,6 @@ const GRACE_MS = 5_000;
 const SMOKE_GRACE_MS = 30_000;
 /** After SIGKILL, the gate waits at most this long for the process group to end. */
 const KILL_WAIT_MS = 5_000;
-/** The interval of the checks that a process group is gone. */
-const POLL_MS = 50;
 /** At most this many `ttsr test` processes run at a time. */
 const RULE_PARALLELISM = 8;
 /** No new `ttsr test` case of the `rules` or `discovery` check starts after this time; the rest count as not run. */
@@ -191,33 +198,33 @@ function launcherFailure(result: SpawnSyncReturns<string>): Failure {
 
 /**
  * The one owner of shutdown. `cancelled` is set on SIGINT or SIGTERM; after that, no program and no check starts.
- * `groups` holds each live process group that the run started, with its grace time; a group leaves it once it is
- * confirmed gone. `homes` holds each scratch home from the moment `./docks-kit scratch new` gives its path; the
- * one that takes a home out of the set removes it.
+ * `groups` holds each live process group of the run, with its grace time: each group that the run started, and each
+ * group that a V6 driver recorded in its owner file; a group leaves it once it is confirmed gone. `folders` holds
+ * each folder that the run must remove: each scratch home from the moment `./docks-kit scratch new` gives its path,
+ * and each folder that a V6 driver recorded. `ownerFiles` holds the owner file of each started V6 mode. The one that
+ * takes a folder or an owner file out of its set releases it. `pending` holds each release that runs now.
  */
 const shutdown = {
   cancelled: false,
   groups: new Map<number, number>(),
-  homes: new Set<string>(),
+  folders: new Set<string>(),
+  ownerFiles: new Set<string>(),
+  pending: new Set<Promise<unknown>>(),
 };
 
-/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
-function groupGone(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
+/** Keeps `work` in `shutdown.pending` until it settles, so an interruption waits for it before the exit. */
+function track<T>(work: Promise<T>): Promise<T> {
+  shutdown.pending.add(work);
+  const settled = (): void => {
+    shutdown.pending.delete(work);
+  };
+  void work.then(settled, settled);
+  return work;
 }
 
 /** Resolves true once the group `pgid` is gone, or false after `limitMs`. */
-async function awaitGone(pgid: number, limitMs: number): Promise<boolean> {
-  for (let waited = 0; waited < limitMs; waited += POLL_MS) {
-    if (groupGone(pgid)) return true;
-    await new Promise((done) => setTimeout(done, POLL_MS));
-  }
-  return groupGone(pgid);
+function awaitGone(pgid: number, limitMs: number): Promise<boolean> {
+  return waitUntil(() => groupGone(pgid), limitMs);
 }
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
@@ -249,9 +256,9 @@ async function stopGroup(pgid: number, graceMs: number): Promise<boolean> {
 /**
  * Runs one program in its own process group, which stays in `shutdown.groups` until it is confirmed gone. The run
  * ends on one path (`end`), from the first of these: the close of the output pipes, `DRAIN_MS` after the exit when
- * a descendant keeps a pipe open, or the deadline. `end` takes the status of that first event, so a deadline that
- * fired first stays the result (`timeout`); it then stops what is left of the group (`stopGroup` with `graceMs`)
- * and gives the result once. A group that does not end makes the result `not-stopped`, never the exit code.
+ * a descendant keeps a pipe open, or the deadline. `end` stops what is left of the group (`stopGroup` with
+ * `graceMs`) and gives the result once. The deadline stays armed until the group is confirmed gone: when it fires
+ * first or during that stop, the result is `timeout`. A group that does not end makes the result `not-stopped`.
  */
 function runProgram(
   program: string,
@@ -277,17 +284,22 @@ function runProgram(
   if (pgid !== undefined) shutdown.groups.set(pgid, graceMs);
   let stdout = "";
   let stderr = "";
+  let timedOut = false;
   let ending = false;
-  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  let drain: ReturnType<typeof setTimeout> | undefined;
   const end = (code: ExitStatus): void => {
     if (ending) return;
     ending = true;
-    for (const timer of timers) clearTimeout(timer);
-    void (pgid === undefined ? Promise.resolve(true) : stopGroup(pgid, graceMs)).then((gone) =>
-      done({ code: gone ? code : "not-stopped", stdout, stderr }),
-    );
+    clearTimeout(drain);
+    void (pgid === undefined ? Promise.resolve(true) : stopGroup(pgid, graceMs)).then((gone) => {
+      clearTimeout(deadline);
+      done({ code: !gone ? "not-stopped" : timedOut ? "timeout" : code, stdout, stderr });
+    });
   };
-  timers.push(setTimeout(() => end("timeout"), options.timeoutMs ?? COMMAND_TIMEOUT_MS));
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    end("timeout");
+  }, options.timeoutMs ?? COMMAND_TIMEOUT_MS);
   child.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
   });
@@ -299,7 +311,7 @@ function runProgram(
     end(null);
   });
   child.on("exit", (code) => {
-    if (!ending) timers.push(setTimeout(() => end(code), DRAIN_MS));
+    if (!ending) drain = setTimeout(() => end(code), DRAIN_MS);
   });
   child.on("close", (code) => end(code));
   // A program can exit before it reads its input; the decoder then judges its output, so the broken pipe is no error.
@@ -317,6 +329,63 @@ function removeScratch(folder: string): Failure | undefined {
   return removed.status === 0 && !existsSync(folder) ? undefined : launcherFailure(removed);
 }
 
+/** A folder that the run could not release: why the worker daemons were not stopped, or the failed removal. */
+interface ReleaseProblem {
+  readonly folder: string;
+  readonly daemons?: string;
+  readonly removal?: Failure;
+}
+
+/**
+ * Releases one folder of the run, if the caller takes it out of `shutdown.folders`: stops the omp worker daemons
+ * whose HOME lies in it (a failed process scan is a problem), then removes it with `./docks-kit scratch remove`. A
+ * folder that no longer exists counts as removed. Returns the problem, or undefined.
+ */
+function releaseFolder(folder: string): Promise<ReleaseProblem | undefined> {
+  if (!shutdown.folders.delete(folder)) return Promise.resolve(undefined);
+  return track(
+    (async () => {
+      if (!existsSync(folder)) return undefined;
+      const daemons = await stopWorkerDaemons(folder, GRACE_MS, KILL_WAIT_MS);
+      const removal = removeScratch(folder);
+      return daemons === undefined && removal === undefined
+        ? undefined
+        : {
+            folder,
+            ...(daemons === undefined ? {} : { daemons }),
+            ...(removal === undefined ? {} : { removal }),
+          };
+    })(),
+  );
+}
+
+/** A resource of a V6 driver that the run could not release, or a line of its owner file that is no record. */
+type OwnerProblem = ReleaseProblem | { readonly pgid: number } | { readonly ownerFileLine: string };
+
+/**
+ * Releases what a V6 driver recorded in the owner file `file`, if the caller takes it out of `shutdown.ownerFiles`;
+ * the caller stops the group of the driver first. It stops each recorded process group that the driver did not see
+ * end (`stopGroup`), then releases each recorded folder (`releaseFolder`). Returns the problems.
+ */
+function releaseOwner(file: string): Promise<OwnerProblem[]> {
+  if (!shutdown.ownerFiles.delete(file)) return Promise.resolve([]);
+  const { folders, pgids, invalid: badLines } = readOwned(file);
+  for (const pgid of pgids) if (!groupGone(pgid)) shutdown.groups.set(pgid, GRACE_MS);
+  for (const folder of folders) shutdown.folders.add(folder);
+  return track(
+    (async () => {
+      const problems: OwnerProblem[] = badLines.map((line) => ({ ownerFileLine: line }));
+      const stops = await Promise.all(pgids.map((pgid) => stopGroup(pgid, GRACE_MS)));
+      for (const [index, pgid] of pgids.entries()) if (!stops[index]) problems.push({ pgid });
+      for (const folder of folders) {
+        const problem = await releaseFolder(folder);
+        if (problem !== undefined) problems.push(problem);
+      }
+      return problems;
+    })(),
+  );
+}
+
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
 interface Home {
   readonly folder: string;
@@ -327,9 +396,9 @@ interface Home {
 }
 
 /**
- * Runs `body` in a disposable home that `./docks-kit scratch new` creates and `./docks-kit scratch remove` removes.
- * The home goes into `shutdown.homes` as soon as the launcher gives its path, so a setup error, an error of `body`,
- * or an interruption still removes it. A folder that stays makes the check invalid.
+ * Runs `body` in a disposable home that `./docks-kit scratch new` creates and `releaseFolder` removes. The home goes
+ * into `shutdown.folders` as soon as the launcher gives its path, so a setup error, an error of `body`, or an
+ * interruption still removes it. A folder that stays makes the check invalid.
  */
 async function withHome(
   label: string,
@@ -342,7 +411,7 @@ async function withHome(
   const folder = created.stdout?.trim().split("\n").pop();
   if (!folder || !existsSync(folder))
     return invalid("./docks-kit scratch new failed", launcherFailure(created));
-  shutdown.homes.add(folder);
+  shutdown.folders.add(folder);
   scratchRoots.add(dirname(folder));
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
@@ -382,16 +451,28 @@ async function withHome(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
-    const removal = shutdown.homes.delete(folder) ? removeScratch(folder) : undefined;
-    if (removal !== undefined)
+    const problem = await releaseFolder(folder);
+    if (problem !== undefined)
       outcome = {
         ...outcome,
         result: "invalid",
-        reason: `could not remove the scratch folder ${folder}`,
-        details: { outcome: outcome.details, removal },
+        reason: `could not release the scratch folder ${folder}`,
+        details: { outcome: outcome.details, release: problem },
       };
   }
   return outcome;
+}
+
+/**
+ * The invalid outcome of a run whose process group was not confirmed gone, or that did not start because the run
+ * was interrupted. Each check asks it before it judges the output of the run.
+ */
+function unfinished(label: string, run: RunResult): CheckOutcome | undefined {
+  if (run.code === "not-stopped")
+    return invalid(`${label}: the process group did not end after SIGKILL`, failure(run));
+  if (run.code === "not-started")
+    return invalid(`${label}: the run was interrupted before it started`, failure(run));
+  return undefined;
 }
 
 /**
@@ -441,6 +522,8 @@ function firstLine(text: string): string {
 async function versionCheck(): Promise<CheckOutcome> {
   return withHome("version", async (home) => {
     const run = await home.omp(["--version"]);
+    const stopped = unfinished("--version", run);
+    if (stopped !== undefined) return stopped;
     const observed = run.stdout.trim();
     const expected = `omp/${expectedVersion}`;
     return run.code === 0 && observed === expected
@@ -534,15 +617,23 @@ async function configCheck(): Promise<CheckOutcome> {
   return withHome("config", async (home) => {
     writeShippedFiles(home);
     const list = await home.omp(["config", "list", "--json"]);
+    const listStopped = unfinished("config list --json", list);
+    if (listStopped !== undefined) return listStopped;
     const listing = list.code === 0 ? decodeListing(list.stdout) : undefined;
     const scoped = await home.omp(["config", "list", "--scope", "global", "--json"]);
-    globalLayer = {
-      label:
-        "global layer (config list --scope global --json): what the global file sets, not effective parity",
-      exit: scoped.code,
-      listing: parseJson(scoped.stdout) ?? scoped.stdout,
-      stderr: scoped.stderr,
-    };
+    const scopedStopped = unfinished("config list --scope global --json", scoped);
+    if (scopedStopped !== undefined) return scopedStopped;
+    const label =
+      "global layer (config list --scope global --json): what the global file sets, not effective parity";
+    globalLayer =
+      scoped.code === 0
+        ? {
+            label,
+            exit: scoped.code,
+            listing: parseJson(scoped.stdout) ?? scoped.stdout,
+            stderr: scoped.stderr,
+          }
+        : { label, ...failure(scoped) };
     if (listing === undefined)
       return invalid(
         `config list --json exited ${String(list.code)} without a setting listing: ${firstLine(list.stdout || list.stderr)}`,
@@ -724,6 +815,8 @@ async function discoveryCheck(): Promise<CheckOutcome> {
   return withHome("discovery", async (home) => {
     writeShippedFiles(home);
     const link = await home.omp(["plugin", "link", pluginDir]);
+    const linkStopped = unfinished("plugin link", link);
+    if (linkStopped !== undefined) return linkStopped;
     if (link.code !== 0)
       return invalid(
         `plugin link exited ${String(link.code)}: ${firstLine(link.stderr || link.stdout)}`,
@@ -806,27 +899,35 @@ function configLines(stderr: string): string[] {
 }
 
 async function catalogCheck(): Promise<CheckOutcome> {
-  let control: RunResult | undefined;
+  let controlRows: CatalogRow[] | undefined;
+  let controlDetails: { exit: ExitStatus; stderr: string } | undefined;
+  // The control is judged inside its home, so a failed removal of the home keeps the failure record of the control.
   const controlOutcome = await withHome("catalog-control", async (home) => {
-    control = await home.omp(["models", "--json"]);
+    const control = await home.omp(["models", "--json"]);
+    const stopped = unfinished("the control models --json", control);
+    if (stopped !== undefined) return stopped;
+    controlRows = control.code === 0 ? decodeCatalog(control.stdout) : undefined;
+    if (controlRows === undefined)
+      return invalid(
+        `the control models --json exited ${String(control.code)} without a valid catalog: ${firstLine(control.stderr || control.stdout)}`,
+        { control: failure(control) },
+      );
+    controlDetails = { exit: control.code, stderr: control.stderr };
     return { result: "pass", counts: {} };
   });
-  if (controlOutcome.result !== "pass" || control === undefined) return controlOutcome;
-  const controlRows = control.code === 0 ? decodeCatalog(control.stdout) : undefined;
-  const controlDetails = { exit: control.code, stderr: control.stderr };
-  if (controlRows === undefined)
-    return invalid(
-      `the control models --json exited ${String(control.code)} without a valid catalog: ${firstLine(control.stderr || control.stdout)}`,
-      { control: failure(control) },
-    );
+  const control = controlDetails;
+  if (controlOutcome.result !== "pass" || controlRows === undefined || control === undefined)
+    return controlOutcome;
   const known = new Set(configLines(control.stderr));
   return withHome("catalog-shipped", async (home) => {
     writeShippedFiles(home);
     const shipped = await home.omp(["models", "--json"]);
+    const stopped = unfinished("the shipped models --json", shipped);
+    if (stopped !== undefined) return stopped;
     const rows = shipped.code === 0 ? decodeCatalog(shipped.stdout) : undefined;
     const rejectedLines = configLines(shipped.stderr).filter((line) => !known.has(line));
     const base = {
-      control: { ...controlDetails, valid: true },
+      control: { ...control, valid: true },
       shipped:
         rows === undefined ? failure(shipped) : { exit: shipped.code, stderr: shipped.stderr },
     };
@@ -936,6 +1037,8 @@ async function approvalCheck(): Promise<CheckOutcome> {
         install,
       });
     const check = await runProgram("bun", ["--no-env-file", "approval-check.ts"], { cwd, env });
+    const checkStopped = unfinished("approval-check.ts", check);
+    if (checkStopped !== undefined) return checkStopped;
     const { ok, line } = approvalResult(check.code === 0, check.stdout);
     const count = APPROVAL_COUNT.exec(line);
     const details = { exit: check.code, stdout: check.stdout, stderr: check.stderr };
@@ -948,52 +1051,81 @@ async function approvalCheck(): Promise<CheckOutcome> {
   });
 }
 
+/**
+ * Runs each V6 mode with `omp-smoke.ts` in its own process group. Each mode gets an owner file in the home of the
+ * check (`--owner-file`), in which the driver records each folder and each process group of its own before it uses
+ * it. After the group of the driver is gone, also after the deadline or an interruption, the check releases what the
+ * file lists (`releaseOwner`); a resource that it cannot release makes the mode invalid.
+ */
 async function smokeCheck(): Promise<CheckOutcome> {
-  const modes: Array<{
-    mode: string;
-    status: Result;
-    exit?: RunResult["code"];
-    failures?: string[];
-    stdout?: string;
-    stderr?: string;
-  }> = [];
-  for (const mode of SMOKE_MODES) {
-    if (shutdown.cancelled) break;
-    if (parsed["no-talk"] === true && TALK_MODES.includes(mode)) {
-      modes.push({ mode, status: "unavailable" });
-      continue;
+  return withHome("smoke", async (home) => {
+    const modes: Array<{
+      mode: string;
+      status: Result;
+      exit?: RunResult["code"];
+      failures?: string[];
+      stdout?: string;
+      stderr?: string;
+      release?: OwnerProblem[];
+    }> = [];
+    for (const mode of SMOKE_MODES) {
+      if (shutdown.cancelled) break;
+      if (parsed["no-talk"] === true && TALK_MODES.includes(mode)) {
+        modes.push({ mode, status: "unavailable" });
+        continue;
+      }
+      const ownerFile = join(home.folder, `owner-${mode}.jsonl`);
+      shutdown.ownerFiles.add(ownerFile);
+      const run = await runProgram(
+        process.execPath,
+        [
+          smokeScript,
+          ...(mode === "load" ? [] : [mode]),
+          "--repo",
+          repo,
+          "--omp",
+          omp,
+          "--owner-file",
+          ownerFile,
+        ],
+        { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS },
+      );
+      const release = await releaseOwner(ownerFile);
+      const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
+      modes.push({
+        mode,
+        status:
+          release.length > 0
+            ? "invalid"
+            : run.code === 0
+              ? "pass"
+              : run.code === 1
+                ? "mismatch"
+                : "invalid",
+        exit: run.code,
+        failures,
+        ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr }),
+        ...(release.length === 0 ? {} : { release }),
+      });
     }
-    const run = await runProgram(
-      process.execPath,
-      [smokeScript, ...(mode === "load" ? [] : [mode]), "--repo", repo, "--omp", omp],
-      { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS },
-    );
-    const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
-    modes.push({
-      mode,
-      status: run.code === 0 ? "pass" : run.code === 1 ? "mismatch" : "invalid",
-      exit: run.code,
-      failures,
-      ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr }),
-    });
-  }
-  const count = (status: Result): number => modes.filter((item) => item.status === status).length;
-  const counts = {
-    modes: modes.length,
-    pass: count("pass"),
-    mismatch: count("mismatch"),
-    invalid: count("invalid"),
-    unavailable: count("unavailable"),
-  };
-  const result: Result =
-    counts.invalid > 0
-      ? "invalid"
-      : counts.mismatch > 0
-        ? "mismatch"
-        : counts.unavailable > 0
-          ? "unavailable"
-          : "pass";
-  return { result, counts, details: { modes } };
+    const count = (status: Result): number => modes.filter((item) => item.status === status).length;
+    const counts = {
+      modes: modes.length,
+      pass: count("pass"),
+      mismatch: count("mismatch"),
+      invalid: count("invalid"),
+      unavailable: count("unavailable"),
+    };
+    const result: Result =
+      counts.invalid > 0
+        ? "invalid"
+        : counts.mismatch > 0
+          ? "mismatch"
+          : counts.unavailable > 0
+            ? "unavailable"
+            : "pass";
+    return { result, counts, details: { modes } };
+  });
 }
 
 // ---------- run ----------
@@ -1094,34 +1226,51 @@ function reportFields(launcherVersion: string | null): Record<string, unknown> {
   };
 }
 
+/** The check that runs now: its name and its outcome, which an interruption also waits for and reports. */
+let active: { readonly name: CheckName; readonly outcome: Promise<CheckOutcome> } | undefined;
+/** The interruption waits at most this long for the active check to give its stopped result. */
+const ACTIVE_WAIT_MS = 60_000;
+
 /**
  * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; stop each live process group
- * (`stopGroup`: SIGTERM, its grace time, SIGKILL); then remove each scratch home of the run through the checkout
- * launcher; then write the report when `--report` is given, and exit with 130 or 143. The messages on standard
- * error name no path; the report keeps the details.
+ * (`stopGroup`: SIGTERM, its grace time, SIGKILL); release what each V6 driver recorded in its owner file; wait for
+ * the stopped result of the active check, which releases its own home; release each folder that is left and wait
+ * for each release that runs; then write the report when `--report` is given, with the active result and each
+ * problem, and exit with 130 or 143. The messages on standard error name no path; the report keeps the details.
  */
 async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   shutdown.cancelled = true;
   console.error(
     `${signal}: stopping the running programs and removing the scratch folders of the run`,
   );
-  const stops = await Promise.all(
-    [...shutdown.groups].map(([pgid, graceMs]) => stopGroup(pgid, graceMs)),
-  );
-  const notStopped = stops.filter((gone) => !gone).length;
-  const removals: Array<{ folder: string; removal: Failure }> = [];
-  for (const folder of [...shutdown.homes]) {
-    shutdown.homes.delete(folder);
-    const removal = removeScratch(folder);
-    if (removal !== undefined) removals.push({ folder, removal });
+  const problems: unknown[] = [];
+  const groups = [...shutdown.groups];
+  const stops = await Promise.all(groups.map(([pgid, graceMs]) => stopGroup(pgid, graceMs)));
+  for (const [index, [pgid]] of groups.entries()) if (!stops[index]) problems.push({ pgid });
+  for (const file of [...shutdown.ownerFiles]) problems.push(...(await releaseOwner(file)));
+  const activeOutcome =
+    active === undefined
+      ? undefined
+      : await Promise.race([
+          active.outcome,
+          new Promise<undefined>((done) => setTimeout(() => done(undefined), ACTIVE_WAIT_MS)),
+        ]);
+  if (active !== undefined)
+    outcomes.set(
+      active.name,
+      activeOutcome ?? invalid("the check did not end after the interruption"),
+    );
+  for (const folder of [...shutdown.folders]) {
+    const problem = await releaseFolder(folder);
+    if (problem !== undefined) problems.push(problem);
   }
-  if (notStopped > 0) console.error(`${notStopped} process group(s) did not end after SIGKILL`);
-  if (removals.length > 0)
-    console.error(`${removals.length} scratch folder(s) could not be removed`);
+  await Promise.allSettled([...shutdown.pending]);
+  if (problems.length > 0)
+    console.error(`${problems.length} cleanup problem(s); a --report file keeps the details`);
   if (parsed.report !== undefined)
     writeReport(parsed.report, {
       ...reportFields(null),
-      interrupted: { signal, notStopped, removals },
+      interrupted: { signal, problems },
       exitCode: code,
     });
   process.exit(code);
@@ -1136,18 +1285,19 @@ for (const [signal, code] of [
     interruption ??= interrupt(signal, code);
   });
 
-const version = await versionCheck();
-if (interruption !== undefined) await interruption;
-outcomes.set("version", version);
-console.log(summaryLine("version", version));
-if (version.result === "pass") {
-  for (const name of selected) {
-    const outcome = await RUNNERS[name]();
-    if (interruption !== undefined) await interruption;
-    outcomes.set(name, outcome);
-    console.log(summaryLine(name, outcome));
-  }
+/** Runs one check as the active check, and records and prints its outcome unless the run was interrupted. */
+async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Promise<CheckOutcome> {
+  active = { name, outcome: run() };
+  const outcome = await active.outcome;
+  if (interruption !== undefined) await interruption;
+  active = undefined;
+  outcomes.set(name, outcome);
+  console.log(summaryLine(name, outcome));
+  return outcome;
 }
+
+const version = await runCheck("version", versionCheck);
+if (version.result === "pass") for (const name of selected) await runCheck(name, RUNNERS[name]);
 const launcherVersion = firstLine(
   spawnSync(launcher, ["--version"], { encoding: "utf8" }).stdout ?? "",
 );

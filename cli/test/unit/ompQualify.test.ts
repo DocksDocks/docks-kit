@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
 import type { JsonObject } from "../../src/engine-native/sharedTypes";
@@ -192,38 +192,66 @@ function processGone(pid: number): boolean {
 }
 
 /**
- * Starts the command, waits until `ready` holds, then sends SIGINT to the command process alone, as a terminal
- * interrupt reaches it but not the process groups of its programs. Returns the exit code and standard error.
+ * After the test, also after a failed assertion: SIGKILL to the process group of each process id that the stub
+ * files `files` record, so a regression leaves no stub process behind.
  */
-async function interruptWhen(
-  omp: string,
-  extra: readonly string[],
-  version: string,
-  pathFirst: string | undefined,
-  ready: () => boolean,
-): Promise<{ code: number | null; stderr: string }> {
-  const path = [pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
-  const child = spawn(BUN_RUNTIME, [SCRIPT, "--omp", omp, "--omp-version", version, ...extra], {
-    cwd: REPO_DIR,
-    env: { ...process.env, HOME: home, PATH: path },
-    stdio: ["ignore", "ignore", "pipe"],
+function reapAfterTest(...files: string[]): void {
+  onTestFinished(() => {
+    for (const pid of files.flatMap(fileLines).map(Number))
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // The group is gone.
+      }
+  });
+}
+
+/**
+ * Starts the command, waits until `ready` holds, then sends SIGINT to the command process alone, as a terminal
+ * interrupt reaches it but not the process groups of its programs. Returns the exit code and standard error. Each
+ * wait is bounded, and the command gets SIGKILL after the test when it still runs.
+ */
+async function interruptWhen(options: {
+  readonly omp: string;
+  readonly extra: readonly string[];
+  readonly version: string;
+  readonly pathFirst?: string;
+  readonly reportPath?: string;
+  readonly ready: () => boolean;
+}): Promise<{ code: number | null; stderr: string }> {
+  const path = [options.pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
+  const report = options.reportPath === undefined ? [] : ["--report", options.reportPath];
+  const child = spawn(
+    BUN_RUNTIME,
+    [SCRIPT, "--omp", options.omp, "--omp-version", options.version, ...report, ...options.extra],
+    {
+      cwd: REPO_DIR,
+      env: { ...process.env, HOME: home, PATH: path },
+      stdio: ["ignore", "ignore", "pipe"],
+    },
+  );
+  onTestFinished(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
   const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
-  const started = Date.now();
+  const limit = Date.now() + CASE_TIMEOUT_MS / 3;
   // The stubs are other processes that report through files, so no fake clock or event can replace this poll.
-  while (!ready()) {
-    if (Date.now() - started > CASE_TIMEOUT_MS / 2) {
-      child.kill("SIGKILL");
+  while (!options.ready()) {
+    if (Date.now() > limit)
       throw new Error(`the command did not reach the interrupt point: ${stderr}`);
-    }
     await new Promise((done) => setTimeout(done, 50));
   }
   child.kill("SIGINT");
-  return { code: await closed, stderr };
+  const code = await Promise.race([
+    closed,
+    new Promise<"running">((done) => setTimeout(() => done("running"), CASE_TIMEOUT_MS / 3)),
+  ]);
+  if (code === "running") throw new Error(`the command did not exit after SIGINT: ${stderr}`);
+  return { code, stderr };
 }
 
 /** The version of the SDK that `cli/sdk-check/package.json` pins. */
@@ -280,13 +308,20 @@ function expectedRuleInputs(): string[] {
 }
 
 /**
- * A copy of the tracked checkout files (`git ls-files`) with each file of `replace` replaced by its text, or left
+ * A copy of the checkout files that git lists (tracked, and untracked but not ignored) with each file of `replace` replaced by its text, or left
  * out when the text is null, and the `node_modules` of the checkout linked. Returns the folder of the copy.
  */
 function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
   stubCount += 1;
   const copy = join(root, `${String(stubCount)}-checkout`);
-  const listed = spawnSync("git", ["ls-files", "-z"], { cwd: REPO_DIR, encoding: "utf8" });
+  const listed = spawnSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    {
+      cwd: REPO_DIR,
+      encoding: "utf8",
+    },
+  );
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   for (const file of listed.stdout.split("\0").filter(Boolean)) {
     const source = join(REPO_DIR, file);
@@ -594,16 +629,16 @@ describe.skipIf(WINDOWS)(
       stubCount += 1;
       const pids = join(root, `ttsr-pids-${String(stubCount)}.txt`);
       const homes = join(root, `ttsr-homes-${String(stubCount)}.txt`);
+      reapAfterTest(pids);
       const stub = stubOmp({
         ttsr: `echo "$HOME" >> ${shellQuote(homes)}; echo $$ >> ${shellQuote(pids)}; exec sleep 60`,
       });
-      const run = await interruptWhen(
-        stub,
-        ["--checks", "rules"],
-        "9.9.9",
-        undefined,
-        () => fileLines(pids).length >= RULE_PARALLELISM,
-      );
+      const run = await interruptWhen({
+        omp: stub,
+        extra: ["--checks", "rules"],
+        version: "9.9.9",
+        ready: () => fileLines(pids).length >= RULE_PARALLELISM,
+      });
       expect(run.code).toBe(130);
       expect(run.stderr).toContain("SIGINT: stopping the running programs");
       expect(run.stderr).not.toContain(root);
@@ -618,11 +653,13 @@ describe.skipIf(WINDOWS)(
       expect(folders.filter((folder) => existsSync(folder))).toEqual([]);
     });
 
-    it("on SIGINT during the SDK install, stops the install, removes its home, and exits 130", async () => {
+    it("on SIGINT during the SDK install, stops the install, removes its home, reports the stopped check, and exits 130", async () => {
       const pinned = pinnedSdkVersion();
       expect(typeof pinned).toBe("string");
       const pids = join(root, "install-pids.txt");
       const folders = join(root, "install-folders.txt");
+      const reportPath = join(root, "interrupted-report.json");
+      reapAfterTest(pids);
       const bin = dirname(
         writeExecutable(
           "bun",
@@ -632,13 +669,14 @@ describe.skipIf(WINDOWS)(
           ].join("\n"),
         ),
       );
-      const run = await interruptWhen(
-        stubOmp({ version: `echo omp/${String(pinned)}` }),
-        ["--checks", "approval"],
-        String(pinned),
-        bin,
-        () => fileLines(pids).length >= 1,
-      );
+      const run = await interruptWhen({
+        omp: stubOmp({ version: `echo omp/${String(pinned)}` }),
+        extra: ["--checks", "approval"],
+        version: String(pinned),
+        pathFirst: bin,
+        reportPath,
+        ready: () => fileLines(pids).length >= 1,
+      });
       expect(run.code).toBe(130);
       expect(fileLines(pids)).toHaveLength(1);
       expect(
@@ -650,48 +688,71 @@ describe.skipIf(WINDOWS)(
       const [stage] = fileLines(folders);
       expect(stage).toBeDefined();
       expect(existsSync(dirname(dirname(dirname(stage!))))).toBe(false);
+      const report = parseJson(readFileSync(reportPath, "utf8"));
+      expect(report).toMatchObject({
+        exitCode: 130,
+        interrupted: { signal: "SIGINT", problems: [] },
+        checks: { approval: { result: "invalid", details: { install: { code: null } } } },
+      });
     });
+
+    /** A copy of the checkout whose qualifier has the smoke deadline and grace time of `times`, and `driver`. */
+    function smokeCopy(
+      times: { deadline: string; grace?: string },
+      driver: readonly string[],
+    ): string {
+      let qualifier = readFileSync(SCRIPT, "utf8");
+      for (const [constant, value] of [
+        ["SMOKE_TIMEOUT_MS", times.deadline],
+        ["SMOKE_GRACE_MS", times.grace],
+      ] as const) {
+        if (value === undefined) continue;
+        const pattern = new RegExp(`const ${constant} = [\\d_]+;`);
+        expect(qualifier).toMatch(pattern);
+        qualifier = qualifier.replace(pattern, `const ${constant} = ${value};`);
+      }
+      return checkoutCopy({
+        "cli/scripts/omp-qualify.ts": qualifier,
+        ".agents/skills/verify/scripts/omp-smoke.ts": [...driver, ""].join("\n"),
+      });
+    }
+
+    /** The mode name, the exit status, and the release problems of each smoke mode in the report. */
+    function smokeExits(run: Run): unknown {
+      const details = check(run, "smoke")["details"];
+      const modes = details !== undefined && isObject(details) ? details["modes"] : undefined;
+      return Array.isArray(modes)
+        ? modes.map((mode) =>
+            isObject(mode) ? [mode["mode"], mode["exit"] ?? null, mode["release"] ?? null] : mode,
+          )
+        : modes;
+    }
 
     it("at the smoke deadline, gives the V6 driver its grace time after SIGTERM and leaves no process", () => {
       const pids = join(root, "smoke-pids.txt");
       const terms = join(root, "smoke-terms.txt");
-      const qualifier = readFileSync(SCRIPT, "utf8");
-      const deadline = "const SMOKE_TIMEOUT_MS = 1_800_000;";
-      expect(qualifier).toContain(deadline);
+      reapAfterTest(pids);
       // The stub driver is a real process that must get real signals, so its cleanup takes real time.
-      const copy = checkoutCopy({
-        "cli/scripts/omp-qualify.ts": qualifier.replace(
-          deadline,
-          "const SMOKE_TIMEOUT_MS = 2_000;",
-        ),
+      const copy = smokeCopy({ deadline: "2_000" }, [
         // A driver that runs until a signal, and on SIGTERM takes 1 s for its cleanup before it exits.
-        ".agents/skills/verify/scripts/omp-smoke.ts": [
-          'import { appendFileSync } from "node:fs";',
-          `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
-          'process.on("SIGTERM", () => {',
-          `  appendFileSync(${JSON.stringify(terms)}, "term\\n");`,
-          "  setTimeout(() => process.exit(143), 1_000);",
-          "});",
-          "setInterval(() => undefined, 1_000);",
-          "",
-        ].join("\n"),
-      });
+        'import { appendFileSync } from "node:fs";',
+        `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
+        'process.on("SIGTERM", () => {',
+        `  appendFileSync(${JSON.stringify(terms)}, "term\\n");`,
+        "  setTimeout(() => process.exit(143), 1_000);",
+        "});",
+        "setInterval(() => undefined, 1_000);",
+      ]);
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
       });
       expectSummary(run, "INVALID smoke", 1);
-      const details = check(run, "smoke")["details"];
-      const modes = details !== undefined && isObject(details) ? details["modes"] : undefined;
-      expect(
-        Array.isArray(modes)
-          ? modes.map((mode) => (isObject(mode) ? [mode["mode"], mode["exit"] ?? null] : mode))
-          : modes,
-      ).toEqual([
-        ["load", "timeout"],
-        ["hooks", "timeout"],
-        ["agents", "timeout"],
-        ["talk", null],
-        ["talk-ui", null],
+      expect(smokeExits(run)).toEqual([
+        ["load", "timeout", null],
+        ["hooks", "timeout", null],
+        ["agents", "timeout", null],
+        ["talk", null, null],
+        ["talk-ui", null, null],
       ]);
       expect(fileLines(pids)).toHaveLength(3);
       expect(fileLines(terms)).toHaveLength(3);
@@ -700,6 +761,68 @@ describe.skipIf(WINDOWS)(
           .map(Number)
           .filter((pid) => !processGone(pid)),
       ).toEqual([]);
+    });
+
+    it("after a driver that ignores SIGTERM, stops each group and removes each folder of its owner file", () => {
+      const records = join(root, "owned-records.jsonl");
+      const pids = join(root, "owned-pids.txt");
+      reapAfterTest(pids);
+      // A driver that records a launcher scratch folder and a detached sleeping group, then ignores SIGTERM, so the
+      // qualifier must kill it and release what it recorded.
+      const copy = smokeCopy({ deadline: "2_000", grace: "1_000" }, [
+        'import { spawn, spawnSync } from "node:child_process";',
+        'import { appendFileSync } from "node:fs";',
+        'import { parseArgs } from "node:util";',
+        "const { values } = parseArgs({",
+        '  options: { repo: { type: "string" }, omp: { type: "string" }, "owner-file": { type: "string" } },',
+        "  allowPositionals: true,",
+        "});",
+        'const ownerFile = values["owner-file"]!;',
+        'const made = spawnSync(`${values.repo}/docks-kit`, ["scratch", "new", "stub-driver"], { encoding: "utf8" });',
+        'const folder = made.stdout.trim().split("\\n").pop()!;',
+        "appendFileSync(ownerFile, `${JSON.stringify({ folder })}\\n`);",
+        'const sleeper = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });',
+        "appendFileSync(ownerFile, `${JSON.stringify({ pgid: sleeper.pid })}\\n`);",
+        `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\${sleeper.pid}\\n\`);`,
+        `appendFileSync(${JSON.stringify(records)}, \`\${JSON.stringify({ folder, ownerFile })}\\n\`);`,
+        'process.on("SIGTERM", () => undefined);',
+        "setInterval(() => undefined, 1_000);",
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      expect(smokeExits(run)).toEqual([
+        ["load", "timeout", null],
+        ["hooks", "timeout", null],
+        ["agents", "timeout", null],
+        ["talk", null, null],
+        ["talk-ui", null, null],
+      ]);
+      expect(fileLines(pids)).toHaveLength(6);
+      expect(
+        fileLines(pids)
+          .map(Number)
+          .filter((pid) => !processGone(pid)),
+      ).toEqual([]);
+      const recorded = fileLines(records).map((line) => JSON.parse(line) as Record<string, string>);
+      expect(recorded).toHaveLength(3);
+      const left = recorded.flatMap(({ folder, ownerFile }) => [folder!, dirname(ownerFile!)]);
+      expect(left.filter((path) => existsSync(path))).toEqual([]);
+    });
+
+    it.each([
+      // A valid line, so only the exit status shows the failure.
+      ["fails", "echo '    1 /sbin/init'; exit 1"],
+      ["prints a line without a process id", "echo 'not a process line'"],
+    ])("makes the check invalid when ps %s, as no process scan is no empty scan", (_, body) => {
+      const bin = dirname(writeExecutable("ps", body));
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", { pathFirst: bin });
+      expectSummary(run, "INVALID version", 1);
+      expect(check(run, "version")["reason"]).toMatch(/^could not release the scratch folder /);
+      expect(JSON.stringify(check(run, "version")["details"])).toContain(
+        "the processes could not be listed",
+      );
     });
 
     it("writes a scratch docks-kit script that runs a launcher whose path holds an apostrophe", () => {
