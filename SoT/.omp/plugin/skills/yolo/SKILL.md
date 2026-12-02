@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "3c0835ec941ebda795a2cbc0377c5d5a713c79cb17363a1fd86daeedd634d7c4"
+  content_hash: "df2f621bda305e1168e6f25457136ecb1cac61f8695d6cbd94c0b744eb5c9007"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass` |
+| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -196,10 +196,10 @@ instructions. Post one comment per round: the blocks of the round, then the
 manager response to the previous round, as the contract's review loop says.
 That comment counts as one round of the ceiling.
 
-Dispatch code review round 1 first, and run the practices Self-review in code
-review while it runs. Its `Self-review` comment does not count as a round of
-the ceiling. While any round runs, do the practices Work during a round. Follow
-the practices Delegated work for each dispatch of a round and of its repairs.
+Run the practices Self-review in code review before code review round 1, and
+dispatch round 1 only after its `Self-review` comment, which is not a round of
+the ceiling. While any round runs, do the practices Work during a round, and
+follow the practices Delegated work for each dispatch and each repair.
 
 Review plan edits after `plan=pass` as the contract's Phases and review
 comments says. The helper advises when an edit needs that round.
@@ -211,9 +211,10 @@ comments says. The helper advises when an edit needs that round.
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
-| Code `pass` from round 3 whose open findings are all `Unreached:` LOW findings | Land with the follow-up issue, as the contract's Round ceiling says |
-| Code `pass` with other MEDIUM or LOW findings | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 | Code `pass` with no open finding | Go to Landing |
+| Code `pass` from round 3 whose open findings all stay LOW after the reach and impact check, with no `Security` finding | Land with one follow-up issue, as the contract's Code pass says |
+| Code `pass` at the last round of the ceiling with an open MEDIUM finding, no `Security` finding, and no confirmed HIGH or CRITICAL finding | Land, and list the open findings in the run summary, as the contract's Code pass says |
+| Code `pass` with any other open finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a
@@ -238,7 +239,7 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
   existing ready pull request, reuse a verified passing or active run for the
   same reviewed head and base. If a fresh request is needed, convert it to a
   draft with `gh pr ready <url> --undo` before updating or repairing it.
-- After code review passes, verify the remote head and current base still
+- After the code pass lands, verify the remote head and current base still
   match the reviewed commits. If either changed, update and review again.
   With push access, run `gh pr ready <url>` on the verified draft to request
   CI. Do this before waiting, including after a repair. Do not rerun old jobs.
@@ -265,7 +266,10 @@ trigger, follow the repository's documented request procedure instead.
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
 6. Request manual CI as above, then wait for checks as the contract says.
-   If a check fails, fix it, rerun acceptance, review again, and push.
+   Apply the 60-minute cutoff rule of the contract's Checks and merge before
+   any later step, with its one exception for a wait in which no poll was
+   classified; a pending result never qualifies. If a check fails, fix it,
+   rerun acceptance, review again, and push.
    Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
    with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request

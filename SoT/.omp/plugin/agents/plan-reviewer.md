@@ -2,14 +2,15 @@
 name: plan-reviewer
 description: Use when plan-manager needs a read-only pre-implementation review round for a canonical plan against repository facts and official documentation. Not for code review, plan edits, implementation, user decisions, lifecycle changes, or direct user invocation.
 tools: read, glob, grep, web_search
-autoload-skills: plan-reviewer
+autoloadSkills: plan-reviewer
 ---
 
 # Plan Reviewer
 
-Load and follow the `plan-reviewer` skill at
-`skill://plan-reviewer/SKILL.md` and the references that it names;
-`autoload-skills` loads the skill with this agent. The issue number, export path, round number, and
+omp loads the `plan-reviewer` skill with this agent (`autoloadSkills`). Follow
+that skill and the references that it names. Read
+`skill://plan-reviewer/SKILL.md` only when its text is not in the
+conversation. The issue number, export path, round number, and
 mode, and in a `delta` round the input files that the skill's delta mode
 names, are the complete review input from the manager. They are not permission
 to change the plan. When rules for the review conflict, follow the manager's

@@ -4,8 +4,8 @@ description: "Use when bootstrapping or auditing a project's skills and agents â
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-24"
-  content_hash: "d0ecc979fe2b3ec0fcb9c261fbdfffabc0e7364d4da9d590528a52520d858c11"
+  updated: "2026-12-02"
+  content_hash: "8b182731b93ff5e904721ee936ba96f3ef54ee2d582f02a31f786f85e439785a"
 ---
 
 # Skills & Agents Pipeline
@@ -135,7 +135,7 @@ Any `LOST SECTION` / `NET SHRINK` line â‡’ restore from `/tmp/skill.before`, loc
 | Gotcha | Consequence | Right move |
 |---|---|---|
 | Reading an explicit agent `tools` list as a hard sandbox | omp adds MCP, extension, and custom tools to every explicit list, so the agent can still call them | Give the agent the smallest omp tool list, and state the extra tools in the report; do not promise a read-only agent from `tools` alone |
-| An agent body that relies on `AGENTS.md` or the chat history | A task subagent gets no `AGENTS.md` context file and no conversation history, so it works without the project rules | Name every source in the body: `autoload-skills`, a `skill://<name>/references/<file>.md` read, or an explicit file read |
+| An agent body that relies on `AGENTS.md` or the chat history | A task subagent gets no `AGENTS.md` context file and no conversation history, so it works without the project rules | Name every source in the body: `autoloadSkills`, a `skill://<name>/references/<file>.md` read, or an explicit file read |
 | A delegating agent with an explicit `tools` list and no `spawns` | Without `task` in `tools`, the agent cannot delegate. With `task` in `tools`, omp sets `spawns: *`, so the agent may spawn any agent | List the child agents in `spawns` to limit the scope; omp then adds `task` while the depth allows it. Nested delegation stops at `task.maxRecursionDepth` (default 2) |
 | An agent named like a bundled agent (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) | The project agent replaces the bundled one for every spawn in the project | Pick another name unless the override is the goal, and state the override in the report |
 | Counting `.claude/agents/*.md` files as live agents | omp skips `.claude/agents/`, so those agents never run | Report them as legacy in Phases 0 and 1 and route them to `agent-first-setup` (`convert-agent`) |

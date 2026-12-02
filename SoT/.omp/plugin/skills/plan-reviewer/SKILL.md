@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "95d15f20b82acf20ac50c35000ee52581ac36fd8e1de6ce140425a729dc1ab86"
+  updated: "2026-12-02"
+  content_hash: "e21a66b8dcbaba10d45f99bd73768cd946c9dc3e6d0b679337d1ecc3c11946a4"
 ---
 
 # Plan Reviewer
@@ -91,10 +91,9 @@ A finding qualifies only when all of these hold:
   conflicts with a recorded decision is a `goal_fit` finding that cites both
   lines.
 
-List every qualifying finding in one pass. Do not stop at the first finding,
-because each missed finding costs another round. There is no limit on the
-number of findings. An empty review is a valid result: a plan that achieves
-its Goal and whose Research holds passes.
+List every qualifying finding in one pass. Do not stop at the first finding.
+There is no limit on the number of findings. An empty review is a valid
+result: a plan that achieves its Goal and whose Research holds passes.
 
 ## Evidence
 

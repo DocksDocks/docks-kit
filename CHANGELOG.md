@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.1: a code-review pass with only LOW findings lands from round 3
+
+The plan-manager, yolo, and ultra-yolo skills now follow one code-pass rule
+(DocksDocks/docks-kit#315). Before the manager lands a pass with open findings,
+it reproduces each finding and checks its reach and impact with the
+code-reviewer rubric. From round 3, a pass lands when every open finding is
+still LOW after that check, also without `Unreached:`. The manager then opens
+one follow-up issue that links the plan issue and records its URL in the
+manager response; after a stop it reuses a URL that its own comment records
+and closes no issue. A `Security` finding never goes to a follow-up issue,
+and a confirmed HIGH or CRITICAL finding always gets a fix and another round.
+At the last round of a yolo ceiling, a pass can still land with MEDIUM
+findings, which the run summary lists. Before, a run without a grant stopped on
+every pass, and a yolo run landed only `Unreached:` LOW findings.
+
+Other changes to the review loop:
+
+- Each manager response has a `Models` list: the reviewer model and effort
+  from the task result of each dispatch, the intended route, the fallback, and
+  the manager model. The response to the round that ends a loop is posted as
+  its own comment.
+- The self-review runs before code review round 1, and its fixes are committed
+  and posted before the dispatch, so it no longer forces a round after a
+  clean pass.
+- Before the repairs of a panel round, two lens findings at one location merge
+  only when the reproduction shows the same defect.
+- The check wait uses finite polls of `gh pr checks --json` with one clock for
+  the five-minute and 60-minute cutoffs, the worktree paths are literal
+  absolute paths, and the base-instructions folder of each round is a new
+  `mktemp -d` folder, so the phase 6 block removes nothing.
+
+The `code-reviewer` and `plan-reviewer` agents use the `autoloadSkills` key,
+the spelling of the omp docs, and read their skill file only when its text is
+not in the conversation. The `skill-agent-pipeline` skill teaches that key.
+
+```text
+$ bun .agents/skills/verify/scripts/omp-smoke.ts agents
+ok install
+ok agent-autoload code-reviewer
+ok agent-autoload plan-reviewer
+...
+```
+
 ## 2026-12-02 - docks-kit 0.33.0: the ultra-yolo skill merges without the merge question
 
 The kit plugin has a new `ultra-yolo` skill (DocksDocks/docks-kit#308). You

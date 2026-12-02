@@ -18,7 +18,7 @@ Determine an agent role:
 | description | 3rd person, ≤1024 chars, specific WHAT + WHEN to delegate + scope-exclusion clause; never generic |
 | tools | minimal omp tool names — read-only agents get `read`/`grep`/`glob`/`bash`; implementation agents add `edit`/`write`; omit the list for the default set |
 | spawns | only for a role that delegates: the child agents it may spawn |
-| autoload-skills | the Phase 3 skills the agent needs before its first prompt; a subagent gets no `AGENTS.md` |
+| autoloadSkills | the Phase 3 skills the agent needs before its first prompt; a subagent gets no `AGENTS.md` |
 | model | never in the agent file; a user pin goes to `task.agentModelOverrides.<agent>` (see `agents-builder.md`) |
 | domain | which Phase 3 skills + references/ it covers (Phase-3 paths only) |
 | scope boundaries | what it must NOT do, and which agent handles that |

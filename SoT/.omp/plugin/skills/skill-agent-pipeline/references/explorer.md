@@ -24,7 +24,7 @@ For each `.agents/skills/*/SKILL.md` AND `.claude/skills/*/SKILL.md`, parse fron
 
 ## Existing agents
 
-For each `.omp/agents/*.md` (exclude `*.bak`): `name` · `description` (first ~120 chars) · `tools` · `spawns` · `autoload-skills` · `model` · every skill path (`skill://…`, `.agents/skills/…`, or `.claude/skills/…`) referenced in the body. List each `.claude/agents/*.md` as a legacy agent with its `name` only: omp does not discover `.claude/agents/`, so the agent never runs; route it to `agent-first-setup` (`convert-agent`). Do not read `.codex`.
+For each `.omp/agents/*.md` (exclude `*.bak`): `name` · `description` (first ~120 chars) · `tools` · `spawns` · `autoloadSkills` (omp also reads this key in kebab case) · `model` · every skill path (`skill://…`, `.agents/skills/…`, or `.claude/skills/…`) referenced in the body. List each `.claude/agents/*.md` as a legacy agent with its `name` only: omp does not discover `.claude/agents/`, so the agent never runs; route it to `agent-first-setup` (`convert-agent`). Do not read `.codex`.
 
 ## Knowledge areas
 
