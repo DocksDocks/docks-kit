@@ -12,13 +12,14 @@
  * `approval`, and `smoke`, each at most once. Each check runs omp in a disposable home in a scratch folder that the
  * checkout launcher `./docks-kit` creates and removes when the check ends, also after a setup error, with the
  * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
- * (missing, malformed, or unexpected output). Each program runs in its own process group. At its deadline, or on
- * SIGINT or SIGTERM, the group gets SIGTERM, a grace time (30 s for a smoke mode, so that the V6 driver removes its
- * own folders, and 5 s for the others), then SIGKILL, and the gate waits until the group is gone. After each smoke
- * mode, the gate also stops each process group and removes each folder that the V6 driver recorded in its owner file
- * (`--owner-file`), so a driver that did not finish its own cleanup leaves nothing. Before it removes a folder, the
- * gate stops each omp worker daemon whose HOME lies in it. On SIGINT or SIGTERM, no new program starts, the gate
- * releases the same way what each owner file records and each scratch folder of the run, and it exits with 130 or 143.
+ * (missing, malformed, or unexpected output). Each program runs in its own process group, with the run marker of
+ * this run in its environment (`processSweep.ts`). At its deadline, or on SIGINT or SIGTERM, the group gets SIGTERM,
+ * a grace time (30 s for a smoke mode, so that the V6 driver removes its own folders, and 5 s for the others), then
+ * SIGKILL, and the gate waits until the group is gone. The gate makes the scratch folder and the private registry
+ * folder of each smoke mode itself before the driver starts. Before it removes a folder, the gate ends each process
+ * with the run marker or with a HOME in the folder, such as the omp worker daemon; when it cannot confirm that none
+ * is left, the folder stays and the check is invalid. On SIGINT or SIGTERM, no new program starts, the gate does the
+ * same for each folder of the run, and it exits with 130 or 143.
  *
  * The command prints one summary line per check (`PASS`, `MISMATCH`, `UNAVAILABLE`, or `INVALID`, the check name,
  * and its counts) and `launcher ./docks-kit <version>`. Printed text shows the checkout, scratch, and home paths as
@@ -32,6 +33,7 @@ if (process.platform === "win32") {
 }
 
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
@@ -60,12 +62,7 @@ import {
   toolArgumentText,
   type TriggerToolCall,
 } from "../test/lib/ompTriggerRules.ts";
-import {
-  groupGone,
-  readOwned,
-  stopWorkerDaemons,
-  waitUntil,
-} from "../../.agents/skills/verify/scripts/ownedResources.ts";
+import { RUN_MARKER, sweepRun } from "../../.agents/skills/verify/scripts/processSweep.ts";
 
 const USAGE =
   "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
@@ -108,8 +105,8 @@ const DRAIN_MS = 2_000;
 /** A process group that the gate stops gets this long to end after SIGTERM, before SIGKILL. */
 const GRACE_MS = 5_000;
 /**
- * The grace time of a smoke mode: after SIGTERM, the V6 driver stops its own process groups and removes its scratch
- * folders through the checkout launcher before it exits.
+ * The grace time of a smoke mode: after SIGTERM, the V6 driver stops its own processes and removes its folders
+ * through the checkout launcher before it exits; the processes that carry its run marker get the same time.
  */
 const SMOKE_GRACE_MS = 30_000;
 /** After SIGKILL, the gate waits at most this long for the process group to end. */
@@ -197,18 +194,22 @@ function launcherFailure(result: SpawnSyncReturns<string>): Failure {
 }
 
 /**
+ * The run marker of this run: each program that the gate starts gets `RUN_MARKER=<runId>` or, for a smoke mode,
+ * `RUN_MARKER=<runId>-smoke-<mode>` in its environment, and each descendant inherits it (`processSweep.ts`).
+ */
+const runId = randomBytes(8).toString("hex");
+
+/**
  * The one owner of shutdown. `cancelled` is set on SIGINT or SIGTERM; after that, no program and no check starts.
- * `groups` holds each live process group of the run, with its grace time: each group that the run started, and each
- * group that a V6 driver recorded in its owner file; a group leaves it once it is confirmed gone. `folders` holds
- * each folder that the run must remove: each scratch home from the moment `./docks-kit scratch new` gives its path,
- * and each folder that a V6 driver recorded. `ownerFiles` holds the owner file of each started V6 mode. The one that
- * takes a folder or an owner file out of its set releases it. `pending` holds each release that runs now.
+ * `groups` holds each live process group that the run started, with its grace time; a group leaves it once it is
+ * confirmed gone. `folders` holds each folder that the run must remove: each scratch home, and each scratch and
+ * registry folder that the gate made for a smoke mode, from the moment `./docks-kit scratch new` gives its path.
+ * The one that takes a folder out of the set releases it. `pending` holds each release that runs now.
  */
 const shutdown = {
   cancelled: false,
   groups: new Map<number, number>(),
   folders: new Set<string>(),
-  ownerFiles: new Set<string>(),
   pending: new Set<Promise<unknown>>(),
 };
 
@@ -222,9 +223,21 @@ function track<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
+/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
+function groupGone(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
+
 /** Resolves true once the group `pgid` is gone, or false after `limitMs`. */
-function awaitGone(pgid: number, limitMs: number): Promise<boolean> {
-  return waitUntil(() => groupGone(pgid), limitMs);
+async function awaitGone(pgid: number, limitMs: number): Promise<boolean> {
+  for (let waited = 0; waited < limitMs && !groupGone(pgid); waited += 50)
+    await new Promise((done) => setTimeout(done, 50));
+  return groupGone(pgid);
 }
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
@@ -254,11 +267,12 @@ async function stopGroup(pgid: number, graceMs: number): Promise<boolean> {
 }
 
 /**
- * Runs one program in its own process group, which stays in `shutdown.groups` until it is confirmed gone. The run
- * ends on one path (`end`), from the first of these: the close of the output pipes, `DRAIN_MS` after the exit when
- * a descendant keeps a pipe open, or the deadline. `end` stops what is left of the group (`stopGroup` with
- * `graceMs`) and gives the result once. The deadline stays armed until the group is confirmed gone: when it fires
- * first or during that stop, the result is `timeout`. A group that does not end makes the result `not-stopped`.
+ * Runs one program in its own process group, which stays in `shutdown.groups` until it is confirmed gone, with the
+ * run marker `marker` (default `runId`) in its environment. The run ends on one path (`end`), from the first of
+ * these: the close of the output pipes, `DRAIN_MS` after the exit when a descendant keeps a pipe open, or the
+ * deadline. `end` stops what is left of the group (`stopGroup` with `graceMs`) and gives the result once. The
+ * deadline stays armed until the group is confirmed gone: when it fires first or during that stop, the result is
+ * `timeout`. A group that does not end makes the result `not-stopped`.
  */
 function runProgram(
   program: string,
@@ -269,6 +283,7 @@ function runProgram(
     stdin?: string;
     timeoutMs?: number;
     graceMs?: number;
+    marker?: string;
   },
 ): Promise<RunResult> {
   if (shutdown.cancelled) return Promise.resolve({ code: "not-started", stdout: "", stderr: "" });
@@ -276,7 +291,7 @@ function runProgram(
   const { promise, resolve: done } = Promise.withResolvers<RunResult>();
   const child = spawn(program, argv, {
     cwd: options.cwd,
-    env: options.env,
+    env: { ...options.env, [RUN_MARKER]: options.marker ?? runId },
     detached: true,
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
@@ -329,61 +344,59 @@ function removeScratch(folder: string): Failure | undefined {
   return removed.status === 0 && !existsSync(folder) ? undefined : launcherFailure(removed);
 }
 
-/** A folder that the run could not release: why the worker daemons were not stopped, or the failed removal. */
+/**
+ * A folder that the run could not release: kept because the sweep of the run failed or found processes that did
+ * not end, or not removed by the launcher.
+ */
 interface ReleaseProblem {
   readonly folder: string;
-  readonly daemons?: string;
+  readonly kept?: string;
   readonly removal?: Failure;
 }
 
 /**
- * Releases one folder of the run, if the caller takes it out of `shutdown.folders`: stops the omp worker daemons
- * whose HOME lies in it (a failed process scan is a problem), then removes it with `./docks-kit scratch remove`. A
- * folder that no longer exists counts as removed. Returns the problem, or undefined.
+ * Removes the folders `folders` of the run after a sweep (`sweepRun`) that ends each process of `markers` and each
+ * process whose HOME lies in one of the folders. Only the caller that takes a folder out of `shutdown.folders`
+ * releases it, and a folder that no longer exists counts as removed. When the sweep fails, each folder stays and is
+ * a problem; otherwise `./docks-kit scratch remove` removes each one. Returns the problems.
  */
-function releaseFolder(folder: string): Promise<ReleaseProblem | undefined> {
-  if (!shutdown.folders.delete(folder)) return Promise.resolve(undefined);
+function releaseFolders(
+  folders: readonly string[],
+  markers: readonly string[],
+  graceMs: number,
+): Promise<ReleaseProblem[]> {
+  const taken = folders.filter((folder) => shutdown.folders.delete(folder));
+  if (taken.length === 0) return Promise.resolve([]);
   return track(
     (async () => {
-      if (!existsSync(folder)) return undefined;
-      const daemons = await stopWorkerDaemons(folder, GRACE_MS, KILL_WAIT_MS);
-      const removal = removeScratch(folder);
-      return daemons === undefined && removal === undefined
-        ? undefined
-        : {
-            folder,
-            ...(daemons === undefined ? {} : { daemons }),
-            ...(removal === undefined ? {} : { removal }),
-          };
+      const sweep = await sweepRun({ markers, folders: taken }, graceMs, KILL_WAIT_MS);
+      const present = taken.filter((folder) => existsSync(folder));
+      if (sweep !== undefined) return present.map((folder) => ({ folder, kept: sweep }));
+      return present.flatMap((folder) => {
+        const removal = removeScratch(folder);
+        return removal === undefined ? [] : [{ folder, removal }];
+      });
     })(),
   );
 }
 
-/** A resource of a V6 driver that the run could not release, or a line of its owner file that is no record. */
-type OwnerProblem = ReleaseProblem | { readonly pgid: number } | { readonly ownerFileLine: string };
-
 /**
- * Releases what a V6 driver recorded in the owner file `file`, if the caller takes it out of `shutdown.ownerFiles`;
- * the caller stops the group of the driver first. It stops each recorded process group that the driver did not see
- * end (`stopGroup`), then releases each recorded folder (`releaseFolder`). Returns the problems.
+ * Makes one folder with `./docks-kit scratch new <label>`. The folder goes into `shutdown.folders` as soon as the
+ * launcher gives its path, also when the launcher then fails. Returns the folder that exists, if any, and the
+ * failure of the launcher, if any.
  */
-function releaseOwner(file: string): Promise<OwnerProblem[]> {
-  if (!shutdown.ownerFiles.delete(file)) return Promise.resolve([]);
-  const { folders, pgids, invalid: badLines } = readOwned(file);
-  for (const pgid of pgids) if (!groupGone(pgid)) shutdown.groups.set(pgid, GRACE_MS);
-  for (const folder of folders) shutdown.folders.add(folder);
-  return track(
-    (async () => {
-      const problems: OwnerProblem[] = badLines.map((line) => ({ ownerFileLine: line }));
-      const stops = await Promise.all(pgids.map((pgid) => stopGroup(pgid, GRACE_MS)));
-      for (const [index, pgid] of pgids.entries()) if (!stops[index]) problems.push({ pgid });
-      for (const folder of folders) {
-        const problem = await releaseFolder(folder);
-        if (problem !== undefined) problems.push(problem);
-      }
-      return problems;
-    })(),
-  );
+function provisionFolder(label: string): { folder?: string; failure?: Failure } {
+  const created = spawnSync(launcher, ["scratch", "new", label], { encoding: "utf8" });
+  const path = created.stdout?.trim().split("\n").pop();
+  const folder = path && existsSync(path) ? path : undefined;
+  if (folder !== undefined) {
+    shutdown.folders.add(folder);
+    scratchRoots.add(dirname(folder));
+  }
+  return {
+    ...(folder === undefined ? {} : { folder }),
+    ...(folder !== undefined && created.status === 0 ? {} : { failure: launcherFailure(created) }),
+  };
 }
 
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
@@ -396,30 +409,20 @@ interface Home {
 }
 
 /**
- * Runs `body` in a disposable home that `./docks-kit scratch new` creates and `releaseFolder` removes. The home goes
- * into `shutdown.folders` as soon as the launcher gives its path, so a setup error, an error of `body`, or an
- * interruption still removes it. A folder that stays makes the check invalid.
+ * Runs `body` in a disposable home that `./docks-kit scratch new` creates (`provisionFolder`) and `releaseFolders`
+ * removes after the sweep of its HOME. A setup error, an error of `body`, or an interruption still releases it. A
+ * folder that stays makes the check invalid.
  */
 async function withHome(
   label: string,
   body: (home: Home) => Promise<CheckOutcome>,
 ): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
-  const created = spawnSync(launcher, ["scratch", "new", `omp-qualify-${label}`], {
-    encoding: "utf8",
-  });
-  const folder = created.stdout?.trim().split("\n").pop();
-  if (!folder || !existsSync(folder))
-    return invalid("./docks-kit scratch new failed", launcherFailure(created));
-  shutdown.folders.add(folder);
-  scratchRoots.add(dirname(folder));
+  const { folder, failure: created } = provisionFolder(`omp-qualify-${label}`);
+  if (folder === undefined) return invalid("./docks-kit scratch new failed", created);
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
-    if (created.status !== 0)
-      outcome = invalid(
-        `./docks-kit scratch new exited ${String(created.status)}`,
-        launcherFailure(created),
-      );
+    if (created !== undefined) outcome = invalid("./docks-kit scratch new failed", created);
     else {
       const homeDir = join(folder, "home");
       const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
@@ -451,13 +454,13 @@ async function withHome(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
-    const problem = await releaseFolder(folder);
-    if (problem !== undefined)
+    const problems = await releaseFolders([folder], [], GRACE_MS);
+    if (problems.length > 0)
       outcome = {
         ...outcome,
         result: "invalid",
         reason: `could not release the scratch folder ${folder}`,
-        details: { outcome: outcome.details, release: problem },
+        details: { outcome: outcome.details, release: problems },
       };
   }
   return outcome;
@@ -622,7 +625,14 @@ async function configCheck(): Promise<CheckOutcome> {
     const listing = list.code === 0 ? decodeListing(list.stdout) : undefined;
     const scoped = await home.omp(["config", "list", "--scope", "global", "--json"]);
     const scopedStopped = unfinished("config list --scope global --json", scoped);
-    if (scopedStopped !== undefined) return scopedStopped;
+    // When both commands fail, the report keeps the record of each one.
+    if (scopedStopped !== undefined)
+      return listing === undefined
+        ? invalid(scopedStopped.reason ?? "config list --scope global --json did not end", {
+            list: failure(list),
+            scoped: failure(scoped),
+          })
+        : scopedStopped;
     const label =
       "global layer (config list --scope global --json): what the global file sets, not effective parity";
     globalLayer =
@@ -1051,81 +1061,122 @@ async function approvalCheck(): Promise<CheckOutcome> {
   });
 }
 
+/** The result of one smoke mode in the report. */
+interface SmokeMode {
+  readonly mode: string;
+  readonly status: Result;
+  readonly exit?: RunResult["code"];
+  readonly failures?: string[];
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly provision?: Failure;
+  readonly leftover?: string[];
+  readonly release?: ReleaseProblem[];
+}
+
 /**
- * Runs each V6 mode with `omp-smoke.ts` in its own process group. Each mode gets an owner file in the home of the
- * check (`--owner-file`), in which the driver records each folder and each process group of its own before it uses
- * it. After the group of the driver is gone, also after the deadline or an interruption, the check releases what the
- * file lists (`releaseOwner`); a resource that it cannot release makes the mode invalid.
+ * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder and its private registry folder
+ * with the checkout launcher (`--scratch`, `--registry`), so the gate owns both from the start. The driver runs in
+ * its own process group with the run marker `<runId>-smoke-<mode>`, which each of its processes inherits. After the
+ * group of the driver is gone, also after the deadline, `releaseFolders` ends each process with that marker or with
+ * a HOME in the two folders and then removes the folders; when it cannot confirm that no such process is left, the
+ * folders stay and the mode is invalid. A folder that the driver left also makes the mode invalid.
+ */
+async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode> {
+  const scratchFolder = provisionFolder("omp-smoke");
+  const registry = provisionFolder("dkt");
+  const folders = [scratchFolder.folder, registry.folder].filter((folder) => folder !== undefined);
+  const provision = scratchFolder.failure ?? registry.failure;
+  const marker = `${runId}-smoke-${mode}`;
+  if (
+    provision !== undefined ||
+    scratchFolder.folder === undefined ||
+    registry.folder === undefined
+  ) {
+    const release = await releaseFolders(folders, [marker], GRACE_MS);
+    return {
+      mode,
+      status: "invalid",
+      ...(provision === undefined ? {} : { provision }),
+      ...(release.length === 0 ? {} : { release }),
+    };
+  }
+  const run = await runProgram(
+    process.execPath,
+    [
+      smokeScript,
+      ...(mode === "load" ? [] : [mode]),
+      "--repo",
+      repo,
+      "--omp",
+      omp,
+      "--scratch",
+      scratchFolder.folder,
+      "--registry",
+      registry.folder,
+    ],
+    { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS, marker },
+  );
+  const leftover = folders.filter((folder) => existsSync(folder));
+  const release = await releaseFolders(folders, [marker], SMOKE_GRACE_MS);
+  const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
+  return {
+    mode,
+    status:
+      release.length > 0 || leftover.length > 0
+        ? "invalid"
+        : run.code === 0
+          ? "pass"
+          : run.code === 1
+            ? "mismatch"
+            : "invalid",
+    exit: run.code,
+    failures,
+    ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr }),
+    ...(leftover.length === 0 ? {} : { leftover }),
+    ...(release.length === 0 ? {} : { release }),
+  };
+}
+
+/**
+ * Runs each V6 mode (`smokeMode`). A run that an interruption stopped before each selected mode ended is invalid;
+ * the report keeps the results of the modes that ended.
  */
 async function smokeCheck(): Promise<CheckOutcome> {
-  return withHome("smoke", async (home) => {
-    const modes: Array<{
-      mode: string;
-      status: Result;
-      exit?: RunResult["code"];
-      failures?: string[];
-      stdout?: string;
-      stderr?: string;
-      release?: OwnerProblem[];
-    }> = [];
-    for (const mode of SMOKE_MODES) {
-      if (shutdown.cancelled) break;
-      if (parsed["no-talk"] === true && TALK_MODES.includes(mode)) {
-        modes.push({ mode, status: "unavailable" });
-        continue;
-      }
-      const ownerFile = join(home.folder, `owner-${mode}.jsonl`);
-      shutdown.ownerFiles.add(ownerFile);
-      const run = await runProgram(
-        process.execPath,
-        [
-          smokeScript,
-          ...(mode === "load" ? [] : [mode]),
-          "--repo",
-          repo,
-          "--omp",
-          omp,
-          "--owner-file",
-          ownerFile,
-        ],
-        { cwd: repo, env: process.env, timeoutMs: SMOKE_TIMEOUT_MS, graceMs: SMOKE_GRACE_MS },
-      );
-      const release = await releaseOwner(ownerFile);
-      const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
-      modes.push({
-        mode,
-        status:
-          release.length > 0
-            ? "invalid"
-            : run.code === 0
-              ? "pass"
-              : run.code === 1
-                ? "mismatch"
-                : "invalid",
-        exit: run.code,
-        failures,
-        ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr }),
-        ...(release.length === 0 ? {} : { release }),
-      });
-    }
-    const count = (status: Result): number => modes.filter((item) => item.status === status).length;
-    const counts = {
-      modes: modes.length,
-      pass: count("pass"),
-      mismatch: count("mismatch"),
-      invalid: count("invalid"),
-      unavailable: count("unavailable"),
+  if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
+  const modes: SmokeMode[] = [];
+  for (const mode of SMOKE_MODES) {
+    if (shutdown.cancelled) break;
+    modes.push(
+      parsed["no-talk"] === true && TALK_MODES.includes(mode)
+        ? { mode, status: "unavailable" }
+        : await smokeMode(mode),
+    );
+  }
+  const count = (status: Result): number => modes.filter((item) => item.status === status).length;
+  const counts = {
+    modes: modes.length,
+    pass: count("pass"),
+    mismatch: count("mismatch"),
+    invalid: count("invalid"),
+    unavailable: count("unavailable"),
+  };
+  if (shutdown.cancelled)
+    return {
+      result: "invalid",
+      counts,
+      reason: `the run was interrupted after ${modes.length} of ${SMOKE_MODES.length} modes`,
+      details: { modes },
     };
-    const result: Result =
-      counts.invalid > 0
-        ? "invalid"
-        : counts.mismatch > 0
-          ? "mismatch"
-          : counts.unavailable > 0
-            ? "unavailable"
-            : "pass";
-    return { result, counts, details: { modes } };
-  });
+  const result: Result =
+    counts.invalid > 0
+      ? "invalid"
+      : counts.mismatch > 0
+        ? "mismatch"
+        : counts.unavailable > 0
+          ? "unavailable"
+          : "pass";
+  return { result, counts, details: { modes } };
 }
 
 // ---------- run ----------
@@ -1233,10 +1284,12 @@ const ACTIVE_WAIT_MS = 60_000;
 
 /**
  * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; stop each live process group
- * (`stopGroup`: SIGTERM, its grace time, SIGKILL); release what each V6 driver recorded in its owner file; wait for
- * the stopped result of the active check, which releases its own home; release each folder that is left and wait
- * for each release that runs; then write the report when `--report` is given, with the active result and each
- * problem, and exit with 130 or 143. The messages on standard error name no path; the report keeps the details.
+ * (`stopGroup`: SIGTERM, its grace time, SIGKILL); sweep each process with the run marker of this run or with a HOME
+ * in a folder of the run (`sweepRun`); when that sweep fails, keep each folder of the run and record it, otherwise
+ * release each folder (`releaseFolders`); wait for the stopped result of the active check and for each release that
+ * runs; then write the report when `--report` is given, with the active result and each cleanup problem, and exit
+ * with 130 or 143. A cleanup problem does not stop the next step. The messages on standard error name no path; the
+ * report keeps the details.
  */
 async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   shutdown.cancelled = true;
@@ -1247,7 +1300,18 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   const groups = [...shutdown.groups];
   const stops = await Promise.all(groups.map(([pgid, graceMs]) => stopGroup(pgid, graceMs)));
   for (const [index, [pgid]] of groups.entries()) if (!stops[index]) problems.push({ pgid });
-  for (const file of [...shutdown.ownerFiles]) problems.push(...(await releaseOwner(file)));
+  const sweep = await sweepRun(
+    { markers: [runId], folders: [...shutdown.folders] },
+    GRACE_MS,
+    KILL_WAIT_MS,
+  );
+  if (sweep !== undefined) {
+    problems.push({ sweep });
+    for (const folder of [...shutdown.folders]) {
+      shutdown.folders.delete(folder);
+      if (existsSync(folder)) problems.push({ folder, kept: sweep });
+    }
+  } else problems.push(...(await releaseFolders([...shutdown.folders], [runId], GRACE_MS)));
   const activeOutcome =
     active === undefined
       ? undefined
@@ -1260,10 +1324,7 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
       active.name,
       activeOutcome ?? invalid("the check did not end after the interruption"),
     );
-  for (const folder of [...shutdown.folders]) {
-    const problem = await releaseFolder(folder);
-    if (problem !== undefined) problems.push(problem);
-  }
+  problems.push(...(await releaseFolders([...shutdown.folders], [runId], GRACE_MS)));
   await Promise.allSettled([...shutdown.pending]);
   if (problems.length > 0)
     console.error(`${problems.length} cleanup problem(s); a --report file keeps the details`);

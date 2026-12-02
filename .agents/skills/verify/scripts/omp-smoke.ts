@@ -33,12 +33,13 @@
  * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH, and
  * its omp processes find a scratch `docks-kit` script first on PATH that runs the same launcher.
  *
- * `--owner-file <file>` is for a supervisor such as `cli/scripts/omp-qualify.ts`: before the smoke uses a folder or a
- * process group of its own other than its own group, it appends one JSON line to that file and syncs it
- * (`ownedResources.ts`), so that the supervisor can release the resource after it stopped the smoke.
+ * Under a supervisor such as `cli/scripts/omp-qualify.ts`, `--scratch <folder>` and `--registry <folder>` give the
+ * scratch folder and the private talk registry folder that the supervisor made with the checkout launcher; the smoke
+ * then makes no folder itself. The supervisor also sets the run marker (`RUN_MARKER` of `processSweep.ts`), which
+ * the smoke passes on to each omp process, so the supervisor finds each process of the run.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
- *   [--owner-file <file>]
+ *   [--scratch <folder> --registry <folder>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -62,13 +63,7 @@ import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
-import {
-  appendOwned,
-  groupGone,
-  type OwnedResource,
-  stopWorkerDaemons,
-  waitUntil,
-} from "./ownedResources.ts";
+import { RUN_MARKER, sweepRun } from "./processSweep.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -231,7 +226,8 @@ const { values: args, positionals } = parseArgs({
   options: {
     repo: { type: "string" },
     omp: { type: "string" },
-    "owner-file": { type: "string" },
+    scratch: { type: "string" },
+    registry: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
   allowPositionals: true,
@@ -241,10 +237,11 @@ const command = positionals[0] ?? null;
 const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
-  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
+  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command)))) ||
+  (args.scratch === undefined) !== (args.registry === undefined)
 ) {
   console.log(
-    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--owner-file <file>]",
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--scratch <folder> --registry <folder>]",
   );
   process.exit(args.help === true ? 0 : 2);
 }
@@ -267,8 +264,11 @@ const ompBinary =
     : args.omp.includes(sep) && !isAbsolute(args.omp)
       ? resolve(args.omp)
       : args.omp;
-/** The owner file of a supervisor (`--owner-file`), resolved once, or undefined when the smoke runs alone. */
-const ownerFile = args["owner-file"] === undefined ? undefined : resolve(args["owner-file"]);
+/** The folders that a supervisor made (`--scratch` and `--registry`), or undefined when the smoke runs alone. */
+const provided =
+  args.scratch === undefined || args.registry === undefined
+    ? undefined
+    : { scratch: resolve(args.scratch), registry: resolve(args.registry) };
 
 // ---------- process and scratch lifecycle ----------
 
@@ -327,22 +327,14 @@ function removeFolder(path: string): boolean {
   return false;
 }
 
-/** After SIGTERM, a worker daemon of the run gets this long to end, before SIGKILL. */
-const DAEMON_GRACE_MS = 5_000;
+/** After SIGTERM, a process of the run gets this long to end, before SIGKILL. */
+const SWEEP_GRACE_MS = 5_000;
 
 /**
- * Records `resource` in the owner file of `--owner-file`, when a supervisor gave one, before the smoke uses the
- * resource: a supervisor that outlives the smoke then releases it also when the smoke cannot (`ownedResources.ts`).
- * The omp processes of the smoke stay in the process group of the smoke, which the supervisor stops itself.
- */
-function recordOwned(resource: OwnedResource): void {
-  if (ownerFile !== undefined) appendOwned(ownerFile, resource);
-}
-
-/**
- * Stops children and the fake model, stops the omp worker daemons of the scratch folder (`stopWorkerDaemons`), and
- * removes the scratch folder and the talk registry folder. Returns the problems: a failed process scan, each daemon
- * that did not end, and each folder that stays.
+ * Stops children and the fake model, ends each process whose HOME lies in the scratch folder or the registry folder,
+ * such as the omp worker daemon, and under a supervisor each process with its run marker (`sweepRun`), and only after
+ * a scan that finds none removes the scratch folder and the talk registry folder. When the sweep fails, the folders
+ * stay. Returns the problems.
  */
 async function cleanup(): Promise<string[]> {
   for (const child of children) child.kill("SIGKILL");
@@ -353,17 +345,19 @@ async function cleanup(): Promise<string[]> {
   server?.closeAllConnections();
   server?.close();
   server = null;
-  const problems: string[] = [];
-  if (scratch !== null) {
-    const daemons = await stopWorkerDaemons(scratch, DAEMON_GRACE_MS, STOP_WAIT_MS);
-    if (daemons !== undefined) problems.push(`the scratch folder: ${daemons}`);
-  }
   const folders = [scratch, talkDir].filter((path) => path !== null);
   scratch = null;
   talkDir = null;
-  for (const path of folders)
-    if (!removeFolder(path)) problems.push(`could not remove scratch folder ${path}`);
-  return problems;
+  if (folders.length === 0) return [];
+  const marker = process.env[RUN_MARKER];
+  const sweep = await sweepRun(
+    { markers: marker === undefined ? [] : [marker], folders },
+    SWEEP_GRACE_MS,
+    STOP_WAIT_MS,
+  );
+  if (sweep !== undefined)
+    return [`the folders ${folders.join(" and ")} stay, as a process of the run can still use them: ${sweep}`];
+  return folders.filter((path) => !removeFolder(path)).map((path) => `could not remove scratch folder ${path}`);
 }
 
 async function reportCleanup(): Promise<boolean> {
@@ -374,6 +368,16 @@ async function reportCleanup(): Promise<boolean> {
 
 /** After SIGKILL, the smoke waits at most this long for its own processes and process groups to end. */
 const STOP_WAIT_MS = 5_000;
+
+/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
+function groupGone(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
 
 /**
  * Stops each process and process group that the smoke started: SIGKILL to the omp children, to the process group of
@@ -394,17 +398,14 @@ async function stopOwned(): Promise<void> {
     }
     child.kill("SIGKILL");
   }
-  await waitUntil(
-    () =>
-      owned.every((child) => child.exitCode !== null || child.signalCode !== null) &&
-      scans.every(groupGone) &&
-      terminals.every(
-        (child) => (child.exitCode !== null || child.signalCode !== null) && groupGone(child.pid),
-      ),
-    STOP_WAIT_MS,
-  );
-  for (const pid of [...scans, ...terminals.map((child) => child.pid)])
-    if (groupGone(pid)) recordOwned({ ended: pid });
+  const ended = (): boolean =>
+    owned.every((child) => child.exitCode !== null || child.signalCode !== null) &&
+    scans.every(groupGone) &&
+    terminals.every(
+      (child) => (child.exitCode !== null || child.signalCode !== null) && groupGone(child.pid),
+    );
+  for (let waited = 0; waited < STOP_WAIT_MS && !ended(); waited += 50)
+    await new Promise((done) => setTimeout(done, 50));
 }
 
 /**
@@ -430,17 +431,21 @@ for (const [signal, code] of [
 }
 
 /**
- * Creates a scratch folder with `<repo>/docks-kit scratch new` and returns its path. A folder that the launcher
- * made is the scratch folder of the run at once, so the cleanup removes it also when the launcher then failed.
+ * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
+ * `<repo>/docks-kit scratch new`. A folder that the launcher made is the scratch folder of the run at once, so the
+ * cleanup removes it also when the launcher then failed.
  */
 function createScratch(): string {
   assertRunning();
+  if (provided !== undefined) {
+    if (!existsSync(provided.scratch))
+      throw new Error(`the scratch folder ${provided.scratch} does not exist`);
+    scratch = provided.scratch;
+    return provided.scratch;
+  }
   const result = spawnSync(launcher, ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
   const path = result.stdout?.trim().split("\n").pop();
-  if (path && existsSync(path)) {
-    recordOwned({ folder: path });
-    scratch = path;
-  }
+  if (path && existsSync(path)) scratch = path;
   if (result.status !== 0 || !path || !existsSync(path)) {
     throw new Error(
       [
@@ -495,6 +500,9 @@ function isolatedEnv(isolation: Isolation): Record<string, string> {
   env["XDG_STATE_HOME"] = isolation.stateHome;
   env["TMPDIR"] = isolation.tmpDir;
   env[TALK_DIR_OVERRIDE] = isolation.registry;
+  // Under a supervisor, each omp process carries the run marker, so the supervisor finds it (`processSweep.ts`).
+  const marker = process.env[RUN_MARKER];
+  if (marker !== undefined) env[RUN_MARKER] = marker;
   return env;
 }
 
@@ -802,12 +810,11 @@ function checkLine(name: string, problem: string): string {
 }
 
 /**
- * Makes the private registry folder (mode 0700) in the system temporary root, and keeps it for the cleanup.
- * A wrong mode adds a failure.
+ * The private registry folder (mode 0700): the one that the supervisor made (`--registry`), or a new one in the
+ * system temporary root. The cleanup removes it. A wrong mode adds a failure.
  */
 function privateRegistry(failures: string[]): string {
-  const registry = mkdtempSync(join(tmpdir(), TALK_DIR_PREFIX));
-  recordOwned({ folder: registry });
+  const registry = provided?.registry ?? mkdtempSync(join(tmpdir(), TALK_DIR_PREFIX));
   talkDir = registry;
   const mode = statSync(registry).mode & PERMISSION_BITS;
   if (mode !== PRIVATE_FOLDER_MODE)
@@ -1170,10 +1177,7 @@ function scanInChild<T>(
     stdio: ["ignore", "pipe", "ignore"],
   });
   const pid = child.pid;
-  if (pid !== undefined) {
-    recordOwned({ pgid: pid });
-    scanGroups.add(pid);
-  }
+  if (pid !== undefined) scanGroups.add(pid);
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   const scanned = Promise.withResolvers<ScanOutcome<T>>();
@@ -1183,10 +1187,8 @@ function scanInChild<T>(
     settled = true;
     clearTimeout(timer);
     if (pid !== undefined) {
-      if ("value" in outcome) {
-        scanGroups.delete(pid);
-        if (groupGone(pid)) recordOwned({ ended: pid });
-      } else killScanGroup(pid);
+      if ("value" in outcome) scanGroups.delete(pid);
+      else killScanGroup(pid);
     }
     scanned.resolve(outcome);
   };
@@ -3586,12 +3588,8 @@ class TerminalOmp {
       },
     });
     this.#process = child;
-    recordOwned({ pgid: child.pid });
     terminalChildren.add(child);
-    void child.exited.then(() => {
-      terminalChildren.delete(child);
-      if (groupGone(child.pid)) recordOwned({ ended: child.pid });
-    });
+    void child.exited.then(() => terminalChildren.delete(child));
   }
 
   /** The process id of the omp process. */
