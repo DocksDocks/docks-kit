@@ -255,22 +255,53 @@ function reportTemporaryDirCleanup(): void {
   for (const problem of removeTemporaryDirs()) console.error(problem);
 }
 
-function handleSigint(): void {
-  try {
-    reportTemporaryDirCleanup();
-  } finally {
-    process.off("SIGINT", handleSigint);
-    process.kill(process.pid, "SIGINT");
+/**
+ * Work that a test file registers to run on the signal path before the
+ * temporary folders go, such as stopping the processes that still use them.
+ */
+const BEFORE_REMOVAL = new Set<() => Promise<void>>();
+
+/** How long the signal path waits for the registered work before it removes the folders. */
+const BEFORE_REMOVAL_BOUND_MS = 2_000;
+
+/**
+ * Register `stop` to run, and be awaited for up to two seconds, when a
+ * SIGINT or SIGTERM ends the worker, before its temporary folders are removed.
+ */
+export function registerBeforeTemporaryDirRemoval(stop: () => Promise<void>): void {
+  BEFORE_REMOVAL.add(stop);
+}
+
+/** Remove the temporary folders, then raise `signal` again without this handler. */
+function endOnSignal(signal: "SIGINT" | "SIGTERM", handler: () => void): void {
+  const finish = (): void => {
+    try {
+      reportTemporaryDirCleanup();
+    } finally {
+      process.off(signal, handler);
+      process.kill(process.pid, signal);
+    }
+  };
+  if (BEFORE_REMOVAL.size === 0) {
+    finish();
+    return;
   }
+  const { promise: bound, resolve: endWait } = Promise.withResolvers<void>();
+  const timer = setTimeout(endWait, BEFORE_REMOVAL_BOUND_MS);
+  void Promise.race([Promise.allSettled([...BEFORE_REMOVAL].map((stop) => stop())), bound]).then(
+    () => {
+      clearTimeout(timer);
+      finish();
+    },
+  );
+}
+
+function handleSigint(): void {
+  endOnSignal("SIGINT", handleSigint);
 }
 
 function handleSigterm(): void {
-  try {
-    reportTemporaryDirCleanup();
-  } finally {
-    process.off("SIGTERM", handleSigterm);
-    process.kill(process.pid, "SIGTERM");
-  }
+  endOnSignal("SIGTERM", handleSigterm);
 }
 
 sweepStaleTemporaryDirs();

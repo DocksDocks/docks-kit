@@ -5,11 +5,15 @@
  *
  * - a `LoggerService` layer whose scoped finalizer fails, so an interrupt
  *   that ends the run in-process exits 1, not 130;
- * - a `Clock` whose first sleep writes the file that
- *   `SIGNAL_ENTRY_SLEEP_MARKER` names, so the test knows that the run waits
- *   at an interruptible point (the poll sleep of a held lock).
+ * - a `Clock` whose sleeps drive the case: the first sleep (the poll sleep
+ *   of a held lock, an interruptible point) writes the file that
+ *   `SIGNAL_ENTRY_SLEEP_MARKER` names; a later sleep, once the file that
+ *   `SIGNAL_REQUEST_FILE` names holds `SIGTERM` or `SIGINT`, raises that
+ *   signal on this process once.
+ *
+ * The process signals only itself, so no pid can name another process.
  */
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer } from "effect";
 
@@ -19,14 +23,29 @@ import { DependencyManagerService, LoggerService, PlatformService } from "../../
 
 const services = makeEngineServices();
 const marker = process.env["SIGNAL_ENTRY_SLEEP_MARKER"] ?? "";
+const request = process.env["SIGNAL_REQUEST_FILE"] ?? "";
 let marked = false;
+let raised = false;
+
+/** The signal that the request file asks for, if it holds one. */
+const requestedSignal = (): "SIGTERM" | "SIGINT" | undefined => {
+  if (request === "" || !existsSync(request)) return undefined;
+  const signal = readFileSync(request, "utf8").trim();
+  return signal === "SIGTERM" || signal === "SIGINT" ? signal : undefined;
+};
 
 const liveClock = Clock.Clock.defaultValue();
-const markingClock: Clock.Clock = Object.assign(Object.create(liveClock) as Clock.Clock, {
+const signallingClock: Clock.Clock = Object.assign(Object.create(liveClock) as Clock.Clock, {
   sleep: (duration: Parameters<Clock.Clock["sleep"]>[0]) => {
-    if (!marked && marker !== "") {
+    if (!marked) {
       marked = true;
-      writeFileSync(marker, String(process.pid));
+      if (marker !== "") writeFileSync(marker, String(process.pid));
+    } else if (!raised) {
+      const signal = requestedSignal();
+      if (signal !== undefined) {
+        raised = true;
+        process.kill(process.pid, signal);
+      }
     }
     return liveClock.sleep(duration);
   },
@@ -40,7 +59,7 @@ const failingLogger = Layer.effect(
 );
 
 engine(process.argv.slice(2)).pipe(
-  Effect.provideService(Clock.Clock, markingClock),
+  Effect.provideService(Clock.Clock, signallingClock),
   Effect.provide(
     Layer.mergeAll(
       BunServices.layer,
