@@ -26,7 +26,8 @@ holds that grant. Each practice names the question that the grant answers.
 - Do not force-push or rewrite history.
 - Do not skip or turn off a repository hook.
 - Do not stash, move, commit, or delete work that the user made.
-- Do not merge without a fresh `Merge now` answer.
+- Do not merge without a fresh `Merge now` answer. Only an ultra-yolo run
+  merges without it, when every gate of the contract's Ultra-yolo runs holds.
 - Before each issue, comment, commit, or pull request write, remove secrets,
   tokens, credentials, private hostnames, environment values, and absolute
   machine paths. Name a secret by its variable name, not its value. The
@@ -398,7 +399,9 @@ with its evidence on the reviewed head, and end each unticked item with its
 reason. End the file with
 `Closes #<n>` on its own line. After the checks finish, write the pull request
 URL and the check result into the file, and update the body with
-`gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
+`gh pr edit <pr> --repo <owner/repo> --body-file <file>`. In an ultra-yolo
+run, the final report after the merge lists what the run removed, as
+[`run-summary.md`](run-summary.md) says.
 
 ## Recover after compaction
 

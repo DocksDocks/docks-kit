@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.0: the ultra-yolo skill merges without the merge question
+
+The kit plugin has a new `ultra-yolo` skill (DocksDocks/docks-kit#308). You
+invoke it as you invoke `yolo`, with `/skill:ultra-yolo` and a request. The
+run reviews each phase until it passes and asks no stall question: when no
+untried approach has evidence, it leaves the plan blocked and reports. It
+merges the pull request without the merge question only when the pull request
+shows the reviewed head and the tested base, the required checks passed for
+them, every Checklist item is ticked, the default branch has an active strict
+status-check rule that the merging account cannot bypass, and a last grant
+check right before the merge still finds the grant in force. When a gate
+fails, the run acts on it:
+
+- A lost grant stops the run.
+- A changed head or base, or a failed or missing check, sends the run back to
+  landing: it updates the branch, reviews again, and requests the checks.
+- An unticked Checklist item, a missing strict status-check rule, a ruleset
+  that the merging account can bypass, or a merge that GitHub refuses with
+  status 405 leads to the yolo merge question.
+
+The merge removes only the local resources and the linked branch; each remote
+cleanup still gets its own question.
+
+`docks-kit plan show` now reads a grant comment whose first line is
+`Ultra-yolo grant: <quote>`, with `Prior event:` and `Run start:` lines, and
+prints `grant: in force (ultra-yolo) by comment <id>` when the Goal holds the
+line `Ultra-yolo: the user delegated every decision to the agent, the merge included.`
+It refuses the grant, with the reason, when the prior event is not the latest
+authority comment before the grant, when the run start does not lie strictly
+between them, or when the comment has a line other than its three lines and
+one optional `Parent event: <comment id>` line. `show` also prints an
+`authority:` line after the `grant:` line: `authority: latest comment <id>`
+for the latest trusted authority comment, or `authority: none`. A child plan
+gets an ultra-yolo grant from its parent only when the parent's grant passes
+the same check and the parent has no parent of its own.
+
+`docks-kit plan edit` now asks for a new plan-review round when an edit
+replaces a yolo line with the ultra-yolo line, or the other way round, or adds
+a second delegation line beside the first; adding one line to a Goal without
+one still needs no round. It advises keeping one line when the Goal has more
+than one. An edit that only removes the delegation line of a child after a
+parent comment ended the child's grant needs no new round. A
+`Delegation grant: ultra-yolo: <quote>` comment keeps its old meaning, a
+delegated grant.
+
 ## 2026-12-02 - docks-kit 0.32.3: tidy keeps a scratch directory that changes during its check
 
 `docks-kit tidy` and `docks-kit tidy --apply` now look at an idle scratch

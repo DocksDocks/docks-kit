@@ -52,7 +52,8 @@ In Delegated decisions, list each decision that a grant answered (the
 contract's Delegated decisions): the question, the choice, each rejected option
 with its reason, the reversibility, and the locator of its deliberation record.
 Write `none` when no grant is in force. With a grant, the merge question
-states `<d> delegated decisions` and points to this section.
+states `<d> delegated decisions` and points to this section. In an ultra-yolo
+run without the merge question, the final report states it.
 
 In Kept resources, list what stays after `Merge now`: the recorded compose
 volumes, the resources that Teardown keeps, and the production resources that
@@ -60,3 +61,11 @@ need their own question. Also list what stays after `Leave pull request open`:
 the worktree, the branch, and the remote resources. Name each resource without
 an absolute machine path. After the merge answer, report the actual Kept
 resources in the final report.
+
+In an ultra-yolo run, the merge can follow without a question (the contract's
+Ultra-yolo runs). Then the merge confirms only the local teardown and the
+linked branch, so list each remote resource under Kept resources until its
+own question gets an answer. After the merge, the final report prints the
+merge commit, each resource that the run removed, and the actual Kept
+resources. When a landing check after the merge fails, the final report and
+the summary name the landing deviation.

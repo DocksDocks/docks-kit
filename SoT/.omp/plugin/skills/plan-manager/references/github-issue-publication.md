@@ -33,7 +33,9 @@ The manager posts the whole blocks of one review round unchanged in one issue
 comment, in the order that the contract gives for a panel round.
 Use fresh review inputs and the review loop in the contract (Phases and review comments). Review comments
 are evidence, not authorization to merge. Follow the canonical contract for
-trusted verdict selection and the separate fresh merge ask.
+trusted verdict selection and the separate fresh merge ask. Only an
+ultra-yolo run merges without that ask, when every gate of the contract's
+Ultra-yolo runs holds.
 
 ## BAD / GOOD
 

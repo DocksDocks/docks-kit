@@ -4,8 +4,8 @@ description: "Use when splitting work into small reviewable/atomic commits, deci
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "d61df9a29c2b2c66a33bc8c6541e5a0d8d5e76d724ada21de61771901d01554a"
+  updated: "2026-12-02"
+  content_hash: "41bcc086939987e9ceb284ae868dd00b1e52098c615a0674d35a366f5850c5b1"
 ---
 
 # Commit & PR Discipline
@@ -194,8 +194,9 @@ git push --force-with-lease         # own PR branch; explicit confirmation requi
 ## PR hygiene
 Plan-lifecycle branches are excluded from the generic landing guidance below.
 Defer landing them to `plan-manager`, which must obtain fresh explicit user
-approval to "Merge now"; do not apply generic merge, squash, or rebase advice to
-those branches.
+approval to "Merge now", or to an `ultra-yolo` run, which merges without that
+approval only when every gate of the plan contract's Ultra-yolo runs holds; do
+not apply generic merge, squash, or rebase advice to those branches.
 
 GitHub's guidance (re-verify:
 <https://docs.github.com/en/pull-requests/concepts/helping-others-review-your-changes>):

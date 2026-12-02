@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "29c91d7b337d4330332939b12bfccaa89e32076258d4fb3e2ff69579ce2b56f6"
+  updated: "2026-12-02"
+  content_hash: "8e25cd6983e5052e0bc042e1ddba42b95b8c5a052b506f8c319b9d1d90446fad"
 ---
 
 # Plan Manager
@@ -33,11 +33,14 @@ Deliver the durable solution that the contract defines.
 Ask in-session immediately before running a non-local Effect step. Persisted
 intent is not permission. If confirmation is unavailable, block the step and
 plan with a reason. The settled mode covers routine issue publication and
-linked-branch landing work. Every merge needs a fresh `Merge now` answer. A
+linked-branch landing work. Every merge needs a fresh `Merge now` answer,
+except the merge that the contract's Ultra-yolo runs section allows. A
 production cleanup in the contract's Teardown needs its own in-session question.
 A grant in the contract's Delegated decisions answers none of these questions.
 In a yolo run, the contract's Yolo runs section replaces every question in this
-skill except the merge and production cleanup questions.
+skill except the merge and production cleanup questions. In an ultra-yolo run,
+its Ultra-yolo runs section also replaces the merge question while every gate
+of that section holds.
 </constraint>
 
 ## Resolve the helper

@@ -1,12 +1,12 @@
 ---
 name: yolo
-description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for runs that need user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
+description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for a merge without the merge question (use ultra-yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-30"
-  content_hash: "8eea461b17eeaf1fe137f76351d7e583c0d73c8a44da91ca555c4a6d509c3c7b"
+  updated: "2026-12-02"
+  content_hash: "3c0835ec941ebda795a2cbc0377c5d5a713c79cb17363a1fd86daeedd634d7c4"
 ---
 
 # Yolo
@@ -33,7 +33,8 @@ docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
-sentence that names the yolo skill. Otherwise stop and use `plan-manager`. Do
+sentence that names the yolo skill, or when the `ultra-yolo` skill runs this
+skill as its base. Otherwise stop and use `plan-manager`. Do
 not call `ask` before the merge question. The only
 exception is the stall question of the Stall rule in the contract's Delegated
 decisions, which this run asks as the contract's Round ceiling says.
@@ -46,7 +47,8 @@ documentation on the web, or a throwaway experiment.
 Do not access production, deploy to production, publish, or release before the
 merge. Do not force-push or rewrite history. Do not skip or turn off a
 repository hook. Do not stash, move, commit, or delete work that the user made.
-Do not merge without a fresh `Merge now` answer.
+Do not merge without a fresh `Merge now` answer. Only the `ultra-yolo` skill
+changes this rule, for its own runs.
 Do not run a production cleanup without its own question. This invocation does
 not answer it.
 Before each issue, comment, commit, or pull request write, remove secrets,
@@ -104,21 +106,22 @@ To adopt a plan:
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then get a plan pass that covers the current parent body: when
    `show <n>` does not read `plan=pass`, run Research and Plan review on the
-   parent; when, after `plan=pass`, step 2 replaced a `Delegated:` line or
+   parent; when, after `plan=pass`, step 2 replaced a delegation line or
    step 4 changed the parent, run the re-review round that the step names,
    and wait for its pass. The earlier pass does not cover the edited body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
-2. Export the plan. Add the yolo delegation line to Goal when it is missing.
-   When Goal has a live `Delegated:` line, replace that line with the yolo
-   line, so Goal keeps exactly one delegation line. Set
-   `Mode: plan-and-implement`, and publish that edit with `edit` at once. An
-   edit that only sets the Mode line or adds the yolo line needs no
+2. Export the plan. Add the yolo delegation line to Goal when Goal has no
+   delegation line. When Goal has a live delegation line of another kind, a
+   `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,
+   replace that line with the yolo line, so Goal keeps exactly one delegation
+   line. Set `Mode: plan-and-implement`, and publish that edit with `edit` at
+   once. An edit that only sets the Mode line or adds the yolo line needs no
    plan-review round, as the contract's Phases and review comments says.
-   After `plan=pass`, a replaced `Delegated:` line needs that round; the
+   After `plan=pass`, a replaced line of another kind needs that round; the
    helper advises it.
-3. Post the grant event of this invocation, `Delegation grant: yolo: <quote>`,
-   as the contract's Authority events says.
+3. Post only the grant event of this invocation,
+   `Delegation grant: yolo: <quote>`, as the contract's Authority events says.
 4. Run the Grant check: `show <n>` now reads
    `grant: in force (yolo) by comment <id>`, where `<id>` is the step 3 event.
    Then replace each Goal or Do not touch line that conflicts with this run,
