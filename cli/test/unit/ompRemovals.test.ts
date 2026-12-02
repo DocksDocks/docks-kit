@@ -34,6 +34,7 @@ vi.mock("../../src/engine-native/bun", () => ({
   bunBootstrap: async () => ({ kind: "ready", executable: "bun" }),
 }));
 
+import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { syncOmpModelRemovals, syncOmpRemovals } from "../../src/engine-native/ompRemovals";
@@ -122,7 +123,10 @@ async function runOmpSync(root: string): Promise<void> {
   try {
     const ctx = { ...testCtx(root), home: root };
     await Effect.runPromise(
-      Effect.flatMap(ompWriteFolders(), ompSync).pipe(Effect.provideService(EngineContext, ctx)),
+      Effect.flatMap(ompWriteFolders(), ompSync).pipe(
+        Effect.provideService(EngineContext, ctx),
+        Effect.provide(BunServices.layer),
+      ),
     );
   } finally {
     for (const [key, value] of Object.entries(restore)) {
@@ -132,42 +136,56 @@ async function runOmpSync(root: string): Promise<void> {
   }
 }
 
+/** Run the config.yml prune on the real file system; resolves with the pruned count. */
+function prune(ctx: Ctx, file: string, alreadyBackedUp: boolean): Promise<number> {
+  return Effect.runPromise(
+    syncOmpRemovals(ctx, file, alreadyBackedUp).pipe(Effect.provide(BunServices.layer)),
+  );
+}
+
+/** Run the models.yml prune on the real file system; resolves with the pruned count. */
+function pruneModels(ctx: Ctx, file: string, alreadyBackedUp: boolean): Promise<number> {
+  return Effect.runPromise(
+    syncOmpModelRemovals(ctx, file, alreadyBackedUp).pipe(Effect.provide(BunServices.layer)),
+  );
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("retired omp config keys", () => {
-  it("prunes a key whose deployed value still matches the value the kit shipped", () => {
+  it("prunes a key whose deployed value still matches the value the kit shipped", async () => {
     const { file, root } = deployConfig("symbolPreset: unicode\nuserOnly: 1\n");
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await prune(testCtx(root), file, false)).toBe(1);
     expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1 });
   });
 
-  it("keeps a retired key the user changed away from the shipped value", () => {
+  it("keeps a retired key the user changed away from the shipped value", async () => {
     const { file, root } = deployConfig("theme:\n  dark: nord\n");
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(parse(readFileSync(file, "utf8"))).toEqual({ theme: { dark: "nord" } });
   });
 
-  it("prunes an outright-retired key at a value the kit never shipped", () => {
+  it("prunes an outright-retired key at a value the kit never shipped", async () => {
     const { file, root } = deployConfig(
       "providers:\n  webSearchOrder:\n    - brave\n  webSearchTimeoutSeconds: 45\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await prune(testCtx(root), file, false)).toBe(1);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       providers: { webSearchTimeoutSeconds: 45 },
     });
   });
 
-  it("removes a mapping emptied by pruning and keeps one that still holds a key", () => {
+  it("removes a mapping emptied by pruning and keeps one that still holds a key", async () => {
     const { file, root } = deployConfig(
       "tui:\n  textSizing: false\n  tight: false\nstatusLine:\n  transparent: false\n  compactThinkingLevel: true\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(3);
+    expect(await prune(testCtx(root), file, false)).toBe(3);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       statusLine: { compactThinkingLevel: true },
     });
@@ -175,22 +193,22 @@ describe("retired omp config keys", () => {
 
   // An older kit wrote both OpenCode command switches as `false`. Sync prunes
   // them at that value only; any other value stays, with the rest of the file.
-  it("prunes both OpenCode command switches at the old kit value false", () => {
+  it("prunes both OpenCode command switches at the old kit value false", async () => {
     const { file, root } = deployConfig(
       "commands:\n  enableOpencodeUser: false\n  enableOpencodeProject: false\nuserOnly: 1\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(2);
+    expect(await prune(testCtx(root), file, false)).toBe(2);
     expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1 });
   });
 
   it.each([["enableOpencodeUser"], ["enableOpencodeProject"]])(
     "keeps commands.%s: true and leaves the file unchanged",
-    (key) => {
+    async (key) => {
       const text = `commands:\n  ${key}: true\nuserOnly: 1\n`;
       const { file, root } = deployConfig(text);
 
-      expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+      expect(await prune(testCtx(root), file, false)).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(text);
     },
   );
@@ -200,7 +218,7 @@ describe("retired omp config keys", () => {
   // edited `compaction.thresholdTokens`, which an earlier kit retired at -1
   // and 231200, so sync keeps it. `task` keeps the reviewer override that the
   // kit still ships.
-  it("prunes all 18 returned overrides at their shipped values and keeps an edited retired value", () => {
+  it("prunes all 18 returned overrides at their shipped values and keeps an edited retired value", async () => {
     const { file, root } = deployConfig(
       [
         "statusLine:",
@@ -237,14 +255,14 @@ describe("retired omp config keys", () => {
       ].join("\n"),
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(18);
+    expect(await prune(testCtx(root), file, false)).toBe(18);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       compaction: { thresholdTokens: 150000 },
       task: { agentModelOverrides: { reviewer: "@reviewer" } },
     });
   });
 
-  it("prunes the shipped advisor block, role, and empty retry chain", () => {
+  it("prunes the shipped advisor block, role, and empty retry chain", async () => {
     const { file, root } = deployConfig(
       [
         "advisor:",
@@ -262,14 +280,14 @@ describe("retired omp config keys", () => {
       ].join("\n"),
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(4);
+    expect(await prune(testCtx(root), file, false)).toBe(4);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       modelRoles: { default: "anthropic/claude-opus-5-5:high" },
       retry: { fallbackChains: { default: ["openai-codex/gpt-6.1-sol:high"] } },
     });
   });
 
-  it("keeps advisor settings and a non-empty advisor chain the user changed", () => {
+  it("keeps advisor settings and a non-empty advisor chain the user changed", async () => {
     const source = [
       "advisor:",
       '  syncBacklog: "3"',
@@ -283,7 +301,7 @@ describe("retired omp config keys", () => {
     ].join("\n");
     const { file, root } = deployConfig(source);
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
@@ -291,12 +309,12 @@ describe("retired omp config keys", () => {
   // survive. A comment written directly above a key belongs to that key, so it
   // is correct for it to leave with the key rather than be orphaned onto the
   // next one.
-  it("keeps document and neighbour comments while a pruned key takes its own", () => {
+  it("keeps document and neighbour comments while a pruned key takes its own", async () => {
     const { file, root } = deployConfig(
       "# kit-owned omp configuration\n\n# no longer set by the kit\nautoResume: false\n\n# roles below\nmodelRoles:\n  default: anthropic/claude-opus-5\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await prune(testCtx(root), file, false)).toBe(1);
     const after = readFileSync(file, "utf8");
     expect(after).toContain("# kit-owned omp configuration");
     expect(after).toContain("# roles below");
@@ -305,30 +323,30 @@ describe("retired omp config keys", () => {
     expect(after).not.toContain("# no longer set by the kit");
   });
 
-  it("reports the count under dry run and leaves the file byte-identical", () => {
+  it("reports the count under dry run and leaves the file byte-identical", async () => {
     const source = "symbolPreset: unicode\nautoResume: false\n";
     const { file, root } = deployConfig(source);
 
-    expect(syncOmpRemovals(testCtx(root, true), file, false)).toBe(2);
+    expect(await prune(testCtx(root, true), file, false)).toBe(2);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
-  it("leaves an unparseable config untouched instead of throwing", () => {
+  it("leaves an unparseable config untouched instead of throwing", async () => {
     const source = "symbolPreset: unicode\n  : : broken\n   - [\n";
     const { file, root } = deployConfig(source);
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
   // With no later key to carry it, a header would otherwise vanish. This is the
   // one position where the carry-over has nowhere obvious to go.
-  it("keeps a carried header when the pruned key was last in its mapping", () => {
+  it("keeps a carried header when the pruned key was last in its mapping", async () => {
     const { file, root } = deployConfig(
       "userOnly: 1\n\n# kit-owned omp configuration\n\n# about autoResume\nautoResume: false\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await prune(testCtx(root), file, false)).toBe(1);
     const after = readFileSync(file, "utf8");
     expect(after).toContain("# kit-owned omp configuration");
     expect(after).toContain("userOnly: 1");
@@ -339,12 +357,12 @@ describe("retired omp config keys", () => {
   // A trailing comment belongs to the mapping that holds it, not to the
   // document. Hoisting it to the document instead would drag a nested section
   // header to the top of the file.
-  it("keeps a carried header inside the mapping it came from", () => {
+  it("keeps a carried header inside the mapping it came from", async () => {
     const { file, root } = deployConfig(
       "tui:\n  keepMe: 1\n\n  # tui section header\n\n  # about tight\n  tight: false\nuserOnly: 1\n",
     );
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await prune(testCtx(root), file, false)).toBe(1);
     const after = readFileSync(file, "utf8");
     const header = after.indexOf("# tui section header");
     expect(header).toBeGreaterThan(after.indexOf("keepMe: 1"));
@@ -388,7 +406,7 @@ describe("retired omp config keys", () => {
     });
   });
 
-  it("backs up a pruned config.yml and keeps mode 0600", () => {
+  it("backs up a pruned config.yml and keeps mode 0600", async () => {
     const source = "symbolPreset: unicode\nuserOnly: 1\n";
     const { file, root } = deployConfig(source);
     chmodSync(file, 0o644);
@@ -398,7 +416,7 @@ describe("retired omp config keys", () => {
     const logger = makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} });
     const ctx: Ctx = { ...base, services: { ...base.services, logger } };
 
-    expect(syncOmpRemovals(ctx, file, false)).toBe(1);
+    expect(await prune(ctx, file, false)).toBe(1);
 
     expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
     // Windows has no POSIX permission bits, so only POSIX hosts can check 0600.
@@ -424,6 +442,32 @@ describe("retired omp config keys", () => {
 
     expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1, startup: { quiet: true } });
     expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
+  });
+
+  // `FileSystem.readFileString` drops a leading byte order mark; the deploy compares every byte.
+  it("rewrites a deployed AGENTS.md that differs from the SoT only by a byte order mark", async () => {
+    const root = mkdtempSync(join(tmpdir(), "omp-removals-bom-"));
+    roots.push(root);
+    const agentDir = join(root, ".omp", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const file = join(agentDir, "AGENTS.md");
+    writeFileSync(file, "\uFEFF# omp\n");
+
+    await runOmpSync(root);
+
+    expect(readFileSync(file, "utf8")).toBe("# omp\n");
+    expect(readFileSync(`${file}.bak`, "utf8")).toBe("\uFEFF# omp\n");
+  });
+
+  it("fails with the YAML library message when the prune leaves an alias before its anchor", async () => {
+    const source = "symbolPreset: &preset unicode\ntheme:\n  name: *preset\n";
+    const { file, root } = deployConfig(source);
+
+    await expect(prune(testCtx(root), file, false)).rejects.toMatchObject({
+      _tag: "OmpYamlInvalid",
+      message: "Unresolved alias (the anchor must be set before the alias): preset",
+    });
+    expect(readFileSync(file, "utf8")).toBe(source);
   });
 });
 
@@ -459,10 +503,10 @@ const KEPT_RULES = [
 ];
 
 describe("retired omp bash.patterns rules", () => {
-  it("prunes retired kit rules and keeps kit and user rules that differ", () => {
+  it("prunes retired kit rules and keeps kit and user rules that differ", async () => {
     const { file, root } = deployConfig(DEPLOYED_RULES);
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(5);
+    expect(await prune(testCtx(root), file, false)).toBe(5);
     const after = readFileSync(file, "utf8");
     expect(parse(after)).toEqual({ bash: { patterns: KEPT_RULES } });
     expect(after).not.toContain("# Allow, ahead of the prompts below.");
@@ -472,7 +516,7 @@ describe("retired omp bash.patterns rules", () => {
   // One rule from each family of the 492 prompt rules that the kit shipped up
   // to 0.22.7, beside a user prompt that resembles them and a user deny that
   // reuses a retired match.
-  it("prunes every family of the retired kit prompt rules", () => {
+  it("prunes every family of the retired kit prompt rules", async () => {
     const retired = [
       "git clean",
       "git clean *",
@@ -508,35 +552,35 @@ describe("retired omp bash.patterns rules", () => {
     ].join("\n");
     const { file, root } = deployConfig(deployed);
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(retired.length);
+    expect(await prune(testCtx(root), file, false)).toBe(retired.length);
     expect(parse(readFileSync(file, "utf8"))).toEqual({ bash: { patterns: kept } });
   });
 
-  it("reports the retired rules under dry run and leaves the file byte-identical", () => {
+  it("reports the retired rules under dry run and leaves the file byte-identical", async () => {
     const { file, root } = deployConfig(DEPLOYED_RULES);
     const stdout: Array<string> = [];
 
-    expect(syncOmpRemovals(testCtx(root, true, stdout), file, false)).toBe(5);
+    expect(await prune(testCtx(root, true, stdout), file, false)).toBe(5);
     expect(readFileSync(file, "utf8")).toBe(DEPLOYED_RULES);
     expect(stdout.join("")).toContain(
       `[dry-run] prune ${file}: bash.patterns "git rm -- *" (allow), bash.patterns "rm" (prompt)`,
     );
   });
 
-  it("changes nothing on a second run", () => {
+  it("changes nothing on a second run", async () => {
     const { file, root } = deployConfig(DEPLOYED_RULES);
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(5);
+    expect(await prune(testCtx(root), file, false)).toBe(5);
     const once = readFileSync(file, "utf8");
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(readFileSync(file, "utf8")).toBe(once);
   });
 
-  it("retires no key or rule the SoT config still ships", () => {
+  it("retires no key or rule the SoT config still ships", async () => {
     const source = readFileSync(join(kitHome(), "SoT", ".omp", "config.yml"), "utf8");
     const { file, root } = deployConfig(source);
 
-    expect(syncOmpRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
@@ -603,36 +647,36 @@ function deployModels(content: string): { file: string; root: string } {
 }
 
 describe("retired omp models.yml blocks", () => {
-  it("prunes the shipped Opus 5.5 override and the provider mapping it empties", () => {
+  it("prunes the shipped Opus 5.5 override and the provider mapping it empties", async () => {
     const { file, root } = deployModels(
       `providers:\n  anthropic:\n    modelOverrides:\n${SHIPPED_OPUS_BLOCK}  openai-codex:\n    baseUrl: https://example.test\n`,
     );
 
-    expect(syncOmpModelRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await pruneModels(testCtx(root), file, false)).toBe(1);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       providers: { "openai-codex": { baseUrl: "https://example.test" } },
     });
   });
 
-  it("keeps an Opus 5.5 override the user edited, and a provider key beside it", () => {
+  it("keeps an Opus 5.5 override the user edited, and a provider key beside it", async () => {
     const edited = SHIPPED_OPUS_BLOCK.replace("defaultLevel: high", "defaultLevel: max");
     const { file, root } = deployModels(
       `providers:\n  anthropic:\n    apiKey: secret\n    modelOverrides:\n${edited}`,
     );
 
-    expect(syncOmpModelRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await pruneModels(testCtx(root), file, false)).toBe(0);
     expect(parse(readFileSync(file, "utf8"))).toHaveProperty(
       ["providers", "anthropic", "modelOverrides", "claude-opus-5-5", "thinking", "defaultLevel"],
       "max",
     );
   });
 
-  it("prunes the shipped GPT-6 Astra ladder override and keeps the GPT-6.2 Astra override beside it", () => {
+  it("prunes the shipped GPT-6 Astra ladder override and keeps the GPT-6.2 Astra override beside it", async () => {
     const { file, root } = deployModels(
       `providers:\n  openai-codex:\n    modelOverrides:\n${SHIPPED_GPT_6_ASTRA_BLOCK}${SHIPPED_GPT_6_ASTRA_BLOCK.replace("gpt-6-astra:", "gpt-6.2-astra:")}`,
     );
 
-    expect(syncOmpModelRemovals(testCtx(root), file, false)).toBe(1);
+    expect(await pruneModels(testCtx(root), file, false)).toBe(1);
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       providers: {
         "openai-codex": {
@@ -650,13 +694,13 @@ describe("retired omp models.yml blocks", () => {
     });
   });
 
-  it("keeps a GPT-6 Astra ladder override the user edited", () => {
+  it("keeps a GPT-6 Astra ladder override the user edited", async () => {
     const edited = SHIPPED_GPT_6_ASTRA_BLOCK.replace("defaultLevel: xhigh", "defaultLevel: max");
     const { file, root } = deployModels(
       `providers:\n  openai-codex:\n    modelOverrides:\n${edited}`,
     );
 
-    expect(syncOmpModelRemovals(testCtx(root), file, false)).toBe(0);
+    expect(await pruneModels(testCtx(root), file, false)).toBe(0);
     expect(parse(readFileSync(file, "utf8"))).toHaveProperty(
       ["providers", "openai-codex", "modelOverrides", "gpt-6-astra", "thinking", "defaultLevel"],
       "max",

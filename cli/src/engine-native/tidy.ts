@@ -15,6 +15,7 @@ import { deferSignalExit, signalExitPoint } from "../engine";
 import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
 import { errorMessage } from "./errorText";
 import { spawnProcess, type AsyncProcessResult } from "./exec";
+import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
 import { processExited } from "./processes";
 import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
@@ -61,15 +62,6 @@ function errorCode(cause: unknown): string | undefined {
   return cause instanceof Error && "code" in cause && typeof cause.code === "string"
     ? cause.code
     : undefined;
-}
-
-/**
- * The Node error of a failed file operation: the cause that the
- * `PlatformError` keeps, else the `PlatformError`. Its errno code and its
- * message are the ones that the synchronous `node:fs` call threw.
- */
-export function nodeError(error: PlatformError): unknown {
-  return error.cause ?? error;
 }
 
 /** A typed failure of tidy or of its report: a check, a report section, or a bridged call. */
@@ -123,21 +115,6 @@ export const normalizePath = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   const resolved = resolve(path);
   return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
-});
-
-const UTF8_KEEPING_BOM = new TextDecoder("utf-8", { ignoreBOM: true });
-
-/**
- * The UTF-8 text of `path`; none when it cannot be read. A leading byte order
- * mark stays in the text, as `readFileSync(path, "utf8")` kept it, so a
- * parser that expects a prefix rejects such a file, as it did before.
- */
-export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem;
-  return yield* fs.readFile(path).pipe(
-    Effect.map((bytes) => UTF8_KEEPING_BOM.decode(bytes)),
-    Effect.option,
-  );
 });
 
 // ------------------------------------------------------------------ host ----
@@ -637,7 +614,7 @@ export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
 
 /** The admin directory from a `gitdir: <path>` file at `<worktree>/.git`. */
 const adminDirectory = Effect.fnUntraced(function* (worktree: string) {
-  const text = yield* readTextKeepingBom(join(worktree, ".git"));
+  const text = yield* readTextKeepingBom(join(worktree, ".git")).pipe(Effect.option);
   if (Option.isNone(text) || !text.value.startsWith("gitdir: ")) return undefined;
   return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()));
 });
@@ -1354,11 +1331,11 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   { readonly failures: number; readonly lines: ReadonlyArray<string> },
-  LegacyStepFailed,
+  LegacyStepFailed | PlatformError,
   FileSystem.FileSystem | Scope.Scope
 > {
   yield* deferSignalExit;
-  yield* bridgeSync("ensureDirectory", () => ensureDirectory(kitCacheDir(inputs.home)));
+  yield* ensureDirectory(kitCacheDir(inputs.home));
   const lines: Array<string> = [];
   let failures = 0;
   const done = (outcome: "removed" | "stopped", subject: string): void => {

@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
@@ -61,10 +63,15 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+/** Run the kit plugin pass of `ctx` on the real file system. */
+function syncPluginFiles(ctx: Ctx): Promise<void> {
+  return Effect.runPromise(syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer)));
+}
+
 describe("omp kit plugin files", () => {
-  it("writes the plugin package with the kit version and private modes", () => {
+  it("writes the plugin package with the kit version and private modes", async () => {
     const ctx = testCtx();
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     const pluginDir = kitPluginDir(ctx.home);
     const manifest = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")) as {
@@ -103,18 +110,21 @@ describe("omp kit plugin files", () => {
     expect(ctx.nextStepTriggers.ompRestart).toBe(true);
   });
 
-  it.skipIf(process.platform === "win32")("keeps files at 0600 and directories at 0700", () => {
-    const ctx = testCtx();
-    syncKitPlugin(ctx);
+  it.skipIf(process.platform === "win32")(
+    "keeps files at 0600 and directories at 0700",
+    async () => {
+      const ctx = testCtx();
+      await syncPluginFiles(ctx);
 
-    const pluginDir = kitPluginDir(ctx.home);
-    expect(statSync(pluginDir).mode & 0o777).toBe(0o700);
-    expect(statSync(join(pluginDir, "extensions")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(pluginDir, "package.json")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(pluginDir, "extensions", "hygiene.ts")).mode & 0o777).toBe(0o600);
-  });
+      const pluginDir = kitPluginDir(ctx.home);
+      expect(statSync(pluginDir).mode & 0o777).toBe(0o700);
+      expect(statSync(join(pluginDir, "extensions")).mode & 0o777).toBe(0o700);
+      expect(statSync(join(pluginDir, "package.json")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(pluginDir, "extensions", "hygiene.ts")).mode & 0o777).toBe(0o600);
+    },
+  );
 
-  it("removes stale files and empty directories from the plugin directory", () => {
+  it("removes stale files and empty directories from the plugin directory", async () => {
     const ctx = testCtx();
     const pluginDir = kitPluginDir(ctx.home);
     mkdirSync(join(pluginDir, "extensions"), { recursive: true });
@@ -122,31 +132,31 @@ describe("omp kit plugin files", () => {
     mkdirSync(join(pluginDir, "retired", "nested"), { recursive: true });
     writeFileSync(join(pluginDir, "retired", "nested", "file.md"), "old\n");
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(existsSync(join(pluginDir, "extensions", "old.ts"))).toBe(false);
     expect(existsSync(join(pluginDir, "retired"))).toBe(false);
     expect(existsSync(join(pluginDir, "extensions", "hygiene.ts"))).toBe(true);
   });
 
-  it("changes nothing on a second run", () => {
+  it("changes nothing on a second run", async () => {
     const ctx = testCtx();
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
     ctx.nextStepTriggers.ompRestart = false;
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(ctx.nextStepTriggers.ompRestart).toBe(false);
   });
 
-  it("names the kit plugin version change when the deployed version differs", () => {
+  it("names the kit plugin version change when the deployed version differs", async () => {
     const stderr: Array<string> = [];
     const ctx = testCtx(false, [], stderr);
     const pluginDir = kitPluginDir(ctx.home);
     mkdirSync(pluginDir, { recursive: true });
     writeFileSync(join(pluginDir, "package.json"), '{ "version": "0.0.1" }\n');
 
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     expect(stderr.join("")).toContain(
       `omp kit plugin files synced (docks-kit-omp 0.0.1 -> ${GENERATED_PACKAGE_VERSION})`,
@@ -155,7 +165,7 @@ describe("omp kit plugin files", () => {
 
   it.skipIf(process.platform === "win32")(
     "replaces a changed file with a new file, not in place, and keeps mode 0600",
-    () => {
+    async () => {
       const ctx = testCtx();
       const pluginDir = kitPluginDir(ctx.home);
       const target = join(pluginDir, "extensions", "hygiene.ts");
@@ -163,7 +173,7 @@ describe("omp kit plugin files", () => {
       writeFileSync(target, "old\n", { mode: 0o600 });
       const before = statSync(target).ino;
 
-      syncKitPlugin(ctx);
+      await syncPluginFiles(ctx);
 
       expect(readFileSync(target, "utf8")).toBe(
         payloadText("SoT/.omp/plugin/extensions/hygiene.ts"),
@@ -173,10 +183,10 @@ describe("omp kit plugin files", () => {
     },
   );
 
-  it("previews the plugin folder in one dry-run line and writes nothing", () => {
+  it("previews the plugin folder in one dry-run line and writes nothing", async () => {
     const stdout: Array<string> = [];
     const ctx = testCtx(true, stdout);
-    syncKitPlugin(ctx);
+    await syncPluginFiles(ctx);
 
     const pluginDir = kitPluginDir(ctx.home);
     const lines = stdout.join("").split("\n");

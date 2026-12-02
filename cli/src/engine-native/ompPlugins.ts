@@ -14,10 +14,14 @@
  * tool of the kit plugin replaces it. While the inventory of the store lists
  * pi-intercom, each real sync prints one notice and changes nothing for it.
  */
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { Effect, FileSystem, Option, Result } from "effect";
 
+import { mutationRegion } from "../engine";
+import { bridgeSync } from "./bridge";
+import { errorMessage } from "./errorText";
 import { p, processFailureSummary } from "./exec";
 import { recordFailure } from "./failures";
+import { nodeError, pathExists, pathMissing, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
 import { spawnOmp } from "./ompChild";
@@ -62,8 +66,9 @@ type PluginOperation =
   | { readonly kind: "uninstall"; readonly id: string }
   | { readonly kind: "marketplaceRemove" };
 
-async function installedPluginsFromCli(paths: OmpPaths): Promise<InstalledPlugins | undefined> {
-  const result = await spawnOmp(paths, ["plugin", "list", "--json"], ["ignore", "pipe", "ignore"]);
+/** The inventory of `omp plugin list --json`, or undefined when omp gives none that parses. */
+const installedPluginsFromCli = Effect.fnUntraced(function* (paths: OmpPaths) {
+  const result = yield* spawnOmp(paths, ["plugin", "list", "--json"], ["ignore", "pipe", "ignore"]);
   if (result.error !== undefined || result.exitCode !== 0) return undefined;
 
   const value = parseJson(result.stdout);
@@ -96,7 +101,7 @@ async function installedPluginsFromCli(paths: OmpPaths): Promise<InstalledPlugin
     npm.set(row["name"], { version, path });
   }
   return { marketplace, npm };
-}
+});
 
 /** The npm package that sync installed and configured before the `talk` tool replaced it. */
 const PI_INTERCOM = "pi-intercom";
@@ -135,32 +140,37 @@ function describeOperation(operation: PluginOperation): string {
   }
 }
 
-async function runPluginCommand(
+/**
+ * Run the omp plugin command `args` for `plugin`. Succeeds with true when it
+ * exits 0; a failed command goes to the failure ledger with the manual
+ * command, and the result is false.
+ */
+const runPluginCommand = Effect.fnUntraced(function* (
   ctx: Ctx,
   paths: OmpPaths,
   plugin: string,
   args: ReadonlyArray<string>,
-): Promise<boolean> {
+) {
   const { clearProgress, progress } = ctx.services.logger;
-  progress(`Updating omp plugin ${plugin}...`);
-  const result = await spawnOmp(paths, args, ["ignore", "pipe", "pipe"]);
-  clearProgress();
+  yield* bridgeSync("logger", () => progress(`Updating omp plugin ${plugin}...`));
+  const result = yield* spawnOmp(paths, args, ["ignore", "pipe", "pipe"]);
+  yield* bridgeSync("logger", () => clearProgress());
   if (result.error === undefined && result.exitCode === 0) return true;
 
-  recordFailure(
-    ctx,
-    `omp plugin operation failed for ${plugin}: ${processFailureSummary(result)}; run manually: omp ${args.join(" ")}`,
+  yield* bridgeSync("recordFailure", () =>
+    recordFailure(
+      ctx,
+      `omp plugin operation failed for ${plugin}: ${processFailureSummary(result)}; run manually: omp ${args.join(" ")}`,
+    ),
   );
   return false;
-}
+});
 
-function realPath(path: string): string | undefined {
-  try {
-    return realpathSync(path);
-  } catch {
-    return undefined;
-  }
-}
+/** The real path of `path`, or undefined when it cannot be resolved. */
+const realPath = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.realPath(path).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+  );
 
 // ----------------------------------------------------------- retirement ----
 
@@ -172,17 +182,20 @@ type RegistryState =
   | { readonly kind: "listed" | "absent" }
   | { readonly kind: "unreadable"; readonly file: string };
 
-function registryState(registryFile: string): RegistryState | { readonly kind: "missing" } {
-  let registryText: string;
-  try {
-    registryText = readFileSync(registryFile, "utf8");
-  } catch (error) {
+/** A registry state, or `missing` when no registry file exists at the path. */
+type RegistryFile = RegistryState | { readonly kind: "missing" };
+
+const registryState = Effect.fnUntraced(function* (
+  registryFile: string,
+): Effect.fn.Return<RegistryFile, never, FileSystem.FileSystem> {
+  const read = yield* Effect.result(readTextKeepingBom(registryFile));
+  if (Result.isFailure(read)) {
     // Only a missing path is no registry; a denied or failed read can hide the entry.
-    const code = typeof error === "object" && error !== null && "code" in error ? error.code : "";
-    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
-    return { kind: "unreadable", file: registryFile };
+    return pathMissing(read.failure)
+      ? { kind: "missing" }
+      : { kind: "unreadable", file: registryFile };
   }
-  const registry = parseJson(registryText);
+  const registry = parseJson(read.success);
   if (registry === undefined) return { kind: "unreadable", file: registryFile };
   if (isObject(registry) && Object.hasOwn(registry, RETIRED_MARKETPLACE)) return { kind: "listed" };
 
@@ -194,7 +207,7 @@ function registryState(registryFile: string): RegistryState | { readonly kind: "
   return entries.some((entry) => isObject(entry) && entry["name"] === RETIRED_MARKETPLACE)
     ? { kind: "listed" }
     : { kind: "absent" };
-}
+});
 
 /**
  * Whether omp knows the `docks` marketplace. omp reads the active registry
@@ -204,13 +217,15 @@ function registryState(registryFile: string): RegistryState | { readonly kind: "
  * entry counts only when no active registry exists; beside an active
  * registry it is stale.
  */
-function docksRegistryState(paths: OmpPaths): RegistryState {
-  const active = registryState(p(paths.dataRoot, "marketplaces.json"));
+const docksRegistryState = Effect.fnUntraced(function* (
+  paths: OmpPaths,
+): Effect.fn.Return<RegistryState, never, FileSystem.FileSystem> {
+  const active = yield* registryState(p(paths.dataRoot, "marketplaces.json"));
   if (active.kind !== "missing") return active;
   if (paths.dataRoot === paths.configRoot) return { kind: "absent" };
-  const legacy = registryState(p(paths.configRoot, "marketplaces.json"));
+  const legacy = yield* registryState(p(paths.configRoot, "marketplaces.json"));
   return legacy.kind === "missing" ? { kind: "absent" } : legacy;
-}
+});
 
 /** The warning for a registry that can hold the `docks` entry but cannot be read. */
 function unreadableRegistryWarning(file: string): string {
@@ -219,31 +234,38 @@ function unreadableRegistryWarning(file: string): string {
 
 /**
  * Removes the folder of the retired plugin upgrade log, which only the
- * marketplace plugin upgrades wrote. The kit owns the folder.
+ * marketplace plugin upgrades wrote. The kit owns the folder. The removal is
+ * one started mutation; a failed removal only warns.
  */
-function removeUpgradeLog(ctx: Ctx): void {
+const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
+  const { verbose, warn } = ctx.services.logger;
+  const fs = yield* FileSystem.FileSystem;
   const dir = p(kitCacheDir(ctx.home), "omp-plugin-upgrades");
-  if (!existsSync(dir)) return;
-  try {
-    rmSync(dir, { recursive: true, force: true });
-    ctx.services.logger.verbose(`removed the retired omp plugin upgrade log ${dir}`);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    ctx.services.logger.warn(`retired omp plugin upgrade log not removed: ${detail}`);
+  if (!(yield* pathExists(dir))) return;
+  const removed = yield* Effect.result(
+    mutationRegion(fs.remove(dir, { recursive: true, force: true })),
+  );
+  if (Result.isSuccess(removed)) {
+    yield* bridgeSync("logger", () => verbose(`removed the retired omp plugin upgrade log ${dir}`));
+  } else {
+    const detail = errorMessage(nodeError(removed.failure));
+    yield* bridgeSync("logger", () =>
+      warn(`retired omp plugin upgrade log not removed: ${detail}`),
+    );
   }
-}
+});
 
 /**
  * Uninstalls each user-scope install of a retired plugin and warns about each
  * project-scope install, which belongs to that project. Then removes the
  * `docks` marketplace when no uninstall failed and omp knows the marketplace.
- * Returns the successful operations.
+ * Succeeds with the successful operations.
  */
-async function retireMarketplacePlugins(
+const retireMarketplacePlugins = Effect.fnUntraced(function* (
   ctx: Ctx,
   paths: OmpPaths,
   installed: InstalledPlugins,
-): Promise<Array<PluginOperation>> {
+) {
   const { warn } = ctx.services.logger;
   const operations: Array<PluginOperation> = [];
   let uninstallFailed = false;
@@ -251,14 +273,16 @@ async function retireMarketplacePlugins(
   for (const pluginId of RETIRED_PLUGIN_IDS) {
     const rows = installed.marketplace.filter((row) => row.id === pluginId);
     if (rows.some((row) => row.scope === "project")) {
-      warn(
-        `omp plugin ${pluginId} is installed at project scope and docks-kit no longer ships it; run from that project: omp plugin uninstall --scope project ${pluginId}`,
+      yield* bridgeSync("logger", () =>
+        warn(
+          `omp plugin ${pluginId} is installed at project scope and docks-kit no longer ships it; run from that project: omp plugin uninstall --scope project ${pluginId}`,
+        ),
       );
     }
     if (!rows.some((row) => row.scope === "user")) continue;
 
     const args = ["plugin", "uninstall", "--scope", "user", pluginId];
-    if (await runPluginCommand(ctx, paths, pluginId, args)) {
+    if (yield* runPluginCommand(ctx, paths, pluginId, args)) {
       operations.push({ kind: "uninstall", id: pluginId });
     } else {
       uninstallFailed = true;
@@ -267,17 +291,17 @@ async function retireMarketplacePlugins(
 
   // A failed uninstall keeps the marketplace, so the manual command still resolves the id.
   if (uninstallFailed) return operations;
-  const registry = docksRegistryState(paths);
+  const registry = yield* docksRegistryState(paths);
   if (registry.kind === "unreadable") {
-    warn(unreadableRegistryWarning(registry.file));
+    yield* bridgeSync("logger", () => warn(unreadableRegistryWarning(registry.file)));
   } else if (registry.kind === "listed") {
     const args = ["plugin", "marketplace", "remove", RETIRED_MARKETPLACE];
-    if (await runPluginCommand(ctx, paths, RETIRED_MARKETPLACE_LABEL, args)) {
+    if (yield* runPluginCommand(ctx, paths, RETIRED_MARKETPLACE_LABEL, args)) {
       operations.push({ kind: "marketplaceRemove" });
     }
   }
   return operations;
-}
+});
 
 /**
  * The warning of an unavailable inventory when git is present. The pass then
@@ -292,8 +316,8 @@ const INVENTORY_UNAVAILABLE_NO_GIT =
 
 /**
  * Run the plugin pass. `paths` are the omp paths that the sync locked.
- * Returns the number of installed kit plugins, or undefined when the pass
- * could not read the inventory and linked no kit plugin.
+ * Succeeds with the number of installed kit plugins, or undefined when the
+ * pass could not read the inventory and linked no kit plugin.
  *
  * Only the omp plugin commands (uninstall, marketplace removal, link) need
  * git. Without git, a real run reads the inventory, warns when it is
@@ -303,25 +327,32 @@ const INVENTORY_UNAVAILABLE_NO_GIT =
  * does on any plugin command. A dry run and a run without omp spawn no omp
  * command and print no notice.
  */
-export async function syncPlugins(ctx: Ctx, paths: OmpPaths): Promise<number | undefined> {
+export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: OmpPaths) {
   const { change, clearProgress, echo, progress, verbose, warn } = ctx.services.logger;
+  const { deps } = ctx.services;
 
-  if (!ctx.dryRun) removeUpgradeLog(ctx);
+  if (!ctx.dryRun) yield* removeUpgradeLog(ctx);
 
-  if (ctx.services.deps.probe("omp").state === "missing") {
-    ctx.services.deps.warnMissing(
-      "omp",
-      ctx.services.logger,
-      "deployed omp config only — plugin pass skipped; re-run sync after installing",
+  // The dependency probes move with #298; until then they are bridged.
+  if ((yield* bridgeSync("deps.probe omp", () => deps.probe("omp"))).state === "missing") {
+    yield* bridgeSync("deps.warnMissing omp", () =>
+      deps.warnMissing(
+        "omp",
+        ctx.services.logger,
+        "deployed omp config only — plugin pass skipped; re-run sync after installing",
+      ),
     );
     return undefined;
   }
-  const gitMissing = ctx.services.deps.probe("git").state === "missing";
+  const gitMissing =
+    (yield* bridgeSync("deps.probe git", () => deps.probe("git"))).state === "missing";
   if (gitMissing) {
-    ctx.services.deps.warnMissing(
-      "git",
-      ctx.services.logger,
-      "omp plugin changes skipped; re-run sync after installing",
+    yield* bridgeSync("deps.warnMissing git", () =>
+      deps.warnMissing(
+        "git",
+        ctx.services.logger,
+        "omp plugin changes skipped; re-run sync after installing",
+      ),
     );
   }
 
@@ -329,28 +360,36 @@ export async function syncPlugins(ctx: Ctx, paths: OmpPaths): Promise<number | u
     if (gitMissing) return undefined;
     // A dry run reads no inventory, so it previews the uninstall of each retired id.
     for (const pluginId of RETIRED_PLUGIN_IDS) {
-      echo(`[dry-run] omp plugin uninstall --scope user ${pluginId}`);
+      yield* bridgeSync("logger", () =>
+        echo(`[dry-run] omp plugin uninstall --scope user ${pluginId}`),
+      );
     }
-    const registry = docksRegistryState(paths);
+    const registry = yield* docksRegistryState(paths);
     if (registry.kind === "unreadable") {
-      warn(unreadableRegistryWarning(registry.file));
+      yield* bridgeSync("logger", () => warn(unreadableRegistryWarning(registry.file)));
     } else if (registry.kind === "listed") {
-      echo(`[dry-run] omp plugin marketplace remove ${RETIRED_MARKETPLACE}`);
+      yield* bridgeSync("logger", () =>
+        echo(`[dry-run] omp plugin marketplace remove ${RETIRED_MARKETPLACE}`),
+      );
     }
-    echo(`[dry-run] omp plugin link ${kitPluginDir(ctx.home)}`);
+    yield* bridgeSync("logger", () => echo(`[dry-run] omp plugin link ${kitPluginDir(ctx.home)}`));
     return undefined;
   }
 
-  progress("Checking installed omp plugins...");
-  const installed = await installedPluginsFromCli(paths);
-  clearProgress();
+  yield* bridgeSync("logger", () => progress("Checking installed omp plugins..."));
+  const installed = yield* installedPluginsFromCli(paths);
+  yield* bridgeSync("logger", () => clearProgress());
 
   if (installed === undefined) {
-    warn(gitMissing ? INVENTORY_UNAVAILABLE_NO_GIT : INVENTORY_UNAVAILABLE);
+    yield* bridgeSync("logger", () =>
+      warn(gitMissing ? INVENTORY_UNAVAILABLE_NO_GIT : INVENTORY_UNAVAILABLE),
+    );
   } else {
     const piIntercom = installed.npm.get(PI_INTERCOM);
     if (piIntercom !== undefined) {
-      echo(piIntercomNotice(p(paths.dataRoot, "plugins"), piIntercom.version));
+      yield* bridgeSync("logger", () =>
+        echo(piIntercomNotice(p(paths.dataRoot, "plugins"), piIntercom.version)),
+      );
     }
   }
   // The kit plugin count that the inventory shows: undefined when the inventory is unavailable.
@@ -360,31 +399,33 @@ export async function syncPlugins(ctx: Ctx, paths: OmpPaths): Promise<number | u
 
   const operations: Array<PluginOperation> = [];
   if (installed !== undefined) {
-    operations.push(...(await retireMarketplacePlugins(ctx, paths, installed)));
+    operations.push(...(yield* retireMarketplacePlugins(ctx, paths, installed)));
   }
 
   // The kit plugin is linked when omp's entry resolves to the kit directory.
   // A refresh never applies: the link always points at the current files.
   const kitDir = kitPluginDir(ctx.home);
   const kitPluginPath = installed?.npm.get(KIT_PLUGIN_NAME)?.path;
-  const linkedTarget = kitPluginPath === undefined ? undefined : realPath(kitPluginPath);
-  if (linkedTarget !== undefined && linkedTarget === realPath(kitDir)) {
-    verbose(`omp kit plugin ${KIT_PLUGIN_NAME} already linked`);
-  } else if (await runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, ["plugin", "link", kitDir])) {
+  const linkedTarget = kitPluginPath === undefined ? undefined : yield* realPath(kitPluginPath);
+  if (linkedTarget !== undefined && linkedTarget === (yield* realPath(kitDir))) {
+    yield* bridgeSync("logger", () => verbose(`omp kit plugin ${KIT_PLUGIN_NAME} already linked`));
+  } else if (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, ["plugin", "link", kitDir])) {
     operations.push({ kind: "link", id: KIT_PLUGIN_NAME });
     pluginsInstalled = 1;
   }
 
   if (operations.length === 0) {
-    verbose("omp plugins already in sync");
+    yield* bridgeSync("logger", () => verbose("omp plugins already in sync"));
     return pluginsInstalled;
   }
 
-  change(`omp plugins synced: ${operations.map(describeOperation).join(", ")}`);
+  yield* bridgeSync("logger", () =>
+    change(`omp plugins synced: ${operations.map(describeOperation).join(", ")}`),
+  );
   // A link or an uninstall changes the plugins that omp loads. A marketplace
   // removal alone changes no loaded plugin.
   if (operations.some((operation) => operation.kind !== "marketplaceRemove")) {
     ctx.nextStepTriggers.ompRestart = true;
   }
   return pluginsInstalled;
-}
+});

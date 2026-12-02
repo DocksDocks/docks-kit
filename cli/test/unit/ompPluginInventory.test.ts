@@ -43,6 +43,7 @@ vi.mock("../../src/engine-native/bun", () => ({
   bunBootstrap: async () => ({ kind: "ready", executable: "bun" }),
 }));
 
+import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import type { Ctx } from "../../src/engine-native";
 import { EngineContext } from "../../src/engine-native/engineCtx";
@@ -185,14 +186,21 @@ function makeCtx(
 /** Run the omp pipeline in the folders that a sync of `ctx` resolves, as `engineSync` does. */
 function syncOmp(ctx: Ctx): Promise<OmpState> {
   return Effect.runPromise(
-    Effect.flatMap(ompWriteFolders(), ompSync).pipe(Effect.provideService(EngineContext, ctx)),
+    Effect.flatMap(ompWriteFolders(), ompSync).pipe(
+      Effect.provideService(EngineContext, ctx),
+      Effect.provide(BunServices.layer),
+    ),
   );
 }
 
 /** Run the plugin pass on the omp paths that a sync of `ctx` resolves. */
 function syncOmpPlugins(ctx: Ctx): Promise<number | undefined> {
-  const folders = Effect.runSync(ompWriteFolders().pipe(Effect.provideService(EngineContext, ctx)));
-  return syncPlugins(ctx, folders.paths);
+  return Effect.runPromise(
+    Effect.flatMap(ompWriteFolders(), (folders) => syncPlugins(ctx, folders.paths)).pipe(
+      Effect.provideService(EngineContext, ctx),
+      Effect.provide(BunServices.layer),
+    ),
+  );
 }
 
 /** Every `omp` argv the pipeline spawned, as one joined string per call. */

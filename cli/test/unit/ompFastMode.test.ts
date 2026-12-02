@@ -1,6 +1,6 @@
 import { BunServices } from "@effect/platform-bun";
 import { spawnSync } from "node:child_process";
-import { Effect, Exit, FileSystem, Layer } from "effect";
+import { Effect, Exit, FileSystem, Layer, Result } from "effect";
 import { Command } from "effect/cli";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -333,7 +333,9 @@ describe("toggleOpenAiTier with priority (--fast)", () => {
 
   it("survives a sync merge with the shipped SoT config", () => {
     const deployed = toggleFast(CONFIG).text;
-    const merged = parse(mergeOmpConfig(payloadText("SoT/.omp/config.yml"), deployed));
+    const merged = parse(
+      Result.getOrThrow(mergeOmpConfig(payloadText("SoT/.omp/config.yml"), deployed)),
+    );
     expect(merged.tier.openai).toBe("priority");
   });
 });

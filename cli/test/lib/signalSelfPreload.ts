@@ -12,11 +12,40 @@
  * holds `SIGTERM` or `SIGINT`, raises that signal on this process, once. The
  * process signals only itself, so no pid can name another process. Its timer
  * does not keep the process alive.
+ *
+ * When `SIGNAL_AT_CHMOD` holds `<SIGTERM|SIGINT>:<path>`, the first `fs.chmod`
+ * of that path raises the signal on this process instead of running, and a
+ * listener of that signal runs the chmod. The listener comes after the
+ * listeners of the entry, so an entry that exits on the signal ends before the
+ * chmod, and an entry that defers the exit lets the chmod run first.
  */
-import { existsSync, readFileSync } from "node:fs";
+import type * as NodeFs from "node:fs";
+import type { Mode, NoParamCallback, PathLike } from "node:fs";
+import { createRequire } from "node:module";
 
-import { publishPidRecordOrExit } from "./supervisedRun";
+// The module object, not an ESM namespace: Bun fixes the exports of `node:fs`
+// in a namespace when a module first imports it, so the chmod hook goes in
+// before any static `node:fs` import of this preload and of the entry.
+const nodeFs: typeof NodeFs = createRequire(import.meta.url)("node:fs");
 
+const atChmod = /^(SIGTERM|SIGINT):(.+)$/.exec(process.env["SIGNAL_AT_CHMOD"] ?? "");
+
+if (atChmod !== null) {
+  const signal = atChmod[1] === "SIGTERM" ? "SIGTERM" : "SIGINT";
+  const target = atChmod[2];
+  const chmod = nodeFs.chmod;
+  let raised = false;
+  const chmodAfterSignal = (path: PathLike, mode: Mode, callback: NoParamCallback): void => {
+    if (raised || String(path) !== target) return chmod(path, mode, callback);
+    raised = true;
+    process.once(signal, () => chmod(path, mode, callback));
+    process.kill(process.pid, signal);
+  };
+  Object.assign(nodeFs, { chmod: chmodAfterSignal });
+}
+
+// `supervisedRun.ts` imports `node:fs`, so it loads after the hook.
+const { publishPidRecordOrExit } = await import("./supervisedRun");
 publishPidRecordOrExit("signal preload");
 
 const request = process.env["SIGNAL_REQUEST_FILE"] ?? "";
@@ -24,8 +53,8 @@ const request = process.env["SIGNAL_REQUEST_FILE"] ?? "";
 if (request !== "") {
   // A request watch, not a delay: the test writes the file when the run waits.
   const watch = setInterval(() => {
-    if (!existsSync(request)) return;
-    const signal = readFileSync(request, "utf8").trim();
+    if (!nodeFs.existsSync(request)) return;
+    const signal = nodeFs.readFileSync(request, "utf8").trim();
     if (signal !== "SIGTERM" && signal !== "SIGINT") return;
     clearInterval(watch);
     process.kill(process.pid, signal);

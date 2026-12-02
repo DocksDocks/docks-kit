@@ -5,7 +5,7 @@
  * PI_CODING_AGENT_DIR, and XDG roots each move them. `engineSync` resolves
  * them once, before it takes the folder locks, and the pipeline writes only
  * there.
- * Resolution stays within the environment and filesystem probes so no omp
+ * Resolution stays within the environment and file system probes so no omp
  * subcommand runs under ctx.dryRun.
  *
  * Split: file deploy lives in `ompFileDeploy.ts`, the kit plugin files in
@@ -43,13 +43,7 @@ export interface OmpWriteFolders {
 
 /** The omp paths of the run context `ctx`, from the environment and the XDG data root probe. */
 const currentOmpPaths = (ctx: Ctx) =>
-  bridgeSync("ompPaths", () =>
-    ompPaths({
-      home: ctx.home,
-      env: process.env,
-      platform: ctx.services.platform.raw(),
-    }),
-  );
+  ompPaths({ home: ctx.home, env: process.env, platform: ctx.services.platform.raw() });
 
 /**
  * Resolve the omp paths of this run. `engineSync` resolves them once, under
@@ -65,8 +59,10 @@ export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
 
 /**
  * Run the omp pipeline in `folders`, the folders that `engineSync` resolved
- * and locked. Each pass that a later child of plan #290 moves runs through
- * the bridge, so an interrupt waits until the pass settles.
+ * and locked. The passes are Effect code; only their calls into code that a
+ * later child of plan #290 moves run through the bridge (`bunBootstrap` here,
+ * the logger, the atomic writer, the dependency probes, and the omp
+ * children inside the passes), so an interrupt waits until that call settles.
  */
 export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders) {
   const ctx = yield* EngineContext;
@@ -74,45 +70,45 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
 
   const { paths } = folders;
   const agentDir = paths.agentDir;
-  if (!ctx.dryRun) yield* bridgeSync("ensureDirectory", () => ensureDirectory(agentDir));
+  if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 
-  yield* bridgeSync("syncWholeFile AGENTS.md", () =>
-    syncWholeFile(
-      ctx,
-      "SoT/.omp/AGENTS.md",
-      p(agentDir, "AGENTS.md"),
-      "omp AGENTS.md already in sync",
-      "omp AGENTS.md synced",
-    ),
+  yield* syncWholeFile(
+    ctx,
+    "SoT/.omp/AGENTS.md",
+    p(agentDir, "AGENTS.md"),
+    "omp AGENTS.md already in sync",
+    "omp AGENTS.md synced",
   );
-  yield* bridgeSync("syncWholeFile mcp.json", () =>
-    syncWholeFile(
-      ctx,
-      "SoT/.omp/mcp.json",
-      p(agentDir, "mcp.json"),
-      "omp mcp.json already in sync",
-      "omp mcp.json synced",
-    ),
+  yield* syncWholeFile(
+    ctx,
+    "SoT/.omp/mcp.json",
+    p(agentDir, "mcp.json"),
+    "omp mcp.json already in sync",
+    "omp mcp.json synced",
   );
   const configFile = p(agentDir, "config.yml");
-  const configBackedUp = yield* bridgeSync("syncMergedYaml config.yml", () =>
-    syncMergedYaml(ctx, "SoT/.omp/config.yml", configFile, mergeOmpConfig),
+  const configBackedUp = yield* syncMergedYaml(
+    ctx,
+    "SoT/.omp/config.yml",
+    configFile,
+    mergeOmpConfig,
   );
   // mergeOmpConfig is additive, so the prune must run on the merged result.
-  yield* bridgeSync("syncOmpRemovals", () => syncOmpRemovals(ctx, configFile, configBackedUp));
+  yield* syncOmpRemovals(ctx, configFile, configBackedUp);
   const modelsFile = p(agentDir, "models.yml");
-  const modelsBackedUp = yield* bridgeSync("syncMergedYaml models.yml", () =>
-    syncMergedYaml(ctx, "SoT/.omp/models.yml", modelsFile, mergeOmpModels),
+  const modelsBackedUp = yield* syncMergedYaml(
+    ctx,
+    "SoT/.omp/models.yml",
+    modelsFile,
+    mergeOmpModels,
   );
-  yield* bridgeSync("syncOmpModelRemovals", () =>
-    syncOmpModelRemovals(ctx, modelsFile, modelsBackedUp),
-  );
+  yield* syncOmpModelRemovals(ctx, modelsFile, modelsBackedUp);
 
   // The plugin pass links this directory, so the files must exist first. The
   // files deploy also without git: git gates only the omp plugin commands.
-  yield* bridgeSync("syncKitPlugin", () => syncKitPlugin(ctx));
+  yield* syncKitPlugin(ctx);
 
-  const pluginsInstalled = yield* bridgePromise("syncPlugins", () => syncPlugins(ctx, paths));
+  const pluginsInstalled = yield* syncPlugins(ctx, paths);
 
   // omp adopts `$XDG_DATA_HOME/omp` once it exists. When another sync created
   // it during this run, a later omp process uses that root and does not see
@@ -120,7 +116,7 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
   if (!ctx.dryRun) {
     const currentRoot = (yield* currentOmpPaths(ctx)).dataRoot;
     if (currentRoot !== paths.dataRoot) {
-      yield* Effect.sync(() =>
+      yield* bridgeSync("recordFailure", () =>
         recordFailure(
           ctx,
           `omp data root moved to ${currentRoot} during the sync; run docks-kit sync again`,

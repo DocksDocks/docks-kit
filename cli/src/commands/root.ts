@@ -120,7 +120,8 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     }
     const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
     const home = engineHome(process.env);
-    const agentDir = ompPaths({ home, env: process.env, platform: process.platform }).agentDir;
+    const agentDir = (yield* ompPaths({ home, env: process.env, platform: process.platform }))
+      .agentDir;
     // A refusal leaves config.yml unchanged and exits 2; a held lock, a lock
     // that cannot be opened, or a failed read or write exits 1, as a sync does.
     // Each line passes through `printable`: it can quote config.yml or a path.

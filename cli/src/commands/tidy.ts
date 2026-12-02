@@ -2,8 +2,9 @@ import { resolve } from "node:path";
 
 import { Command, Flag } from "effect/cli";
 import { Console, Effect, type FileSystem, Option, Schema } from "effect";
+import type { PlatformError } from "effect/PlatformError";
 
-import { bail, exitOnSignal } from "../engine";
+import { bail, exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "../engine";
 import { bridgeSync, type LegacyStepFailed } from "../engine-native/bridge";
 import { errorMessage } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
@@ -60,7 +61,7 @@ const planAndApply = Effect.fnUntraced(function* (
   perform: boolean,
   inputs: TidyInputs,
   host: TidyHost,
-): Effect.fn.Return<TidyPlan, LegacyStepFailed, FileSystem.FileSystem> {
+): Effect.fn.Return<TidyPlan, LegacyStepFailed | PlatformError, FileSystem.FileSystem> {
   const plan = yield* planTidy(inputs, host);
   for (const action of plan.actions) {
     yield* Console.log(`${actionVerb(action)} ${actionSubject(action)}: ${action.reason}`);
@@ -109,7 +110,7 @@ const planAndApplyUnderLock = Effect.fnUntraced(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   TidyPlan | undefined,
-  LegacyStepFailed | TidyLockFailed,
+  LegacyStepFailed | PlatformError | TidyLockFailed,
   FileSystem.FileSystem
 > {
   const path = tidyApplyLockPath(inputs.home);
@@ -143,7 +144,11 @@ export const runTidy = Effect.fn("runTidy")(function* (
   options: TidyOptions,
   inputs: TidyInputs,
   host: TidyHost,
-): Effect.fn.Return<void, LegacyStepFailed | TidyLockFailed, FileSystem.FileSystem> {
+): Effect.fn.Return<
+  void,
+  LegacyStepFailed | PlatformError | TidyLockFailed,
+  FileSystem.FileSystem
+> {
   const plan = options.apply
     ? yield* planAndApplyUnderLock(inputs, host)
     : yield* planAndApply(false, inputs, host);
@@ -158,13 +163,13 @@ export const runTidy = Effect.fn("runTidy")(function* (
 /**
  * Resolve the inputs and run tidy inside `exitOnSignal`: a SIGINT or SIGTERM
  * exits with 130 at once, except inside the apply, which defers it. A typed
- * failure ends the command as a defect of its original cause, so the runtime
- * prints it and exits 1.
+ * failure ends the command as a defect of its original cause (the Node error
+ * of a failed file operation), so the runtime prints it and exits 1.
  */
 export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config) =>
   Effect.scoped(
     Effect.gen(function* () {
-      yield* exitOnSignal;
+      yield* exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES);
       const host = defaultTidyHost();
       const home = yield* bridgeSync("engineHome", () => engineHome());
       let repository: string | undefined;
