@@ -5,8 +5,9 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
-import { Context, Duration, Effect, Layer, Predicate } from "effect";
+import { Context, Duration, Effect, FileSystem, Layer, Predicate } from "effect";
 
+import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
 import { createScratchDir, scratchRoot } from "../engine-native/scratch";
 import { FileError, SpawnError, type RepositoryInfo } from "./types";
@@ -179,14 +180,24 @@ export class PlanFiles extends Context.Service<
 >()("docks-kit/plan/PlanFiles") {
   static readonly layer = Layer.effect(
     PlanFiles,
-    Effect.sync(() =>
+    Effect.map(FileSystem.FileSystem, (fileSystem) =>
       PlanFiles.of({
         entry: (path) => fileOperation(() => checkoutEntry(path)),
         readBytes: (path) => unlessMissing(() => fs.readFileSync(path)),
         linkTarget: (path) => unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),
         symlink: (target, path) => fileOperation(() => fs.symlinkSync(target, path)),
+        // The folder is made through the Effect `FileSystem`; each failure keeps its message and its errno code.
         scratchFolder: (label) =>
-          fileOperation(() => createScratchDir(scratchRoot(engineHome()), label)),
+          createScratchDir(scratchRoot(engineHome()), label).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.mapError((error) => {
+              const cause = error._tag === "PlatformError" ? nodeError(error) : undefined;
+              return new FileError({
+                message: cause === undefined ? error.message : errorMessage(cause),
+                code: errorCode(error._tag === "ScratchOperationFailed" ? error.cause : cause),
+              });
+            }),
+          ),
         removeFolder: (path) =>
           fileOperation(() => fs.rmSync(path, { recursive: true, force: true })),
         ensurePrivateDirectory: (path) =>

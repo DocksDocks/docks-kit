@@ -5,8 +5,8 @@ import { Console, Effect, type FileSystem, Option, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { bail } from "../engine";
-import { bridgeSync, type LegacyStepFailed } from "../engine-native/bridge";
 import { errorMessage } from "../engine-native/errorText";
+import type { ProcessStopFailed } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { releaseKitLock, tryAcquireKitLock } from "../engine-native/kitLock";
 import { scratchRoot, tidyApplyLockPath } from "../engine-native/scratch";
@@ -62,7 +62,7 @@ const planAndApply = Effect.fnUntraced(function* (
   perform: boolean,
   inputs: TidyInputs,
   host: TidyHost,
-): Effect.fn.Return<TidyPlan, LegacyStepFailed | PlatformError, FileSystem.FileSystem> {
+): Effect.fn.Return<TidyPlan, ProcessStopFailed | PlatformError, FileSystem.FileSystem> {
   const plan = yield* planTidy(inputs, host);
   for (const action of plan.actions) {
     yield* Console.log(`${actionVerb(action)} ${actionSubject(action)}: ${action.reason}`);
@@ -111,7 +111,7 @@ const planAndApplyUnderLock = Effect.fnUntraced(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   TidyPlan | undefined,
-  LegacyStepFailed | PlatformError | TidyLockFailed,
+  ProcessStopFailed | PlatformError | TidyLockFailed,
   FileSystem.FileSystem
 > {
   const path = tidyApplyLockPath(inputs.home);
@@ -147,7 +147,7 @@ export const runTidy = Effect.fn("runTidy")(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   void,
-  LegacyStepFailed | PlatformError | TidyLockFailed,
+  ProcessStopFailed | PlatformError | TidyLockFailed,
   FileSystem.FileSystem
 > {
   const plan = options.apply
@@ -171,8 +171,8 @@ export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config
   Effect.scoped(
     Effect.gen(function* () {
       yield* exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES);
-      const host = defaultTidyHost();
-      const home = yield* bridgeSync("engineHome", () => engineHome());
+      const host = yield* defaultTidyHost;
+      const home = engineHome();
       let repository: string | undefined;
       if (Option.isSome(config.repo)) {
         const typed = config.repo.value;

@@ -8,7 +8,8 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Result } from "effect";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -22,7 +23,8 @@ import {
   type OmpBashRule,
 } from "../lib/ompBashPatterns";
 
-const SOT_TEXT = readFileSync(join(kitHome(), "SoT", ".omp", "config.yml"), "utf8");
+const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
+const SOT_TEXT = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
 
 function isApproval(value: unknown): value is OmpApproval {
   return value === "allow" || value === "prompt" || value === "deny";

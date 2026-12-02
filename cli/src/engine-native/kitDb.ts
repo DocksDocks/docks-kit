@@ -1,13 +1,16 @@
 /**
  * Per-machine kit store at ~/.docks-kit/kit.db. This module is the only code
  * that opens the database: it applies the schema migrations and serves the
- * network lookup cache.
+ * network lookup cache. Each open handle is a scoped resource of `withKitDb`;
+ * each `node:sqlite` call runs in `Effect.try` with a typed failure.
  */
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { Effect, Exit, FileSystem, Schema } from "effect";
 
 import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
+import { errorMessage } from "./errorText";
 import { p } from "./exec";
+import { pathExists } from "./fileText";
 
 /**
  * Append-only. Never edit or reorder a shipped entry. A release that changes the
@@ -37,114 +40,156 @@ CREATE TABLE cache_entry (
 
 export const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
 
-export class KitDbTooNewError extends Error {}
+/** The store uses a schema that is newer than this kit knows; `message` tells the user to upgrade. */
+export class KitDbTooNew extends Schema.TaggedError<
+  KitDbTooNew,
+  { readonly brand: unique symbol }
+>()("KitDbTooNew", { message: Schema.String }) {}
+
+/** A `node:sqlite` call failed; `message` is the message of its error, which `cause` keeps. */
+export class KitDbFailed extends Schema.TaggedError<
+  KitDbFailed,
+  { readonly brand: unique symbol }
+>()("KitDbFailed", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/** Run the `node:sqlite` call `run`; a throw fails with `KitDbFailed`. */
+const sqlite = <A>(run: () => A) =>
+  Effect.try({
+    try: run,
+    catch: (cause) => new KitDbFailed({ message: errorMessage(cause), cause }),
+  });
 
 export function kitDbFile(home: string): string {
   return p(home, ".docks-kit", "kit.db");
 }
 
-function userVersion(db: DatabaseSync): number {
-  const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
-  return typeof version === "number" ? version : 0;
-}
-
-/** Run fn inside BEGIN IMMEDIATE; roll back and rethrow on any error. */
-export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // SQLite already rolled back (for example on SQLITE_FULL); keep the original error.
-    }
-    throw error;
-  }
-}
-
-function tooNew(version: number): KitDbTooNewError {
-  return new KitDbTooNewError(
-    `~/.docks-kit/kit.db uses schema ${version}; this docks-kit knows schema ${KIT_DB_SCHEMA_VERSION}. Upgrade docks-kit (docks-kit update).`,
-  );
-}
-
-/** Returns true when this call applied migrations. */
-function migrate(db: DatabaseSync): boolean {
-  const current = userVersion(db);
-  if (current > KIT_DB_SCHEMA_VERSION) throw tooNew(current);
-  if (current === KIT_DB_SCHEMA_VERSION) return false;
-  return inTransaction(db, () => {
-    // Another process, possibly a newer kit, can migrate between the first
-    // read and the lock; never lower its version.
-    const locked = userVersion(db);
-    if (locked > KIT_DB_SCHEMA_VERSION) throw tooNew(locked);
-    if (locked === KIT_DB_SCHEMA_VERSION) return false;
-    for (const sql of MIGRATIONS.slice(locked)) db.exec(sql);
-    db.exec(`PRAGMA user_version = ${KIT_DB_SCHEMA_VERSION}`);
-    return true;
+const userVersion = (db: DatabaseSync) =>
+  sqlite(() => {
+    const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
+    return typeof version === "number" ? version : 0;
   });
-}
 
 /**
- * Open kit.db, migrate it, and run fn. A read without kit.db creates nothing
- * and returns undefined.
+ * Run `use` inside `BEGIN IMMEDIATE`: commit after a success; roll back after
+ * a failure or an interrupt, and keep the original failure. The begin, the
+ * commit, and the rollback are not interrupted.
  */
-export function withKitDb<T>(
+export const inTransaction = <A, E, R>(db: DatabaseSync, use: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      yield* sqlite(() => db.exec("BEGIN IMMEDIATE"));
+      const exit = yield* Effect.exit(restore(use));
+      if (Exit.isSuccess(exit)) {
+        yield* sqlite(() => db.exec("COMMIT"));
+        return exit.value;
+      }
+      // SQLite can roll back by itself (for example on SQLITE_FULL); keep the original failure.
+      yield* sqlite(() => db.exec("ROLLBACK")).pipe(Effect.ignore);
+      return yield* exit;
+    }),
+  );
+
+const tooNew = (version: number): KitDbTooNew =>
+  new KitDbTooNew({
+    message: `~/.docks-kit/kit.db uses schema ${version}; this docks-kit knows schema ${KIT_DB_SCHEMA_VERSION}. Upgrade docks-kit (docks-kit update).`,
+  });
+
+/** Succeeds with true when this call applied migrations. */
+const migrate = Effect.fnUntraced(function* (db: DatabaseSync) {
+  const current = yield* userVersion(db);
+  if (current > KIT_DB_SCHEMA_VERSION) return yield* tooNew(current);
+  if (current === KIT_DB_SCHEMA_VERSION) return false;
+  return yield* inTransaction(
+    db,
+    Effect.gen(function* () {
+      // Another process, possibly a newer kit, can migrate between the first
+      // read and the lock; never lower its version.
+      const locked = yield* userVersion(db);
+      if (locked > KIT_DB_SCHEMA_VERSION) return yield* tooNew(locked);
+      if (locked === KIT_DB_SCHEMA_VERSION) return false;
+      yield* sqlite(() => {
+        for (const sql of MIGRATIONS.slice(locked)) db.exec(sql);
+        db.exec(`PRAGMA user_version = ${KIT_DB_SCHEMA_VERSION}`);
+      });
+      return true;
+    }),
+  );
+});
+
+/**
+ * Open kit.db, migrate it, and run `use`. A read without kit.db creates
+ * nothing and gives undefined. The handle is a scoped resource: its release
+ * checkpoints after a successful write or migration and then closes the
+ * handle, and a failed checkpoint or close fails with `KitDbFailed`.
+ */
+export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
   home: string,
   access: "read" | "write",
-  fn: (db: DatabaseSync) => T,
-): T | undefined {
+  use: (db: DatabaseSync) => Effect.Effect<A, E, R>,
+) {
+  const fs = yield* FileSystem.FileSystem;
   const file = kitDbFile(home);
-  if (access === "read" && !existsSync(file)) return undefined;
+  const exists = yield* pathExists(file);
+  if (access === "read" && !exists) return undefined;
 
   const directory = p(home, ".docks-kit");
   // A read of an existing kit.db changes no permissions. SQLite still opens
   // it read-write in WAL mode, so a read can need write access; the cache
   // readers treat a failed read as a miss.
-  const secure = access === "write" || !existsSync(file);
+  const secure = access === "write" || !exists;
   if (secure) {
     // `mode` applies only when mkdir creates the path, so an existing permissive
     // ~/.docks-kit would keep its mode.
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    chmodSync(directory, 0o700);
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    yield* fs.chmod(directory, 0o700);
   }
 
-  const db = new DatabaseSync(file);
-  try {
-    // SQLite gives the -wal and -shm files the mode of the main file.
-    if (secure && process.platform !== "win32") chmodSync(file, 0o600);
-    // busy_timeout first: the switch to WAL needs a lock.
-    db.exec(
-      "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
-    );
-    const migrated = migrate(db);
-    const result = fn(db);
-    // Fold the WAL into kit.db so a copy of kit.db alone holds every row.
-    // A read can migrate too, so it checkpoints after a migration.
-    if (access === "write" || migrated) {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    }
-    return result;
-  } finally {
-    db.close();
-  }
-}
+  let migrated = false;
+  return yield* Effect.acquireUseRelease(
+    sqlite(() => new DatabaseSync(file)),
+    (db) =>
+      Effect.gen(function* () {
+        // SQLite gives the -wal and -shm files the mode of the main file.
+        if (secure && process.platform !== "win32") yield* fs.chmod(file, 0o600);
+        // busy_timeout first: the switch to WAL needs a lock.
+        yield* sqlite(() =>
+          db.exec(
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+          ),
+        );
+        migrated = yield* migrate(db);
+        return yield* use(db);
+      }),
+    (db, exit) => {
+      // Fold the WAL into kit.db so a copy of kit.db alone holds every row.
+      // A read can migrate too, so it checkpoints after a migration.
+      const checkpoint =
+        Exit.isSuccess(exit) && (access === "write" || migrated)
+          ? sqlite(() => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+          : Effect.void;
+      // The handle closes also after a failed checkpoint; a failed close wins, as `finally` did.
+      return Effect.exit(checkpoint).pipe(
+        Effect.flatMap((checked) =>
+          Effect.andThen(
+            sqlite(() => db.close()),
+            checked,
+          ),
+        ),
+      );
+    },
+  );
+});
 
 // A new kit release refetches every cached row.
 const CACHE_FINGERPRINT = GENERATED_PACKAGE_VERSION;
 
-/** Return a fresh cached payload; every failure is a miss. */
-export function readCache(
-  home: string,
-  key: string,
-  maxAgeMs: number,
-  now: number,
-): string | undefined {
-  try {
-    return withKitDb(home, "read", (db) => {
+/** A fresh cached payload; every failure is a miss. */
+export const readCache = (home: string, key: string, maxAgeMs: number, now: number) =>
+  withKitDb(home, "read", (db) =>
+    sqlite(() => {
       const row = db
         .prepare("SELECT fingerprint, fetched_at, payload FROM cache_entry WHERE key = ?")
         .get(key);
@@ -154,25 +199,24 @@ export function readCache(
       if (typeof fetchedAt !== "number" || typeof payload !== "string") return undefined;
       const age = now - fetchedAt;
       return age >= 0 && age <= maxAgeMs ? payload : undefined;
-    });
-  } catch {
-    return undefined;
-  }
-}
+    }),
+  ).pipe(Effect.orElseSucceed(() => undefined));
 
 /** Store a successful lookup; a failed write does nothing. */
-export function writeCache(home: string, key: string, payload: string, now: number): void {
-  try {
-    withKitDb(home, "write", (db) =>
-      inTransaction(db, () => {
-        db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
-        db.prepare(
-          `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
+export const writeCache = (home: string, key: string, payload: string, now: number) =>
+  withKitDb(
+    home,
+    "write",
+    (db) =>
+      inTransaction(
+        db,
+        sqlite(() => {
+          db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
+          db.prepare(
+            `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload`,
-        ).run(key, CACHE_FINGERPRINT, now, payload);
-      }),
-    );
-  } catch {
+          ).run(key, CACHE_FINGERPRINT, now, payload);
+        }),
+      ),
     // The cache is an optimization; the next run fetches again.
-  }
-}
+  ).pipe(Effect.ignore);

@@ -1,39 +1,56 @@
 import { Command, Flag } from "effect/cli";
 import { Effect } from "effect";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { engine } from "../engine";
-import { spawnHost } from "../engine-native/exec";
+import { bail, engine } from "../engine";
+import { HostProcess } from "../engine-native/exec";
+import { pathExists } from "../engine-native/fileText";
 import type { Logger } from "../engine-native/logger";
 import { kitHome } from "../kitHome";
 import { LoggerService } from "../services";
 
-/** Best-effort update autodetection: nudge (never block, never fail) when
- * the kit checkout is behind its upstream. Silent on detached HEADs, no
- * upstream, no network, no git. git starts through spawnHost, so a Windows
- * host never runs a `git.exe` from the current directory. */
-export const updateNudge = (logger: Logger): void => {
-  try {
-    const home = kitHome();
-    if (!existsSync(join(home, ".git"))) return;
-    if (
-      spawnHost("git", ["-C", home, "fetch", "--quiet"], { stdio: "ignore", timeout: 4000 })
-        .status !== 0
-    )
-      return;
-    const res = spawnHost("git", ["-C", home, "rev-list", "--count", "HEAD..@{u}"], {
-      stdio: ["ignore", "pipe", "ignore"],
+/**
+ * Best-effort update autodetection: nudge (never block, never fail) when the
+ * kit checkout is behind its upstream. Silent on detached HEADs, no upstream,
+ * no network, no git. git starts through the process service in the group of
+ * the CLI (`"shared"`), so a Windows host never runs a `git.exe` from the
+ * current directory and an interrupt stops git. The exit status of the fetch
+ * decides, as with `spawnSync`: a fetch that the 4 s deadline stops but that
+ * exits 0 still goes on to `rev-list`. A value that the host cannot encode
+ * exits 2; a failed stop of git is a warning, and the sync goes on.
+ */
+export const updateNudge = Effect.fn("updateNudge")(
+  function* (logger: Logger) {
+    const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
+    if (home === undefined || !(yield* pathExists(join(home, ".git")))) return;
+    const hostProcess = yield* HostProcess;
+    const fetch = yield* hostProcess.run("git", ["-C", home, "fetch", "--quiet"], {
+      stdio: "ignore",
+      timeoutMs: 4000,
+      group: "shared",
+      // At its deadline on Windows the fetch is not waited for: the nudge must not block the sync.
+      writer: false,
     });
-    const behind = (res.stdout ?? "").trim();
-    if (res.status === 0 && behind !== "" && behind !== "0") {
-      logger.warn(
+    if (fetch.exitCode !== 0) return;
+    const res = yield* hostProcess.run("git", ["-C", home, "rev-list", "--count", "HEAD..@{u}"], {
+      stdio: ["ignore", "pipe", "ignore"],
+      group: "shared",
+      writer: false,
+    });
+    const behind = res.stdout.trim();
+    if (res.exitCode === 0 && behind !== "" && behind !== "0") {
+      yield* logger.warn(
         `kit checkout is ${behind} commit(s) behind its upstream — run: docks-kit update`,
       );
     }
-  } catch {
-    // nudge only — a sync must never fail because the update check did
-  }
-};
+  },
+  (nudge, logger) =>
+    nudge.pipe(
+      Effect.catchTags({
+        HostArgumentRefused: (refused) => bail(refused.message, 2),
+        ProcessStopFailed: (failed) => logger.warn(failed.message),
+      }),
+    ),
+);
 
 const dryRun = Flag.Boolean("dry-run").pipe(
   Flag.withDescription("Preview without applying"),
@@ -60,8 +77,7 @@ export const syncCommand = Command.make(
       // Not on --dry-run: the nudge's git fetch writes FETCH_HEAD/remote
       // refs, and a preview command must not mutate the checkout.
       if (!config.dryRun) {
-        const logger = yield* LoggerService;
-        yield* Effect.sync(() => updateNudge(logger));
+        yield* updateNudge(yield* LoggerService);
       }
       yield* engine(args);
     }),

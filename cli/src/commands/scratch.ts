@@ -4,6 +4,8 @@ import { Argument, Command } from "effect/cli";
 import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
+import { errorMessage } from "../engine-native/errorText";
+import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
 import {
   allowedRemovalRoots,
@@ -28,12 +30,11 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
         const [label, ...rest] = config.operands;
         if (label === undefined || rest.length > 0)
           return yield* bail("scratch new needs one label");
-        let created: string;
-        try {
-          created = createScratchDir(scratchRoot(home), label);
-        } catch (cause) {
-          return yield* bail(cause instanceof Error ? cause.message : String(cause));
-        }
+        const created = yield* createScratchDir(scratchRoot(home), label).pipe(
+          Effect.catch((error) =>
+            bail(error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message),
+          ),
+        );
         yield* Console.log(created);
         return;
       }
@@ -41,15 +42,16 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
         if (config.operands.length === 0) {
           return yield* bail("scratch remove needs at least one path");
         }
-        const roots = allowedRemovalRoots({
+        // A failed root check ends the command with its Node error, as the thrown error did.
+        const roots = yield* allowedRemovalRoots({
           home,
           scratch: scratchRoot(home),
           tmp: tmpdir(),
           platform: process.platform,
-        });
+        }).pipe(Effect.catchTag("PlatformError", (error) => Effect.die(nodeError(error))));
         let refused = false;
         for (const operand of config.operands) {
-          const outcome = removeTemporaryPath(operand, roots, home);
+          const outcome = yield* removeTemporaryPath(operand, roots, home);
           if (outcome.kind === "removed") {
             yield* Console.log(`removed ${outcome.path}`);
           } else {

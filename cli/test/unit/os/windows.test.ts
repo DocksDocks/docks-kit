@@ -1,3 +1,4 @@
+import { Result } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hostOs, platformName } from "../../../src/engine-native/os";
 
@@ -15,6 +16,10 @@ const setEnv = (values: { ComSpec?: string; SystemRoot?: string }): void => {
 
 beforeEach(() => setEnv({ ComSpec: commandInterpreter }));
 afterEach(() => setEnv(inheritedEnv));
+
+/** The invocation that the Windows host gives for a value that it can encode. */
+const invoked = (executablePath: string, args: ReadonlyArray<string>) =>
+  Result.getOrThrow(hostOs("windows").invoke(executablePath, args));
 
 describe("Windows host OS", () => {
   it("maps the Node platform name", () => {
@@ -59,7 +64,7 @@ describe("Windows host OS", () => {
     ["C:/O'Brien/npx.cmd", String.raw`"C:\O'Brien\npx.cmd ^^^"--version^^^""`],
     ["C:/工具/npx.cmd", String.raw`"C:\工具\npx.cmd ^^^"--version^^^""`],
   ])("normalizes and escapes the Windows command shim path: %s", (path, commandLine) => {
-    expect(hostOs("windows").invoke(path, ["--version"])).toEqual({
+    expect(invoked(path, ["--version"])).toEqual({
       command: commandInterpreter,
       args: ["/d", "/v:off", "/s", "/c", commandLine],
       windowsVerbatimArguments: true,
@@ -80,7 +85,7 @@ describe("Windows host OS", () => {
     ["工具", String.raw`"C:\tools\npx.cmd ^^^"工具^^^""`],
     ["", String.raw`"C:\tools\npx.cmd ^^^"^^^""`],
   ])("escapes a Windows command shim argument: %j", (argument, commandLine) => {
-    expect(hostOs("windows").invoke("C:/tools/npx.cmd", [argument])).toEqual({
+    expect(invoked("C:/tools/npx.cmd", [argument])).toEqual({
       command: commandInterpreter,
       args: ["/d", "/v:off", "/s", "/c", commandLine],
       windowsVerbatimArguments: true,
@@ -88,7 +93,7 @@ describe("Windows host OS", () => {
   });
 
   it("doubles a trailing backslash run so the next argument stays separate", () => {
-    expect(hostOs("windows").invoke("C:/tools/npx.cmd", ["C:\\dir\\\\", "--flag"])).toEqual({
+    expect(invoked("C:/tools/npx.cmd", ["C:\\dir\\\\", "--flag"])).toEqual({
       command: commandInterpreter,
       args: [
         "/d",
@@ -110,7 +115,7 @@ describe("Windows host OS", () => {
     ["C:/Program Files/nodejs/npm.cmd", String.raw`C:\Program^ Files\nodejs\npm.cmd`],
     ["C:/project/bin/foo.bat", String.raw`C:\project\bin\foo.bat`],
   ])("double-escapes cmd metacharacters for the batch target %s", (path, escapedPath) => {
-    expect(hostOs("windows").invoke(path, ["a & b"])).toEqual({
+    expect(invoked(path, ["a & b"])).toEqual({
       command: commandInterpreter,
       args: ["/d", "/v:off", "/s", "/c", `"${escapedPath} ^^^"a^^^ ^^^&^^^ b^^^""`],
       windowsVerbatimArguments: true,
@@ -149,16 +154,18 @@ describe("Windows host OS", () => {
       'argument "line\\nbreak" contains a line feed (LF), which cannot be escaped on a cmd command line; the caller must pass the value another way.',
     ],
   ])("rejects %s", (_label, executablePath, args, message) => {
-    expect(() => hostOs("windows").invoke(executablePath, args)).toThrowError(new Error(message));
+    const refused = hostOs("windows").invoke(executablePath, args);
+    expect(Result.isFailure(refused) ? refused.failure : undefined).toMatchObject({
+      _tag: "HostArgumentRefused",
+      message,
+    });
   });
 
   it("invokes an executable directly with its arguments untouched", () => {
-    expect(hostOs("windows").invoke("C:/tools/bun.exe", ['a "quoted" value', "a & b", ""])).toEqual(
-      {
-        command: "C:/tools/bun.exe",
-        args: ['a "quoted" value', "a & b", ""],
-      },
-    );
+    expect(invoked("C:/tools/bun.exe", ['a "quoted" value', "a & b", ""])).toEqual({
+      command: "C:/tools/bun.exe",
+      args: ['a "quoted" value', "a & b", ""],
+    });
   });
 
   it.each([
@@ -183,6 +190,6 @@ describe("Windows host OS", () => {
     setEnv(environment);
 
     // A pathless interpreter would let the parent's current directory win.
-    expect(hostOs("windows").invoke("C:/tools/npx.cmd", ["--version"]).command).toBe(expected);
+    expect(invoked("C:/tools/npx.cmd", ["--version"]).command).toBe(expected);
   });
 });

@@ -25,7 +25,7 @@ import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
 import { rootCommand } from "../../src/commands/root";
-import { acquireKitLock, releaseKitLock, type KitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import {
   FAST_ON_TIER,
   OmpYamlReader,
@@ -656,10 +656,10 @@ function fastHome(waitMs: string): { readonly home: string; readonly agentDir: s
 }
 
 /** Take the lock at `path` as another run does, or throw when it is held. */
-async function takeLock(path: string, privateDirectory: boolean): Promise<KitLock> {
-  const held = await acquireKitLock(path, { waitMs: 0, privateDirectory });
-  if (held.kind !== "acquired") throw new Error(`expected a free lock at ${path}`);
-  return held.lock;
+function takeLock(path: string, privateDirectory: boolean): KitLock {
+  const held = tryAcquireKitLock(path, { privateDirectory });
+  if (held === undefined) throw new Error(`expected a free lock at ${path}`);
+  return held;
 }
 
 function heldLine(lock: string): string {
@@ -674,7 +674,7 @@ describe("--fast under the folder lock", () => {
     const configPath = join(agentDir, "config.yml");
     writeFileSync(configPath, CONFIG);
     const lock = join(agentDir, FOLDER_LOCK);
-    const held = await takeLock(lock, false);
+    const held = takeLock(lock, false);
 
     try {
       const run = await runRoot(["--fast"]);
@@ -693,7 +693,7 @@ describe("--fast under the folder lock", () => {
     const configPath = join(agentDir, "config.yml");
     writeFileSync(configPath, CONFIG);
     const lock = syncLockPath(home);
-    const held = await takeLock(lock, true);
+    const held = takeLock(lock, true);
 
     try {
       const run = await runRoot(["--fast"]);
@@ -710,7 +710,7 @@ describe("--fast under the folder lock", () => {
     // A long wait: a run that waits for the home lock is still waiting when the folder appears.
     const { home, agentDir } = fastHome("10000");
     const configPath = join(agentDir, "config.yml");
-    const homeLock = await takeLock(syncLockPath(home), true);
+    const homeLock = takeLock(syncLockPath(home), true);
     let folderLock: KitLock | undefined;
 
     try {
@@ -722,7 +722,7 @@ describe("--fast under the folder lock", () => {
       // A sync of another home that shares the folder creates it and holds its lock.
       mkdirSync(agentDir, { recursive: true });
       writeFileSync(configPath, CONFIG);
-      folderLock = await takeLock(join(agentDir, FOLDER_LOCK), false);
+      folderLock = takeLock(join(agentDir, FOLDER_LOCK), false);
       releaseKitLock(homeLock);
       const run = await pending;
 
@@ -744,14 +744,14 @@ describe("--fast under the folder lock", () => {
     mkdirSync(agentDir, { recursive: true });
     const configPath = join(agentDir, "config.yml");
     writeFileSync(configPath, CONFIG);
-    const homeLock = await takeLock(syncLockPath(home), true);
+    const homeLock = takeLock(syncLockPath(home), true);
     const lock = join(agentDir, FOLDER_LOCK);
     let folderLock: KitLock | undefined;
 
     try {
       const pending = runRoot(["--fast"]);
       await sleepMs(200);
-      folderLock = await takeLock(lock, false);
+      folderLock = takeLock(lock, false);
       releaseKitLock(homeLock);
       const run = await pending;
 

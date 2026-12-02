@@ -1,7 +1,7 @@
 import { CliError } from "effect/cli";
 import { Cause, Console, Effect } from "effect";
 import { runEngineNative, type EngineFailure } from "./engine-native";
-import { failureText } from "./engine-native/bridge";
+import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
 import { targetForHost } from "./engine-native/os/targets";
 import { exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "./engine-native/signalGuard";
@@ -24,7 +24,7 @@ const requireSupportedHost = () => {
 };
 
 /**
- * The text of a failed run. A bridged step, the kit home, a YAML failure, a
+ * The text of a failed run. A logger write, the kit home, a YAML failure, a
  * removal of the kit plugin prune, and the Bun installer folder keep the
  * message that they captured when they failed, so the cause is not read
  * again; a lock failure and a file operation give the message of their Node
@@ -32,12 +32,13 @@ const requireSupportedHost = () => {
  */
 const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
-    case "LegacyStepFailed":
     case "KitHomeInvalid":
     case "OmpYamlInvalid":
     case "PluginFolderRemoveFailed":
     case "PluginFileRemoveFailed":
     case "BunInstallFolderFailed":
+    case "ProcessStopFailed":
+    case "LoggerWriteFailed":
       return error.message;
     case "LockAcquireError":
       return failureText(error.cause);

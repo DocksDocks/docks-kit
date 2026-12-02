@@ -1,5 +1,7 @@
 // No import from "../exec": exec.ts imports "./os", which evaluates linux and darwin
 // through this module. A slash join keeps the same host-stable path p() would produce.
+import { Result } from "effect";
+
 import type { HintedTool, HostOs } from "./types";
 
 /** Package-manager hints for the tools a POSIX host installs through its own package manager. */
@@ -17,7 +19,7 @@ export function posixHost(inputs: PosixHostInputs): HostOs {
     id: inputs.id,
     toolchainOs: inputs.toolchainOs,
     executableSuffixes: [""],
-    invoke: (executablePath, args) => ({ command: executablePath, args }),
+    invoke: (executablePath, args) => Result.succeed({ command: executablePath, args }),
     bunExecutableName: "bun",
     // install.sh links the Bun that it used into ~/.local/bin, a folder on non-interactive PATHs.
     bunSearch: [

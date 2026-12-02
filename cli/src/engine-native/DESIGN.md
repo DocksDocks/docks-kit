@@ -144,8 +144,8 @@ Two cross-platform primitives need no platform branch:
 
 - `kitLock.ts` `tryAcquireKitLock`: an SQLite `BEGIN IMMEDIATE` lock, which
   the tidy apply lock and the sync locks take. The OS releases it when the
-  holder process ends, on POSIX and on Windows. The Promise poll
-  `acquireKitLock` is test-only.
+  holder process ends, on POSIX and on Windows. A caller that waits polls it
+  in its own Effect scope (`syncDispatch.ts scopedKitLock`).
 - `processes.ts` `processExited`: `process.kill(pid, 0)` throws ESRCH for an
   exited PID on every host (`kill(2)` on POSIX, libuv `uv_kill` on Windows).
 

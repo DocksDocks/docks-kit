@@ -1,6 +1,8 @@
 import { win32 } from "node:path";
+import { Result } from "effect";
+
 import { p } from "../exec";
-import type { HostOs } from "./types";
+import { HostArgumentRefused, type HostOs, type Invocation } from "./types";
 
 /**
  * Windows shim encoding handles three hazards: Windows argv parsing, cmd
@@ -42,7 +44,11 @@ function escapeArgument(arg: string): string {
   return arg;
 }
 
-function assertCommandLineValue(value: string, kind: "executable path" | "argument"): void {
+/** The refusal of a value that cmd cannot escape, or `undefined` for a value that it can. */
+function commandLineRefusal(
+  value: string,
+  kind: "executable path" | "argument",
+): HostArgumentRefused | undefined {
   const unsupported = value.includes("%")
     ? "percent sign (%)"
     : value.includes("\r")
@@ -50,15 +56,15 @@ function assertCommandLineValue(value: string, kind: "executable path" | "argume
       : value.includes("\n")
         ? "line feed (LF)"
         : undefined;
-  if (unsupported === undefined) return;
+  if (unsupported === undefined) return undefined;
 
   const executablePercentHint =
     kind === "executable path" && unsupported === "percent sign (%)"
       ? " The tool must be reached through its .exe or moved out of a directory whose name contains a percent sign."
       : "";
-  throw new Error(
-    `${kind} ${JSON.stringify(value)} contains a ${unsupported}, which cannot be escaped on a cmd command line; the caller must pass the value another way.${executablePercentHint}`,
-  );
+  return new HostArgumentRefused({
+    message: `${kind} ${JSON.stringify(value)} contains a ${unsupported}, which cannot be escaped on a cmd command line; the caller must pass the value another way.${executablePercentHint}`,
+  });
 }
 
 /**
@@ -75,17 +81,25 @@ function commandInterpreter(environment: NodeJS.ProcessEnv = process.env): strin
   return win32.join(root, "System32", "cmd.exe");
 }
 
-function commandShimInvocation(executablePath: string, args: ReadonlyArray<string>) {
-  assertCommandLineValue(executablePath, "executable path");
-  for (const arg of args) assertCommandLineValue(arg, "argument");
+function commandShimInvocation(
+  executablePath: string,
+  args: ReadonlyArray<string>,
+): Result.Result<Invocation, HostArgumentRefused> {
+  const refused =
+    commandLineRefusal(executablePath, "executable path") ??
+    args.reduce<HostArgumentRefused | undefined>(
+      (found, arg) => found ?? commandLineRefusal(arg, "argument"),
+      undefined,
+    );
+  if (refused !== undefined) return Result.fail(refused);
 
   const normalizedPath = win32.normalize(executablePath);
   const commandLine = [escapeCommand(normalizedPath), ...args.map(escapeArgument)].join(" ");
-  return {
+  return Result.succeed({
     command: commandInterpreter(),
     args: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],
     windowsVerbatimArguments: true,
-  } as const;
+  });
 }
 
 // Host module for the windows-x64 target admitted in os/targets.ts.
@@ -96,7 +110,7 @@ export const windows: HostOs = {
   invoke: (executablePath, args) =>
     /\.(?:cmd|bat)$/i.test(executablePath)
       ? commandShimInvocation(executablePath, args)
-      : { command: executablePath, args },
+      : Result.succeed({ command: executablePath, args }),
   bunExecutableName: "bun.exe",
   bunSearch: [
     { base: "bunRoot", rest: ["bin", "bun.exe"] },

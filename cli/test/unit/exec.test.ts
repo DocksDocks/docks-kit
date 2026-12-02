@@ -1,11 +1,18 @@
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { Effect, Exit, Fiber } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { captureWithin, processFailureSummary, spawnProcess } from "../../src/engine-native/exec";
+import {
+  captureWithin,
+  HostProcess,
+  PROCESS_STOP_GRACE_MS,
+  processFailureSummary,
+  type ProcessOptions,
+} from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -13,6 +20,16 @@ vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof childProcess>();
   return { ...original, spawn: vi.fn(original.spawn) };
 });
+
+const POSIX = process.platform !== "win32";
+const { spawn: realSpawn } = await vi.importActual<typeof childProcess>("node:child_process");
+
+/** `command args` through the live process service. */
+const run = (command: string, args: ReadonlyArray<string>, options?: ProcessOptions) =>
+  Effect.gen(function* () {
+    const hostProcess = yield* HostProcess;
+    return yield* hostProcess.run(command, args, options);
+  }).pipe(Effect.provide(HostProcess.layer));
 
 /**
  * Whether `pid` still runs. A killed orphan can stay a zombie until an init
@@ -30,6 +47,16 @@ function isRunning(pid: number): boolean {
     return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
   } catch {
     return false;
+  }
+}
+
+/** Whether a process of the group `pgid` runs; a zombie counts until a parent reaps it. */
+function groupRuns(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (cause) {
+    return !(cause instanceof Error && "code" in cause && cause.code === "ESRCH");
   }
 }
 
@@ -62,7 +89,7 @@ const withPath = async <A>(names: ReadonlyArray<string>, use: () => Promise<A>):
   }
 };
 
-describe("spawnProcess host resolution", () => {
+describe("HostProcess host resolution", () => {
   const savedComSpec = process.env["ComSpec"];
 
   beforeEach(() => {
@@ -77,7 +104,7 @@ describe("spawnProcess host resolution", () => {
   it("refuses a name a suffix host cannot resolve instead of spawning it", async () => {
     // An empty PATH, so a runner that happens to hold this name cannot answer.
     const result = await withPath([], () =>
-      spawnProcess("docks-kit-absent-tool", ["--version"], { host: hostOs("windows") }),
+      Effect.runPromise(run("docks-kit-absent-tool", ["--version"], { host: hostOs("windows") })),
     );
 
     expect(result.exitCode).toBeNull();
@@ -87,27 +114,30 @@ describe("spawnProcess host resolution", () => {
   });
 
   it("rejects an unrepresentable argument after resolving a Windows command shim", async () => {
-    const result = await withPath(["docks-kit-probe.cmd"], () =>
-      spawnProcess("docks-kit-probe", ["bad%arg"], { host: hostOs("windows") }),
+    vi.mocked(childProcess.spawn).mockClear();
+    const exit = await withPath(["docks-kit-probe.cmd"], () =>
+      Effect.runPromiseExit(run("docks-kit-probe", ["bad%arg"], { host: hostOs("windows") })),
     );
 
-    expect(result).toMatchObject({
-      exitCode: null,
-      stdout: "",
-      stderr: "",
-      error: expect.objectContaining({
+    expect(Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined).toMatchObject({
+      error: {
+        _tag: "HostArgumentRefused",
         message: expect.stringContaining('argument "bad%arg" contains a percent sign (%)'),
-      }),
+      },
     });
+    // A refused argument spawns nothing.
+    expect(childProcess.spawn).not.toHaveBeenCalled();
   });
 
   it("hands a POSIX host's command through unchanged", async () => {
     // The running interpreter is absolute and present on every host, so the
     // direct-spawn contract is asserted without a PATH lookup.
-    const result = await spawnProcess(process.execPath, ["-e", "process.stdout.write('ok')"], {
-      host: hostOs("linux"),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const result = await Effect.runPromise(
+      run(process.execPath, ["-e", "process.stdout.write('ok')"], {
+        host: hostOs("linux"),
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("ok");
@@ -115,22 +145,23 @@ describe("spawnProcess host resolution", () => {
   });
 
   it("retains the spawn error when a missing executable closes before its deadline", async () => {
-    const result = await spawnProcess(join(tmpdir(), crypto.randomUUID()), [], {
-      host: hostOs("linux"),
-      timeoutMs: 30_000,
-    });
+    const result = await Effect.runPromise(
+      run(join(tmpdir(), crypto.randomUUID()), [], { host: hostOs("linux"), timeoutMs: 30_000 }),
+    );
     expect(result.error).toMatchObject({ code: "ENOENT" });
     expect(result).not.toHaveProperty("timedOut");
   });
 
   it("returns the child's exit status and both captured streams on failure", async () => {
-    const result = await spawnProcess(
-      process.execPath,
-      [
-        "-e",
-        "process.stdout.write('before'); process.stderr.write('failure'); process.exitCode = 4",
-      ],
-      { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"], timeoutMs: 30_000 },
+    const result = await Effect.runPromise(
+      run(
+        process.execPath,
+        [
+          "-e",
+          "process.stdout.write('before'); process.stderr.write('failure'); process.exitCode = 4",
+        ],
+        { host: hostOs("linux"), stdio: ["ignore", "pipe", "pipe"], timeoutMs: 30_000 },
+      ),
     );
 
     expect(result).toStrictEqual({
@@ -141,7 +172,7 @@ describe("spawnProcess host resolution", () => {
   });
 });
 
-describe("spawnProcess time limit", () => {
+describe("HostProcess time limit", () => {
   // captureWithin below uses the real clock; the tree test advances the deadline after both reads.
   const neverCloses = ["-e", "setInterval(() => {}, 1000)"];
 
@@ -164,11 +195,13 @@ describe("spawnProcess time limit", () => {
     vi.mocked(childProcess.spawn).mockClear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const result = spawnProcess(process.execPath, startsGrandchild, {
-        host: hostOs("linux"),
-        stdio: ["ignore", "pipe", "pipe"],
-        timeoutMs: 1000,
-      });
+      const result = Effect.runPromise(
+        run(process.execPath, startsGrandchild, {
+          host: hostOs("linux"),
+          stdio: ["ignore", "pipe", "pipe"],
+          timeoutMs: 1000,
+        }),
+      );
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
       const child = call.value;
@@ -184,7 +217,7 @@ describe("spawnProcess time limit", () => {
           }),
           once(createInterface({ input: child.stderr }), "line", options),
         ]);
-        const completion = Promise.all([result, once(child, "close", options)]);
+        const completion = Promise.all([result, once(child, "exit", options)]);
         vi.advanceTimersByTime(1000);
         const [outcome] = await completion;
         expect(outcome).toStrictEqual({
@@ -194,10 +227,13 @@ describe("spawnProcess time limit", () => {
           stderr: "waiting\n",
         });
         vi.useRealTimers();
-        await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
-          timeout: Math.max(0, deadline - performance.now()),
-        });
-        grandchild = 0;
+        // Windows ends the direct child through its handle; only POSIX ends the whole tree.
+        if (POSIX) {
+          await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
+            timeout: Math.max(0, deadline - performance.now()),
+          });
+          grandchild = 0;
+        }
       } finally {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }
@@ -207,13 +243,236 @@ describe("spawnProcess time limit", () => {
     }
   });
 
+  it.skipIf(!POSIX)(
+    "resolves a bounded probe at its deadline with no wait for the exit of the child",
+    async () => {
+      // The exit and close events of the child are held back, as for a child
+      // that the kernel has not reaped yet; the deadline result must not wait for them.
+      const held: Array<() => void> = [];
+      vi.mocked(childProcess.spawn).mockImplementationOnce(((
+        ...args: Parameters<typeof childProcess.spawn>
+      ) => {
+        const child = realSpawn(...args);
+        const emit = child.emit.bind(child);
+        child.emit = ((event: string, ...rest: Array<unknown>) => {
+          if (event !== "exit" && event !== "close") return emit(event, ...rest);
+          held.push(() => emit(event, ...rest));
+          return true;
+        }) as typeof child.emit;
+        return child;
+      }) as typeof childProcess.spawn);
+      try {
+        const result = await Effect.runPromise(
+          run(process.execPath, neverCloses, { host: hostOs("linux"), timeoutMs: 200 }),
+        );
+        expect(result).toStrictEqual({ exitCode: null, timedOut: true, stdout: "", stderr: "" });
+        expect(held).toEqual([]);
+      } finally {
+        for (const release of held.splice(0)) release();
+      }
+    },
+  );
+
   it("tells a command that does not answer in time from one that answers", async () => {
-    await expect(captureWithin(process.execPath, neverCloses, 200)).resolves.toEqual({
-      kind: "timed-out",
+    const probe = (args: ReadonlyArray<string>, timeoutMs: number) =>
+      Effect.runPromise(
+        captureWithin(process.execPath, args, timeoutMs).pipe(Effect.provide(HostProcess.layer)),
+      );
+    await expect(probe(neverCloses, 200)).resolves.toEqual({ kind: "timed-out" });
+    await expect(probe(["-e", "process.stdout.write('1.2.3\\n')"], 30_000)).resolves.toEqual({
+      kind: "output",
+      stdout: "1.2.3",
     });
-    await expect(
-      captureWithin(process.execPath, ["-e", "process.stdout.write('1.2.3\\n')"], 30_000),
-    ).resolves.toEqual({ kind: "output", stdout: "1.2.3" });
+  });
+});
+
+describe("HostProcess output budget", () => {
+  it("gives ENOBUFS and the output so far past the budget of one pipe", async () => {
+    const result = await Effect.runPromise(
+      run(process.execPath, ["-e", "process.stdout.write('x'.repeat(1_153_434))"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        group: "shared",
+        maxOutputBytes: 1024 * 1024,
+      }),
+    );
+    expect(result.error).toMatchObject({ code: "ENOBUFS" });
+    expect(result.stdout.length).toBe(1024 * 1024);
+  });
+
+  it("keeps a separate budget for each pipe", async () => {
+    const result = await Effect.runPromise(
+      run(
+        process.execPath,
+        [
+          "-e",
+          "process.stdout.write('o'.repeat(614_400)); process.stderr.write('e'.repeat(614_400))",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"], group: "shared", maxOutputBytes: 1024 * 1024 },
+      ),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.exitCode).toBe(0);
+    expect([result.stdout.length, result.stderr.length]).toEqual([614_400, 614_400]);
+  });
+});
+
+/**
+ * A leader that starts a grandchild, both in the group of the leader. Each
+ * writes its pid into `dir` once its `SIGTERM` handler runs, and on `SIGTERM`
+ * runs its handler code. The grandchild shares the stdout pipe of the leader.
+ */
+const groupFixture = (dir: string, onLeaderTerm: string, onGrandchildTerm: string) => {
+  const lifetime = TEST_TIMEOUT_MS * 2;
+  const grandchild = [
+    "const { writeFileSync } = require('node:fs');",
+    `process.on('SIGTERM', () => { ${onGrandchildTerm} });`,
+    `writeFileSync(${JSON.stringify(join(dir, "grandchild"))}, String(process.pid));`,
+    `setTimeout(() => {}, ${lifetime});`,
+  ].join(" ");
+  return [
+    "-e",
+    [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      `spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+      `process.on('SIGTERM', () => { ${onLeaderTerm} });`,
+      `writeFileSync(${JSON.stringify(join(dir, "leader"))}, String(process.pid));`,
+      `setTimeout(() => {}, ${lifetime});`,
+    ].join(" "),
+  ];
+};
+
+// These cases exercise real signals of real processes, so the fixtures keep
+// real timers: a fake clock cannot drive the signal delivery of the kernel.
+describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
+  let dir = "";
+  const pids: Array<number> = [];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "docks-exec-stop-"));
+  });
+
+  afterEach(() => {
+    for (const pid of pids.splice(0)) stopFixtureProcess(pid);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Start the fixture, wait until both processes run their handlers, and give the pids. */
+  const startGroup = async (onLeaderTerm: string, onGrandchildTerm: string) => {
+    const fiber = Effect.runFork(
+      run(process.execPath, groupFixture(dir, onLeaderTerm, onGrandchildTerm), {
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+    const pidOf = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
+    await vi.waitFor(
+      () => {
+        expect(existsSync(join(dir, "leader"))).toBe(true);
+        expect(existsSync(join(dir, "grandchild"))).toBe(true);
+      },
+      { timeout: TEST_TIMEOUT_MS / 2 },
+    );
+    const leader = pidOf("leader");
+    const grandchild = pidOf("grandchild");
+    pids.push(leader, grandchild);
+    return { fiber, leader, grandchild };
+  };
+
+  it("sends SIGTERM to the group and completes after the child and its grandchild exit", async () => {
+    const { fiber, leader, grandchild } = await startGroup(
+      "setTimeout(() => process.exit(0), 300);",
+      "setTimeout(() => process.exit(0), 600);",
+    );
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+
+    expect(isRunning(leader)).toBe(false);
+    expect(isRunning(grandchild)).toBe(false);
+  });
+
+  it("waits for a grandchild that holds the pipes after the leader exited", async () => {
+    const { fiber, leader, grandchild } = await startGroup(
+      "process.exit(0);",
+      "setTimeout(() => process.exit(0), 600);",
+    );
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+
+    expect(isRunning(leader)).toBe(false);
+    expect(isRunning(grandchild)).toBe(false);
+  });
+
+  it("sends SIGKILL to a group that ignores SIGTERM after the grace period", async () => {
+    const { fiber, leader } = await startGroup("", "");
+    const started = performance.now();
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+
+    expect(performance.now() - started).toBeGreaterThanOrEqual(PROCESS_STOP_GRACE_MS - 100);
+    expect(groupRuns(leader)).toBe(false);
+  });
+});
+
+describe.skipIf(!POSIX)("HostProcess shared group", () => {
+  let dir = "";
+  let grandchild = 0;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "docks-exec-shared-"));
+  });
+
+  afterEach(() => {
+    stopFixtureProcess(grandchild);
+    grandchild = 0;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
+    const lifetime = TEST_TIMEOUT_MS * 2;
+    const marker = join(dir, "grandchild-term");
+    const grandchildCode = [
+      "const { writeFileSync } = require('node:fs');",
+      `process.on('SIGTERM', () => writeFileSync(${JSON.stringify(marker)}, ''));`,
+      `setTimeout(() => {}, ${lifetime});`,
+    ].join(" ");
+    const wrapper = [
+      "-e",
+      [
+        "const { spawn } = require('node:child_process');",
+        "const { writeFileSync } = require('node:fs');",
+        `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
+        "process.on('SIGTERM', () => { process.stdout.write('term'); process.exit(0); });",
+        `writeFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + ' ' + grandchild.pid);`,
+        `setTimeout(() => {}, ${lifetime});`,
+      ].join(" "),
+    ];
+    const pgidOf = (pid: number) =>
+      childProcess
+        .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
+        .trim();
+
+    const pending = Effect.runPromise(
+      run(process.execPath, wrapper, {
+        stdio: ["ignore", "pipe", "ignore"],
+        group: "shared",
+        timeoutMs: 4000,
+      }),
+    );
+    await vi.waitFor(() => expect(existsSync(join(dir, "pids"))).toBe(true), {
+      timeout: TEST_TIMEOUT_MS / 2,
+    });
+    const [wrapperPid, grandchildPid] = readFileSync(join(dir, "pids"), "utf8")
+      .split(" ")
+      .map(Number);
+    grandchild = grandchildPid ?? 0;
+    expect(pgidOf(wrapperPid ?? 0)).toBe(pgidOf(process.pid));
+
+    const result = await pending;
+
+    expect(result).toStrictEqual({ exitCode: 0, timedOut: true, stdout: "term", stderr: "" });
+    expect(isRunning(wrapperPid ?? 0)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    expect(isRunning(grandchild)).toBe(true);
   });
 });
 

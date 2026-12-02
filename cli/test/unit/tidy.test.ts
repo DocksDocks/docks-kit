@@ -24,7 +24,7 @@ import { Deferred, Effect, FileSystem, Option, type Scope } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
-import { acquireKitLock, releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-native/scratch";
 import {
   actionSubject,
@@ -44,6 +44,7 @@ import {
   type TidyPlan,
   type TidyProcess,
 } from "../../src/engine-native/tidy";
+import { HostProcess } from "../../src/engine-native/exec";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { REPO_DIR, childEnv } from "../lib/goldenResources";
@@ -95,7 +96,7 @@ interface StubOptions {
 }
 
 function stubHost(options: StubOptions = {}): TidyHost {
-  const real = defaultTidyHost();
+  const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
   const containerRows = [
     ["c-merged", "running", "proj-merged", sandbox.worktrees.merged],
     ["c-wip", "running", "proj-wip", sandbox.worktrees.wip],
@@ -729,10 +730,10 @@ describe("planTidy without a verified local Docker endpoint", () => {
  *     options: { readonly apply: boolean; readonly report: boolean },
  *     inputs: TidyInputs,
  *     host: TidyHost,
- *   ): Effect.Effect<void, LegacyStepFailed | PlatformError | TidyLockFailed, FileSystem>
+ *   ): Effect.Effect<void, ProcessStopFailed | PlatformError | TidyLockFailed, FileSystem>
  *
  * `tidyCommand` resolves `--repo` into `inputs.repo` and then runs
- * `runTidy({ apply, report }, inputs, defaultTidyHost())`. With `apply`,
+ * `runTidy({ apply, report }, inputs, yield* defaultTidyHost)`. With `apply`,
  * `runTidy` takes `<kitCacheDir(inputs.home)>/tidy-lock.db` through one
  * `tryAcquireKitLock(path, { privateDirectory: true })` before `planTidy`, and
  * releases it after the apply. When another holder has the lock, it prints
@@ -776,8 +777,8 @@ describe("runTidy", () => {
 
   it("prints the held line and plans nothing while another run holds the lock", async () => {
     const lock = tidyLock(sandbox.home);
-    const held = await acquireKitLock(lock, { waitMs: 0 });
-    if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lock}`);
+    const held = tryAcquireKitLock(lock, {});
+    if (held === undefined) throw new Error(`expected a free lock at ${lock}`);
     let listings = 0;
     const host = stubHost({
       processes: () =>
@@ -800,14 +801,14 @@ describe("runTidy", () => {
       expect(wipOrphan.exitCode).toBeNull();
       expect(wipOrphan.signalCode).toBeNull();
     } finally {
-      releaseKitLock(held.lock);
+      releaseKitLock(held);
     }
   });
 
   it("plans without the lock in a dry run", async () => {
     const lock = tidyLock(sandbox.home);
-    const held = await acquireKitLock(lock, { waitMs: 0 });
-    if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lock}`);
+    const held = tryAcquireKitLock(lock, {});
+    if (held === undefined) throw new Error(`expected a free lock at ${lock}`);
 
     try {
       const result = await run({ apply: false, report: false }, inputs, stubHost());
@@ -816,7 +817,7 @@ describe("runTidy", () => {
       expect(result.lines.some((line) => line.startsWith("Dry run: "))).toBe(true);
       expect(existsSync(sandbox.worktrees.merged)).toBe(true);
     } finally {
-      releaseKitLock(held.lock);
+      releaseKitLock(held);
     }
   });
 
@@ -1558,8 +1559,8 @@ describe("spawned docks-kit tidy", () => {
         // An empty PATH folder outside the listed home: no real docker is reachable.
         const bin = mkdtempSync(join(tmpdir(), "tidy-held-bin-"));
         const lockPath = tidyApplyLockPath(home);
-        const held = await acquireKitLock(lockPath, { waitMs: 0 });
-        if (held.kind !== "acquired") throw new Error(`expected a free lock at ${lockPath}`);
+        const held = tryAcquireKitLock(lockPath, {});
+        if (held === undefined) throw new Error(`expected a free lock at ${lockPath}`);
         try {
           const listing = () => readdirSync(home, { recursive: true }).map(String).sort();
           const before = listing();
@@ -1581,7 +1582,7 @@ describe("spawned docks-kit tidy", () => {
           expect(run.stdout.trim()).toBe(`another docks-kit tidy run holds ${lockPath}`);
           expect(listing()).toEqual(before);
         } finally {
-          releaseKitLock(held.lock);
+          releaseKitLock(held);
           rmSync(bin, { recursive: true, force: true });
         }
       } finally {

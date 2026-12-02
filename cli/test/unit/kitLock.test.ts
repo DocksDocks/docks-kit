@@ -2,15 +2,13 @@
  * Spec for `kitLock.ts` (plan #161, D-A). The module API that these tests use:
  *
  *   interface KitLockOptions {
- *     readonly waitMs: number; // try until now() passes the start + waitMs; 0 tries once, with no sleep
- *     readonly pollMs?: number; // the time between two tries
- *     readonly now?: () => number; // the clock in ms; Date.now by default
- *     readonly sleep?: (ms: number) => Promise<void>; // the wait between two tries
+ *     readonly privateDirectory?: boolean; // false keeps the mode of a folder that the caller made
  *   }
- *   type KitLockResult = { kind: "acquired"; lock: KitLock } | { kind: "held" };
- *   acquireKitLock(path: string, options: KitLockOptions): Promise<KitLockResult>;
+ *   tryAcquireKitLock(path: string, options: KitLockOptions): KitLock | undefined; // one try, no wait
  *   releaseKitLock(lock: KitLock): void;
  *
+ * A caller that waits polls `tryAcquireKitLock` on its own loop
+ * (`syncDispatch.ts scopedKitLock`; the `RACER` fixture below).
  * The lock is an SQLite `BEGIN IMMEDIATE` transaction on `path`. Another
  * connection, in this process or in another process, cannot take it while the
  * holder keeps it. The OS releases it when the holder process ends.
@@ -29,9 +27,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { acquireKitLock, releaseKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -49,17 +47,18 @@ function sandbox(): string {
 }
 
 /** Take the lock that no one holds, or fail the test. */
-async function take(path: string): Promise<Parameters<typeof releaseKitLock>[0]> {
-  const result = await acquireKitLock(path, { waitMs: 0 });
-  if (result.kind !== "acquired") throw new Error(`expected a free lock at ${path}`);
-  return result.lock;
+function take(path: string): Parameters<typeof releaseKitLock>[0] {
+  const lock = tryAcquireKitLock(path, {});
+  if (lock === undefined) throw new Error(`expected a free lock at ${path}`);
+  return lock;
 }
 
-/** Try the lock once, release it when the try took it, and return the result kind. */
-async function probe(path: string, waitMs = 0): Promise<string> {
-  const result = await acquireKitLock(path, { waitMs });
-  if (result.kind === "acquired") releaseKitLock(result.lock);
-  return result.kind;
+/** Try the lock once, release it when the try took it, and return `acquired` or `held`. */
+function probe(path: string): string {
+  const lock = tryAcquireKitLock(path, {});
+  if (lock === undefined) return "held";
+  releaseKitLock(lock);
+  return "acquired";
 }
 
 afterEach(() => {
@@ -72,13 +71,13 @@ afterAll(() => {
   }
 });
 
-describe("acquireKitLock in one process", () => {
+describe("tryAcquireKitLock in one process", () => {
   it("makes the lock directory and takes a free lock", async () => {
     const base = sandbox();
     const directory = join(base, "cache", "docks-kit");
     const path = join(directory, "test-lock.db");
 
-    const lock = await take(path);
+    const lock = take(path);
     try {
       expect(statSync(directory).isDirectory()).toBe(true);
       if (POSIX) expect(statSync(directory).mode & 0o777).toBe(0o700);
@@ -92,112 +91,54 @@ describe("acquireKitLock in one process", () => {
     mkdirSync(folder, { mode: 0o755 });
     chmodSync(folder, 0o755);
 
-    const result = await acquireKitLock(join(folder, ".docks-kit-sync-lock.db"), {
-      waitMs: 0,
+    const lock = tryAcquireKitLock(join(folder, ".docks-kit-sync-lock.db"), {
       privateDirectory: false,
     });
-    if (result.kind !== "acquired") throw new Error("expected a free lock");
+    if (lock === undefined) throw new Error("expected a free lock");
     try {
       if (POSIX) expect(statSync(folder).mode & 0o777).toBe(0o755);
     } finally {
-      releaseKitLock(result.lock);
+      releaseKitLock(lock);
     }
   });
 
   it("refuses a second acquire in the same process while the first holds the lock", async () => {
     const path = join(sandbox(), "test-lock.db");
-    const sleeps: Array<number> = [];
-    const first = await take(path);
+    const first = take(path);
 
-    const second = await acquireKitLock(path, {
-      waitMs: 0,
-      sleep: async (ms) => void sleeps.push(ms),
-    });
-
-    expect(second).toEqual({ kind: "held" });
-    expect(sleeps).toEqual([]);
+    expect(tryAcquireKitLock(path, {})).toBeUndefined();
     releaseKitLock(first);
-    expect(await probe(path)).toBe("acquired");
-  });
-
-  it("returns held when the wait bound ends, with an injected clock", async () => {
-    const path = join(sandbox(), "test-lock.db");
-    const holder = await take(path);
-    let clock = 0;
-    const sleeps: Array<number> = [];
-    const started = Date.now();
-
-    try {
-      const result = await acquireKitLock(path, {
-        waitMs: 1_000,
-        pollMs: 100,
-        now: () => clock,
-        sleep: async (ms) => {
-          sleeps.push(ms);
-          clock += ms;
-        },
-      });
-
-      expect(result).toEqual({ kind: "held" });
-      expect(clock).toBeGreaterThanOrEqual(1_000);
-      expect(clock).toBeLessThanOrEqual(1_100);
-      expect(sleeps.length).toBeGreaterThan(1);
-      for (const ms of sleeps) {
-        expect(ms).toBeGreaterThan(0);
-        expect(ms).toBeLessThanOrEqual(100);
-      }
-      // The injected sleep replaces the real wait.
-      expect(Date.now() - started).toBeLessThan(1_000);
-    } finally {
-      releaseKitLock(holder);
-    }
-  });
-
-  it("takes the lock when the holder releases it during the wait", async () => {
-    const path = join(sandbox(), "test-lock.db");
-    const holder = await take(path);
-    let clock = 0;
-    let sleeps = 0;
-
-    const result = await acquireKitLock(path, {
-      waitMs: 1_000,
-      pollMs: 100,
-      now: () => clock,
-      sleep: async (ms) => {
-        sleeps += 1;
-        clock += ms;
-        if (sleeps === 3) releaseKitLock(holder);
-      },
-    });
-
-    expect(result.kind).toBe("acquired");
-    expect(clock).toBeLessThan(1_000);
-    if (result.kind === "acquired") releaseKitLock(result.lock);
+    expect(probe(path)).toBe("acquired");
   });
 });
 
 /**
  * Each racer loads the lock module, prints `ready`, and waits for `go <ms>` on
  * stdin. It spins until the clock reaches `<ms>`, so that all racers start at
- * the same moment. It then tries the lock with the wait from argv, prints the
- * result kind, and holds a lock that it took until `release`. So no late racer
- * can find the lock free. The module path comes from argv, so the child loads
- * it with `import()`.
+ * the same moment. It then tries the lock, and tries again on its own 50 ms
+ * loop until the wait from argv ends, prints the result kind, and holds a lock
+ * that it took until `release`. So no late racer can find the lock free. The
+ * module path comes from argv, so the child loads it with `import()`.
  */
 const RACER = `
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 const [modulePath, lockPath, waitMs] = process.argv.slice(2);
-const { acquireKitLock, releaseKitLock } = await import(pathToFileURL(modulePath).href);
+const { releaseKitLock, tryAcquireKitLock } = await import(pathToFileURL(modulePath).href);
 const commands = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 process.stdout.write("ready\\n");
 const go = await commands.next();
 const startAt = Number(String(go.value).split(" ")[1]);
 while (Date.now() < startAt) {}
-const result = await acquireKitLock(lockPath, { waitMs: Number(waitMs) });
-process.stdout.write(result.kind + "\\n");
+const deadline = Date.now() + Number(waitMs);
+let lock = tryAcquireKitLock(lockPath, {});
+while (lock === undefined && Date.now() < deadline) {
+  await Bun.sleep(50);
+  lock = tryAcquireKitLock(lockPath, {});
+}
+process.stdout.write((lock === undefined ? "held" : "acquired") + "\\n");
 await commands.next();
-if (result.kind === "acquired") releaseKitLock(result.lock);
+if (lock !== undefined) releaseKitLock(lock);
 process.exit(0);
 `;
 
@@ -205,8 +146,8 @@ process.exit(0);
 const START_DELAY_MS = 200;
 
 /**
- * The holder takes the lock inside a function and keeps no reference to the
- * result. It prints the result kind, forces a full garbage collection three
+ * The holder takes the lock with one try inside a function and keeps no
+ * reference to the result. It prints the result kind, forces a full garbage collection three
  * times, prints `collected`, and then waits on stdin until the test stops it.
  * The module path comes from argv, so the child loads it with `import()`.
  * The short real sleep between two collections lets pending finalizers run;
@@ -215,12 +156,11 @@ const START_DELAY_MS = 200;
 const HOLDER = `
 import { pathToFileURL } from "node:url";
 const [modulePath, lockPath] = process.argv.slice(2);
-const { acquireKitLock } = await import(pathToFileURL(modulePath).href);
-async function takeAndDrop() {
-  const result = await acquireKitLock(lockPath, { waitMs: 0 });
-  return result.kind;
+const { tryAcquireKitLock } = await import(pathToFileURL(modulePath).href);
+function takeAndDrop() {
+  return tryAcquireKitLock(lockPath, {}) === undefined ? "held" : "acquired";
 }
-process.stdout.write((await takeAndDrop()) + "\\n");
+process.stdout.write(takeAndDrop() + "\\n");
 for (let round = 0; round < 3; round += 1) {
   Bun.gc(true);
   await Bun.sleep(20);
@@ -319,7 +259,7 @@ async function raceOnce(
   return results;
 }
 
-describe("acquireKitLock across processes", () => {
+describe("tryAcquireKitLock across processes", () => {
   it(
     "lets exactly one of 8 racing processes take the lock, in each of 5 rounds",
     async () => {
@@ -365,13 +305,17 @@ describe("acquireKitLock across processes", () => {
       const holder = startChild(script, lock);
 
       await expectLines([holder], [await nextLine(holder)], { acquired: true });
-      expect(await probe(lock)).toBe("held");
+      expect(probe(lock)).toBe("held");
 
       holder.child.kill("SIGKILL");
       const [, signal] = await holder.closed;
       if (POSIX) expect(signal).toBe("SIGKILL");
 
-      expect(await probe(lock, 5_000)).toBe("acquired");
+      // The OS can release the lock a little after the close of the pipes.
+      await vi.waitFor(() => expect(probe(lock)).toBe("acquired"), {
+        timeout: 5_000,
+        interval: 50,
+      });
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -389,7 +333,7 @@ describe("acquireKitLock across processes", () => {
       await expectLines([holder], lines.slice(0, 1), { acquired: true });
       await expectLines([holder], lines.slice(1), { collected: true });
 
-      expect(await probe(lock)).toBe("held");
+      expect(probe(lock)).toBe("held");
       holder.child.kill();
       await holder.closed;
     },

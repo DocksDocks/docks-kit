@@ -17,22 +17,13 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as sleepMs } from "node:timers/promises";
 
-/** The default time between two tries. */
+/** The time between two tries of a caller that waits for a lock (`syncDispatch.ts scopedKitLock`). */
 export const KIT_LOCK_POLL_MS = 50;
 /** SQLite primary result code SQLITE_BUSY: another connection holds a conflicting lock. */
 const SQLITE_BUSY = 5;
 
 export interface KitLockOptions {
-  /** Try until `now()` passes the start plus `waitMs`. 0 tries once, with no sleep. */
-  readonly waitMs: number;
-  /** The time between two tries. */
-  readonly pollMs?: number;
-  /** The clock in ms; `Date.now` by default. */
-  readonly now?: () => number;
-  /** The wait between two tries. */
-  readonly sleep?: (ms: number) => Promise<void>;
   /**
    * True by default: make the lock directory and set its mode to 0700. False
    * for a lock in a folder that the caller made, so the folder keeps its mode.
@@ -45,10 +36,6 @@ export interface KitLock {
   readonly path: string;
   readonly connection: DatabaseSync;
 }
-
-export type KitLockResult =
-  | { readonly kind: "acquired"; readonly lock: KitLock }
-  | { readonly kind: "held" };
 
 /** The connection of each held lock. The garbage collector cannot close a connection in this set. */
 const heldConnections = new Set<DatabaseSync>();
@@ -99,10 +86,7 @@ function openLockConnection(path: string, privateDirectory: boolean | undefined)
  * `undefined` when another connection holds it. Any other failure closes the
  * connection and throws. A caller that waits polls this between its sleeps.
  */
-export function tryAcquireKitLock(
-  path: string,
-  options: Pick<KitLockOptions, "privateDirectory">,
-): KitLock | undefined {
+export function tryAcquireKitLock(path: string, options: KitLockOptions): KitLock | undefined {
   const connection = openLockConnection(path, options.privateDirectory);
   try {
     if (tryBegin(connection)) {
@@ -115,40 +99,6 @@ export function tryAcquireKitLock(
   }
   connection.close();
   return undefined;
-}
-
-/**
- * Take the lock at `path`. Make its directory with mode 0700 when necessary,
- * unless `privateDirectory` is false. Return `held` when another connection,
- * in this process or in another process, keeps the lock past the wait bound.
- */
-export async function acquireKitLock(
-  path: string,
-  options: KitLockOptions,
-): Promise<KitLockResult> {
-  const now = options.now ?? Date.now;
-  const sleep = options.sleep ?? ((ms: number) => sleepMs(ms));
-  const pollMs = options.pollMs ?? KIT_LOCK_POLL_MS;
-  const deadline = now() + options.waitMs;
-
-  const connection = openLockConnection(path, options.privateDirectory);
-  try {
-    // A busy lock must fail at once; this loop does the wait.
-    for (;;) {
-      if (tryBegin(connection)) {
-        heldConnections.add(connection);
-        return { kind: "acquired", lock: { path, connection } };
-      }
-      const remaining = deadline - now();
-      if (remaining <= 0) break;
-      await sleep(Math.min(pollMs, remaining));
-    }
-  } catch (cause) {
-    connection.close();
-    throw cause;
-  }
-  connection.close();
-  return { kind: "held" };
 }
 
 /** Release the lock: end the transaction and close the connection. */
