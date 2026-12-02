@@ -289,12 +289,24 @@ let server: Server | null = null;
  */
 const launcher = join(repo, "docks-kit");
 
-/** Removes a temporary folder with `<repo>/docks-kit scratch remove`. Returns false when the folder stays. */
+/**
+ * Removes a temporary folder with `<repo>/docks-kit scratch remove`. Returns false when the folder stays, and then
+ * writes the exit status and both output streams of the launcher to standard error (the launcher prints a refusal on
+ * its standard output).
+ */
 function removeFolder(path: string): boolean {
   const result = spawnSync(launcher, ["scratch", "remove", path], { encoding: "utf8" });
   if (result.status === 0 && !existsSync(path)) return true;
-  const detail = (result.stderr || String(result.error ?? "")).trim();
-  if (detail) console.error(detail);
+  console.error(
+    [
+      `scratch remove exited ${String(result.status)}`,
+      result.stdout?.trim(),
+      result.stderr?.trim(),
+      result.error === undefined ? "" : String(result.error),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
   return false;
 }
 

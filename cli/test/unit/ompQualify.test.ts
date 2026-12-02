@@ -16,6 +16,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -34,6 +35,8 @@ import {
 } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
+import { CASES, shellCalls } from "../lib/ompTriggerCases";
+import { TRIGGER_RULE_NAMES, toolArgumentText, type TriggerToolCall } from "../lib/ompTriggerRules";
 
 const WINDOWS = process.platform === "win32";
 const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
@@ -84,7 +87,8 @@ function ompCalls(stub: string): string[] {
 
 /**
  * A stub omp: each call appends its arguments to its own call log, and each command gets its shell code. With
- * `ttsrInput`, each `ttsr` call appends its standard input to that file.
+ * `ttsrInput`, a folder, each `ttsr` call writes its standard input to a new file in that folder; the calls run in
+ * parallel, so one shared file could mix their inputs.
  */
 function stubOmp(commands: {
   version?: string;
@@ -100,7 +104,7 @@ function stubOmp(commands: {
   const input =
     commands.ttsrInput === undefined
       ? "cat > /dev/null"
-      : `cat >> ${shellQuote(commands.ttsrInput)}`;
+      : `cat > "$(mktemp ${shellQuote(join(commands.ttsrInput, "input.XXXXXX"))})"`;
   writeFileSync(
     stub,
     [
@@ -156,7 +160,10 @@ function qualify(
       timeout: CASE_TIMEOUT_MS,
     },
   );
-  const report = existsSync(reportPath) ? parseJson(readFileSync(reportPath, "utf8")) : undefined;
+  const report =
+    existsSync(reportPath) && statSync(reportPath).isFile()
+      ? parseJson(readFileSync(reportPath, "utf8"))
+      : undefined;
   return {
     code: result.status,
     lines: result.stdout.split("\n").filter(Boolean),
@@ -165,8 +172,9 @@ function qualify(
 }
 
 /**
- * A folder that holds only a `bun` stub, which appends its arguments to `log`. It refuses an install (exit
- * `INSTALL_REFUSED`) without running Bun, and runs the real Bun for every other command, so the checkout launcher
+ * A folder that holds only a `bun` stub, which appends one line per call to `log`, each argument in brackets so that
+ * the argument boundaries stay. When its subcommand (the first argument) is `install` or `i`, it refuses (exit
+ * `INSTALL_REFUSED`) without running Bun; it runs the real Bun for every other command, so the checkout launcher
  * still works. Put it first on PATH to see each Bun command that the command starts.
  */
 function bunLogger(log: string): string {
@@ -174,17 +182,34 @@ function bunLogger(log: string): string {
     writeExecutable(
       "bun",
       [
-        `printf '%s\\n' "$*" >> ${shellQuote(log)}`,
-        `case " $* " in *" install "*) echo 'bun stub: install refused' >&2; exit ${String(INSTALL_REFUSED)} ;; esac`,
+        `for argument in "$@"; do printf '[%s]' "$argument"; done >> ${shellQuote(log)}`,
+        `printf '\\n' >> ${shellQuote(log)}`,
+        `case "$1" in install | i) echo 'bun stub: install refused' >&2; exit ${String(INSTALL_REFUSED)} ;; esac`,
         `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
       ].join("\n"),
     ),
   );
 }
 
-/** The Bun commands that the `bun` stub logged. */
-function bunCalls(log: string): string[] {
-  return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+/** The install calls that the `bun` stub logged: the calls whose first argument is `install` or `i`. */
+function installCalls(log: string): string[] {
+  return (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter(
+    (call) => call.startsWith("[install]") || call.startsWith("[i]"),
+  );
+}
+
+/** The input text of each `rules` call of the shared trigger cases, as the gate must pass it to `ttsr test`. */
+function expectedRuleInputs(): string[] {
+  return TRIGGER_RULE_NAMES.flatMap((rule) => {
+    const cases = CASES[rule];
+    const calls: TriggerToolCall[] = [
+      ...cases.wrong.flatMap(shellCalls),
+      ...(cases.wrongCalls ?? []),
+      ...cases.correct.flatMap(shellCalls),
+      ...(cases.correctCalls ?? []),
+    ];
+    return calls.map((call) => toolArgumentText(call));
+  });
 }
 
 /**
@@ -313,10 +338,18 @@ describe.skipIf(WINDOWS)(
       expect(check(run, "version")["result"]).toBe("invalid");
     });
 
-    it("reports a malformed config listing as invalid", () => {
-      const run = qualify(stubOmp({ config: "echo 'not json'" }), ["--checks", "config"]);
+    it("reports a malformed config listing as invalid and keeps both output streams in the report", () => {
+      const run = qualify(
+        stubOmp({ config: "echo 'not json'; echo 'first problem' >&2; echo 'second problem' >&2" }),
+        ["--checks", "config"],
+      );
       expectSummary(run, "INVALID config", 1);
       expect(check(run, "config")["reason"]).toMatch(/without a setting listing/);
+      expect(check(run, "config")["details"]).toEqual({
+        exit: 0,
+        stdout: "not json\n",
+        stderr: "first problem\nsecond problem\n",
+      });
     });
 
     it("reports a listing without a SoT key as a mismatch", () => {
@@ -329,12 +362,34 @@ describe.skipIf(WINDOWS)(
     });
 
     it("reports empty ttsr test output as invalid, and passes each case in its own layout", () => {
-      const input = join(root, "ttsr-input.txt");
+      const input = join(root, "ttsr-inputs");
+      mkdirSync(input);
       const run = qualify(stubOmp({ ttsr: "true", ttsrInput: input }), ["--checks", "rules"]);
       expectSummary(run, "INVALID rules", 1);
       expect(check(run, "rules")["reason"]).toMatch(/printed no valid report/);
-      // The pretty cases of the shared trigger cases reach `ttsr test` with their newline and indent.
-      expect(readFileSync(input, "utf8")).toContain('{\n  "');
+      const inputs = readdirSync(input).map((name) => readFileSync(join(input, name), "utf8"));
+      expect([...inputs].sort()).toEqual(expectedRuleInputs().sort());
+      // A named compact case and a named pretty case of the shared trigger cases, each in its own layout.
+      const compact = toolArgumentText({ tool: "bash", command: "rm -rf build" });
+      const pretty = Object.values(CASES)
+        .flatMap((cases) => [...(cases.wrongCalls ?? []), ...(cases.correctCalls ?? [])])
+        .find((call) => call.layout === "pretty");
+      expect(pretty).toBeDefined();
+      expect(compact).toBe('{"command":"rm -rf build"}');
+      expect(inputs).toContain(compact);
+      expect(inputs).toContain(toolArgumentText(pretty!));
+      expect(toolArgumentText(pretty!)).toContain('{\n  "');
+    });
+
+    it("exits 1 and leaves no partial file when the report cannot be renamed into place", () => {
+      const reportPath = join(root, "report-folder");
+      mkdirSync(reportPath);
+      const run = qualify(stubOmp({ version: "echo omp/1.0.0" }), [], "9.9.9", { reportPath });
+      expect(run.code).toBe(1);
+      expect(run.lines.some((line) => line.startsWith("the report could not be written:"))).toBe(
+        true,
+      );
+      expect(readdirSync(root).filter((name) => name.startsWith(".report-folder."))).toEqual([]);
     });
 
     it("reports discovery output without a kit rule as a mismatch", () => {
@@ -419,19 +474,24 @@ describe.skipIf(WINDOWS)(
       });
       expectSummary(run, "INVALID approval", 1);
       expect(check(run, "approval")["reason"]).toMatch(/bun\.lock is missing/);
-      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+      expect(installCalls(bunLog)).toEqual([]);
     });
 
-    it("reports approval as invalid without an install when the SDK manifest pins no version", () => {
-      const copy = checkoutCopy({ "cli/sdk-check/package.json": "{}\n" });
+    it.each([
+      ["no pin", "{}\n"],
+      ["a version range", '{"devDependencies":{"@oh-my-pi/pi-coding-agent":"^9.9.9"}}\n'],
+    ])("reports approval as invalid without an install when the SDK manifest has %s", (_, text) => {
+      const copy = checkoutCopy({ "cli/sdk-check/package.json": text });
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
       const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
         pathFirst: bunLogger(bunLog),
       });
       expectSummary(run, "INVALID approval", 1);
-      expect(check(run, "approval")["reason"]).toMatch(/does not pin/);
-      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+      expect(check(run, "approval")["reason"]).toMatch(
+        /does not pin .* to one exact x\.y\.z version/,
+      );
+      expect(installCalls(bunLog)).toEqual([]);
     });
 
     it("reports approval as unavailable without an install when the SDK pins another version", () => {
@@ -457,7 +517,7 @@ describe.skipIf(WINDOWS)(
       expect(check(run, "approval")["reason"]).toContain(
         `pins @oh-my-pi/pi-coding-agent ${String(pinned)}`,
       );
-      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+      expect(installCalls(bunLog)).toEqual([]);
     });
 
     it("writes a scratch docks-kit script that runs a launcher whose path holds an apostrophe", () => {

@@ -140,7 +140,10 @@ on 19.4.1; it fails on 19.2.1 (DocksDocks/docks-kit#322), so the floor moved
 too. omp 19.4 lowered the `task.maxRecursionDepth` default to 1, and the kit
 keeps the omp default.
 
-`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks catalog`
+The gate runs the release binary, so first check its checksum with the
+chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
+which runs the binary only after the checksum of that exact asset matched.
+Then `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks catalog`
 (topic `toolchain`) runs only the catalog check, without credentials, after
 the `version` check. It runs `omp models --json` in an empty control home and
 then with the shipped `config.yml` and `models.yml`. A control that fails is

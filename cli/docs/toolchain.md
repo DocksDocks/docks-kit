@@ -86,10 +86,13 @@ looks up omp on `PATH`. Check `version` runs first: the trimmed output of
 as `omp/<x.y.z>-rc.1` fails. When it fails, no other check runs. `--checks`
 selects a comma-separated subset of the other checks; a check named twice is
 a usage error. Each check runs omp in a disposable home in a scratch folder
-that the checkout launcher `./docks-kit` creates and removes, also after a
-setup error, SIGINT, or SIGTERM. The `rules` and `discovery` checks start no
-new case after 20 minutes, and the cases that did not start make the check
-`invalid`.
+that the checkout launcher `./docks-kit` creates and removes when the check
+ends, also after a setup error. A program that reaches its deadline gets
+SIGKILL with its whole process group, and the gate waits until that group is
+gone. The `rules` and `discovery` checks start no new case after 20 minutes,
+and the cases that did not start make the check `invalid`. An interrupted run,
+or a smoke mode that reaches its deadline, can leave scratch folders;
+`docks-kit tidy` removes idle scratch folders.
 
 | Check | What it compares |
 |-------|------------------|
@@ -97,7 +100,7 @@ new case after 20 minutes, and the cases that did not start make the check
 | `rules` | Each trigger case of `cli/test/lib/ompTriggerCases.ts` through `ttsr test --rule` of its rule file. |
 | `discovery` | The first wrong and the first correct case of each rule through `ttsr test` without `--rule`, with the kit plugin linked: each kit rule must come from the linked plugin. |
 | `catalog` | `models --json` in an empty control home, then with the shipped `config.yml` and `models.yml`, for each selector of `modelRoles` and `retry.fallbackChains` (no `web/` entries). |
-| `approval` | The SDK approval check of `cli/sdk-check/` (`approval-check.ts` on the cases of `approval-cases.ts`, as `bun run check:sdk` runs it). The gate copies only `cli/sdk-check/package.json`, `bun.lock`, `tsconfig.json`, `approval-check.ts`, `approval-cases.ts`, and `SoT/.omp/config.yml` of this checkout into a scratch folder, then runs `bun install --no-env-file --frozen-lockfile` and `bun --no-env-file approval-check.ts` there with an empty home folder. A checkout without `cli/sdk-check/bun.lock` is `invalid`, and an SDK pin other than `--omp-version` is `unavailable`; neither starts an install. |
+| `approval` | The SDK approval check of `cli/sdk-check/` (`approval-check.ts` on the cases of `approval-cases.ts`, as `bun run check:sdk` runs it). The gate copies only `cli/sdk-check/package.json`, `bun.lock`, `tsconfig.json`, `approval-check.ts`, `approval-cases.ts`, and `SoT/.omp/config.yml` of this checkout into a scratch folder, then runs `bun install --no-env-file --frozen-lockfile` and `bun --no-env-file approval-check.ts` there with an empty home folder. A checkout without `cli/sdk-check/bun.lock`, or an SDK pin that is not one exact `x.y.z` version, is `invalid`, and an exact SDK pin other than `--omp-version` is `unavailable`; none of these starts an install. |
 | `smoke` | The V6 load, `hooks`, `agents`, `talk`, and `talk-ui` modes. `--no-talk` makes the two talk modes unavailable. |
 
 The command prints one summary line per check (`PASS`, `MISMATCH`,
@@ -106,7 +109,7 @@ The command prints one summary line per check (`PASS`, `MISMATCH`,
 and home paths as `<checkout>`, `<scratch>`, and `<home>`. The `--report`
 file (mode 0600, written under a new name and then renamed into place, so a
 link at its path is replaced, not followed) keeps full paths, each detail,
-the error text of each failed program, and an `effective` map of setting id
+the exit status and both output streams of each failed program, and an `effective` map of setting id
 to value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
 or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
