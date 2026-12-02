@@ -248,9 +248,12 @@ with its chmod, a directory creation with its chmod, a removal, or a
 uninterruptible and inside `deferSignalExit`: a signal during it is recorded
 and the process exits with that code once the mutation settled. Only
 `mutationRegion` defers a signal. The Bun bootstrap runs under a fiber
-interruption mask, not in `mutationRegion`, so a signal during it, also while
-it makes or deletes its temporary folder, ends the process at once. The OS
-releases the locks with the process.
+interruption mask, not in `mutationRegion`, and that mask does not defer the
+signal handler: the handler ends the process as soon as it runs, also during
+the installer or the folder creation. A synchronous call blocks the handler
+until it returns: a signal during the `rmSync` removal of the installer folder
+runs the handler only after the removal ends. The OS releases the locks with
+the process.
 (verify: `bunx vitest run cli/test/unit/syncSignals.test.ts`)
 
 The omp pipeline reads SoT from the embedded payload.
@@ -292,7 +295,9 @@ lock module).
   SIGINT or SIGTERM ends the process at once, except inside a started mutation
   in `mutationRegion`, which `deferSignalExit` lets settle first (see
   § Dispatch Order), and the OS releases the locks with it. The interruption
-  mask of the Bun bootstrap does not defer a signal.
+  mask of the Bun bootstrap does not defer the signal handler, but a
+  synchronous call, such as the removal of the installer folder, delays the
+  handler until that call returns.
   (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles"`, `bunx vitest run cli/test/unit/bridge.test.ts -t "ends an interrupted run only after the bridged Promise settles"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "finishes a started deploy write with its chmod"`, and `bunx vitest run cli/test/unit/syncLock.test.ts -t "lock wait deadline"`)
 
 (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "exits 1 with the held line and leaves HOME unchanged"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "takes no lock in a dry run"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "rejects an unknown argument with exit 2 before it takes the lock"`, `bunx vitest run cli/test/unit/engine-di.test.ts -t "with exit 2 before it takes a lock or writes an omp file"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "exits 2 when the lock wait is not a non-negative safe integer"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "DRY_RUN env global"`, and `bunx vitest run cli/test/unit/syncLock.test.ts -t "prints the help with -h and --help while another sync holds the lock"`)

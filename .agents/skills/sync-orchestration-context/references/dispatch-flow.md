@@ -113,9 +113,11 @@ The toolchain passes are Effect code since #298 and are not bridged:
 `toolchain.ts`, `deps.ts` (the dependency probes), and `bun.ts` (not bridged).
 The Bun bootstrap runs as one uninterruptible region, so an in-process
 interrupt of a sync also waits until it ends. That region is a fiber
-interruption mask only, not a `mutationRegion`: a SIGINT or SIGTERM during the
-bootstrap, its temporary folder creation and removal included, ends the
-process at once.
+interruption mask only, not a `mutationRegion`, and it does not defer the
+signal handler: a SIGINT or SIGTERM during the bootstrap ends the process as
+soon as the handler runs. A synchronous call blocks the handler until it
+returns, so a signal during the `rmSync` removal of the installer folder ends
+the process only after the removal ends.
 (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles"`
 for the Bun bootstrap, and `bunx vitest run cli/test/unit/bridge.test.ts -t "ends an interrupted run only after the bridged Promise settles"`
 for a bridged step)

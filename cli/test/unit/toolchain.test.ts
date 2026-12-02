@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -10,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
@@ -305,7 +304,9 @@ const CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS - 15_000;
 // Linux and macOS only: Bun ignores TMPDIR on Windows, so the case cannot set
 // the temporary parent there. The POSIX installer also runs `curl` and then
 // `bash`, which these POSIX shell stubs stand in for.
-describe.skipIf(process.platform === "win32")("public toolchain ensure installer folder", () => {
+const POSIX_INSTALLER_HOST = process.platform === "linux" || process.platform === "darwin";
+
+describe.runIf(POSIX_INSTALLER_HOST)("public toolchain ensure installer folder", () => {
   it(
     "stages the Bun installer under the TMPDIR parent that the OS resolves",
     async () => {
@@ -317,8 +318,11 @@ describe.skipIf(process.platform === "win32")("public toolchain ensure installer
       symlinkSync(join(root, "real", "leaf"), join(root, "lexical", "link"));
       const home = join(root, "home");
       mkdirSync(home);
-      const log = join(root, "installer.log");
-      // Each stub records the physical folder of the installer script that it gets.
+      // The child PATH holds only the stub folder, and the stubs use only shell
+      // builtins, so no installer command can resolve to a program outside the
+      // fixture. Each stub writes the physical folder of the installer script, with
+      // no line delimiter, to its own file under the fixture home. The `curl` stub
+      // does not write its `-o` destination.
       const stubs = join(root, "stubs");
       mkdirSync(stubs);
       const stub = (name: string, body: string): void => {
@@ -333,28 +337,25 @@ describe.skipIf(process.platform === "win32")("public toolchain ensure installer
           '  if [ "$1" = "-o" ]; then target="$2"; fi',
           "  shift",
           "done",
-          ': > "$target"',
-          `printf 'curl %s\\n' "$(cd -P "$(dirname "$target")" && pwd -P)" >> '${log}'`,
+          `cd -P -- "\${target%/*}" && printf '%s' "$(pwd -P)" > "$HOME/curl-folder"`,
         ].join("\n"),
       );
-      stub("bash", `printf 'bash %s\\n' "$(cd -P "$(dirname "$1")" && pwd -P)" >> '${log}'`);
-      // Bun must be absent: no PATH folder that holds a `bun`, no BUN_INSTALL, and an empty home.
-      const path = [
-        stubs,
-        ...(process.env["PATH"] ?? "")
-          .split(delimiter)
-          .filter((dir) => dir !== "" && !existsSync(join(dir, "bun"))),
-      ].join(delimiter);
+      stub("bash", `cd -P -- "\${1%/*}" && printf '%s' "$(pwd -P)" > "$HOME/bash-folder"`);
 
+      // BUN_RUNTIME is an absolute path, so the CLI starts without a PATH lookup.
+      // Bun is absent for the CLI: no PATH folder holds it, BUN_INSTALL is unset,
+      // and the home is empty. The CLI leads its own process group, so the
+      // watchdog can stop the stubs with it.
       const child = spawn(
         BUN_RUNTIME,
         ["--no-env-file", cliEntry(), "toolchain", "ensure", "bun"],
         {
           cwd: REPO_DIR,
+          detached: true,
           env: {
             HOME: home,
             USERPROFILE: home,
-            PATH: path,
+            PATH: stubs,
             TMPDIR: `${root}/lexical/link/..`,
             LC_ALL: "C",
             TERM: "dumb",
@@ -366,12 +367,13 @@ describe.skipIf(process.platform === "win32")("public toolchain ensure installer
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
       child.stdout.resume();
       // A real-time watchdog, not a wait: the child gets its own deadline before
-      // the case deadline. On expiry the test kills the child and waits for its
-      // exit, so no child outlives the case.
+      // the case deadline. On expiry the test kills the process group of the
+      // child and waits for the child to exit, so no process of the fixture
+      // outlives the case.
       let expired = false;
       const deadline = setTimeout(() => {
         expired = true;
-        child.kill("SIGKILL");
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
       }, CHILD_DEADLINE_MS);
       let code: number | null;
       try {
@@ -385,11 +387,8 @@ describe.skipIf(process.platform === "win32")("public toolchain ensure installer
       expect(stderr).toContain(`installing Bun ${verifiedVersion("bun")} (kit-verified)`);
       expect(stderr).toContain("Bun install failed");
       expect(code).toBe(1);
-      const staged = readFileSync(log, "utf8").trimEnd().split("\n");
-      expect(staged.map((line) => line.split(" ")[0])).toEqual(["curl", "bash"]);
-      const folders = new Set(staged.map((line) => line.slice(line.indexOf(" ") + 1)));
-      expect(folders.size).toBe(1);
-      const [folder = ""] = folders;
+      const folder = readFileSync(join(home, "curl-folder"), "utf8");
+      expect(readFileSync(join(home, "bash-folder"), "utf8")).toBe(folder);
       expect(basename(folder)).toMatch(/^docks-kit-bun-.+$/);
       expect(dirname(folder)).toBe(realpathSync(join(root, "real")));
     },
