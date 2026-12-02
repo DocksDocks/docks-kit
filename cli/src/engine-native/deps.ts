@@ -7,16 +7,23 @@
  * install; this registry owns WHICH external tools exist and the one-line
  * command that installs a missing one.
  *
- * The probes are Effects. Their calls into the executor (`exec.ts`) and into
- * `home.ts engineHome`, which a later child of plan #290 moves, run through
- * the bridge, so a probe fails with `LegacyStepFailed` when such a call throws
- * or rejects.
+ * The probes are Effects. Their version reads run through the process
+ * service (`exec.ts HostProcess`), so an interrupt stops a probe that waits,
+ * and a probe fails with `ProcessStopFailed` when that stop fails.
  */
 import { isAbsolute } from "node:path";
 import { Effect } from "effect";
 
-import { bridgePromise, bridgeSync, type LegacyStepFailed } from "./bridge";
-import { capture, captureWithin, commandExists, p, which } from "./exec";
+import {
+  capture,
+  captureWithin,
+  commandExists,
+  HostProcess,
+  p,
+  which,
+  type CaptureOutcome,
+  type ProcessStopFailed,
+} from "./exec";
 import { engineHome } from "./home";
 import { hostOs, platformName, rawPlatform } from "./os";
 import type { HostOs, Invocation } from "./os/types";
@@ -31,9 +38,16 @@ export type ProbeResult =
 /** The calls of a probe into the process layer, with the shapes of the `exec.ts` functions. */
 export interface ProbeExecutor {
   readonly commandExists: (name: string) => boolean;
-  readonly capture: typeof capture;
+  readonly capture: (
+    cmd: string,
+    args: ReadonlyArray<string>,
+  ) => Effect.Effect<string, ProcessStopFailed>;
   /** `capture` with a time limit. Without it, a version probe has no limit. */
-  readonly captureWithin?: typeof captureWithin;
+  readonly captureWithin?: (
+    cmd: string,
+    args: ReadonlyArray<string>,
+    timeoutMs: number,
+  ) => Effect.Effect<CaptureOutcome>;
   readonly which: (name: string) => string;
 }
 
@@ -48,13 +62,13 @@ export const VERSION_PROBE_LIMIT_MS = 60_000;
 type Resolver = (
   exec: ProbeExecutor,
   platform: NodeJS.Platform,
-) => Effect.Effect<ProbeResult, LegacyStepFailed>;
+) => Effect.Effect<ProbeResult, ProcessStopFailed>;
 
 /** How a spec reads its version, for the host of `platform`. */
 type VersionReader = (
   exec: ProbeExecutor,
   platform: NodeJS.Platform,
-) => Effect.Effect<string, LegacyStepFailed>;
+) => Effect.Effect<string, ProcessStopFailed>;
 
 export interface DependencySpec {
   readonly id: ToolId;
@@ -115,18 +129,15 @@ function bunInstallHint(pf: NodeJS.Platform = rawPlatform()): string {
 
 const MISSING: ProbeResult = { state: "missing" };
 
-const whichOf = (exec: ProbeExecutor, name: string) => bridgeSync("which", () => exec.which(name));
-
-const captureOf = (exec: ProbeExecutor, cmd: string, args: ReadonlyArray<string>) =>
-  bridgePromise("capture", () => exec.capture(cmd, args));
+const whichOf = (exec: ProbeExecutor, name: string) => Effect.sync(() => exec.which(name));
 
 // Presence is the injected executor's verdict; `which` only resolves WHERE the
 // tool is, which on Windows is the `.cmd`/`.exe` candidate rather than the name.
 const pathProbe =
   (id: string) =>
-  (exec: ProbeExecutor): Effect.Effect<ProbeResult, LegacyStepFailed> =>
+  (exec: ProbeExecutor): Effect.Effect<ProbeResult> =>
     Effect.gen(function* () {
-      if (!(yield* bridgeSync("commandExists", () => exec.commandExists(id)))) return MISSING;
+      if (!(yield* Effect.sync(() => exec.commandExists(id)))) return MISSING;
       const path = yield* whichOf(exec, id);
       const found: ProbeResult = path === "" ? { state: "present" } : { state: "present", path };
       return found;
@@ -143,16 +154,13 @@ interface FoundBun {
  * directory, so a relative `which` hit (relative PATH entry, relative BUN_INSTALL) would break
  * there.
  */
-const findBun = (
-  exec: ProbeExecutor,
-  host: HostOs,
-): Effect.Effect<FoundBun | undefined, LegacyStepFailed> =>
+const findBun = (exec: ProbeExecutor, host: HostOs): Effect.Effect<FoundBun | undefined> =>
   Effect.gen(function* () {
     const onPath = yield* whichOf(exec, "bun");
     if (onPath !== "" && isAbsolute(onPath)) {
       return { command: "bun", path: onPath };
     }
-    const home = yield* bridgeSync("engineHome", () => engineHome());
+    const home = yield* Effect.sync(() => engineHome());
     const bunInstall = process.env["BUN_INSTALL"];
     const bunRoot = bunInstall !== undefined && bunInstall !== "" ? bunInstall : p(home, ".bun");
     for (const entry of host.bunSearch) {
@@ -172,7 +180,14 @@ const resolveBun: Resolver = (exec, platform) =>
     ),
   );
 
-export const defaultProbeExecutor: ProbeExecutor = { commandExists, capture, captureWithin, which };
+/** The executor whose version reads run through `hostProcess`. */
+export const hostProbeExecutor = (hostProcess: HostProcess["Service"]): ProbeExecutor => ({
+  commandExists,
+  capture: (cmd, args) => capture(cmd, args).pipe(Effect.provideService(HostProcess, hostProcess)),
+  captureWithin: (cmd, args, timeoutMs) =>
+    captureWithin(cmd, args, timeoutMs).pipe(Effect.provideService(HostProcess, hostProcess)),
+  which,
+});
 
 export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
   git: spec("git", (pf = rawPlatform()) => hostOs(platformName(pf)).installHint("git")),
@@ -188,9 +203,9 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
       "install omp from https://github.com/can1357/oh-my-pi (an existing install updates with `omp update`, or through the tool that manages it, such as Tern)",
     {
       version: (exec) =>
-        captureOf(exec, "omp", ["--version"]).pipe(
-          Effect.map((out) => out.trim().replace(/^omp[/v]/, "")),
-        ),
+        exec
+          .capture("omp", ["--version"])
+          .pipe(Effect.map((out) => out.trim().replace(/^omp[/v]/, ""))),
     },
   ),
   bun: spec("bun", bunInstallHint, {
@@ -198,7 +213,7 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
     version: (exec, platform) =>
       findBun(exec, hostOs(platformName(platform))).pipe(
         Effect.flatMap((bun) =>
-          bun === undefined ? Effect.succeed("") : captureOf(exec, bun.command, ["--version"]),
+          bun === undefined ? Effect.succeed("") : exec.capture(bun.command, ["--version"]),
         ),
       ),
   }),
@@ -225,13 +240,13 @@ export const resolveVersion = Effect.fn("resolveVersion")(function* (
 ) {
   if ((yield* resolveDependency(specification, exec, platform)).state !== "present") return "";
   if (specification.version !== undefined) return yield* specification.version(exec, platform);
-  const bounded = exec.captureWithin;
-  if (bounded === undefined) {
-    return yield* captureOf(exec, specification.id, specification.versionArgs);
+  if (exec.captureWithin === undefined) {
+    return yield* exec.capture(specification.id, specification.versionArgs);
   }
-  // The executor stays the receiver, as a method call of `exec` would keep it.
-  const outcome = yield* bridgePromise("captureWithin", () =>
-    bounded.call(exec, specification.id, specification.versionArgs, VERSION_PROBE_LIMIT_MS),
+  const outcome = yield* exec.captureWithin(
+    specification.id,
+    specification.versionArgs,
+    VERSION_PROBE_LIMIT_MS,
   );
   return outcome.kind === "output" ? outcome.stdout : "";
 });

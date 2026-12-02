@@ -20,19 +20,20 @@ interface LogRecord {
 
 function stubServices(records: Array<LogRecord>): EngineServices {
   const logger: Logger = {
-    change: (message) => void records.push({ level: "change", message }),
-    progress: () => {},
-    clearProgress: () => {},
-    verbose: (message) => void records.push({ level: "verbose", message }),
-    warn: (message) => void records.push({ level: "warn", message }),
-    err: (message) => void records.push({ level: "err", message }),
-    echo: (message) => void records.push({ level: "echo", message }),
-    acquireTerminal: () =>
-      Effect.succeed({
-        update: () => {},
+    change: (message) => Effect.sync(() => void records.push({ level: "change", message })),
+    progress: () => Effect.void,
+    clearProgress: () => Effect.void,
+    verbose: (message) => Effect.sync(() => void records.push({ level: "verbose", message })),
+    warn: (message) => Effect.sync(() => void records.push({ level: "warn", message })),
+    err: (message) => Effect.sync(() => void records.push({ level: "err", message })),
+    echo: (message) => Effect.sync(() => void records.push({ level: "echo", message })),
+    withTerminal: (_message, use) =>
+      use({
+        update: () => Effect.void,
         withExclusive: (action) => action,
-        release: () => {},
+        release: () => Effect.void,
       }),
+    settle: Effect.void,
   };
   const platform = makePlatform("linux");
   const deps: DependencyManager = {
@@ -46,7 +47,7 @@ function stubServices(records: Array<LogRecord>): EngineServices {
     probe: (id) => Effect.succeed({ state: "present", path: `/stub-bin/${id}` }),
     version: (id) => Effect.succeed(id === "bun" ? "1.4.0" : "0.5.3"),
     path: (id) => Effect.succeed(`/stub-bin/${id}`),
-    warnMissing: () => {},
+    warnMissing: () => Effect.void,
   };
   return { logger, deps, platform };
 }

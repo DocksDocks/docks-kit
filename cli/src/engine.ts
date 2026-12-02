@@ -1,10 +1,9 @@
 import { CliError } from "effect/cli";
 import { Cause, Console, Effect } from "effect";
 import { runEngineNative, type EngineFailure } from "./engine-native";
-import { failureText } from "./engine-native/bridge";
+import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
 import { targetForHost } from "./engine-native/os/targets";
-import { exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "./engine-native/signalGuard";
 
 /**
  * The single seam between the typed CLI and EngineNative. Engine execution
@@ -24,7 +23,7 @@ const requireSupportedHost = () => {
 };
 
 /**
- * The text of a failed run. A bridged step, the kit home, a YAML failure, a
+ * The text of a failed run. A logger write, the kit home, a YAML failure, a
  * removal of the kit plugin prune, and the Bun installer folder keep the
  * message that they captured when they failed, so the cause is not read
  * again; a lock failure and a file operation give the message of their Node
@@ -32,12 +31,13 @@ const requireSupportedHost = () => {
  */
 const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
-    case "LegacyStepFailed":
     case "KitHomeInvalid":
     case "OmpYamlInvalid":
     case "PluginFolderRemoveFailed":
     case "PluginFileRemoveFailed":
     case "BunInstallFolderFailed":
+    case "ProcessStopFailed":
+    case "LoggerWriteFailed":
       return error.message;
     case "LockAcquireError":
       return failureText(error.cause);
@@ -67,12 +67,8 @@ export const engine = (args: ReadonlyArray<string>) =>
     if (bashEngineRequested()) {
       return yield* bail(bashRemovedMessage, 2);
     }
-    const code = yield* Effect.scoped(
-      Effect.andThen(
-        exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES),
-        runEngineNative(args, { envGlobals: false }),
-      ),
-    ).pipe(
+    // A signal interrupts the run; `publicRun.ts` exits with the recorded code.
+    const code = yield* runEngineNative(args, { envGlobals: false }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt

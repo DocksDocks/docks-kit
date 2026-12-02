@@ -11,7 +11,9 @@ const mocks = vi.hoisted(() => ({ runEngineNative: vi.fn() }));
 vi.mock("../../src/engine-native", () => ({ runEngineNative: mocks.runEngineNative }));
 
 import { engine } from "../../src/engine";
-import { bridgePromise, LegacyStepFailed } from "../../src/engine-native/bridge";
+import { HostProcess } from "../../src/engine-native/exec";
+import { failureText } from "../../src/engine-native/errorText";
+import { LoggerWriteFailed } from "../../src/engine-native/logger";
 import {
   makeDependencyManager,
   makeEngineServices,
@@ -99,8 +101,7 @@ describe("EngineNative Effect seam", () => {
   it("maps a failed EngineNative step to a user-facing CLI failure with the original message", async () => {
     mocks.runEngineNative.mockReturnValue(
       Effect.fail(
-        new LegacyStepFailed({
-          step: "syncPlugins",
+        new LoggerWriteFailed({
           message: "native engine failed",
           cause: new Error("native engine failed"),
         }),
@@ -125,7 +126,10 @@ describe("EngineNative Effect seam", () => {
       },
     });
     mocks.runEngineNative.mockReturnValue(
-      bridgePromise("syncPlugins", () => Promise.reject(cause)).pipe(Effect.as(0)),
+      // A failing Effect pass that keeps the message that it captured once.
+      Effect.failSync(() => new LoggerWriteFailed({ message: failureText(cause), cause })).pipe(
+        Effect.as(0),
+      ),
     );
 
     await expect(runEngine(["sync"])).rejects.toMatchObject({
@@ -197,14 +201,14 @@ describe("EngineNative Effect seam", () => {
         platform,
         deps: makeDependencyManager(platform, {
           commandExists: (name) => name === "bun",
-          capture: async () => "",
+          capture: () => Effect.succeed(""),
           which: (name) => (name === "bun" ? "/opt/stub/bin/bun" : ""),
         }),
       };
       await Effect.runPromise(
         Effect.provide(
           engine(args),
-          Layer.mergeAll(BunServices.layer, engineServicesLayer(services)),
+          Layer.mergeAll(BunServices.layer, HostProcess.layer, engineServicesLayer(services)),
         ),
       );
       return stdout;

@@ -23,7 +23,7 @@ export const parseArgs = Effect.fn("parseArgs")(function* (args: ReadonlyArray<s
         continue;
       case "-h":
       case "--help":
-        yield* Effect.sync(() => printUsage(ctx));
+        yield* printUsage(ctx);
         return yield* new HelpShown();
       default:
         return yield* new UsageRefused({ message: `Unknown arg: ${arg}` });

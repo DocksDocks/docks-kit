@@ -1,10 +1,14 @@
 /**
- * Test entry for the listener-order signal case: it runs the public engine
- * seam `engine.ts engine` with the arguments of the process under
- * `BunRuntime.runMain`, as `main.ts` does, with two test layers:
+ * Test entry for the listener-order signal cases: it runs the public engine
+ * seam `engine.ts engine` with the arguments of the process under the public
+ * runner of `main.ts` (`publicRun.ts runPublicMain`), with the live process
+ * service (`HostProcess.layer`) and two test layers. With
+ * `SIGNAL_ENTRY_BEFORE_ENGINE` set, it sleeps in a loop before the engine
+ * starts, as the update nudge of `sync` runs before it.
  *
- * - a `LoggerService` layer whose scoped finalizer fails, so an interrupt
- *   that ends the run in-process exits 1, not 130;
+ * - a `LoggerService` layer whose scoped finalizer fails, so the default
+ *   teardown of an interrupt would exit 1; the public runner exits with the
+ *   recorded 130;
  * - a `Clock` whose sleeps drive the case: the first sleep (the poll sleep
  *   of a held lock, an interruptible point) writes the file that
  *   `SIGNAL_ENTRY_SLEEP_MARKER` names; a later sleep, once the file that
@@ -16,12 +20,14 @@
  * signals only itself, so no pid can name another process.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer } from "effect";
 
 import { engine } from "../../src/engine";
+import { HostProcess } from "../../src/engine-native/exec";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { DependencyManagerService, LoggerService, PlatformService } from "../../src/services";
+import { runPublicMain } from "../../src/publicRun";
 import { publishPidRecordOrExit } from "./supervisedRun";
 
 publishPidRecordOrExit("signal engine entry");
@@ -63,15 +69,24 @@ const failingLogger = Layer.effect(
   ),
 );
 
-engine(process.argv.slice(2)).pipe(
+// With SIGNAL_ENTRY_BEFORE_ENGINE set, the entry sleeps before the engine, as
+// the update nudge runs before it: the signal comes before the engine starts.
+const beforeEngine = (process.env["SIGNAL_ENTRY_BEFORE_ENGINE"] ?? "") !== "";
+const program = beforeEngine
+  ? Effect.andThen(Effect.forever(Effect.sleep("20 millis")), engine(process.argv.slice(2)))
+  : engine(process.argv.slice(2));
+
+program.pipe(
   Effect.provideService(Clock.Clock, signallingClock),
   Effect.provide(
     Layer.mergeAll(
       BunServices.layer,
+      HostProcess.layer,
       failingLogger,
       Layer.succeed(DependencyManagerService, services.deps),
       Layer.succeed(PlatformService, services.platform),
     ),
   ),
-  BunRuntime.runMain,
+  // The runner of main.ts: the signal record and the recorded exit code after every finalizer.
+  runPublicMain,
 );

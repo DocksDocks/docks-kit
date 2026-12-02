@@ -5,7 +5,8 @@
  * and the raw golden channel — command code accesses services via `yield*`,
  * never by re-providing.
  */
-import { Context, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
+import { HostProcess } from "./engine-native/exec";
 import { makeLogger, type Logger, type LoggerSinks } from "./engine-native/logger";
 import {
   makeEngineServices,
@@ -36,7 +37,16 @@ export const engineServicesLayer = (
     Layer.succeed(PlatformService, services.platform),
   );
 
-export const EngineServicesLive = engineServicesLayer(makeEngineServices());
+/**
+ * The live engine services and the process service. The version reads of the
+ * dependency manager run through the same `HostProcess` as the passes.
+ */
+export const EngineServicesLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const process = yield* HostProcess;
+    return engineServicesLayer(makeEngineServices({ process }));
+  }),
+).pipe(Layer.provideMerge(HostProcess.layer));
 
 export const LoggerTest = (sinks: LoggerSinks): Layer.Layer<LoggerService> =>
   Layer.succeed(LoggerService, makeLogger(sinks));

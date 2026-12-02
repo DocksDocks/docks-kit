@@ -11,7 +11,7 @@ import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
 import { errorMessage } from "./errorText";
-import { pathMissing } from "./fileText";
+import { nodeError, pathMissing } from "./fileText";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
@@ -431,9 +431,8 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
     ),
   );
   if (!(yield* unchanged) || !sameBytes(bytes, bytesNow)) return yield* changed;
-  yield* Effect.try({
-    try: () => replaceFile(identity.target, toggle.text, { mode: 0o600 }),
-    catch: (cause) => new ConfigWriteError({ message: errorMessage(cause) }),
-  });
+  yield* replaceFile(identity.target, toggle.text, { mode: 0o600 }).pipe(
+    Effect.mapError((error) => new ConfigWriteError({ message: errorMessage(nodeError(error)) })),
+  );
   return toggle;
 });

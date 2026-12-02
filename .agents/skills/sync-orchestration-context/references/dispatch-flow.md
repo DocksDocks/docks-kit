@@ -52,9 +52,9 @@ in that order. Last, it falls back to the executable directory.
 `ctx.repoDir` holds the result for display only.
 `kitHome()` also selects the update target (`commands/update.ts`) and the
 checkout that `commands/sync.ts updateNudge` checks. `updateNudge` starts
-`git` through `exec.ts spawnHost`, so a Windows host never runs a `git.exe`
-from the current directory.
-(verify: `bunx vitest run cli/test/unit/kitHome.test.ts -t "resolveKitHome"` and `bunx vitest run cli/test/unit/syncUpdateNudge.test.ts -t "runs git through spawnHost"`)
+`git` through the process service `exec.ts HostProcess`, so a Windows host
+never runs a `git.exe` from the current directory.
+(verify: `bunx vitest run cli/test/unit/kitHome.test.ts -t "resolveKitHome"` and `bunx vitest run cli/test/unit/syncUpdateNudge.test.ts -t "runs git through the process service"`)
 
 ## Sync Execution Order
 
@@ -81,7 +81,7 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 |           |                                     set
 |           `-- runPipeline(omp)
 |               |-- ompSync(omp)                  ompSync.ts; a failure skips the summary; the
-|               |                                 Effect.onError handler of runPipeline
+|               |                                 Effect.catchCause handler of runPipeline
 |               |                                 prints the `--- Failures ---` ledger only when entries were recorded and the cause is not interrupt-only;
 |               |                                 the failure ends the run
 |               |-- "--- Sync complete ---" summary
@@ -92,35 +92,30 @@ runEngineNative(argv, options?)                   index.ts; an Effect
 `-- HelpShown: 0; UsageRefused and LockWaitInvalid: the message, then 2
 ```
 
-Each call from this Effect code into a module that a later child of plan
-#290 moves (`home.ts`, `../kitHome.ts`, the logger, the atomic writer, and
-the `exec.ts` spawns) goes through `bridge.ts bridgeSync` or
-`bridgePromise`. A bridged step runs without interruption, so an interrupt
-of a sync waits until it settles, and the scope keeps the sync lock and the
-folder locks until then; a throw or a rejection is `LegacyStepFailed`.
-The omp passes themselves are Effect code since #296 and are not bridged:
-`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`, `ompRemovals.ts`,
-`ompPaths.ts`, and `ompChild.ts`. The YAML merges `ompYaml.ts
-mergeOmpConfig` and `mergeOmpModels` are not Effect passes: they are plain
-functions that return an `effect/Result` with an `OmpYamlInvalid` failure,
-and `ompFileDeploy.ts syncMergedYaml` converts that result with
-`Effect.fromResult`. Each started mutation of a pass runs in
-`signalGuard.ts mutationRegion`, uninterruptible and inside
-`deferSignalExit`. The ledger stays a plain append (`failures.ts
-recordFailure`); the plugin pass and `ompSync` call it through `bridgeSync`
-until #297, because its warning goes through the logger.
-The toolchain passes are Effect code since #298 and are not bridged:
-`toolchain.ts`, `deps.ts` (the dependency probes), and `bun.ts` (not bridged).
-The Bun bootstrap runs as one uninterruptible region, so an in-process
-interrupt of a sync also waits until it ends. That region is a fiber
-interruption mask only, not a `mutationRegion`, and it does not defer the
-signal handler: a SIGINT or SIGTERM during the bootstrap ends the process as
-soon as the handler runs. A synchronous call blocks the handler until it
-returns, so a signal during the `rmSync` removal of the installer folder ends
-the process only after the removal ends.
-(verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles"`
-for the Bun bootstrap, and `bunx vitest run cli/test/unit/bridge.test.ts -t "ends an interrupted run only after the bridged Promise settles"`
-for a bridged step)
+All engine code is Effect code (#296, #297, #298): the omp passes
+(`ompFileDeploy.ts`, `ompKitPlugin.ts`, `ompPlugins.ts`, `ompRemovals.ts`,
+`ompPaths.ts`, and `ompChild.ts`), the toolchain passes (`toolchain.ts`,
+`deps.ts`, and `bun.ts`), `../kitHome.ts`, the logger, the atomic writer,
+the ledger (`failures.ts recordFailure`), and the process service
+(`exec.ts HostProcess`). `home.ts engineHome` stays a plain function that
+returns the home folder. The YAML merges `ompYaml.ts mergeOmpConfig` and
+`mergeOmpModels` are not Effect passes: they are plain functions that return
+an `effect/Result` with an `OmpYamlInvalid` failure, and
+`ompFileDeploy.ts syncMergedYaml` converts that result with
+`Effect.fromResult`.
+
+An interrupt of a sync, in-process or from a SIGINT or SIGTERM, stops a
+running child through the process service: on POSIX the stop waits until the
+group of the child is gone, and on Windows until a writer child exited
+(`cli/src/engine-native/DESIGN.md` § Process service). Each started mutation of a pass runs in
+`signalGuard.ts mutationRegion`, which is uninterruptible, so it settles
+first. The scope keeps the sync lock and the folder locks until then. The
+Bun bootstrap runs interruptibly: an interrupt stops its probe or its
+installer, and only the claim and the shared outcome in `ctx.bunRuntime` are
+protected, so every waiter of the run gets the same exit.
+(verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap stops its probe"`
+for the Bun bootstrap, and `bunx vitest run cli/test/unit/syncSignals.test.ts -t "keeps every lock"`
+for a signal)
 
 `ompSync` owns its step order. Read the function body, not a copy here
 (verify: `sed -n '/^export const ompSync/,/^});/p' cli/src/engine-native/ompSync.ts`).

@@ -4,7 +4,7 @@
  * fails. When a cleanup step then throws, such as the ledger write or the
  * terminal release, the seams report that later error, as `finally` did.
  * The test injects a typed failure of the plugin pass: a mock of
- * `syncPlugins` fails with `LegacyStepFailed`. The ledger, the summary, and
+ * `syncPlugins` fails with `ProcessStopFailed`. The ledger, the summary, and
  * the cleanup are those of the real pipeline.
  */
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,11 +13,13 @@ import { join } from "node:path";
 import { Effect, Exit } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../../src/engine-native";
-import type { LegacyStepFailed } from "../../src/engine-native/bridge";
+import { ProcessStopFailed } from "../../src/engine-native/exec";
+import type { LoggerWriteFailed } from "../../src/engine-native/logger";
 import type * as OmpPluginsModule from "../../src/engine-native/ompPlugins";
 
 const mocks = vi.hoisted(() => ({
-  syncPlugins: vi.fn<(ctx: Ctx) => Effect.Effect<number | undefined, LegacyStepFailed>>(),
+  syncPlugins:
+    vi.fn<(ctx: Ctx) => Effect.Effect<number | undefined, ProcessStopFailed | LoggerWriteFailed>>(),
 }));
 
 vi.mock("../../src/engine-native/ompPlugins", async (importOriginal) => ({
@@ -32,7 +34,6 @@ vi.mock("../../src/engine-native/bun", async () => {
 
 import { engineFailureDetail } from "../../src/engine";
 import { runEngineNative } from "../../src/engine-native";
-import { bridgePromise } from "../../src/engine-native/bridge";
 import { recordFailure } from "../../src/engine-native/failures";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { engineLayer } from "../lib/engineRun";
@@ -79,8 +80,14 @@ const INJECTED_STEP = "injected plugin pass failure";
 /** The plugin pass after it recorded `ledger` (when given): it fails with a typed failure. */
 const failingPluginPass = (ctx: Ctx, ledger?: string) =>
   Effect.suspend(() => {
-    if (ledger !== undefined) recordFailure(ctx, ledger);
-    return bridgePromise(INJECTED_STEP, () => Promise.reject(PASS_FAILURE));
+    const failed = Effect.fail(
+      new ProcessStopFailed({
+        command: INJECTED_STEP,
+        message: PASS_FAILURE.message,
+        cause: PASS_FAILURE,
+      }),
+    );
+    return ledger === undefined ? failed : Effect.andThen(recordFailure(ctx, ledger), failed);
   });
 
 /** Run a dry-run sync with the logger sinks of `options` and return its exit. */
@@ -130,12 +137,15 @@ describe("a failed omp pipeline", () => {
     const releaseFailure = new Error("progress closed");
     let failErase = false;
     mocks.syncPlugins.mockImplementation((ctx) =>
-      Effect.suspend(() => {
-        // Draw a progress line, so the release erases it, then fail the pass.
-        ctx.terminalLease?.update("Syncing omp plugins...");
-        failErase = true;
-        return failingPluginPass(ctx);
-      }),
+      // Draw a progress line, so the release erases it, then fail the pass.
+      (ctx.terminalLease?.update("Syncing omp plugins...") ?? Effect.void).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            failErase = true;
+          }),
+        ),
+        Effect.andThen(failingPluginPass(ctx)),
+      ),
     );
 
     const exit = await failedSync({
@@ -149,5 +159,24 @@ describe("a failed omp pipeline", () => {
     });
 
     expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("progress closed");
+  });
+
+  it("fails the run with a ledger write error that a stream callback reports after the failure", async () => {
+    const callbackFailure = new Error("ledger write EIO");
+    // The callback runs after the write call returned, as a stream reports a late error.
+    const stdout = {
+      write: (chunk: string, callback?: (error?: Error | null) => void) => {
+        queueMicrotask(() => callback?.(chunk === "--- Failures ---\n" ? callbackFailure : null));
+        return true;
+      },
+    };
+    mocks.syncPlugins.mockImplementation((ctx) => failingPluginPass(ctx, LEDGER_ENTRY));
+
+    const exit = await failedSync({ sinks: { stdout, stderr: () => {} } });
+
+    expect(Exit.isFailure(exit) && exit.cause.reasons.at(-1)).toMatchObject({
+      error: { _tag: "LoggerWriteFailed", message: "ledger write EIO" },
+    });
+    expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("ledger write EIO");
   });
 });

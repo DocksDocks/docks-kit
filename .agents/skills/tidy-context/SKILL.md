@@ -1,34 +1,34 @@
 ---
 name: tidy-context
-description: "Use when modifying the docks-kit agent-leftover sweep or checked temporary-path removal: tidy.ts planTidy, applyTidy, agentRoots, checkWorktree, isLocalDockerEndpoint, localDocker, resolveProcessCwds, or isProtectedProcess; kitLock.ts tryAcquireKitLock, which takes the tidy-lock.db apply lock (the Promise poll acquireKitLock is test-only); processes.ts processExited; tidyReport.ts buildTidyReport; scratch.ts createScratchDir, allowedRemovalRoots, or removeTemporaryPath; commands tidy.ts runTidy and scratch.ts (docks-kit tidy --apply, --repo, --report; docks-kit scratch new and remove); or the omp extension hygiene.ts with scratch_new, scratch_remove, tidy_report, detectResources, claimSweep over tidy.stamp.claim, and its Windows EPERM probe. Not for agent cleanup conduct inside a session (use workspace-hygiene) or deployment and linking of the docks-kit-omp plugin (use omp-sync-context)."
+description: "Use when modifying the docks-kit agent-leftover sweep or checked temporary-path removal: tidy.ts planTidy, applyTidy, agentRoots, checkWorktree, isLocalDockerEndpoint, localDocker, resolveProcessCwds, or isProtectedProcess; kitLock.ts tryAcquireKitLock, which takes the tidy-lock.db apply lock; processes.ts processExited; tidyReport.ts buildTidyReport; scratch.ts createScratchDir, allowedRemovalRoots, or removeTemporaryPath; commands tidy.ts runTidy and scratch.ts (docks-kit tidy --apply, --repo, --report; docks-kit scratch new and remove); or the omp extension hygiene.ts with scratch_new, scratch_remove, tidy_report, detectResources, claimSweep over tidy.stamp.claim, and its Windows EPERM probe. Not for agent cleanup conduct inside a session (use workspace-hygiene) or deployment and linking of the docks-kit-omp plugin (use omp-sync-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1464"
+      lines: "1-1535"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-586"
     - path: cli/src/engine-native/kitLock.ts
-      lines: "1-162"
+      lines: "1-112"
     - path: cli/src/engine-native/processes.ts
-      lines: "1-16"
+      lines: "1-20"
     - path: cli/src/engine-native/scratch.ts
-      lines: "1-206"
+      lines: "1-237"
     - path: cli/src/commands/tidy.ts
-      lines: "1-199"
+      lines: "1-190"
     - path: cli/src/commands/scratch.ts
-      lines: "1-75"
+      lines: "1-77"
     - path: SoT/.omp/plugin/extensions/hygiene.ts
       lines: "1-2291"
     - path: cli/test/unit/tidy.test.ts
-      lines: "1-1802"
+      lines: "1-1946"
     - path: cli/test/unit/kitLock.test.ts
-      lines: "1-398"
+      lines: "1-342"
     - path: cli/test/unit/tidyReport.test.ts
-      lines: "1-196"
+      lines: "1-197"
     - path: cli/test/unit/scratch.test.ts
-      lines: "1-187"
+      lines: "1-244"
     - path: cli/test/unit/ompKitPluginExtension.test.ts
       lines: "1-1520"
     - path: cli/test/lib/gitSandbox.ts
@@ -70,7 +70,7 @@ Pointers here name concepts, not coordinates — if a path or symbol moved, trus
 - `cli/src/engine-native/tidy.ts` — `applyTidy` — performs a `TidyPlan` and appends to `tidy.log`; its caller holds `tidy-lock.db` (verify: `bunx vitest run cli/test/unit/tidy.test.ts -t "containers first, then the worktree"`)
 - `cli/src/engine-native/tidy.ts` — `TidyHost`, `defaultTidyHost` — the injection seam for `git`, `docker`, `dockerEndpoint`, `run`, `processes`, `now` (verify: `grep -n "export interface TidyHost" cli/src/engine-native/tidy.ts`)
 - `cli/src/commands/tidy.ts` — `runTidy` — `tidyCommand` resolves the inputs and calls it. With `--apply`, it takes `tidy-lock.db` before `planTidy` and releases it before `--report` runs (verify: `bunx vitest run cli/test/unit/tidy.test.ts -t "plans only under the lock"` and `bunx vitest run cli/test/unit/tidy.test.ts -t "releases the lock before the report runs"`)
-- `cli/src/engine-native/kitLock.ts` — `tryAcquireKitLock`, `releaseKitLock` — the SQLite lock primitives; `tidy --apply`, sync, and the root tier toggles take their locks as scoped Effects over them (`commands/tidy.ts runTidy`, `syncDispatch.ts engineSync`, `homeAndFolderLocks`). The Promise poll `acquireKitLock` is test-only: only tests call it. It imports only `node:` modules, so a test child can load it alone (verify: `grep -n 'from "' cli/src/engine-native/kitLock.ts`)
+- `cli/src/engine-native/kitLock.ts` — `tryAcquireKitLock`, `releaseKitLock` — the SQLite lock primitives; `tidy --apply`, sync, and the root tier toggles take their locks as scoped Effects over them (`commands/tidy.ts runTidy`, `syncDispatch.ts engineSync`, `homeAndFolderLocks`), and a sync polls them with `KIT_LOCK_POLL_MS` between two tries. It imports only `node:` modules, so a test child can load it alone (verify: `grep -n 'from "' cli/src/engine-native/kitLock.ts`)
 - `cli/src/engine-native/processes.ts` — `processExited` — true only when `process.kill(pid, 0)` throws ESRCH. `tidy.ts darwinProcesses` (the macOS cwd probe) uses it to tell an exited PID from an unreadable cwd. Unprobed: no unit test runs the macOS probe (verify: `grep -n "processExited(pid)" cli/src/engine-native/tidy.ts`)
 - `cli/src/engine-native/tidyReport.ts` — `buildTidyReport` — read-only sections; reuses `tidy.ts` helpers (verify: `grep -n 'from "./tidy"' cli/src/engine-native/tidyReport.ts`)
 - `cli/src/engine-native/scratch.ts` — `kitCacheDir`, `scratchRoot`, `tidyApplyLockPath`, `syncLockPath` — owner of `~/.cache/docks-kit`, its `scratch/` child, and the lock files `tidy-lock.db` and `sync-lock.db` (verify: `grep -n -e "export function kitCacheDir" -e "LockPath(home" cli/src/engine-native/scratch.ts`)
@@ -139,12 +139,12 @@ Probe: `bunx vitest run cli/test/unit/tidy.test.ts -t "removes the merged idle w
 2. `applyTidy` sends SIGTERM to each `stop-process` PID.
 3. Each `remove-worktree`: `docker rm --force --volumes` its containers, remove its compose networks, then `git worktree remove -- <path>`; then `git worktree prune` once per touched repository.
 4. `docker stop` for `stop-containers`; `docker rm --force --volumes` plus networks for `remove-containers`.
-5. Scratch removals; append all lines to `tidy.log` (rotated to `tidy.log.1` past the byte limit).
+5. Scratch removals; append all lines to `tidy.log` (rotated to `tidy.log.1` past the byte limit), then print them.
 6. `runTidy` releases the lock when the scope of the apply closes, then runs `--report` when it is set.
 
 Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "containers first, then the worktree"` asserts the order, the `--host` prefix, and no git `--force`. `bunx vitest run cli/test/unit/tidy.test.ts -t "prints the held line and plans nothing while another run holds the lock"` asserts step 1. `bunx vitest run cli/test/unit/tidy.test.ts -t "releases the lock before the report runs"` asserts step 6.
 
-Signals: `tidyCommand` runs inside `exitOnSignal` (`cli/src/engine-native/signalGuard.ts`), so SIGINT or SIGTERM exits 130 at once, as the base `BunRuntime.runMain` interrupt did. `applyTidy` takes `deferSignalExit` in a scope that closes after its result is printed and before `--report`; each `git` and `docker` call of the apply runs in `signalExitPoint`. A signal that arrives during a waiting `git` or `docker` call exits 130 at once. A signal recorded during a plain apply step has one of two outcomes: when a later `git` or `docker` call of the apply remains, the CLI exits 130 before it starts the next `git` or `docker` call, and the lines of the apply are not printed; when no such call remains, the apply prints its lines and writes the log, and the CLI then exits 130. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "defers a SIGTERM at the"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`.
+Signals: the public runner (`cli/src/publicRun.ts runPublicMain`) records a SIGINT or SIGTERM around the whole `tidy` run, the runtime interrupts the run, and the CLI exits 130 after every finalizer. The actions of `applyTidy` run interruptibly: an interrupt stops a running `git` or `docker` call of the apply through the process service (`exec.ts HostProcess`; `cli/src/engine-native/DESIGN.md` § Process service gives the stop per platform), and the next action does not start. Each `process.kill` stop and each scratch removal is one step with its line (`mutationRegion`), and a successful `docker rm` records its line before the network cleanup, so an interrupt comes only after the line of a finished step. After the actions, also after an interrupt or a failure, one `mutationRegion` rotates and appends `tidy.log` with the lines of the finished steps and prints them, inside the apply lock; the lock goes after that region. `--report` runs after the apply lock is released: an interrupt there stops its `du` and other reads (read-only children, which Windows does not wait for), and the report prints nothing more. Probes: `bunx vitest run cli/test/unit/tidy.test.ts -t "at the recheck of the second scratch entry"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "at the log rotation"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while docker rm of --apply waits"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "during its network cleanup"`; `bunx vitest run cli/test/unit/tidy.test.ts -t "while a du of --report waits"`.
 
 ### Temporary-path removal
 
@@ -168,7 +168,6 @@ Probes: `bunx vitest run cli/test/unit/scratch.test.ts -t "refuses a symbolic li
 ### Lock
 
 - `kitLock.ts tryAcquireKitLock(path, { privateDirectory })` takes the production locks, `tidy-lock.db` included. It makes the directory (mode 0700) unless `privateDirectory` is false, opens `DatabaseSync(path)`, sets `busy_timeout = 0`, and tries `BEGIN IMMEDIATE` once. It returns the lock, or `undefined` when another connection holds it; a caller that waits polls it between its own sleeps.
-- `kitLock.ts acquireKitLock(path, { waitMs, pollMs })` is test-only: a Promise poll that tries `BEGIN IMMEDIATE`, then sleeps `pollMs` (default `KIT_LOCK_POLL_MS`), capped at the time left of `waitMs`, and tries again until it succeeds or `waitMs` ends. It returns `{ kind: "acquired", lock }` or `{ kind: "held" }`.
 - The lock is the RESERVED lock of that transaction, and only one connection can hold RESERVED. `BEGIN EXCLUSIVE` is wrong here: two racers that each hold SHARED while they move up can both fail at `waitMs: 0`.
 - At most one connection, in any process, holds the lock. The OS releases it when the holder process ends for any reason. A paused holder keeps it. No staleness rule and no takeover exist.
 - A module-level set keeps each held connection, so the garbage collector cannot close a lock that a caller dropped.
@@ -193,7 +192,7 @@ Re-derive before you rely on a value.
 |---|---|---|
 | `WORKTREE_IDLE_MS`, `STACK_IDLE_MS`, `SCRATCH_IDLE_MS` | Worktree, container/orphan, and scratch idle thresholds | `grep -n -e "WORKTREE_IDLE_MS =" -e "STACK_IDLE_MS =" -e "SCRATCH_IDLE_MS =" cli/src/engine-native/tidy.ts` |
 | `LOG_ROTATE_BYTES` | `tidy.log` size that triggers rotation | `grep -n "LOG_ROTATE_BYTES =" cli/src/engine-native/tidy.ts` |
-| `KIT_LOCK_POLL_MS` | Default sleep between two tries of the test-only `acquireKitLock` | `grep -n "KIT_LOCK_POLL_MS =" cli/src/engine-native/kitLock.ts` |
+| `KIT_LOCK_POLL_MS` | The longest sleep between two tries of the sync lock poll (`syncDispatch.ts`) | `grep -n "KIT_LOCK_POLL_MS =" cli/src/engine-native/kitLock.ts` |
 | `REPORT_PROCESS_AGE_MS`, `RECENT_MS` | Report process age and "recent" window | `grep -n -e "REPORT_PROCESS_AGE_MS =" -e "RECENT_MS =" cli/src/engine-native/tidyReport.ts` |
 | `SWEEP_INTERVAL_MS`, `CLAIM_STALE_MS` | Background sweep interval and claim staleness | `grep -n -e "SWEEP_INTERVAL_MS =" -e "CLAIM_STALE_MS =" SoT/.omp/plugin/extensions/hygiene.ts` |
 

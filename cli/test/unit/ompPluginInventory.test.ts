@@ -24,11 +24,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type * as ExecModule from "../../src/engine-native/exec";
 
 const mocks = vi.hoisted(() => ({
   payloadText: vi.fn<(path: string) => string>(),
-  spawnProcess: vi.fn(),
+  processRun: vi.fn(),
 }));
 
 vi.mock("../../src/payload", () => ({
@@ -37,10 +36,6 @@ vi.mock("../../src/payload", () => ({
   // The kit plugin files are covered by ompKitPlugin.test.ts.
   payloadPaths: () => [],
 }));
-vi.mock("../../src/engine-native/exec", async () => {
-  const actual = await vi.importActual<typeof ExecModule>("../../src/engine-native/exec");
-  return { ...actual, spawnProcess: mocks.spawnProcess };
-});
 vi.mock("../../src/engine-native/bun", async () => {
   // The hoisted factory runs before the static imports of this file.
   const { Effect } = await import("effect");
@@ -48,9 +43,10 @@ vi.mock("../../src/engine-native/bun", async () => {
 });
 
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import type { Ctx } from "../../src/engine-native";
 import { EngineContext } from "../../src/engine-native/engineCtx";
+import { HostArgumentRefused, HostProcess, type ProcessResult } from "../../src/engine-native/exec";
 import { piIntercomNotice, syncPlugins } from "../../src/engine-native/ompPlugins";
 import {
   ompNextSteps,
@@ -172,7 +168,7 @@ function makeCtx(
     ...makeEngineServices({ sinks: { stderr: write, stdout: write } }),
     deps: makeDependencyManager(platform, {
       commandExists: (name) => name !== options.missingTool,
-      capture: async () => "",
+      capture: () => Effect.succeed(""),
       which: (name) => `/usr/bin/${name}`,
     }),
     platform,
@@ -187,12 +183,30 @@ function makeCtx(
   } as unknown as Ctx;
 }
 
+/**
+ * A process service that answers each `omp` child with `mocks.processRun`.
+ * An answer that is a `HostArgumentRefused` fails the run with it.
+ */
+const recordingProcess = Layer.succeed(
+  HostProcess,
+  HostProcess.of({
+    run: (command, args, options) =>
+      Effect.promise(async (): Promise<ProcessResult | HostArgumentRefused> =>
+        mocks.processRun(command, args, options),
+      ).pipe(
+        Effect.flatMap((answer) =>
+          answer instanceof HostArgumentRefused ? Effect.fail(answer) : Effect.succeed(answer),
+        ),
+      ),
+  }),
+);
+
 /** Run the omp pipeline in the folders that a sync of `ctx` resolves, as `engineSync` does. */
 function syncOmp(ctx: Ctx): Promise<OmpState> {
   return Effect.runPromise(
     Effect.flatMap(ompWriteFolders(), ompSync).pipe(
       Effect.provideService(EngineContext, ctx),
-      Effect.provide(BunServices.layer),
+      Effect.provide(Layer.mergeAll(BunServices.layer, recordingProcess)),
     ),
   );
 }
@@ -202,14 +216,14 @@ function syncOmpPlugins(ctx: Ctx): Promise<number | undefined> {
   return Effect.runPromise(
     Effect.flatMap(ompWriteFolders(), (folders) => syncPlugins(ctx, folders.paths)).pipe(
       Effect.provideService(EngineContext, ctx),
-      Effect.provide(BunServices.layer),
+      Effect.provide(Layer.mergeAll(BunServices.layer, recordingProcess)),
     ),
   );
 }
 
 /** Every `omp` argv the pipeline spawned, as one joined string per call. */
 function ompCommands(): Array<string> {
-  return mocks.spawnProcess.mock.calls.map((call) => (call[1] as ReadonlyArray<string>).join(" "));
+  return mocks.processRun.mock.calls.map((call) => (call[1] as ReadonlyArray<string>).join(" "));
 }
 
 /**
@@ -222,7 +236,7 @@ function respondWithInventory(
 ): void {
   const answers = typeof inventories === "string" ? [inventories] : inventories;
   let listCalls = 0;
-  mocks.spawnProcess.mockImplementation(async (_cmd: string, args: ReadonlyArray<string>) => {
+  mocks.processRun.mockImplementation(async (_cmd: string, args: ReadonlyArray<string>) => {
     const failed = args.join(" ") === failingCommand;
     const list = args[0] === "plugin" && args[1] === "list";
     const stdout = list ? (answers[Math.min(listCalls++, answers.length - 1)] ?? "") : "";
@@ -245,7 +259,7 @@ function respondByProfile(
   stores: Readonly<Record<string, string>>,
   profiles: Array<string | undefined>,
 ): void {
-  mocks.spawnProcess.mockImplementation(
+  mocks.processRun.mockImplementation(
     async (_cmd: string, args: ReadonlyArray<string>, options?: { env?: NodeJS.ProcessEnv }) => {
       // A child without `env` inherits the environment of this process.
       const env = options?.env ?? process.env;
@@ -260,7 +274,7 @@ function respondByProfile(
 
 /** The summary line of the plugin count that `ompSummary` prints for `state`. */
 function countLine(ctx: Ctx, state: OmpState, output: Array<string>): Array<string> {
-  ompSummary(ctx, state);
+  Effect.runSync(ompSummary(ctx, state));
   return messageLines(output, "omp plugins:");
 }
 
@@ -297,7 +311,7 @@ describe("omp plugin inventory", () => {
       if (path === "SoT/toolchain.json") return '{"tools":{}}';
       throw new Error(`Unexpected payload: ${path}`);
     });
-    mocks.spawnProcess.mockReset();
+    mocks.processRun.mockReset();
     for (const key of OMP_ENV_KEYS) delete process.env[key];
   });
 
@@ -555,7 +569,7 @@ describe("omp plugin inventory", () => {
 
       // The state that the omp commands of the first sync left.
       writeRegistry(join(root, ".omp"), []);
-      mocks.spawnProcess.mockReset();
+      mocks.processRun.mockReset();
       respondWithInventory(inventory(root));
       const output: Array<string> = [];
       const ctx = makeCtx(root, { output });
@@ -637,6 +651,36 @@ describe("omp plugin inventory", () => {
     expect(state.pluginsInstalled).toBe(0);
     expect(ctx.failures).toEqual([
       `omp plugin operation failed for docks-kit-omp: stub omp operation failure; run manually: omp ${kitLink(root)}`,
+    ]);
+  });
+
+  it("records a refused kit plugin link as a failure, and only warns for a refused inventory", async () => {
+    const root = makeRoot();
+    const refusal = 'argument "a%b" contains a percent sign (%)';
+    const output: Array<string> = [];
+    mocks.processRun.mockImplementation(async (_cmd: string, args: ReadonlyArray<string>) =>
+      args[1] === "list"
+        ? { exitCode: 0, stdout: INVENTORY_EMPTY, stderr: "" }
+        : new HostArgumentRefused({ message: refusal }),
+    );
+    const ctx = makeCtx(root, { output });
+
+    const state = await syncOmp(ctx);
+
+    expect(state.pluginsInstalled).toBe(0);
+    expect(ctx.failures).toEqual([
+      `omp plugin operation failed for docks-kit-omp: ${refusal}; run manually: omp ${kitLink(root)}`,
+    ]);
+
+    mocks.processRun.mockReset();
+    mocks.processRun.mockImplementation(async () => new HostArgumentRefused({ message: refusal }));
+    const inventoryOutput: Array<string> = [];
+    const inventoryCtx = makeCtx(makeRoot(), { output: inventoryOutput });
+    await syncOmp(inventoryCtx);
+
+    expect(inventoryOutput.join("")).toContain("omp plugin inventory unavailable");
+    expect(inventoryCtx.failures).toEqual([
+      `omp plugin operation failed for docks-kit-omp: ${refusal}; run manually: omp ${kitLink(inventoryCtx.home)}`,
     ]);
   });
 
