@@ -611,6 +611,36 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
       },
     ],
+    // Only one terminal line ending is removed, so padding or a blank line after the metadata refuses the grant.
+    [
+      "a padded Parent event line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, "none", runStart(Number(started)), "6982300228");
+        const id = post(context, plan, `${event} \n`);
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
+    [
+      "a padded Run start line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(context, plan, `${ultraEvent(QUOTE, "none", runStart(Number(started)))} `);
+        return `comment ${id} has no valid Run start line`;
+      },
+    ],
+    [
+      "a blank line after the Run start line",
+      (context, plan) => {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(
+          context,
+          plan,
+          `${ultraEvent(QUOTE, "none", runStart(Number(started)))}\n\n`,
+        );
+        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+      },
+    ],
   ];
   it.each(bindingCases)(
     "an ultra-yolo grant is refused for %s",
@@ -619,6 +649,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const plan = context.createPlan(name, withGoal(ULTRA_LINE));
       const reason = build(context, plan);
       expect(grantLine(context, plan)).toBe(`grant: none; ${reason}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "an ultra-yolo grant with one terminal line ending is in force",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("terminal line ending", withGoal(ULTRA_LINE));
+      let prior = "none";
+      for (const ending of ["\n", "\r\n"]) {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const event = ultraEvent(QUOTE, prior, runStart(Number(started)));
+        prior = post(context, plan, `${event}${ending}`);
+        expect(grantLine(context, plan), JSON.stringify(ending)).toBe(
+          `grant: in force (ultra-yolo) by comment ${prior}`,
+        );
+      }
     },
     SPAWN_TIMEOUT_MS,
   );

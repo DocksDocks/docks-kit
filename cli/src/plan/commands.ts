@@ -580,11 +580,26 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
-  const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "").length;
-  if (delegationLines > 1)
+  // With more than one live delegation line, `show` reads no grant. The advice names the one line that a valid
+  // trusted grant event would put in force alone, or tells the user to remove the lines when no line has one.
+  const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
+  if (delegationLines.length > 1) {
+    let kept: { readonly line: string; readonly id: string } | undefined;
+    for (const line of delegationLines) {
+      const id = /^grant: in force \([a-z-]+\) by comment (\d+)$/.exec(
+        (yield* readGrantState(issue, line)).line,
+      )?.[1];
+      if (id !== undefined) {
+        kept = { line, id };
+        break;
+      }
+    }
     extra.push(
-      `the Goal has ${delegationLines} live delegation lines; keep exactly one, the line of the grant in force`,
+      kept
+        ? `the Goal has ${delegationLines.length} live delegation lines; keep only the line that matches the grant event comment ${kept.id}, "${kept.line}", and remove the others`
+        : `the Goal has ${delegationLines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`,
     );
+  }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(
       `check for new scope; move new work into a child plan (new --parent ${issue.number})`,

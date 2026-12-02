@@ -307,10 +307,11 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
   if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
   // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
-  // so a displaced or malformed link never turns a linked event into a direct grant.
+  // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
+  // removed: padding or a blank line after the metadata is another line, and it refuses the event.
   const ultra = ULTRA_YOLO_GRANT_EVENT.exec(body.split(/\r?\n/)[0]);
   if (ultra) {
-    const [, second = "", third = "", ...rest] = body.trimEnd().split(/\r?\n/);
+    const [, second = "", third = "", ...rest] = body.replace(/\r?\n$/, "").split(/\r?\n/);
     const prior = PRIOR_EVENT.exec(second)?.[1];
     const parentEvent = rest.length === 1 ? ULTRA_YOLO_PARENT_EVENT.exec(rest[0])?.[1] : undefined;
     return {

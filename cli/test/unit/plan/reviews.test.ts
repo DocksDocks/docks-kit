@@ -746,18 +746,25 @@ describe("plan reviews", () => {
   );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "edit advises keeping one delegation line when the Goal has more than one",
+    "edit names the line to keep when the Goal has more than one delegation line, or says to remove them",
     () => {
-      const { createPlan, edit } = planCliContext();
+      const { addIssueComment, createPlan, edit, loadState } = planCliContext();
       const plan = createPlan("two lines");
-      const keepOne =
-        /^advice: the Goal has 2 live delegation lines; keep exactly one, the line of the grant in force$/m;
       const twoLines = edit(plan, (text) =>
         text.replace("Fix the parser.\n", `Fix the parser.\n\n${delegation}\n${ultra}\n`),
       );
       expectSuccess(twoLines, "edit in a second delegation line");
-      expect(twoLines.stdout).toMatch(keepOne);
-      const oneLine = edit(plan, (text) => text.replace(`${delegation}\n`, ""));
+      expect(twoLines.stdout).toContain(
+        "advice: the Goal has 2 live delegation lines, and no valid trusted grant event matches one of them; remove them\n",
+      );
+      const grant = String(loadState().nextComment ?? 1);
+      addIssueComment(plan, "Delegation grant: yolo: go");
+      const withGrant = edit(plan);
+      expectSuccess(withGrant, "edit with a yolo grant event");
+      expect(withGrant.stdout).toContain(
+        `advice: the Goal has 2 live delegation lines; keep only the line that matches the grant event comment ${grant}, "${delegation}", and remove the others\n`,
+      );
+      const oneLine = edit(plan, (text) => text.replace(`${ultra}\n`, ""));
       expectSuccess(oneLine, "edit back to one delegation line");
       expect(oneLine.stdout).not.toMatch(/live delegation lines/);
     },

@@ -1688,9 +1688,13 @@ no parent of its own. Otherwise post nothing on that child, skip it, and
 report it. Post no grant on an existing child that the request reaches only
 through its parent.
 
-After the run archives a child, it continues with the next open child whose
-Depends are finished and whose grant line reads `in force (ultra-yolo)`. It
-skips and reports each other child; the user can name it in a new invocation.
+Before the first child of a parent, and after each archived child, the run
+selects the next open child in Steps order whose Depends are finished and
+whose grant line reads `in force (ultra-yolo)`. It records the comment of that
+line as the grant that it verified for the child. This selection replaces the
+child adoption of yolo adoption step 1 and of the Yolo runs table. The run
+makes no Goal edit and no post on a child that it does not select: it skips
+and reports each such child, and the user can name it in a new invocation.
 The run archives the parent only when the conditions of Archive hold.
 Otherwise it keeps the parent open and reports the unfinished children. Named
 plans run in the order that the request names them.
@@ -1735,8 +1739,8 @@ merge question only when all of them hold:
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
 7. Last, right before the merge write, the Grant check reads
-   `grant: in force (ultra-yolo) by comment <id>` for the same comment that
-   the run posted on this plan.
+   `grant: in force (ultra-yolo) by comment <id>` for the grant comment that
+   Startup or Continuation verified for this plan.
 
 The no-question rule and the REST-only rule apply to this unattended merge
 only.
@@ -1767,8 +1771,11 @@ connection. After a 200, confirm the landing before any later step:
    its `mergeRefName` equals the verified default branch:
 
    ```sh
-   gh api graphql --hostname <verified host> -F owner=<owner> -F repo=<repo> -F number=<n> -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }'
+   gh api graphql --hostname <verified host> -f owner=<owner> -f repo=<repo> -F number=<n> -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }'
    ```
+
+   `-f` passes the owner and the repository as strings, also a name such as
+   `123` or `true`; `-F` passes the pull request number as a number.
 
 3. Through the API of the verified host, the merge commit is on the default
    branch: `compare/<merge-commit>...<default>` has the status `identical` or

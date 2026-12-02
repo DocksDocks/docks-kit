@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "e90b7f0ead8c57c8224c1f858e291ed5f54e3f4ccf9968ee1c4d4d0de656f884"
+  content_hash: "83231a0ae93efec04106fa0ff0baf94e10ccb88a27200267184d82e50df18525"
 ---
 
 # Ultra-yolo
@@ -106,7 +106,10 @@ with evidence against the finding itself, never because fixes failed.
    `in force (ultra-yolo)`. After that, grant-checked decisions that prepare or
    repair a plan for review are allowed. Implementation waits for the plan
    pass that a new grant needs. Then continue at yolo adoption step 4, where
-   the step 3 event is the startup event.
+   the step 3 event is the startup event. For a named parent, replace the
+   child adoption of yolo adoption step 1 with the child selection of the
+   contract's Continuation: make no Goal edit and no post on a child that it
+   does not select.
 
 ## Grant events
 
@@ -145,7 +148,8 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
    rebuild from the template and the plan, the strict status-check rule, and
    its ruleset. Then read the pull request target again, and run the Grant
-   check as the last read.
+   check as the last read, for the grant comment that Startup or Continuation
+   verified for this plan.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.
@@ -168,10 +172,12 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 
 ## Children and named plans
 
-After you archive a child, continue with the next child that the contract's
-Continuation names. Skip and report each other child. Archive the parent only
-when the contract's Archive conditions hold. Run named plans in the order that
-the request names them.
+Before the first child of a parent, and after each archived child, select
+the next child as the contract's Continuation says, and record the grant
+comment of its `in force (ultra-yolo)` line. Skip and report each other child,
+with no Goal edit and no post. Archive the parent only when the contract's
+Archive conditions hold. Run named plans in the order that the request names
+them.
 
 ## Recover after compaction
 
