@@ -6,16 +6,18 @@
  * holds a ticket, and each stub that took one recorded its exit.
  *
  * Stubs generated for the root (`goldenResources.ts makeStubDir`,
- * `opts.supervised`) hold tickets in `<root>/active/`: each invocation first
- * creates its ticket `<id>` exclusively, and exits nonzero without its body
- * when it cannot. Right after the create it arms its release, which runs on
- * every exit path: it writes `<root>/stub-records/<id>.stub-exited`, then
- * removes its ticket. Then it writes `<id>.started` there. The teardown
- * closes the registration with a non-recursive `rmdir` of `active/`: it
- * succeeds only while the folder is empty, and no entry can be created in it
- * afterwards, also through a path that was resolved before. A root goes only
- * when every launch is confirmed and that `rmdir` succeeded; no sweep
- * removes it.
+ * `opts.supervised`) hold tickets in `<root>/active/`. At startup, in this
+ * order, each invocation creates its ticket `<id>` exclusively (it exits
+ * nonzero without its body when it cannot), arms its exit action, writes its
+ * pid into the ticket, and writes `<root>/stub-records/<id>.started`. On
+ * every exit path, its exit action renames the ticket to
+ * `<root>/stub-records/<id>.stub-exited`: one step releases the ticket and
+ * publishes the exit record; a failed rename leaves the ticket in place. The
+ * teardown closes the registration with a non-recursive `rmdir` of
+ * `active/`: it succeeds only while the folder is empty, and no entry can be
+ * created in it afterwards, also through a path that was resolved before. A
+ * root goes only when every launch is confirmed and that `rmdir` succeeded;
+ * no sweep removes it.
  *
  * Only `node:` imports, so the supervisor can load this module alone.
  */
@@ -48,14 +50,15 @@ export function supervisedStubFolders(root: string): {
 }
 
 /**
- * True when every stub of `root` has ended: no stub holds a ticket (the
- * ticket folder is empty, or closed), and each stub that recorded its start
- * also recorded its exit.
+ * True when every stub of `root` has ended: no ticket is left (the ticket
+ * folder is empty, or closed), and each stub that recorded its start has its
+ * exit record, which is its renamed ticket. A missing record folder counts as
+ * not ended.
  */
 export function stubsEnded(root: string): boolean {
   const { tickets, records } = supervisedStubFolders(root);
   if (existsSync(tickets) && readdirSync(tickets).length > 0) return false;
-  if (!existsSync(records)) return true;
+  if (!existsSync(records)) return false;
   const names = new Set(readdirSync(records));
   for (const name of names) {
     if (!name.endsWith(STUB_STARTED_SUFFIX)) continue;

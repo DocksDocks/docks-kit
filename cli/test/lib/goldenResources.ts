@@ -397,18 +397,24 @@ export function readStubHost(stubDir: string): string {
 }
 
 /**
- * The ticket code of a stub of a supervised fixture (`supervisedRun.ts`). The
- * stub creates its ticket exclusively and ends nonzero, without its body, when
- * it cannot, so the engine sees a failed tool. Right after the create it arms
- * its release for every exit path: it records its exit, then removes its
- * ticket. Only then it writes its pid into the ticket and records its start.
+ * The ticket code of a stub of a supervised fixture (`supervisedRun.ts`).
+ *
+ * At startup, in this order: the stub creates its ticket exclusively, and
+ * ends nonzero without its body when it cannot, so the engine sees a failed
+ * tool; it arms its exit action; it writes its pid into the ticket and closes
+ * it; it records its start as `<id>.started`. Then its body runs.
+ *
+ * On every exit path, its one exit action renames the ticket to its exit
+ * record `<id>.stub-exited`, which releases the ticket and publishes the
+ * record in one step. When that rename fails, the ticket stays and keeps the
+ * root from removal.
  */
 function supervisedStubPrelude(folders: {
   readonly tickets: string;
   readonly records: string;
 }): string {
   return `import { randomUUID } from "node:crypto"
-import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, openSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 const stubId = randomUUID()
 const ticket = join(${JSON.stringify(folders.tickets)}, stubId)
@@ -422,9 +428,9 @@ try {
 }
 process.on("exit", () => {
   try {
-    writeFileSync(join(records, \`\${stubId}${STUB_EXITED_SUFFIX}\`), "")
-  } finally {
-    unlinkSync(ticket)
+    renameSync(ticket, join(records, \`\${stubId}${STUB_EXITED_SUFFIX}\`))
+  } catch (error) {
+    process.stderr.write(\`golden stub: the ticket \${ticket} stays: \${String(error)}\\n\`)
   }
 })
 writeFileSync(held, \`\${process.pid}\\n\`)

@@ -88,6 +88,7 @@ const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   const { readFileSync, writeFileSync } = await import("node:fs")
   setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
   // The supervisor publishes the record by rename, possibly after the CLI started this stub.
+  const startParent = process.ppid
   const recordedCli = () => {
     try {
       const text = readFileSync(process.env["${CLI_PID_FILE}"], "utf8").trim()
@@ -98,6 +99,8 @@ const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   }
   let cli = recordedCli()
   while (cli === undefined) {
+    // A record that never comes must not keep a stub whose CLI has ended.
+    if (process.ppid !== startParent) process.exit(0)
     await new Promise((settle) => setTimeout(settle, 20))
     cli = recordedCli()
   }
@@ -170,7 +173,9 @@ const caseFixtures = new Set<Fixture>();
  * with a non-recursive `rmdir`, retried while a stub still holds a ticket;
  * once it succeeds, no stub can start its body in the root. A root goes only
  * then. Return one line for each root that does not get there: it stays on
- * disk, leaves the tracking, and no sweep removes it. It sends no signal.
+ * disk, leaves the tracking, and no sweep removes it. A root that the other
+ * teardown path has taken over meanwhile (it left the tracking) is done here,
+ * with no line. It sends no signal.
  */
 async function stopAndRemove(
   scope: ReadonlySet<Fixture>,
@@ -182,22 +187,29 @@ async function stopAndRemove(
   const unconfirmed = (fixture: Fixture): Array<string> =>
     launches(fixture.root).filter((folder) => !launchConfirmed(folder));
   const closed = new Set<Fixture>();
+  const settled = (): boolean =>
+    pending.every((fixture) => closed.has(fixture) || !fixtures.has(fixture));
   for (;;) {
     for (const fixture of pending) {
-      if (closed.has(fixture) || unconfirmed(fixture).length > 0) continue;
+      if (closed.has(fixture) || !fixtures.has(fixture) || unconfirmed(fixture).length > 0) {
+        continue;
+      }
       try {
         // It fails while a stub holds a ticket; after it, no ticket can be created.
         rmdirSync(join(fixture.root, TICKETS_DIR));
         closed.add(fixture);
-      } catch {
-        // A stub still holds a ticket: retry within the budget.
+      } catch (error) {
+        // The other teardown path closed it already; otherwise a stub still holds a ticket.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") closed.add(fixture);
       }
     }
-    if (closed.size === pending.length || performance.now() >= deadline) break;
+    if (settled() || performance.now() >= deadline) break;
     await sleep(20);
   }
   const problems: Array<string> = [];
   for (const fixture of pending) {
+    // The other teardown path removed or reported it already.
+    if (!fixtures.has(fixture)) continue;
     fixtures.delete(fixture);
     if (!closed.has(fixture)) {
       const open = unconfirmed(fixture);

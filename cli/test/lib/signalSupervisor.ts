@@ -68,20 +68,27 @@ writeFileSync(join(launch, SUPERVISOR_PID), String(process.pid));
 
 let cliEnded = false;
 let shuttingDown = false;
+/** False until `cli.pid` is published; without it the launch gets no confirmation. */
+let pidPublished = false;
+let terminationRequested = false;
+
+/** Ask the CLI to end itself: the request appears whole, by rename, and its preload raises it. */
+const requestTermination = (): void => {
+  if (terminationRequested || cliEnded) return;
+  terminationRequested = true;
+  const request = join(launch, SIGNAL_REQUEST);
+  writeFileSync(`${request}.pending`, "SIGTERM");
+  renameSync(`${request}.pending`, request);
+};
 
 /** Ask the CLI to end itself, wait for it and its stubs, confirm, and exit. */
 const shutDown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;
-  if (!cliEnded) {
-    // The request appears whole, by rename; the preload of the CLI raises it on its own process.
-    const request = join(launch, SIGNAL_REQUEST);
-    writeFileSync(`${request}.pending`, "SIGTERM");
-    renameSync(`${request}.pending`, request);
-  }
+  requestTermination();
   const deadline = performance.now() + SHUTDOWN_BOUND_MS;
   const confirm = (): void => {
-    if (cliEnded && stubsEnded(root)) {
+    if (pidPublished && cliEnded && stubsEnded(root)) {
       writeFileSync(join(launch, SHUTDOWN_CONFIRMED), "");
       process.exit(0);
     }
@@ -98,12 +105,6 @@ process.stdin.once("close", shutDown);
 process.stdin.resume();
 
 const cli = spawn(command, args, { env, stdio: "ignore" });
-if (cli.pid !== undefined) {
-  // A reader sees the whole record or none: the waiting stub may read it before this line runs.
-  const record = join(launch, CLI_PID);
-  writeFileSync(`${record}.pending`, String(cli.pid));
-  renameSync(`${record}.pending`, record);
-}
 cli.once("exit", (code, signal) => {
   cliEnded = true;
   if (!report({ exit: { code, signal } })) shutDown();
@@ -112,3 +113,16 @@ cli.once("error", (error) => {
   cliEnded = true;
   if (!report({ error: error.message })) shutDown();
 });
+if (cli.pid !== undefined) {
+  // A reader sees the whole record or none: the waiting stub may read it before this line runs.
+  const record = join(launch, CLI_PID);
+  try {
+    writeFileSync(`${record}.pending`, String(cli.pid));
+    renameSync(`${record}.pending`, record);
+    pidPublished = true;
+  } catch (error) {
+    // The CLI still runs; it ends through its request file, and its exit report follows as usual.
+    process.stderr.write(`signal supervisor: cannot publish ${record}: ${String(error)}\n`);
+    requestTermination();
+  }
+}
