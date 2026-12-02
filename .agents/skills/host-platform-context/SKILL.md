@@ -8,7 +8,7 @@ metadata:
     - path: cli/src/engine-native/exec.ts
       lines: "1-351"
     - path: cli/src/engine-native/deps.ts
-      lines: "1-246"
+      lines: "1-247"
     - path: cli/src/engine-native/os/types.ts
       lines: "1-40"
     - path: cli/src/engine-native/os/index.ts
@@ -68,7 +68,7 @@ Output channels, change detection, the missing-dependency warn shape, and the li
 | Sync child | `spawnHost(cmd, args, overrides, host)` | `cli/src/engine-native/exec.ts` — `spawnHost` — resolves suffixes, applies `host.invoke`, and passes that invocation's `windowsVerbatimArguments`. Only a `.cmd`/`.bat` shim sets the flag (verify: `bunx vitest run cli/test/unit/os/windows.test.ts -t "normalizes and escapes the Windows command shim path"`; verify: `bunx vitest run cli/test/unit/os/windows.test.ts -t "invokes an executable directly with its arguments untouched"`). Unprobed: no unit test reads the options that `spawnHost` gives `spawnSync` (verify: `grep -n "windowsVerbatimArguments: invocation" cli/src/engine-native/exec.ts`) |
 | Async child | `spawnProcess(cmd, args, { stdio, cwd, env, host, timeoutMs })` | `exec.ts` — `spawnProcess` — default stdio discards stderr; pass `["ignore","pipe","pipe"]` when the caller prints `processFailureSummary`; `env` replaces the child environment, else the child gets the environment of the process |
 | Bounded probe | `captureWithin(cmd, args, ms)` → `output`/`failed`/`timed-out` | `exec.ts` — `captureWithin`, `killProcessTree` — POSIX children lead their own group (`detached`) and die by negative pid; Windows runs `taskkill /T /F` from `SystemRoot\System32` (`C:\Windows` when unset; unlike `commandInterpreter`, the value is not checked for an absolute path) |
-| Version read | `deps.resolveVersion` (an Effect) | `cli/src/engine-native/deps.ts` — `VERSION_PROBE_LIMIT_MS` — a probe that does not answer in time reads as no version, as a failed probe does (verify: `bunx vitest run cli/test/unit/deps.test.ts -t "does not answer within the limit"`) |
+| Version read | `deps.resolveVersion` (an Effect) | `cli/src/engine-native/deps.ts` — `VERSION_PROBE_LIMIT_MS` — the default bounded reader (`<id> --version` through `captureWithin`) reads a failed command and a probe that does not answer in time as no version (""). A spec with its own `version` reader (Bun, omp) has no time limit. A throw or a rejection of an executor call is not a version: it fails the Effect with `LegacyStepFailed` (verify: `bunx vitest run cli/test/unit/deps.test.ts -t "does not answer within the limit"`) |
 | Presence | `ctx.services.deps.probe(id)` (an Effect) | `deps.ts` — `pathProbe`, `findBun` — Bun must resolve to an absolute path because callers run it outside the sync working directory. `probe`, `version`, and `path` are Effects; their calls into the executor (`exec.ts`) and `home.ts engineHome` go through `bridge.ts bridgeSync` or `bridgePromise` until #297, so a throw or a rejection there is `LegacyStepFailed`. The `ProbeExecutor` test doubles keep the shapes of the `exec.ts` functions |
 | Missing tool warning | `ctx.services.deps.warnMissing(id, logger, context)` | `cli/src/engine-native/services.ts` — `makeDependencyManager` — one warning per tool per manager |
 | Host fact | `hostOs(ctx.services.platform.name())` | `cli/src/engine-native/os/types.ts` — `HostOs` — facts that cannot be probed only |

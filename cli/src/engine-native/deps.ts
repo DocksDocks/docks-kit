@@ -229,8 +229,9 @@ export const resolveVersion = Effect.fn("resolveVersion")(function* (
   if (bounded === undefined) {
     return yield* captureOf(exec, specification.id, specification.versionArgs);
   }
+  // The executor stays the receiver, as a method call of `exec` would keep it.
   const outcome = yield* bridgePromise("captureWithin", () =>
-    bounded(specification.id, specification.versionArgs, VERSION_PROBE_LIMIT_MS),
+    bounded.call(exec, specification.id, specification.versionArgs, VERSION_PROBE_LIMIT_MS),
   );
   return outcome.kind === "output" ? outcome.stdout : "";
 });

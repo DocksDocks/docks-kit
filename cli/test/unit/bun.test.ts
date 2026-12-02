@@ -4,7 +4,14 @@ import type * as OsModule from "node:os";
 import { basename, join, sep } from "node:path";
 import type * as ExecModule from "../../src/engine-native/exec";
 
+/** The callback form of `node:fs mkdtemp`, which the bootstrap calls. */
+type Mkdtemp = (
+  prefix: string,
+  callback: (error: NodeJS.ErrnoException | null, folder: string) => void,
+) => void;
+
 const mocks = vi.hoisted(() => ({
+  mkdtemp: vi.fn<Mkdtemp>(),
   rmSync: vi.fn(),
   spawnProcess: vi.fn(),
   tmpdir: vi.fn(() => ""),
@@ -16,14 +23,14 @@ vi.mock("../../src/engine-native/exec", async () => {
 });
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof FsModule>("node:fs");
-  return { ...actual, rmSync: mocks.rmSync };
+  return { ...actual, mkdtemp: mocks.mkdtemp, rmSync: mocks.rmSync };
 });
 vi.mock("node:os", async () => {
   const actual = await vi.importActual<typeof OsModule>("node:os");
   return { ...actual, tmpdir: mocks.tmpdir };
 });
 
-import { Cause, Effect, FileSystem } from "effect";
+import { Cause, Effect } from "effect";
 import { engineFailureDetail } from "../../src/engine";
 import { bunBootstrap, type BunRuntimeState } from "../../src/engine-native/bun";
 import type { Ctx } from "../../src/engine-native";
@@ -38,15 +45,8 @@ import {
 import { runEngine } from "../lib/engineRun";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
-/** The installer folder creation of the bootstrap. */
-const makeFolder = vi.fn<FileSystem.FileSystem["makeTempDirectory"]>();
-
-/** A file system that answers only the installer folder creation, through `makeFolder`. */
-const folderLayer = FileSystem.layerNoop({ makeTempDirectory: (options) => makeFolder(options) });
-
-/** Run `effect` with the installer folder creation of `makeFolder`. */
-const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(folderLayer)));
+/** Run the bootstrap Effect `effect`. */
+const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
 
 const VERIFIED_BUN = verifiedVersion("bun");
 
@@ -128,7 +128,7 @@ function expectReady(state: BunRuntimeState): string {
 beforeEach(async () => {
   const os = await vi.importActual<typeof OsModule>("node:os");
   const privateDir = join(os.tmpdir(), "docks-kit-bun-private");
-  makeFolder.mockReset().mockReturnValue(Effect.succeed(privateDir));
+  mocks.mkdtemp.mockReset().mockImplementation((_prefix, callback) => callback(null, privateDir));
   mocks.rmSync.mockReset();
   mocks.spawnProcess
     .mockReset()
@@ -245,12 +245,10 @@ describe("per-run Bun bootstrap", () => {
       }
       mocks.tmpdir.mockReturnValue(testRoot);
       let privateDirectory = "";
-      makeFolder.mockImplementation((options) =>
-        Effect.sync(() => {
-          privateDirectory = fs.mkdtempSync(join(options?.directory ?? "", options?.prefix ?? ""));
-          return privateDirectory;
-        }),
-      );
+      mocks.mkdtemp.mockImplementation((prefix, callback) => {
+        privateDirectory = fs.mkdtempSync(prefix);
+        callback(null, privateDirectory);
+      });
       const test = rig(platformId, { curl: true, installed: false });
       let downloadedTo = "";
       mocks.spawnProcess.mockImplementation(async (cmd: string, args: ReadonlyArray<string>) => {
@@ -282,10 +280,10 @@ describe("per-run Bun bootstrap", () => {
           expectedExecutable,
         );
         const scriptPath = `${privateDirectory}/${installerName}`;
-        expect(makeFolder).toHaveBeenCalledWith({
-          directory: testRoot,
-          prefix: "docks-kit-bun-",
-        });
+        expect(mocks.mkdtemp).toHaveBeenCalledWith(
+          `${testRoot}/docks-kit-bun-`,
+          expect.any(Function),
+        );
         expect(
           privateDirectory.startsWith(`${testRoot}/`) ||
             privateDirectory.startsWith(`${testRoot}${sep}`),
@@ -430,6 +428,22 @@ describe("per-run Bun bootstrap", () => {
     // A later call of the same run gets the same failure and installs nothing.
     expect(await run(Effect.flip(bunBootstrap(test.ctx, test.services)))).toBe(failed);
     expect(mocks.spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails with the installer folder error when the folder cannot be made, and starts no installer", async () => {
+    const test = rig("linux", { curl: true, installed: false });
+    const nodeError = Object.assign(
+      new Error("ENOENT: no such file or directory, mkdtemp '/missing-tmp/docks-kit-bun-XXXXXX'"),
+      { code: "ENOENT" },
+    );
+    mocks.mkdtemp.mockImplementationOnce((_prefix, callback) => callback(nodeError, ""));
+
+    const failed = await run(Effect.flip(bunBootstrap(test.ctx, test.services)));
+    expect(failed._tag).toBe("BunInstallFolderFailed");
+    expect(failed.message).toBe(nodeError.message);
+    expect(engineFailureDetail(Cause.fail(failed))).toBe(nodeError.message);
+    expect(mocks.spawnProcess).not.toHaveBeenCalled();
+    expect(mocks.rmSync).not.toHaveBeenCalled();
   });
 
   it("shares one bootstrap among repeated and concurrent calls of one engine run, and none between two runs", async () => {

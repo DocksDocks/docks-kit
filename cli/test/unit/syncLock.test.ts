@@ -610,7 +610,7 @@ async function reachCheckpoint(
 }
 
 describe("interrupt of a sync", () => {
-  it("keeps the sync lock and the omp folder locks until an interrupted bridged pass settles", async () => {
+  it("keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles", async () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
         process.env["PI_CODING_AGENT_DIR"] = shared;

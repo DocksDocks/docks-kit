@@ -23,6 +23,8 @@ import { verifiedVersion } from "../lib/toolchainManifest";
 
 let home = "";
 const NOW = 1_800_000_000_000;
+/** The deadline of a spawned CLI child: it ends before the case deadline, so the case can still report and clean up. */
+const CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS - 15_000;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
@@ -218,16 +220,17 @@ describe("toolchain outdated", () => {
           connections.push(`${socket.remoteAddress}:${socket.remotePort}`);
           socket.destroy();
         });
-        listener.listen(0, "127.0.0.1");
-        await once(listener, "listening");
         try {
+          listener.listen(0, "127.0.0.1");
+          await once(listener, "listening");
           const proxy = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
           const tools = upstreamTools();
           expect(tools.length).toBeGreaterThan(0);
           for (const { tool } of tools) writeCache(home, `upstream:${tool}`, "999.0.0", Date.now());
 
-          // The environment starts empty, so no proxy, token, or NO_PROXY value of the runner leaks in.
-          const child = spawn(BUN_RUNTIME, [cliEntry(), "toolchain", "outdated"], {
+          // The environment starts empty and Bun reads no `.env` file, so no
+          // proxy, token, engine, or NO_PROXY value of the runner leaks in.
+          const child = spawn(BUN_RUNTIME, ["--no-env-file", cliEntry(), "toolchain", "outdated"], {
             cwd: REPO_DIR,
             env: {
               HOME: home,
@@ -250,8 +253,22 @@ describe("toolchain outdated", () => {
           let stderr = "";
           child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
           child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-          const [code] = (await once(child, "close")) as [number | null];
+          // A real-time watchdog, not a wait: the child gets its own deadline before
+          // the case deadline. On expiry the test kills the child and waits for its
+          // exit, so no child outlives the case.
+          let expired = false;
+          const deadline = setTimeout(() => {
+            expired = true;
+            child.kill("SIGKILL");
+          }, CHILD_DEADLINE_MS);
+          let code: number | null;
+          try {
+            [code] = (await once(child, "close")) as [number | null];
+          } finally {
+            clearTimeout(deadline);
+          }
 
+          expect(expired, `the child did not exit within ${CHILD_DEADLINE_MS} ms`).toBe(false);
           expect(stderr).toBe("");
           expect(code).toBe(0);
           expect(stdout).not.toContain("lookup failed");
@@ -263,8 +280,10 @@ describe("toolchain outdated", () => {
           }
           expect(connections).toEqual([]);
         } finally {
-          listener.close();
-          await once(listener, "close");
+          if (listener.listening) {
+            listener.close();
+            await once(listener, "close");
+          }
         }
       },
       SPAWN_TIMEOUT_MS,

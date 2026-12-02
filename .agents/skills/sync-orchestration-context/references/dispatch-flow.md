@@ -111,9 +111,14 @@ recordFailure`); the plugin pass and `ompSync` call it through `bridgeSync`
 until #297, because its warning goes through the logger.
 The toolchain passes are Effect code since #298 and are not bridged:
 `toolchain.ts`, `deps.ts` (the dependency probes), and `bun.ts` (not bridged).
-The Bun bootstrap runs as one uninterruptible region, so an interrupt of a
-sync also waits until it ends.
-(verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted bridged pass settles"`)
+The Bun bootstrap runs as one uninterruptible region, so an in-process
+interrupt of a sync also waits until it ends. That region is a fiber
+interruption mask only, not a `mutationRegion`: a SIGINT or SIGTERM during the
+bootstrap, its temporary folder creation and removal included, ends the
+process at once.
+(verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles"`
+for the Bun bootstrap, and `bunx vitest run cli/test/unit/bridge.test.ts -t "ends an interrupted run only after the bridged Promise settles"`
+for a bridged step)
 
 `ompSync` owns its step order. Read the function body, not a copy here
 (verify: `sed -n '/^export const ompSync/,/^});/p' cli/src/engine-native/ompSync.ts`).

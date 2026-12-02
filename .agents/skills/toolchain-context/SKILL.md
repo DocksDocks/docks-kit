@@ -12,9 +12,9 @@ metadata:
     - path: cli/src/engine-native/toolchain.ts
       lines: "1-295"
     - path: cli/src/engine-native/bun.ts
-      lines: "1-219"
+      lines: "1-221"
     - path: cli/src/engine-native/deps.ts
-      lines: "1-246"
+      lines: "1-247"
     - path: cli/src/engine-native/kitDb.ts
       lines: "1-177"
     - path: cli/src/engine-native/ompSync.ts

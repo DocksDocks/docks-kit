@@ -1,5 +1,16 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, delimiter, dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
@@ -10,10 +21,10 @@ import { EngineContext } from "../../src/engine-native/engineCtx";
 import { modeToolchain } from "../../src/engine-native/modes";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
-import { BUN_RUNTIME } from "../lib/cliEntry";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { runEngine } from "../lib/engineRun";
 import { runPublicCli } from "../lib/goldenExecution";
-import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
+import { cleanupTemporaryDirs, makeStubDir, REPO_DIR, temporaryDir } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
@@ -114,19 +125,25 @@ describe("engine toolchain version report", () => {
   ])("classifies installed Bun version %j as %s", async (version, status) => {
     const stdout: Array<string> = [];
     const services = makeEngineServices({ sinks: { stdout: (chunk) => void stdout.push(chunk) } });
-    const ctx = {
+    const ctx: Ctx = {
+      repoDir: "/fixture-kit",
+      home: "/fixture-home",
+      dryRun: false,
+      verbose: false,
       services: {
         ...services,
         deps: {
           ...services.deps,
-          probe: (tool: string) =>
+          probe: (tool) =>
             Effect.succeed<ProbeResult>(
               tool === "bun" ? { state: "present", path: "/stub/bun" } : { state: "missing" },
             ),
-          version: (tool: string) => Effect.succeed(tool === "bun" ? version : ""),
+          version: (tool) => Effect.succeed(tool === "bun" ? version : ""),
         },
       },
-    } as unknown as Ctx;
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
 
     await Effect.runPromise(report(ctx));
 
@@ -280,4 +297,102 @@ describe("engine toolchain argument errors", () => {
     expect(stdout).toEqual([]);
     expect(stderr).toEqual([expect.stringContaining(diagnostic)]);
   });
+});
+
+/** The deadline of a spawned CLI child: it ends before the case deadline, so the case can still report and clean up. */
+const CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS - 15_000;
+
+// Linux and macOS only: Bun ignores TMPDIR on Windows, so the case cannot set
+// the temporary parent there. The POSIX installer also runs `curl` and then
+// `bash`, which these POSIX shell stubs stand in for.
+describe.skipIf(process.platform === "win32")("public toolchain ensure installer folder", () => {
+  it(
+    "stages the Bun installer under the TMPDIR parent that the OS resolves",
+    async () => {
+      const root = temporaryDir("toolchain-bun-tmpdir-");
+      // `<root>/lexical/link` points to `<root>/real/leaf`, so the OS reads
+      // `<root>/lexical/link/..` as `<root>/real`, and a path join reads it as `<root>/lexical`.
+      mkdirSync(join(root, "real", "leaf"), { recursive: true });
+      mkdirSync(join(root, "lexical"));
+      symlinkSync(join(root, "real", "leaf"), join(root, "lexical", "link"));
+      const home = join(root, "home");
+      mkdirSync(home);
+      const log = join(root, "installer.log");
+      // Each stub records the physical folder of the installer script that it gets.
+      const stubs = join(root, "stubs");
+      mkdirSync(stubs);
+      const stub = (name: string, body: string): void => {
+        writeFileSync(join(stubs, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(stubs, name), 0o755);
+      };
+      stub(
+        "curl",
+        [
+          'target=""',
+          'while [ "$#" -gt 0 ]; do',
+          '  if [ "$1" = "-o" ]; then target="$2"; fi',
+          "  shift",
+          "done",
+          ': > "$target"',
+          `printf 'curl %s\\n' "$(cd -P "$(dirname "$target")" && pwd -P)" >> '${log}'`,
+        ].join("\n"),
+      );
+      stub("bash", `printf 'bash %s\\n' "$(cd -P "$(dirname "$1")" && pwd -P)" >> '${log}'`);
+      // Bun must be absent: no PATH folder that holds a `bun`, no BUN_INSTALL, and an empty home.
+      const path = [
+        stubs,
+        ...(process.env["PATH"] ?? "")
+          .split(delimiter)
+          .filter((dir) => dir !== "" && !existsSync(join(dir, "bun"))),
+      ].join(delimiter);
+
+      const child = spawn(
+        BUN_RUNTIME,
+        ["--no-env-file", cliEntry(), "toolchain", "ensure", "bun"],
+        {
+          cwd: REPO_DIR,
+          env: {
+            HOME: home,
+            USERPROFILE: home,
+            PATH: path,
+            TMPDIR: `${root}/lexical/link/..`,
+            LC_ALL: "C",
+            TERM: "dumb",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+      child.stdout.resume();
+      // A real-time watchdog, not a wait: the child gets its own deadline before
+      // the case deadline. On expiry the test kills the child and waits for its
+      // exit, so no child outlives the case.
+      let expired = false;
+      const deadline = setTimeout(() => {
+        expired = true;
+        child.kill("SIGKILL");
+      }, CHILD_DEADLINE_MS);
+      let code: number | null;
+      try {
+        [code] = (await once(child, "close")) as [number | null];
+      } finally {
+        clearTimeout(deadline);
+      }
+
+      expect(expired, `the child did not exit within ${CHILD_DEADLINE_MS} ms`).toBe(false);
+      // The stubs install no Bun, so the bootstrap ends with install-failed and exit 1.
+      expect(stderr).toContain(`installing Bun ${verifiedVersion("bun")} (kit-verified)`);
+      expect(stderr).toContain("Bun install failed");
+      expect(code).toBe(1);
+      const staged = readFileSync(log, "utf8").trimEnd().split("\n");
+      expect(staged.map((line) => line.split(" ")[0])).toEqual(["curl", "bash"]);
+      const folders = new Set(staged.map((line) => line.slice(line.indexOf(" ") + 1)));
+      expect(folders.size).toBe(1);
+      const [folder = ""] = folders;
+      expect(basename(folder)).toMatch(/^docks-kit-bun-.+$/);
+      expect(dirname(folder)).toBe(realpathSync(join(root, "real")));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

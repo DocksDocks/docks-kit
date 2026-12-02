@@ -4,13 +4,12 @@
  * layer (`exec.ts spawnProcess`) and the logger, which a later child of plan
  * #290 moves, run through the bridge.
  */
-import { rmSync } from "node:fs";
+import { mkdtemp, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { Deferred, Effect, FileSystem, Schema } from "effect";
+import { Deferred, Effect, Schema } from "effect";
 
 import { bridgePromise, bridgeSync, failureText, type LegacyStepFailed } from "./bridge";
 import { p, spawnProcess, type AsyncProcessOptions, type AsyncProcessResult } from "./exec";
-import { nodeError } from "./fileText";
 import type { Ctx } from "./index";
 import type { EngineServices } from "./services";
 import { hostOs, type HostOs } from "./os";
@@ -123,7 +122,7 @@ const installBun = (
 export const bunBootstrap = (
   ctx: Ctx,
   services: EngineServices,
-): Effect.Effect<BunRuntimeState, BunBootstrapFailure, FileSystem.FileSystem> =>
+): Effect.Effect<BunRuntimeState, BunBootstrapFailure> =>
   Effect.uninterruptible(
     Effect.suspend(() => {
       const shared = ctx.bunRuntime;
@@ -140,7 +139,7 @@ export const bunBootstrap = (
 const runBunBootstrap = (
   ctx: Ctx,
   services: EngineServices,
-): Effect.Effect<BunRuntimeState, BunBootstrapFailure, FileSystem.FileSystem> =>
+): Effect.Effect<BunRuntimeState, BunBootstrapFailure> =>
   Effect.gen(function* () {
     const host = hostOs(services.platform.name());
     const { logger } = services;
@@ -175,15 +174,18 @@ const runBunBootstrap = (
     yield* bridgeSync("logger", () =>
       logger.warn(`Bun not found — installing Bun ${pin} (kit-verified)...`),
     );
-    const fs = yield* FileSystem.FileSystem;
-    const folderRoot = tmpdir();
-    const temporaryDir = yield* fs
-      .makeTempDirectory({ directory: folderRoot, prefix: INSTALL_FOLDER_PREFIX })
-      .pipe(
-        Effect.mapError((error) =>
-          installFolderFailed(p(folderRoot, INSTALL_FOLDER_PREFIX), nodeError(error)),
+    // The prefix goes to the OS as written, as `mkdtempSync` got it before: the OS
+    // resolves a symlink in TMPDIR before a following `..`, and a path join would not.
+    const folderPrefix = p(tmpdir(), INSTALL_FOLDER_PREFIX);
+    const temporaryDir = yield* Effect.callback<string, BunInstallFolderFailed>((resume) => {
+      mkdtemp(folderPrefix, (error, folder) =>
+        resume(
+          error === null
+            ? Effect.succeed(folder)
+            : Effect.fail(installFolderFailed(folderPrefix, error)),
         ),
       );
+    });
     const installed = yield* Effect.exit(installBun(pin, temporaryDir, host));
     // A failed removal replaces the installer outcome, as the former `finally` block did.
     // `rmSync` keeps the Node error: the `FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
