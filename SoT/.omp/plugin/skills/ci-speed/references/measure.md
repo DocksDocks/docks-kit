@@ -46,15 +46,18 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
 # Last 10 gate runs whose attempt 1 succeeded, timed on attempt 1 (TSV: run_id, job, queue_s, run_s).
 # Select by attempt 1, not by the latest conclusion: a later attempt can be pending or failed, and
 # it copies the jobs that passed with their first times, so never mix it in.
-n=0
+# Only a run with a successful, complete read counts; a failed or partial read counts as a read error.
+n=0 errors=0
 for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -L 100 --json databaseId -q '.[].databaseId'); do
-  test "$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion)" = success || continue
-  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100" \
-    --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name,
-      ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
+  if ! c=$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion); then errors=$((errors + 1)); continue; fi
+  test "$c" = success || continue
+  if ! pages=$(gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100") ||
+    ! jq -e '([.[].jobs[]] | length) == .[0].total_count' <<<"$pages" >/dev/null; then errors=$((errors + 1)); continue; fi
+  jq -r --arg id "$id" '.[].jobs[] | select(.completed_at != null) | [$id, .name,
+    ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv' <<<"$pages"
   n=$((n + 1)); test "$n" -lt 10 || break
 done
-test "$n" -ge 10 || echo "only $n of the last 100 gate runs passed on attempt 1; report the sample size" >&2
+echo "sample: $n runs (target 10); failed or partial reads: $errors" >&2
 
 # Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s)
 for id in $(gh run list -R OWNER/REPO -w ci.yml -L 50 --json databaseId -q '.[].databaseId'); do
