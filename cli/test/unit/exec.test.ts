@@ -475,8 +475,11 @@ describe("HostProcess output budget", () => {
 
       expect(result.error).toMatchObject({ code: "ENOBUFS" });
       expect(result.stdout.length).toBe(1024 * 1024);
-      // The stop of a "shared" child reaches the child alone.
-      expect(isRunning(grandchild)).toBe(true);
+      // The stop of a "shared" child reaches the child alone on POSIX. On Windows the
+      // runtime of the child puts the grandchild in a job object of its own that ends
+      // it when the child ends (libuv `uv__job_create`, Bun `global_job`), so only the
+      // bounded result shows there that the run did not wait for the grandchild.
+      if (POSIX) expect(isRunning(grandchild)).toBe(true);
     } finally {
       // The child goes first, so it starts nothing more; a record that came late is read again.
       if (child?.pid !== undefined) stopFixtureProcess(child.pid);

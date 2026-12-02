@@ -148,11 +148,16 @@ function processRuns(pid: number): boolean {
 }
 
 /**
- * The `jq` stub of the public probe case: `jq --version` waits until the file
- * that `PROBE_RELEASE` names exists, with a hard lifetime.
+ * The `jq` stub of the public probe case: `jq --version` records the pid of
+ * its runner in the file that `PROBE_RUNNER_RECORD` names, then waits until
+ * the file that `PROBE_RELEASE` names exists, with a hard lifetime.
  */
 const WAITING_JQ = `if (args[0] === "--version") {
-  const { existsSync } = await import("node:fs")
+  const { existsSync, renameSync, writeFileSync } = await import("node:fs")
+  // The runner records its own pid: on Windows it runs under cmd.exe, and the case waits for both.
+  const record = process.env["PROBE_RUNNER_RECORD"]
+  writeFileSync(\`\${record}.pending\`, String(process.pid))
+  renameSync(\`\${record}.pending\`, record)
   setTimeout(() => process.exit(1), ${TEST_TIMEOUT_MS * 2})
   setInterval(() => {
     if (existsSync(process.env["PROBE_RELEASE"])) process.exit(0)
@@ -211,7 +216,8 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
     vi.mocked(childProcess.spawn).mockImplementation(realSpawn);
     vi.unstubAllEnvs();
     for (const child of children.splice(0)) endChild(child);
-    rmSync(folder, { recursive: true, force: true });
+    // A process that just ended can still hold the folder for a moment on Windows (EBUSY).
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it(
@@ -401,7 +407,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   );
 
   it(
-    "prints unknown and exits 0 in the public toolchain check while a probe whose kill failed runs",
+    "prints unknown and exits 0 in the public toolchain check with no wait for a probe whose kill failed",
     async () => {
       mkdirSync(join(folder, "bin"));
       const stubs = makeStubDir({ jq: WAITING_JQ }, { nativeHost: true, dir: join(folder, "bin") });
@@ -410,6 +416,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       const preload = join(folder, "probe-kill-fails.mjs");
       writeFileSync(preload, PROBE_KILL_FAILS_PRELOAD);
       const probePid = join(folder, "probe.pid");
+      const runnerPid = join(folder, "probe-runner.pid");
       const release = join(folder, "probe-release");
       const cli = realSpawn(
         BUN_RUNTIME,
@@ -423,6 +430,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
             USERPROFILE: home,
             PATH: stubs,
             PROBE_PID_RECORD: probePid,
+            PROBE_RUNNER_RECORD: runnerPid,
             PROBE_RELEASE: release,
           }),
           stdio: ["ignore", "pipe", "pipe"],
@@ -448,18 +456,22 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         expect(ending[0]).toBe(0);
         const jq = stdout.split("\n").find((line) => line.startsWith("jq "));
         expect(jq?.trim().split(/\s+/).at(-1)).toBe("unknown");
-        // The deadline stop tried the kill, and the kill failed.
+        // The deadline stop tried the kill, and the kill failed. The CLI exited with no
+        // wait for the probe (the bound above). The probe does not outlive the CLI: the
+        // runtime of the CLI ends a child that it did not detach when it exits, through
+        // its job object (libuv `uv__job_create`, Bun `global_job`).
         expect(existsSync(`${probePid}.killed`)).toBe(true);
-        // The CLI exited while the probe whose kill failed still runs.
-        expect(processRuns(probe)).toBe(true);
       } finally {
         endProcess(cli.exitCode === null ? cli.pid : undefined);
-        // The release file ends the probe, also one whose record came late; the case
-        // waits until it is gone, so the hook removes the folder and the file only then.
+        // The release file ends the runner of the probe, which is not in that job; the
+        // case waits until the probe and its runner are gone, so the hook removes the
+        // folder, and the release file in it, only then.
         writeFileSync(release, "");
         if (probe === 0) probe = recordedProbe();
-        if (probe > 0) {
-          await vi.waitFor(() => expect(processRuns(probe)).toBe(false), { timeout: 5_000 });
+        for (const pid of [probe, positivePid(runnerPid)]) {
+          if (pid > 0) {
+            await vi.waitFor(() => expect(processRuns(pid)).toBe(false), { timeout: 5_000 });
+          }
         }
       }
     },
