@@ -24,9 +24,11 @@ vi.mock("../../src/engine-native/ompPlugins", async (importOriginal) => ({
   ...(await importOriginal<typeof OmpPluginsModule>()),
   syncPlugins: mocks.syncPlugins,
 }));
-vi.mock("../../src/engine-native/bun", () => ({
-  bunBootstrap: async () => ({ kind: "ready", executable: "bun" }),
-}));
+vi.mock("../../src/engine-native/bun", async () => {
+  // The hoisted factory runs before the static imports of this file.
+  const effect = await import("effect");
+  return { bunBootstrap: () => effect.Effect.succeed({ kind: "ready", executable: "bun" }) };
+});
 
 import { engineFailureDetail } from "../../src/engine";
 import { runEngineNative } from "../../src/engine-native";

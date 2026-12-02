@@ -24,10 +24,11 @@ const requireSupportedHost = () => {
 };
 
 /**
- * The text of a failed run. A bridged step, the kit home, a YAML failure, and
- * a removal of the kit plugin prune keep the message that they captured when
- * they failed, so the cause is not read again; a lock failure and a file
- * operation give the message of their Node error, and a held lease its own.
+ * The text of a failed run. A bridged step, the kit home, a YAML failure, a
+ * removal of the kit plugin prune, and the Bun installer folder keep the
+ * message that they captured when they failed, so the cause is not read
+ * again; a lock failure and a file operation give the message of their Node
+ * error, and a held lease its own.
  */
 const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
@@ -36,6 +37,7 @@ const failureDetail = (error: EngineFailure): string => {
     case "OmpYamlInvalid":
     case "PluginFolderRemoveFailed":
     case "PluginFileRemoveFailed":
+    case "BunInstallFolderFailed":
       return error.message;
     case "LockAcquireError":
       return failureText(error.cause);

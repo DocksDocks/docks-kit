@@ -2,12 +2,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEPENDENCIES,
   resolvePath,
   resolveVersion,
-  resolveVersionReading,
   VERSION_PROBE_LIMIT_MS,
   type ProbeExecutor,
 } from "../../src/engine-native/deps";
@@ -105,7 +105,7 @@ describe("DependencyManager registry", () => {
       which: (name) => (name === "npm" ? executable : ""),
     };
 
-    await expect(resolvePath(DEPENDENCIES.npm, exec, "win32")).resolves.toBe(executable);
+    expect(await Effect.runPromise(resolvePath(DEPENDENCIES.npm, exec, "win32"))).toBe(executable);
   });
 
   it("gives an executable Linux git hint", () => {
@@ -163,7 +163,7 @@ describe("DependencyManager registry", () => {
     const version = DEPENDENCIES.bun.version;
     if (version === undefined) throw new Error("Bun version probe is not registered");
 
-    await expect(version(exec, "linux")).resolves.toBe("");
+    expect(await Effect.runPromise(version(exec, "linux"))).toBe("");
     expect(captureFn).not.toHaveBeenCalled();
   });
 
@@ -183,7 +183,7 @@ describe("DependencyManager registry", () => {
         which: (name) => (name === "/custom-bun/bin/bun" ? name : ""),
       });
 
-      await expect(manager.version("bun")).resolves.toBe("1.4.0");
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.0");
       expect(calls).toEqual([["/custom-bun/bin/bun", ["--version"]]]);
     } finally {
       if (previousHome === undefined) delete process.env["HOME"];
@@ -210,8 +210,8 @@ describe("DependencyManager registry", () => {
         which: (name) => (name === linked ? name : ""),
       });
 
-      expect(manager.probe("bun")).toEqual({ state: "present", path: linked });
-      await expect(manager.version("bun")).resolves.toBe("1.4.5");
+      expect(Effect.runSync(manager.probe("bun"))).toEqual({ state: "present", path: linked });
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.5");
       expect(calls).toEqual([linked]);
     } finally {
       vi.unstubAllEnvs();
@@ -231,8 +231,8 @@ describe("DependencyManager registry", () => {
         which: (name) => (name === windowsBun ? name : ""),
       });
 
-      expect(manager.probe("bun")).toEqual({ state: "present", path: windowsBun });
-      await expect(manager.version("bun")).resolves.toBe("1.4.5");
+      expect(Effect.runSync(manager.probe("bun"))).toEqual({ state: "present", path: windowsBun });
+      expect(await Effect.runPromise(manager.version("bun"))).toBe("1.4.5");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -258,14 +258,17 @@ describe("DependencyManager registry", () => {
               ? name
               : "",
       });
-      expect(withFallback.probe("bun")).toEqual({ state: "present", path: fallback });
+      expect(Effect.runSync(withFallback.probe("bun"))).toEqual({
+        state: "present",
+        path: fallback,
+      });
 
       const onlyRelative = makeDependencyManager(makePlatform("linux"), {
         commandExists: () => true,
         capture: async () => "",
         which: (name) => (name === "bun" ? "relative/bin/bun" : ""),
       });
-      expect(onlyRelative.probe("bun")).toEqual({ state: "missing" });
+      expect(Effect.runSync(onlyRelative.probe("bun"))).toEqual({ state: "missing" });
     } finally {
       if (previousHome === undefined) delete process.env["HOME"];
       else process.env["HOME"] = previousHome;
@@ -283,8 +286,8 @@ describe("DependencyManager registry", () => {
       which: () => "/host/git",
     });
 
-    expect(manager.probe("git")).toEqual({ state: "missing" });
-    await expect(manager.path("git")).resolves.toBe("");
+    expect(Effect.runSync(manager.probe("git"))).toEqual({ state: "missing" });
+    expect(await Effect.runPromise(manager.path("git"))).toBe("");
   });
 
   it("probes presence without running the version command", () => {
@@ -294,11 +297,11 @@ describe("DependencyManager registry", () => {
       capture: captureVersion,
       which: (name) => `/stub/${name}`,
     });
-    expect(manager.probe("git")).toEqual({ state: "present", path: "/stub/git" });
+    expect(Effect.runSync(manager.probe("git"))).toEqual({ state: "present", path: "/stub/git" });
     expect(captureVersion).not.toHaveBeenCalled();
   });
 
-  it("reports a version probe that does not answer within the limit as timed out", async () => {
+  it("reads a version probe that does not answer within the limit as no version", async () => {
     const bounded: Array<[string, ReadonlyArray<string>, number]> = [];
     const exec: ProbeExecutor = {
       commandExists: () => true,
@@ -310,14 +313,8 @@ describe("DependencyManager registry", () => {
       which: (name) => `/stub/${name}`,
     };
 
-    await expect(resolveVersionReading(DEPENDENCIES.git, exec)).resolves.toEqual({
-      kind: "timed-out",
-    });
-    await expect(resolveVersion(DEPENDENCIES.git, exec)).resolves.toBe("");
-    expect(bounded).toEqual([
-      ["git", ["--version"], VERSION_PROBE_LIMIT_MS],
-      ["git", ["--version"], VERSION_PROBE_LIMIT_MS],
-    ]);
+    expect(await Effect.runPromise(resolveVersion(DEPENDENCIES.git, exec))).toBe("");
+    expect(bounded).toEqual([["git", ["--version"], VERSION_PROBE_LIMIT_MS]]);
   });
 
   it("reads the version from the bounded probe output, and an empty one from a failed probe", async () => {
@@ -328,14 +325,16 @@ describe("DependencyManager registry", () => {
       which: (name) => `/stub/${name}`,
     });
 
-    await expect(
-      resolveVersionReading(
-        DEPENDENCIES.git,
-        answering({ kind: "output", stdout: "git version 2.53.0" }),
+    expect(
+      await Effect.runPromise(
+        resolveVersion(
+          DEPENDENCIES.git,
+          answering({ kind: "output", stdout: "git version 2.53.0" }),
+        ),
       ),
-    ).resolves.toEqual({ kind: "version", value: "git version 2.53.0" });
-    await expect(
-      resolveVersionReading(DEPENDENCIES.git, answering({ kind: "failed" })),
-    ).resolves.toEqual({ kind: "version", value: "" });
+    ).toBe("git version 2.53.0");
+    expect(
+      await Effect.runPromise(resolveVersion(DEPENDENCIES.git, answering({ kind: "failed" }))),
+    ).toBe("");
   });
 });

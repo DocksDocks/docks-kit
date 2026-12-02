@@ -1,9 +1,11 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Ctx } from "../../src/engine-native";
+import type { ProbeResult } from "../../src/engine-native/deps";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { modeToolchain } from "../../src/engine-native/modes";
 import { makeEngineServices } from "../../src/engine-native/services";
@@ -15,9 +17,14 @@ import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenRe
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
-/** Run the toolchain mode `args` in the run context `ctx`. */
+/** Run the toolchain mode `args` in the run context `ctx`, on the real file system. */
 const runMode = (ctx: Ctx, args: ReadonlyArray<string>): Promise<number> =>
-  Effect.runPromise(modeToolchain(args).pipe(Effect.provideService(EngineContext, ctx)));
+  Effect.runPromise(
+    modeToolchain(args).pipe(
+      Effect.provideService(EngineContext, ctx),
+      Effect.provide(BunServices.layer),
+    ),
+  );
 
 afterAll(cleanupTemporaryDirs);
 
@@ -113,15 +120,15 @@ describe("engine toolchain version report", () => {
         deps: {
           ...services.deps,
           probe: (tool: string) =>
-            tool === "bun"
-              ? { state: "present" as const, path: "/stub/bun" }
-              : { state: "missing" as const },
-          version: async (tool: string) => (tool === "bun" ? version : ""),
+            Effect.succeed<ProbeResult>(
+              tool === "bun" ? { state: "present", path: "/stub/bun" } : { state: "missing" },
+            ),
+          version: (tool: string) => Effect.succeed(tool === "bun" ? version : ""),
         },
       },
-    } as Ctx;
+    } as unknown as Ctx;
 
-    await report(ctx);
+    await Effect.runPromise(report(ctx));
 
     const bun = stdout
       .join("")
@@ -199,9 +206,9 @@ describe("public toolchain ensure", () => {
           ...services,
           deps: {
             ...services.deps,
-            probe: () => ({ state: "present" as const, path: "/stub/bun" }),
-            path: async () => "/stub/bun",
-            version: async () => version,
+            probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
+            path: () => Effect.succeed("/stub/bun"),
+            version: () => Effect.succeed(version),
           },
         },
       } as unknown as Ctx;
@@ -223,9 +230,9 @@ describe("public toolchain ensure", () => {
         ...services,
         deps: {
           ...services.deps,
-          probe: () => ({ state: "present" as const, path: "/stub/bun" }),
-          path: async () => "/stub/bun",
-          version: async () => "1.4.0",
+          probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
+          path: () => Effect.succeed("/stub/bun"),
+          version: () => Effect.succeed("1.4.0"),
         },
       },
     } as unknown as Ctx;
