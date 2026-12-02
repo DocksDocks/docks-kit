@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.0: the ultra-yolo skill merges without the merge question
+
+The kit plugin has a new `ultra-yolo` skill (DocksDocks/docks-kit#308). You
+invoke it as you invoke `yolo`, with `/skill:ultra-yolo` and a request. The
+run reviews each phase until it passes and asks no stall question: when no
+untried approach has evidence, it leaves the plan blocked and reports. It
+merges the pull request without the merge question only when the grant is in
+force, the pull request shows the reviewed head and the tested base, the
+required checks passed for them, every Checklist item is ticked, and the
+default branch has an active strict status-check rule that the merging
+account cannot bypass. Otherwise it asks the yolo merge question. The merge
+removes only the local resources and the linked branch; each remote cleanup
+still gets its own question.
+
+`docks-kit plan show` now reads a grant comment whose first line is
+`Ultra-yolo grant: <quote>`, with `Prior event:` and `Run start:` lines, and
+prints `grant: in force (ultra-yolo) by comment <id>` when the Goal holds the
+line `Ultra-yolo: the user delegated every decision to the agent, the merge included.`
+It refuses the grant, with the reason, when the prior event is not the latest
+authority comment before the grant, or when the run start does not lie
+strictly between them. A child plan gets an ultra-yolo grant from its parent
+only when the parent's grant passes the same check and the parent has no
+parent of its own. `docks-kit plan edit` now asks for a new plan-review round
+when an edit replaces a yolo line with the ultra-yolo line, or the other way
+round; adding either line to a Goal without one still needs no round. A
+`Delegation grant: ultra-yolo: <quote>` comment keeps its old meaning, a
+delegated grant.
+
 ## 2026-12-02 - docks-kit 0.32.3: tidy keeps a scratch directory that changes during its check
 
 `docks-kit tidy` and `docks-kit tidy --apply` now look at an idle scratch
