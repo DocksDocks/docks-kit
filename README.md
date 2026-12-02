@@ -63,10 +63,11 @@ requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
 If the head or base changes, or the run fails, convert the PR back to draft
 (`gh pr ready <pr> --undo`). Repeat the update, review and request. A failed or
 timed-out step of the candidate and a failed `request` job always take this
-path. The one exception: when every failed job of the run got no runner or lost
-its runner, with no failed step of the candidate, those jobs can run again on
-the same run while the head and base match the review. Check every failed job of
-the run first: if one does not qualify, the whole run takes the draft path.
+path. The one exception is a run whose failed jobs all got no runner or lost
+their runner, with no failed step of the candidate; **Full CI**, which fails
+because of them, does not count. Those jobs can run again on the same run
+while the head and base match the review. `AGENTS.md` (Landing changes) has
+the full rule.
 After the run completes, save the attempt number and the `databaseId` of each
 job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
 with `gh run rerun --job <databaseId>`, or several jobs with
@@ -75,8 +76,7 @@ request leaves the attempt number unchanged. Wait until a higher attempt
 finishes; when it left a leg out, re-run that leg with `--job` and its saved ID.
 A re-run keeps the first authorization and the jobs that passed, so **Full CI**
 passes only when `request` passed on attempt 1 and every job passed, and
-**Re-run all jobs** always fails. The rules are in `AGENTS.md` (Landing
-changes).
+**Re-run all jobs** always fails.
 Merge only when GitHub accepts the successful required check for that candidate.
 The rule identifies GitHub Actions, not immutable workflow contents. A local
 pass or a targeted `probe.yml` run cannot authorize a merge.
