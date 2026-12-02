@@ -30,7 +30,8 @@
  *              Prints `ok <name>` or `FAIL <name>: <reason>`.
  *
  * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command. Each command creates and
- * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH.
+ * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH, and
+ * its omp processes find a scratch `docks-kit` script first on PATH that runs the same launcher.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
  */
@@ -49,7 +50,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -89,6 +90,7 @@ import {
   type SessionRegistryChecks,
   sessionRegistryChecks,
 } from "./smokeScan.ts";
+import { writeLauncherScript } from "./smokeLauncher.ts";
 import {
   type Deferred,
   expectTalkOffered,
@@ -351,6 +353,8 @@ interface Isolation {
   readonly tmpDir: string;
   /** The private talk registry folder (mode 0700) in the system temporary root. */
   readonly registry: string;
+  /** The scratch `bin` folder, first on PATH, that holds only the `docks-kit` script of the checkout launcher. */
+  readonly bin: string;
 }
 
 /**
@@ -358,7 +362,8 @@ interface Isolation {
  * and no credential reaches omp. HOME is the scratch home, so the kit extensions (`hygiene.ts`) read and write
  * their `~/.cache/docks-kit` files there; PI_CONFIG_DIR names the isolated config root under it; XDG_STATE_HOME
  * is a scratch folder, so the verify-gate writes no line into the user log; TMPDIR is a scratch folder;
- * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder.
+ * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder. PATH starts
+ * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher.
  * Each environment that a mode derives from this one keeps these variables.
  */
 const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
@@ -368,6 +373,7 @@ function isolatedEnv(isolation: Isolation): Record<string, string> {
     if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
       env[key] = value;
   }
+  env["PATH"] = [isolation.bin, env["PATH"]].filter((part) => part !== undefined).join(delimiter);
   env["HOME"] = isolation.home;
   env["PI_CONFIG_DIR"] = CONFIG_DIR_NAME;
   env["XDG_STATE_HOME"] = isolation.stateHome;
@@ -1394,6 +1400,7 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     stateHome: join(scratch, "state"),
     tmpDir: join(scratch, "tmp"),
     registry: privateRegistry(failures),
+    bin: join(scratch, "bin"),
   };
   const workDir = join(scratch, "work");
   // The folders are private (0700) whatever the umask, as a real home is: `docks-kit scratch remove`
@@ -1403,8 +1410,10 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     isolation.stateHome,
     isolation.tmpDir,
     workDir,
+    isolation.bin,
   ])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeLauncherScript(isolation.bin, launcher);
   // A fresh stamp: the `hygiene.ts` session-start sweep (`docks-kit tidy --apply`) is not due, so it does not start.
   const stamp = join(home, ".cache", ...SWEEP_STAMP);
   mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });

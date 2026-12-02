@@ -10,19 +10,26 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
 import type { JsonObject } from "../../src/engine-native/sharedTypes";
+import {
+  shellQuote,
+  writeLauncherScript,
+} from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
 
@@ -80,17 +87,38 @@ function stubOmp(
   );
 }
 
+/** Where the command runs: the script of a checkout copy, and a folder first on PATH. */
+interface QualifyOptions {
+  readonly script?: string;
+  readonly pathFirst?: string;
+}
+
 /** Runs the command with `--report` on the stub and returns the exit code, the printed lines, and the report. */
-function qualify(omp: string, extra: readonly string[], version = "9.9.9"): Run {
+function qualify(
+  omp: string,
+  extra: readonly string[],
+  version = "9.9.9",
+  options: QualifyOptions = {},
+): Run {
   stubCount += 1;
   const reportPath = join(root, `report-${String(stubCount)}.json`);
+  const path = [options.pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
   const result = spawnSync(
     BUN_RUNTIME,
-    [SCRIPT, "--omp", omp, "--omp-version", version, "--report", reportPath, ...extra],
+    [
+      options.script ?? SCRIPT,
+      "--omp",
+      omp,
+      "--omp-version",
+      version,
+      "--report",
+      reportPath,
+      ...extra,
+    ],
     {
       cwd: REPO_DIR,
       encoding: "utf8",
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, PATH: path },
       timeout: CASE_TIMEOUT_MS,
     },
   );
@@ -100,6 +128,48 @@ function qualify(omp: string, extra: readonly string[], version = "9.9.9"): Run 
     lines: result.stdout.split("\n").filter(Boolean),
     report: report !== undefined && isObject(report) ? report : {},
   };
+}
+
+/**
+ * A folder that holds only a `bun` stub, which appends its arguments to `log` and then runs the real Bun, so the
+ * checkout launcher still works. Put it first on PATH to see each Bun command that the command starts.
+ */
+function bunLogger(log: string): string {
+  return dirname(
+    writeExecutable(
+      "bun",
+      `printf '%s\\n' "$*" >> ${shellQuote(log)}\nexec ${shellQuote(BUN_RUNTIME)} "$@"`,
+    ),
+  );
+}
+
+/** The Bun commands that the `bun` stub logged. */
+function bunCalls(log: string): string[] {
+  return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+}
+
+/**
+ * A copy of the checkout files that git lists (tracked and untracked, not ignored), without `skip`, with the
+ * `node_modules` of the checkout linked. Returns the folder of the copy.
+ */
+function checkoutCopy(skip: string): string {
+  stubCount += 1;
+  const copy = join(root, `${String(stubCount)}-checkout`);
+  const listed = spawnSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: REPO_DIR, encoding: "utf8" },
+  );
+  if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
+  for (const file of new Set(listed.stdout.split("\0").filter(Boolean))) {
+    const source = join(REPO_DIR, file);
+    if (file === skip || !existsSync(source) || !statSync(source).isFile()) continue;
+    mkdirSync(dirname(join(copy, file)), { recursive: true });
+    copyFileSync(source, join(copy, file));
+    chmodSync(join(copy, file), statSync(source).mode & 0o777);
+  }
+  symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"));
+  return copy;
 }
 
 /** The report entry of one check. */
@@ -142,8 +212,17 @@ describe.skipIf(WINDOWS)(
         run.lines.filter((line) => /^(PASS|MISMATCH|INVALID|UNAVAILABLE) /.test(line)),
       ).toEqual(["INVALID version"]);
       expect(check(run, "version")["details"]).toMatchObject({
-        expected: "9.9.9",
+        expected: "omp/9.9.9",
         observed: "omp/1.0.0",
+      });
+    });
+
+    it("reports a prerelease version as invalid", () => {
+      const run = qualify(stubOmp(log, { version: "echo omp/19.4.1-rc.1" }), [], "19.4.1");
+      expectSummary(run, "INVALID version", 1);
+      expect(check(run, "version")["details"]).toMatchObject({
+        expected: "omp/19.4.1",
+        observed: "omp/19.4.1-rc.1",
       });
     });
 
@@ -202,6 +281,60 @@ describe.skipIf(WINDOWS)(
       const run = qualify(stubOmp(log, {}), ["--checks", "catalog"]);
       expectSummary(run, "UNAVAILABLE catalog", 3);
       expect(JSON.stringify(check(run, "catalog")["details"])).toContain("missing login");
+    });
+
+    it("reports approval as invalid without an install when cli/sdk-check/bun.lock is missing", () => {
+      const copy = checkoutCopy("cli/sdk-check/bun.lock");
+      const bunLog = join(root, `bun-${String(stubCount)}.log`);
+      const run = qualify(stubOmp(log, {}), ["--checks", "approval"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        pathFirst: bunLogger(bunLog),
+      });
+      expectSummary(run, "INVALID approval", 1);
+      expect(check(run, "approval")["reason"]).toMatch(/bun\.lock is missing/);
+      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+    });
+
+    it("reports approval as unavailable without an install when the SDK pins another version", () => {
+      const manifest = parseJson(
+        readFileSync(join(REPO_DIR, "cli", "sdk-check", "package.json"), "utf8"),
+      );
+      const devDependencies =
+        manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
+      const pinned =
+        devDependencies !== undefined && isObject(devDependencies)
+          ? devDependencies["@oh-my-pi/pi-coding-agent"]
+          : undefined;
+      expect(pinned).not.toBe("19.2.1");
+      stubCount += 1;
+      const bunLog = join(root, `bun-${String(stubCount)}.log`);
+      const run = qualify(
+        stubOmp(log, { version: "echo omp/19.2.1" }),
+        ["--checks", "approval"],
+        "19.2.1",
+        { pathFirst: bunLogger(bunLog) },
+      );
+      expectSummary(run, "UNAVAILABLE approval", 3);
+      expect(check(run, "approval")["reason"]).toContain(
+        `pins @oh-my-pi/pi-coding-agent ${String(pinned)}`,
+      );
+      expect(bunCalls(bunLog).filter((call) => call.split(" ").includes("install"))).toEqual([]);
+    });
+
+    it("writes a scratch docks-kit script that runs a launcher whose path holds an apostrophe", () => {
+      const folder = join(root, "it's a checkout");
+      mkdirSync(folder);
+      const output = join(root, "launcher-arguments.txt");
+      const launcher = join(folder, "docks-kit");
+      writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$@" > ${shellQuote(output)}\n`);
+      chmodSync(launcher, 0o755);
+      const bin = join(root, "launcher-bin");
+      mkdirSync(bin);
+      const result = spawnSync(writeLauncherScript(bin, launcher), ["scratch", "new", "a b"], {
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("scratch\nnew\na b\n");
     });
   },
 );

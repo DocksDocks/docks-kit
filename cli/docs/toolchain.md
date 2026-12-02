@@ -75,7 +75,8 @@ bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <l
   [--no-talk] [--report <file>]
 ```
 
-Check `version` runs first: `<binary> --version` must print `omp/<x.y.z>`.
+Check `version` runs first: the trimmed output of `<binary> --version` must
+equal `omp/<x.y.z>` exactly, so a prerelease such as `omp/<x.y.z>-rc.1` fails.
 When it fails, no other check runs. `--checks` selects a comma-separated
 subset of the other checks. Each check runs omp in a disposable home in a
 scratch folder that the checkout launcher `./docks-kit` creates and removes.

@@ -78,7 +78,6 @@ const SMOKE_TIMEOUT_MS = 1_800_000;
 const RULE_PARALLELISM = 8;
 /** The `sourceProvider` of a rule from a linked plugin in the `ttsr test` report. */
 const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
-const VERSION_TEXT = /\bomp\/(\d+\.\d+\.\d+)\b/;
 /** A model selector: `provider/id` with an optional thinking level. */
 const SELECTOR = /^([^/]+)\/(.+?)(?::(off|minimal|low|medium|high|xhigh|max))?$/;
 const SMOKE_MODES = ["load", "hooks", "agents", "talk", "talk-ui"] as const;
@@ -261,15 +260,17 @@ function firstLine(text: string): string {
 
 // ---------- version ----------
 
+/** Check `version`: the trimmed `--version` output must equal `omp/<x.y.z>` exactly, so a prerelease fails. */
 async function versionCheck(): Promise<CheckOutcome> {
   return withHome("version", async (home) => {
     const run = await home.omp(["--version"]);
     const observed = run.stdout.trim();
-    const details = { expected: expectedVersion, observed, exit: run.code };
-    return run.code === 0 && VERSION_TEXT.exec(observed)?.[1] === expectedVersion
+    const expected = `omp/${expectedVersion}`;
+    const details = { expected, observed, exit: run.code };
+    return run.code === 0 && observed === expected
       ? { result: "pass", counts: {}, details }
       : invalid(
-          `--version printed ${firstLine(observed) || "nothing"}, expected omp/${expectedVersion}`,
+          `--version printed ${firstLine(observed) || "nothing"}, expected ${expected}`,
           details,
         );
   });
