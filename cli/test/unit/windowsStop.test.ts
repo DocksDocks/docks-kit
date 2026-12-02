@@ -10,7 +10,7 @@
  */
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,7 +23,7 @@ import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
 import { HostProcess, type ProcessOptions } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
-import { makeStubDir } from "../lib/goldenResources";
+import { childEnv, makeStubDir } from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 // Every launch function records its calls, so a case can show that no taskkill.exe ran.
@@ -155,21 +155,28 @@ const WAITING_JQ = `if (args[0] === "--version") {
 }`;
 
 /**
- * A preload of the public CLI: the kill of the `jq` probe gives false and
- * kills nothing, its pid goes to the file that `PROBE_PID_RECORD` names, and
+ * A preload of the public CLI: the kill of the `jq` probe gives false, kills
+ * nothing, and writes `<PROBE_PID_RECORD>.killed`; the pid of the probe goes
+ * whole, by rename, to the file that `PROBE_PID_RECORD` names; and
  * the 60 s probe deadline (`VERSION_PROBE_LIMIT_MS`) becomes 500 ms. It
  * patches the module object before any ESM import of `node:child_process`.
  */
 const PROBE_KILL_FAILS_PRELOAD = `import { createRequire } from "node:module"
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
-const { writeFileSync } = require("node:fs")
+const { renameSync, writeFileSync } = require("node:fs")
 const spawn = childProcess.spawn
 childProcess.spawn = function (command, args, options) {
   const child = spawn.call(this, command, args, options)
   if (/(^|[\\\\/" ])jq(\\.cmd|\\.exe)?($|[" ])/i.test([command, ...(args ?? [])].join(" "))) {
-    child.kill = () => false
-    writeFileSync(process.env["PROBE_PID_RECORD"], String(child.pid))
+    const record = process.env["PROBE_PID_RECORD"]
+    // The marker records that the stop tried the kill; the kill kills nothing.
+    child.kill = () => {
+      writeFileSync(\`\${record}.killed\`, "")
+      return false
+    }
+    writeFileSync(\`\${record}.pending\`, String(child.pid))
+    renameSync(\`\${record}.pending\`, record)
   }
   return child
 }
@@ -269,7 +276,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         // Only after the deadline result does the case give the exit notification.
         const exited = once(child, "exit");
         releaseExit();
-        await exited;
+        expect(await stillWaiting(exited, TEST_TIMEOUT_MS / 4)).toBe(false);
       } finally {
         releaseExit();
         releaseClose();
@@ -400,14 +407,15 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         ["--no-env-file", "--preload", preload, resolve(cliEntry()), "toolchain", "check"],
         {
           cwd: folder,
-          env: {
-            ...process.env,
+          // The public path: no inherited engine selection, and one spelling per key.
+          env: childEnv({
+            DOCKS_KIT_ENGINE: "",
             HOME: home,
             USERPROFILE: home,
             PATH: stubs,
             PROBE_PID_RECORD: probePid,
             PROBE_RELEASE: release,
-          },
+          }),
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
@@ -416,21 +424,33 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         stdout += chunk;
       });
       const closed = once(cli, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+      /** The pid that the preload recorded for the probe, once it is a complete positive number. */
+      const recordedProbe = (): number => {
+        const text = existsSync(probePid) ? readFileSync(probePid, "utf8") : "";
+        return /^\d+$/.test(text) ? Number(text) : 0;
+      };
       let probe = 0;
       try {
+        // The case owns the probe before it waits for the exit of the CLI.
+        await vi.waitFor(() => expect(recordedProbe()).toBeGreaterThan(0), {
+          timeout: TEST_TIMEOUT_MS / 3,
+        });
+        probe = recordedProbe();
         const late = Symbol("late");
-        const ending = await Promise.race([closed, sleep(TEST_TIMEOUT_MS - 5_000, late)]);
+        const ending = await Promise.race([closed, sleep(TEST_TIMEOUT_MS / 3, late)]);
         if (ending === late) throw new Error("the CLI did not exit while its probe runs");
-        probe = Number(readFileSync(probePid, "utf8"));
 
         expect(ending[0]).toBe(0);
         const jq = stdout.split("\n").find((line) => line.startsWith("jq "));
         expect(jq?.trim().split(/\s+/).at(-1)).toBe("unknown");
+        // The deadline stop tried the kill, and the kill failed.
+        expect(existsSync(`${probePid}.killed`)).toBe(true);
         // The CLI exited while the probe whose kill failed still runs.
         expect(processRuns(probe)).toBe(true);
       } finally {
         endProcess(cli.exitCode === null ? cli.pid : undefined);
-        // The release file ends the probe; the case waits until it is gone.
+        // The release file ends the probe; the case waits until it is gone, before the
+        // hook removes the folder.
         writeFileSync(release, "");
         if (probe > 0) {
           await vi.waitFor(() => expect(processRuns(probe)).toBe(false), { timeout: 10_000 });

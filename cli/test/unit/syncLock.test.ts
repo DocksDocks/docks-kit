@@ -265,34 +265,58 @@ describe("sync under the sync lock", () => {
           return true;
         },
       };
-      // Every child of the run waits, so the pipeline holds its lease until the interrupt.
-      const started = Deferred.makeUnsafe<void>();
+      // The `omp` child of the plugin pass waits, so the pipeline holds its lease until the
+      // interrupt; every other child answers at once.
+      const ompStarted = Deferred.makeUnsafe<void>();
       const waiting = HostProcess.of({
-        run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        run: (command) =>
+          command === "omp"
+            ? Deferred.succeed(ompStarted, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
       });
-      const services = makeEngineServices({
+      // The dependency fixture of this file: Bun, omp, and git are present on every runner.
+      const present: Record<string, true> = { bun: true, omp: true, git: true };
+      const base = makeEngineServices({
         sinks: { progress: stalled, stdout: () => {}, stderr: () => {} },
         process: waiting,
       });
+      const services: EngineServices = {
+        ...base,
+        deps: makeDependencyManager(base.platform, {
+          commandExists: (name) => Object.hasOwn(present, name),
+          capture: () => Effect.succeed(""),
+          which: (name) => (Object.hasOwn(present, name) ? `/opt/stub/bin/${name}` : ""),
+        }),
+      };
       const fiber = Effect.runFork(
         runEngineNative(["sync"]).pipe(
           Effect.provide(engineLayer(services, Layer.succeed(HostProcess, waiting))),
         ),
       );
-      await Effect.runPromise(Deferred.await(started));
-      // The lease drew its progress line, and that write is still pending.
-      expect(draws.some((chunk) => chunk.includes("Syncing omp..."))).toBe(true);
-      expect(pending.length).toBeGreaterThan(0);
-
       const bound = Symbol("bound");
-      const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-      expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
+      try {
+        // The run reaches the omp child, or the case fails at once when the run ends first.
+        const reached = await Promise.race([
+          Effect.runPromise(Deferred.await(ompStarted)).then(() => "omp" as const),
+          Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+          sleep(5_000, bound),
+        ]);
+        expect(reached).toBe("omp");
+        // The lease drew its progress line, and that write is still pending.
+        expect(draws.some((chunk) => chunk.includes("Syncing omp..."))).toBe(true);
+        expect(pending.length).toBeGreaterThan(0);
 
-      const exit = await Effect.runPromise(Fiber.await(fiber));
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-      // The run ended while the draw of the lease still waits for its callback.
-      expect(pending.length).toBeGreaterThan(0);
-      for (const done of pending.splice(0)) done();
+        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+        expect(await Promise.race([interrupted, sleep(5_000, bound)])).not.toBe(bound);
+
+        const exit = await Effect.runPromise(Fiber.await(fiber));
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        // The run ended while the draw of the lease still waits for its callback.
+        expect(pending.length).toBeGreaterThan(0);
+      } finally {
+        for (const done of pending.splice(0)) done();
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(5_000)]);
+      }
     });
   });
 

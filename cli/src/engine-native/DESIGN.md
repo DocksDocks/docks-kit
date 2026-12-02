@@ -165,10 +165,11 @@ service `exec.ts HostProcess` (`run(command, args, options)`, an Effect; the
 live layer is `HostProcess.layer`). These modules do not call
 `node:child_process` for a tool resolved by name, so the Windows shim
 invocation, its verbatim-arguments flag, and the resolved path stay together.
-On Windows `run` resolves a name on PATH to an absolute, verified file; a
-relative PATH entry resolves against the current directory. A hit of a bare
-name directly in the current directory is skipped, and the search goes on to
-the next PATH entry; with no other hit, the name is refused. The agent docs,
+On Windows `run` resolves a name on PATH to an absolute, verified file with a
+filtered search, not with plain `which`; a relative PATH entry resolves
+against the current directory. A hit of a bare name whose real folder is the
+current directory is skipped, and the search goes on to the next PATH entry;
+with no other hit, the name is refused. The agent docs,
 plan, and skill commands keep their own spawns.
 
 `run` owns the child in its scope and stops it in one of two ways:

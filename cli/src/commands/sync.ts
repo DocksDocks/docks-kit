@@ -40,10 +40,9 @@ export const updateNudge = Effect.fn("updateNudge")(
       stdio: ["ignore", "pipe", "ignore"],
       group: "shared",
       writer: false,
-      // An output past the budget gives ENOBUFS and no exit code 0: no warning.
       maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
     });
-    // An output past the budget carries ENOBUFS, also with exit code 0: no count.
+    // A capture error, such as ENOBUFS past the budget, makes the count invalid at any exit status.
     if (res.error !== undefined || res.exitCode !== 0) return;
     const behind = res.stdout.trim();
     if (behind !== "" && behind !== "0") {

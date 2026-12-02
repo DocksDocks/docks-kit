@@ -3,9 +3,11 @@ import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -172,6 +174,33 @@ describe("HostProcess host resolution", () => {
       await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
 
       expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(join(folder, `${name}.exe`));
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      unlinkSync(inCurrent);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a hit in the current directory through a linked PATH entry too", async () => {
+    const name = `docks-kit-probe-${crypto.randomUUID()}`;
+    const inCurrent = join(process.cwd(), `${name}.exe`);
+    const folder = mkdtempSync(join(tmpdir(), "docks-exec-which-"));
+    const link = join(folder, "current");
+    const later = join(folder, "later");
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(inCurrent, "");
+      symlinkSync(process.cwd(), link, "junction");
+      mkdirSync(later);
+      writeFileSync(join(later, `${name}.exe`), "");
+      // The second entry names the current directory through a link.
+      process.env["PATH"] = `.;${link};${later}`;
+      vi.mocked(childProcess.spawn).mockClear();
+
+      await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
+
+      expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(join(later, `${name}.exe`));
     } finally {
       if (savedPath === undefined) delete process.env["PATH"];
       else process.env["PATH"] = savedPath;
@@ -397,11 +426,17 @@ describe("HostProcess output budget", () => {
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
       child = call.value;
-      // The case owns the grandchild before it waits for the result.
-      await vi.waitFor(() => expect(existsSync(join(dir, "grandchild"))).toBe(true), {
+      // The case owns the grandchild, by a complete positive pid, before it waits for the result.
+      const recorded = (): number => {
+        const text = existsSync(join(dir, "grandchild"))
+          ? readFileSync(join(dir, "grandchild"), "utf8")
+          : "";
+        return /^\d+$/.test(text) ? Number(text) : 0;
+      };
+      await vi.waitFor(() => expect(recorded()).toBeGreaterThan(0), {
         timeout: TEST_TIMEOUT_MS / 2,
       });
-      grandchild = Number(readFileSync(join(dir, "grandchild"), "utf8"));
+      grandchild = recorded();
       const bound = Symbol("bound");
       const result = await Promise.race([pending, sleep(TEST_TIMEOUT_MS / 2, bound)]);
       if (result === bound) throw new Error("the result waited for the pipe of the grandchild");

@@ -1021,13 +1021,23 @@ describe("applyTidy", () => {
     expect(onlyMerged.actions).toHaveLength(1);
     const printed: Array<string> = [];
     vi.spyOn(console, "log").mockImplementation((line: unknown) => void printed.push(String(line)));
+    const fiber = Effect.runFork(
+      applyTidy(onlyMerged, inputs, host).pipe(Effect.provide(BunServices.layer)),
+    );
+    const bound = Symbol("bound");
     try {
-      const fiber = Effect.runFork(
-        applyTidy(onlyMerged, inputs, host).pipe(Effect.provide(BunServices.layer)),
-      );
-      await Effect.runPromise(Deferred.await(reached));
-      await Effect.runPromise(Fiber.interrupt(fiber));
+      // The apply reaches the network cleanup, or the case fails at once when it ends first.
+      const at = await Promise.race([
+        Effect.runPromise(Deferred.await(reached)).then(() => "cleanup" as const),
+        Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+        sleep(10_000, bound),
+      ]);
+      expect(at).toBe("cleanup");
+      expect(
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(10_000, bound)]),
+      ).not.toBe(bound);
     } finally {
+      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(10_000)]);
       vi.mocked(console.log).mockRestore();
     }
 

@@ -22,7 +22,7 @@ metadata:
     - path: SoT/.omp/plugin/extensions/hygiene.ts
       lines: "1-2291"
     - path: cli/test/unit/tidy.test.ts
-      lines: "1-1928"
+      lines: "1-1938"
     - path: cli/test/unit/kitLock.test.ts
       lines: "1-342"
     - path: cli/test/unit/tidyReport.test.ts
