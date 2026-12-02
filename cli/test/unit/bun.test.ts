@@ -4,8 +4,14 @@ import type * as OsModule from "node:os";
 import { basename, join, sep } from "node:path";
 import type * as ExecModule from "../../src/engine-native/exec";
 
+/** The callback form of `node:fs mkdtemp`, which the bootstrap calls. */
+type Mkdtemp = (
+  prefix: string,
+  callback: (error: NodeJS.ErrnoException | null, folder: string) => void,
+) => void;
+
 const mocks = vi.hoisted(() => ({
-  mkdtempSync: vi.fn((_prefix: string) => "docks-kit-bun-private"),
+  mkdtemp: vi.fn<Mkdtemp>(),
   rmSync: vi.fn(),
   spawnProcess: vi.fn(),
   tmpdir: vi.fn(() => ""),
@@ -17,13 +23,15 @@ vi.mock("../../src/engine-native/exec", async () => {
 });
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof FsModule>("node:fs");
-  return { ...actual, mkdtempSync: mocks.mkdtempSync, rmSync: mocks.rmSync };
+  return { ...actual, mkdtemp: mocks.mkdtemp, rmSync: mocks.rmSync };
 });
 vi.mock("node:os", async () => {
   const actual = await vi.importActual<typeof OsModule>("node:os");
   return { ...actual, tmpdir: mocks.tmpdir };
 });
 
+import { Cause, Effect } from "effect";
+import { engineFailureDetail } from "../../src/engine";
 import { bunBootstrap, type BunRuntimeState } from "../../src/engine-native/bun";
 import type { Ctx } from "../../src/engine-native";
 import type { ProbeExecutor } from "../../src/engine-native/deps";
@@ -34,7 +42,11 @@ import {
   makePlatform,
   type EngineServices,
 } from "../../src/engine-native/services";
+import { runEngine } from "../lib/engineRun";
 import { verifiedVersion } from "../lib/toolchainManifest";
+
+/** Run the bootstrap Effect `effect`. */
+const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
 
 const VERIFIED_BUN = verifiedVersion("bun");
 
@@ -116,7 +128,7 @@ function expectReady(state: BunRuntimeState): string {
 beforeEach(async () => {
   const os = await vi.importActual<typeof OsModule>("node:os");
   const privateDir = join(os.tmpdir(), "docks-kit-bun-private");
-  mocks.mkdtempSync.mockReset().mockReturnValue(privateDir);
+  mocks.mkdtemp.mockReset().mockImplementation((_prefix, callback) => callback(null, privateDir));
   mocks.rmSync.mockReset();
   mocks.spawnProcess
     .mockReset()
@@ -135,9 +147,13 @@ afterEach(() => {
 describe("per-run Bun bootstrap", () => {
   it("returns and memoizes an existing resolved executable", async () => {
     const test = rig("linux", { curl: true, installed: false, pathBun: "/usr/local/bin/bun" });
-    expect(expectReady(await bunBootstrap(test.ctx, test.services))).toBe("/usr/local/bin/bun");
+    expect(expectReady(await run(bunBootstrap(test.ctx, test.services)))).toBe(
+      "/usr/local/bin/bun",
+    );
     test.state.pathBun = undefined;
-    expect(expectReady(await bunBootstrap(test.ctx, test.services))).toBe("/usr/local/bin/bun");
+    expect(expectReady(await run(bunBootstrap(test.ctx, test.services)))).toBe(
+      "/usr/local/bin/bun",
+    );
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
   });
 
@@ -145,8 +161,7 @@ describe("per-run Bun bootstrap", () => {
     const test = rig("linux", { curl: false, installed: false });
     const first = bunBootstrap(test.ctx, test.services);
     const second = bunBootstrap(test.ctx, test.services);
-    expect(first).toBe(second);
-    await expect(Promise.all([first, second])).resolves.toEqual([
+    await expect(run(Effect.all([first, second], { concurrency: "unbounded" }))).resolves.toEqual([
       { kind: "deferred", reason: "missing-curl" },
       { kind: "deferred", reason: "missing-curl" },
     ]);
@@ -160,7 +175,9 @@ describe("per-run Bun bootstrap", () => {
   it("predicts the pinned POSIX path in dry-run without spawning or removing", async () => {
     process.env["BUN_INSTALL"] = "/custom bun";
     const test = rig("linux", { curl: true, installed: false }, true);
-    expect(expectReady(await bunBootstrap(test.ctx, test.services))).toBe("/custom bun/bin/bun");
+    expect(expectReady(await run(bunBootstrap(test.ctx, test.services)))).toBe(
+      "/custom bun/bin/bun",
+    );
     expect(test.lines.join("")).toContain(
       `[dry-run] install Bun ${VERIFIED_BUN} (kit-verified) -> /custom bun/bin/bun`,
     );
@@ -171,7 +188,7 @@ describe("per-run Bun bootstrap", () => {
   it("predicts the pinned Windows path in dry-run without spawning or removing", async () => {
     process.env["BUN_INSTALL"] = "C:/custom bun";
     const test = rig("win32", { curl: true, installed: false }, true);
-    expect(expectReady(await bunBootstrap(test.ctx, test.services))).toBe(
+    expect(expectReady(await run(bunBootstrap(test.ctx, test.services)))).toBe(
       "C:/custom bun/bin/bun.exe",
     );
     expect(test.lines.join("")).toContain(
@@ -183,7 +200,7 @@ describe("per-run Bun bootstrap", () => {
 
   it("defers a POSIX dry-run when curl cannot satisfy the planned bootstrap", async () => {
     const test = rig("linux", { curl: false, installed: false }, true);
-    expect(await bunBootstrap(test.ctx, test.services)).toEqual({
+    expect(await run(bunBootstrap(test.ctx, test.services))).toEqual({
       kind: "deferred",
       reason: "missing-curl",
     });
@@ -228,9 +245,9 @@ describe("per-run Bun bootstrap", () => {
       }
       mocks.tmpdir.mockReturnValue(testRoot);
       let privateDirectory = "";
-      mocks.mkdtempSync.mockImplementation((prefix: string) => {
+      mocks.mkdtemp.mockImplementation((prefix, callback) => {
         privateDirectory = fs.mkdtempSync(prefix);
-        return privateDirectory;
+        callback(null, privateDirectory);
       });
       const test = rig(platformId, { curl: true, installed: false });
       let downloadedTo = "";
@@ -259,9 +276,14 @@ describe("per-run Bun bootstrap", () => {
       });
 
       try {
-        expect(expectReady(await bunBootstrap(test.ctx, test.services))).toBe(expectedExecutable);
+        expect(expectReady(await run(bunBootstrap(test.ctx, test.services)))).toBe(
+          expectedExecutable,
+        );
         const scriptPath = `${privateDirectory}/${installerName}`;
-        expect(mocks.mkdtempSync).toHaveBeenCalledWith(`${testRoot}/docks-kit-bun-`);
+        expect(mocks.mkdtemp).toHaveBeenCalledWith(
+          `${testRoot}/docks-kit-bun-`,
+          expect.any(Function),
+        );
         expect(
           privateDirectory.startsWith(`${testRoot}/`) ||
             privateDirectory.startsWith(`${testRoot}${sep}`),
@@ -344,7 +366,7 @@ describe("per-run Bun bootstrap", () => {
       stderr: "curl: (22) server returned 503",
     });
 
-    expect(await bunBootstrap(test.ctx, test.services)).toEqual({
+    expect(await run(bunBootstrap(test.ctx, test.services))).toEqual({
       kind: "deferred",
       reason: "download-failed",
     });
@@ -365,7 +387,7 @@ describe("per-run Bun bootstrap", () => {
         stderr: "install: unsupported platform",
       });
 
-    expect(await bunBootstrap(test.ctx, test.services)).toEqual({
+    expect(await run(bunBootstrap(test.ctx, test.services))).toEqual({
       kind: "deferred",
       reason: "installer-failed",
     });
@@ -374,11 +396,95 @@ describe("per-run Bun bootstrap", () => {
 
   it("returns install-failed after a successful download that produces no Bun", async () => {
     const test = rig("linux", { curl: true, installed: false });
-    expect(await bunBootstrap(test.ctx, test.services)).toEqual({
+    expect(await run(bunBootstrap(test.ctx, test.services))).toEqual({
       kind: "deferred",
       reason: "install-failed",
     });
     expect(mocks.rmSync).toHaveBeenCalledTimes(1);
     expect(test.lines.join("")).toContain("Bun install failed");
+  });
+
+  it("fails with the installer folder error in place of the installer outcome when the folder cannot be deleted", async () => {
+    const test = rig("linux", { curl: true, installed: false });
+    mocks.spawnProcess.mockResolvedValueOnce({
+      error: undefined,
+      exitCode: 22,
+      stdout: "",
+      stderr: "curl: (22) server returned 503",
+    });
+    const nodeError = Object.assign(
+      new Error("EACCES: permission denied, rmdir '/tmp/docks-kit-bun-private'"),
+      { code: "EACCES" },
+    );
+    mocks.rmSync.mockImplementationOnce(() => {
+      throw nodeError;
+    });
+
+    const failed = await run(Effect.flip(bunBootstrap(test.ctx, test.services)));
+    expect(failed._tag).toBe("BunInstallFolderFailed");
+    expect(failed.message).toBe(nodeError.message);
+    expect(engineFailureDetail(Cause.fail(failed))).toBe(nodeError.message);
+    expect(test.lines.join("")).not.toContain("Bun installer download failed");
+    // A later call of the same run gets the same failure and installs nothing.
+    expect(await run(Effect.flip(bunBootstrap(test.ctx, test.services)))).toBe(failed);
+    expect(mocks.spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails with the installer folder error when the folder cannot be made, and starts no installer", async () => {
+    const test = rig("linux", { curl: true, installed: false });
+    const nodeError = Object.assign(
+      new Error("ENOENT: no such file or directory, mkdtemp '/missing-tmp/docks-kit-bun-XXXXXX'"),
+      { code: "ENOENT" },
+    );
+    mocks.mkdtemp.mockImplementationOnce((_prefix, callback) => callback(nodeError, ""));
+
+    const failed = await run(Effect.flip(bunBootstrap(test.ctx, test.services)));
+    expect(failed._tag).toBe("BunInstallFolderFailed");
+    expect(failed.message).toBe(nodeError.message);
+    expect(engineFailureDetail(Cause.fail(failed))).toBe(nodeError.message);
+    expect(mocks.spawnProcess).not.toHaveBeenCalled();
+    expect(mocks.rmSync).not.toHaveBeenCalled();
+  });
+
+  it("shares one bootstrap among repeated and concurrent calls of one engine run, and none between two runs", async () => {
+    const test = rig("linux", { curl: true, installed: false, pathBun: "/usr/local/bin/bun" });
+    const base = test.services.deps;
+    const gate = Promise.withResolvers<void>();
+    let started = 0;
+    const services: EngineServices = {
+      ...test.services,
+      deps: {
+        ...base,
+        // Each bootstrap starts with this lookup. It waits at the gate, so the first two calls overlap.
+        path: (id) => {
+          if (id === "bun") started += 1;
+          return Effect.andThen(
+            Effect.promise(() => gate.promise),
+            base.path(id),
+          );
+        },
+      },
+    };
+    const ready = { kind: "ready", executable: "/usr/local/bin/bun" };
+
+    // The third task opens the gate after the first two started.
+    const overlapping = await run(
+      Effect.all(
+        [
+          bunBootstrap(test.ctx, services),
+          bunBootstrap(test.ctx, services),
+          Effect.sync(() => gate.resolve()),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    );
+    expect(overlapping.slice(0, 2)).toEqual([ready, ready]);
+    expect(await run(bunBootstrap(test.ctx, services))).toEqual(ready);
+    expect(started).toBe(1);
+
+    // Each engine run has its own run context, so each one bootstraps once.
+    expect(await runEngine(["toolchain", "ensure", "bun"], services)).toBe(0);
+    expect(await runEngine(["toolchain", "ensure", "bun"], services)).toBe(0);
+    expect(started).toBe(3);
   });
 });

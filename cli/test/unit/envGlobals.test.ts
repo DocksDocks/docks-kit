@@ -43,10 +43,9 @@ function stubServices(records: Array<LogRecord>): EngineServices {
         installHint: (value = platform.raw()) => specification.installHint(value),
       };
     },
-    probe: (id) => ({ state: "present", path: `/stub-bin/${id}` }),
-    version: async (id) => (id === "bun" ? "1.4.0" : "0.5.3"),
-    versionReading: async (id) => ({ kind: "version", value: id === "bun" ? "1.4.0" : "0.5.3" }),
-    path: async (id) => `/stub-bin/${id}`,
+    probe: (id) => Effect.succeed({ state: "present", path: `/stub-bin/${id}` }),
+    version: (id) => Effect.succeed(id === "bun" ? "1.4.0" : "0.5.3"),
+    path: (id) => Effect.succeed(`/stub-bin/${id}`),
     warnMissing: () => {},
   };
   return { logger, deps, platform };

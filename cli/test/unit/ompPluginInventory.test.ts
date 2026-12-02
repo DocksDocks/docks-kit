@@ -41,9 +41,11 @@ vi.mock("../../src/engine-native/exec", async () => {
   const actual = await vi.importActual<typeof ExecModule>("../../src/engine-native/exec");
   return { ...actual, spawnProcess: mocks.spawnProcess };
 });
-vi.mock("../../src/engine-native/bun", () => ({
-  bunBootstrap: async () => ({ kind: "ready", executable: "bun" }),
-}));
+vi.mock("../../src/engine-native/bun", async () => {
+  // The hoisted factory runs before the static imports of this file.
+  const { Effect } = await import("effect");
+  return { bunBootstrap: () => Effect.succeed({ kind: "ready", executable: "bun" }) };
+});
 
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";

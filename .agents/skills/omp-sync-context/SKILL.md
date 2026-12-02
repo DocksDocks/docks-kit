@@ -10,7 +10,7 @@ metadata:
     - path: cli/src/engine-native/ompFileDeploy.ts
       lines: "1-131"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-436"
+      lines: "1-434"
     - path: cli/src/engine-native/ompKitPlugin.ts
       lines: "1-164"
     - path: cli/src/engine-native/ompRemovals.ts
@@ -87,9 +87,10 @@ the run with `PluginFileRemoveFailed`, and a failed folder removal with
 `FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
 
 The calls of the passes into `atomicWrite.ts`, `exec.ts` (through
-`ompChild.ts spawnOmp`), the dependency probes, and the logger (also through
-`recordFailure` and `deps.warnMissing`) stay behind `bridge.ts bridgeSync` or
-`bridgePromise` until #297 and #298.
+`ompChild.ts spawnOmp`), and the logger (also through `recordFailure` and
+`deps.warnMissing`) stay behind `bridge.ts bridgeSync` or `bridgePromise`
+until #297. The dependency probes are Effects since #298, so the plugin pass
+calls them directly.
 Every text read that a comparison or a parser uses goes through
 `fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as
 `readFileSync(path, "utf8")` did; `FileSystem.readFileString` drops it.
