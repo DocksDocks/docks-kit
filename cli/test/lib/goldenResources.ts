@@ -288,12 +288,12 @@ function endOnSignal(signal: "SIGINT" | "SIGTERM", handler: () => void): void {
   }
   const { promise: bound, resolve: endWait } = Promise.withResolvers<void>();
   const timer = setTimeout(endWait, BEFORE_REMOVAL_BOUND_MS);
-  void Promise.race([Promise.allSettled([...BEFORE_REMOVAL].map((stop) => stop())), bound]).then(
-    () => {
-      clearTimeout(timer);
-      finish();
-    },
-  );
+  // Each call starts inside the promise, so a synchronous throw cannot skip the removal.
+  const stopping = [...BEFORE_REMOVAL].map((stop) => Promise.resolve().then(stop));
+  void Promise.race([Promise.allSettled(stopping), bound]).then(() => {
+    clearTimeout(timer);
+    finish();
+  });
 }
 
 function handleSigint(): void {
@@ -400,10 +400,12 @@ export function readStubHost(stubDir: string): string {
  * stub entirely (tool missing). `opts.nativeHost` must match the run helper the
  * stubs are handed to: the launcher form is the host's, so a Linux-preloaded
  * child needs extensionless launchers even when recording on Windows.
+ * `opts.dir` plants the stubs in an existing folder that the caller owns;
+ * else they go to a new registered temporary folder.
  */
 export function makeStubDir(
   overrides: Record<string, string | null> = {},
-  opts: { readonly nativeHost?: boolean } = {},
+  opts: { readonly nativeHost?: boolean; readonly dir?: string } = {},
 ): string {
   const unknownNames = Object.keys(overrides)
     .filter((name) => !Object.hasOwn(STUB_BODIES, name))
@@ -412,7 +414,7 @@ export function makeStubDir(
     throw new Error(`Unknown golden stub override(s): ${unknownNames.join(", ")}`);
   }
   const hostId = childHostId(opts.nativeHost === true);
-  const dir = temporaryDir("golden-stubs-");
+  const dir = opts.dir ?? temporaryDir("golden-stubs-");
   writeFileSync(join(dir, STUB_HOST_MARKER), `${hostId}\n`);
   const runnerPath = join(dir, "golden-stub-runner.mjs");
   const cases: Array<string> = [];
@@ -423,8 +425,26 @@ export function makeStubDir(
   }
   writeFileSync(
     runnerPath,
-    `import { appendFileSync } from "node:fs"
+    `import { randomUUID } from "node:crypto"
+import { appendFileSync, closeSync, openSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 const [name, ...args] = process.argv.slice(2)
+// A supervised fixture counts its running stubs by tickets (supervisedRun.ts). A stub that
+// cannot create its ticket, because the teardown closed the folder, ends at once without its
+// body; one that holds a ticket removes it as its last act, on every exit path.
+const tickets = process.env["GOLDEN_STUB_TICKETS"]
+if (tickets !== undefined) {
+  const ticket = join(tickets, randomUUID())
+  let held
+  try {
+    held = openSync(ticket, "wx")
+  } catch {
+    process.exit(0)
+  }
+  writeFileSync(held, \`\${process.pid}\\n\`)
+  closeSync(held)
+  process.on("exit", () => unlinkSync(ticket))
+}
 const argvLog = process.env["GOLDEN_ARGV_LOG"]
 if (argvLog !== undefined) appendFileSync(argvLog, \`\${name}\\t\${args.join(" ")}\\n\`)
 switch (name) {

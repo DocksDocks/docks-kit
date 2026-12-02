@@ -6,82 +6,100 @@
  * SIGINT on the raw channel. The OS releases the sync lock with the process,
  * so the next sync of the same home runs to its end.
  *
- * The test sends no signal to any pid. It writes the signal that it wants
- * into a request file of the fixture folder; the waiting `omp` stub, a child
- * of the blocked CLI, sends it to its own parent, and the listener-order
- * entry raises it on itself. Each CLI runs under
- * `cli/test/lib/signalSupervisor.ts`, which leads a private process group;
- * the teardown closes the control pipe, and the supervisor ends its group.
+ * No process of these cases signals another process. The test writes the
+ * signal that it wants into the request file of a launch; the CLI raises it
+ * on itself through `cli/test/lib/signalSelfPreload.ts`, and the
+ * listener-order entry `cli/test/lib/signalEngineEntry.ts` raises it on
+ * itself at its poll sleep. Each CLI runs under
+ * `cli/test/lib/signalSupervisor.ts`, which on teardown asks the CLI the same
+ * way to end, waits for it and its stubs, and confirms the shutdown.
+ *
+ * One fixture root per case, directly in the system temporary folder, holds
+ * everything that its processes use. The teardown removes it only when every
+ * launch of the case confirmed its shutdown and the ticket folder of the
+ * stubs could be closed (`supervisedRun.ts`); otherwise it keeps the root and
+ * reports why. No sweep of `goldenResources.ts` matches its name. The stubs
+ * get a PATH with only their own folder, HOME is inside the root, and every
+ * process works in a root folder without a `.env` file.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   REPO_DIR,
-  cleanupTemporaryDirs,
   makeStubDir,
   ompStubBody,
   registerBeforeTemporaryDirRemoval,
-  temporaryDir,
 } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+import {
+  LAUNCHES_DIR,
+  SIGNAL_REQUEST,
+  CLI_PID,
+  TICKETS_DIR,
+  launchConfirmed,
+  launches,
+} from "../lib/supervisedRun";
 
-const SUPERVISOR = join(REPO_DIR, "cli", "test", "lib", "signalSupervisor.ts");
-const ENGINE_ENTRY = join(REPO_DIR, "cli", "test", "lib", "signalEngineEntry.ts");
+const LIB = join(REPO_DIR, "cli", "test", "lib");
+const SUPERVISOR = join(LIB, "signalSupervisor.ts");
+const PRELOAD = join(LIB, "signalSelfPreload.ts");
+const ENGINE_ENTRY = join(LIB, "signalEngineEntry.ts");
 
-/** The environment keys of the stub marker file and of the signal request file. */
+/** The environment key of the readiness marker of the waiting `omp` stub. */
 const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
-const REQUEST_FILE = "SIGNAL_REQUEST_FILE";
 
 /** The hard maximum lifetime of the waiting stub, past the timeout of any case. */
 const STUB_MAX_LIFETIME_MS = 90_000;
 
+/** The environment key of the CLI pid record of the launch, which the waiting stub watches. */
+const CLI_PID_FILE = "SYNC_SIGNAL_CLI_PID_FILE";
+
 /**
  * The `omp` stub: `plugin list`, the first `omp` child of a sync pass, waits,
- * so the bridged plugin pass of the sync never settles. It records its parent
- * and arms its watch first, then writes its pid as the readiness marker.
- *
- * - When the request file holds `SIGTERM` or `SIGINT` and its parent is still
- *   the CLI that it recorded, it sends that signal to that parent, once. The
- *   CLI waits for this stub, so it cannot have exited and left its pid.
- * - It exits when its CLI is gone.
- * - It fails after a hard maximum lifetime. After the inventory stub fails,
- *   the plugin pass warns that the inventory is unavailable, and it can still
- *   run `omp plugin link`.
- *
- * Every other command answers as the golden stub does.
+ * so the bridged plugin pass of the sync never settles. It reads the CLI pid
+ * that the supervisor recorded and arms its watch first, then writes its pid
+ * as the readiness marker. It exits when that CLI is gone or is no longer its
+ * parent, also when the CLI ended before the stub ran, and fails after a hard
+ * maximum lifetime: the plugin pass then warns that the inventory is
+ * unavailable, and it can still run `omp plugin link`. It signals nothing; a
+ * liveness check only reads. Every other command answers as the golden stub
+ * does.
  */
 const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   // The body goes inside the switch of the generated runner, which takes no other static import.
-  const { existsSync, readFileSync, writeFileSync } = await import("node:fs")
-  const parent = process.ppid
-  const request = process.env["${REQUEST_FILE}"] ?? ""
-  let signalled = false
+  const { readFileSync, writeFileSync } = await import("node:fs")
+  const cli = Number(readFileSync(process.env["${CLI_PID_FILE}"], "utf8").trim())
   const parentGone = () => {
-    if (process.ppid !== parent) return true
+    if (process.ppid !== cli) return true
     try {
-      process.kill(parent, 0)
+      process.kill(cli, 0)
       return false
     } catch {
       return true
     }
   }
-  // A watch, not a test delay: it answers a signal request and ends with its CLI.
+  if (parentGone()) process.exit(0)
+  // A watch, not a test delay: the stub waits until its CLI ends.
   setInterval(() => {
     if (parentGone()) process.exit(0)
-    if (signalled || request === "" || !existsSync(request)) return
-    const signal = readFileSync(request, "utf8").trim()
-    if ((signal === "SIGTERM" || signal === "SIGINT") && process.ppid === parent) {
-      signalled = true
-      process.kill(parent, signal)
-    }
-  }, 20)
+  }, 100)
   setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
   writeFileSync(process.env["${MARKER_FILE}"], String(process.pid))
 } else {
@@ -90,52 +108,168 @@ ${ompStubBody()}
 
 /** The timeout of one case; its phases share one deadline inside it. */
 const CASE_TIMEOUT_MS = SPAWN_TIMEOUT_MS;
-
 /** The time a case keeps after its last phase, to report a phase that ran out. */
 const CASE_REPORT_MARGIN_MS = 1_000;
-
 /** How long a signalled CLI may take to exit; a wait for the stub would never end. */
 const EXIT_BOUND_MS = 10_000;
+/** How long the teardown waits for every shutdown confirmation, within its hook timeout. */
+const TEARDOWN_BUDGET_MS = 10_000;
+const TEARDOWN_HOOK_TIMEOUT_MS = TEARDOWN_BUDGET_MS + 5_000;
+/** How long the signal path of a cancelled worker waits, within its own two-second bound. */
+const SIGNAL_PATH_BUDGET_MS = 1_500;
 
 /** The way a supervised CLI ended: its exit code or signal, or the error that ended its run. */
 type Ending =
   | { readonly kind: "exit"; readonly code: number | null; readonly signal: string | null }
   | { readonly kind: "error"; readonly error: string };
 
-interface Supervised {
+/** One fixture root: the working folder, the home, the caches, the stubs, and the launches. */
+interface Fixture {
+  readonly root: string;
+  readonly work: string;
+  readonly home: string;
+  readonly bunCache: string;
+  readonly transpilerCache: string;
+  launchCount: number;
+}
+
+interface Launch {
+  /** The record folder of this launch, with its empty request file. */
+  readonly folder: string;
+  readonly request: string;
   /** Settles once, from launch, with the end of the CLI or of its supervisor. */
   readonly ended: Promise<Ending>;
-  /** Settles when the supervisor closes, also after a failed spawn. */
-  readonly closed: Promise<void>;
-  /** End the control input; the supervisor then ends its group. */
+  /** End the control input; the supervisor then asks the CLI to end. */
   readonly stop: () => void;
 }
 
-/** The supervisors that still run; the teardown and the signal path stop them. */
-const supervisors = new Set<Supervised>();
+const fixtures = new Set<Fixture>();
+const running = new Set<Launch>();
 
-/** Close the control pipe of each running supervisor and wait until each one closes. */
-async function stopSupervisors(): Promise<void> {
-  const running = [...supervisors];
-  for (const supervised of running) supervised.stop();
-  await Promise.all(running.map((supervised) => supervised.closed));
+/**
+ * Stop every supervisor and wait within `budgetMs` until each launch
+ * confirmed its shutdown. Then close the ticket folder of the root with a
+ * non-recursive `rmdir`, retried while a stub still holds a ticket; once it
+ * succeeds, no stub can start its body in the root. A root goes only then.
+ * Return one line for each root that does not get there; it stays, and no
+ * sweep removes it. It sends no signal.
+ */
+async function stopAndRemove(budgetMs: number): Promise<Array<string>> {
+  const deadline = performance.now() + budgetMs;
+  for (const run of running) run.stop();
+  const unconfirmed = (fixture: Fixture): Array<string> =>
+    launches(fixture.root).filter((folder) => !launchConfirmed(folder));
+  const closed = new Set<Fixture>();
+  for (;;) {
+    for (const fixture of fixtures) {
+      if (closed.has(fixture) || unconfirmed(fixture).length > 0) continue;
+      try {
+        // It fails while a stub holds a ticket; after it, no ticket can be created.
+        rmdirSync(join(fixture.root, TICKETS_DIR));
+        closed.add(fixture);
+      } catch {
+        // A stub still holds a ticket: retry within the budget.
+      }
+    }
+    if (closed.size === fixtures.size || performance.now() >= deadline) break;
+    await sleep(20);
+  }
+  const problems: Array<string> = [];
+  for (const fixture of [...fixtures]) {
+    if (!closed.has(fixture)) {
+      const open = unconfirmed(fixture);
+      problems.push(
+        ...(open.length > 0
+          ? open.map((folder) => `launch ${folder} has no shutdown confirmation; its root stays`)
+          : [`a stub of ${fixture.root} still holds a ticket; the root stays`]),
+      );
+      continue;
+    }
+    fixtures.delete(fixture);
+    try {
+      rmSync(fixture.root, { recursive: true, force: true });
+    } catch (error) {
+      problems.push(`fixture root ${fixture.root} cannot be removed: ${String(error)}`);
+    }
+  }
+  return problems;
 }
 
-// A cancelled worker stops the supervisors before it removes their folders.
-registerBeforeTemporaryDirRemoval(stopSupervisors);
-afterEach(stopSupervisors);
-afterAll(cleanupTemporaryDirs);
+// A cancelled worker stops the supervisors before its sweep, within its bound.
+registerBeforeTemporaryDirRemoval(async () => {
+  await stopAndRemove(SIGNAL_PATH_BUDGET_MS);
+});
+afterEach(async () => {
+  const problems = await stopAndRemove(TEARDOWN_BUDGET_MS);
+  if (problems.length > 0) throw new Error(`teardown:\n${problems.join("\n")}`);
+}, TEARDOWN_HOOK_TIMEOUT_MS);
 
-/** Run `command` under a new supervisor with `env`, and follow what it reports. */
-function supervise(command: ReadonlyArray<string>, env: Record<string, string>): Supervised {
-  const supervisor = spawn(BUN_RUNTIME, [SUPERVISOR, ...command], {
-    env,
+function makeFixture(): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "docks-kit-signal-fixture-"));
+  const fixture: Fixture = {
+    root,
+    // The working folder of every process: it holds no `.env` file.
+    work: join(root, "work"),
+    home: join(root, "home"),
+    bunCache: join(root, "bun-cache"),
+    transpilerCache: join(root, "bun-transpiler"),
+    launchCount: 0,
+  };
+  for (const folder of [fixture.work, fixture.home, fixture.bunCache, fixture.transpilerCache]) {
+    mkdirSync(folder);
+  }
+  mkdirSync(join(root, TICKETS_DIR));
+  fixtures.add(fixture);
+  return fixture;
+}
+
+/**
+ * Start `command` under a new supervisor, in its own launch folder of
+ * `fixture`, which it records before the CLI starts. The CLI gets a PATH with
+ * only its stub folder, and the stubs take their tickets in the root.
+ */
+function launch(
+  fixture: Fixture,
+  command: ReadonlyArray<string>,
+  stubOverrides: Record<string, string>,
+  extraEnv: (folder: string) => Record<string, string>,
+): Launch {
+  fixture.launchCount += 1;
+  const folder = join(fixture.root, LAUNCHES_DIR, String(fixture.launchCount));
+  mkdirSync(folder, { recursive: true });
+  const request = join(folder, SIGNAL_REQUEST);
+  writeFileSync(request, "");
+  const stubs = join(fixture.root, `stubs-${fixture.launchCount}`);
+  mkdirSync(stubs);
+  makeStubDir(stubOverrides, { nativeHost: true, dir: stubs });
+  const cliEnv: Record<string, string> = {
+    HOME: fixture.home,
+    USERPROFILE: fixture.home,
+    PATH: stubs,
+    LC_ALL: "C",
+    TERM: "dumb",
+    BUN_INSTALL_CACHE_DIR: fixture.bunCache,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: fixture.transpilerCache,
+    SIGNAL_REQUEST_FILE: request,
+    GOLDEN_STUB_TICKETS: join(fixture.root, TICKETS_DIR),
+    ...extraEnv(folder),
+  };
+  const supervisor = spawn(BUN_RUNTIME, ["--no-env-file", SUPERVISOR], {
+    cwd: fixture.work,
+    env: {
+      HOME: fixture.home,
+      // The supervisor starts the CLI by its absolute path and runs no tool.
+      PATH: stubs,
+      SIGNAL_SUPERVISOR_ROOT: fixture.root,
+      SIGNAL_SUPERVISOR_LAUNCH: folder,
+      SIGNAL_SUPERVISOR_COMMAND: JSON.stringify(command),
+      SIGNAL_SUPERVISOR_ENV: JSON.stringify(cliEnv),
+    },
     stdio: ["pipe", "pipe", "ignore"],
-    // The supervisor leads its own process group, which holds the CLI and its children.
+    // Outside the process group of the worker, so a signal to that group leaves its shutdown to run.
     detached: true,
   });
   const ended = Promise.withResolvers<Ending>();
-  const closed = Promise.withResolvers<void>();
   let buffered = "";
   supervisor.stdout?.setEncoding("utf8");
   supervisor.stdout?.on("data", (chunk: string) => {
@@ -153,77 +287,48 @@ function supervise(command: ReadonlyArray<string>, env: Record<string, string>):
   supervisor.once("error", (error) => {
     ended.resolve({ kind: "error", error: `the supervisor did not start: ${error.message}` });
   });
-  const supervised: Supervised = {
+  const started: Launch = {
+    folder,
+    request,
     ended: ended.promise,
-    closed: closed.promise,
     stop: () => supervisor.stdin?.end(),
   };
   supervisor.once("close", (code, signal) => {
-    supervisors.delete(supervised);
+    running.delete(started);
     ended.resolve({
       kind: "error",
       error: `the supervisor closed (code ${String(code)}, signal ${String(signal)})`,
     });
-    closed.resolve();
   });
-  supervisors.add(supervised);
-  return supervised;
+  running.add(started);
+  return started;
 }
 
-/**
- * The environment of a run in `home`: PATH holds only the stub folder and the
- * folder of the Bun binary, so no real `omp` can run.
- */
-function runEnv(
-  home: string,
-  stubs: string,
-  extra: Record<string, string>,
-): Record<string, string> {
-  return {
-    HOME: home,
-    USERPROFILE: home,
-    PATH: `${stubs}${delimiter}${dirname(BUN_RUNTIME)}`,
-    LC_ALL: "C",
-    TERM: "dumb",
-    BUN_INSTALL_CACHE_DIR: temporaryDir("sync-signals-bun-cache-"),
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH: temporaryDir("sync-signals-bun-transpiler-"),
-    ...extra,
-  };
-}
-
-/** The files of one case: the readiness marker and the signal request. */
-interface Fixture {
-  readonly home: string;
-  readonly marker: string;
-  readonly request: string;
-}
-
-function makeFixture(markerName: string): Fixture {
-  const folder = temporaryDir("sync-signals-fixture-");
-  return {
-    home: temporaryDir("sync-signals-home-"),
-    marker: join(folder, markerName),
-    request: join(folder, "signal-request"),
-  };
-}
-
-/** Ask the fixture process for `signal`: the request file appears whole, by rename. */
-function requestSignal(fixture: Fixture, signal: "SIGTERM" | "SIGINT"): void {
-  const pending = `${fixture.request}.pending`;
-  writeFileSync(pending, signal);
-  renameSync(pending, fixture.request);
-}
-
-/** Start `docks-kit sync` on `channel` for the home of `fixture` under a supervisor. */
-function launchSync(channel: "public" | "raw", fixture: Fixture, stubs: string): Supervised {
-  return supervise(
-    [BUN_RUNTIME, cliEntry(), "sync"],
-    runEnv(fixture.home, stubs, {
-      [MARKER_FILE]: fixture.marker,
-      [REQUEST_FILE]: fixture.request,
+/** Start `docks-kit sync` on `channel` in the home of `fixture`, with the self-signal preload. */
+function launchSync(
+  channel: "public" | "raw",
+  fixture: Fixture,
+  stubOverrides: Record<string, string>,
+): Launch {
+  // The entry may come relative from DOCKS_KIT_TEST_CLI_ENTRY; the CLI runs in the fixture folder.
+  const entry = resolve(cliEntry());
+  return launch(
+    fixture,
+    [BUN_RUNTIME, "--no-env-file", "--preload", PRELOAD, entry, "sync"],
+    stubOverrides,
+    (folder) => ({
+      [MARKER_FILE]: join(folder, "ready"),
+      [CLI_PID_FILE]: join(folder, CLI_PID),
       ...(channel === "raw" ? { DOCKS_KIT_ENGINE: "native-raw" } : {}),
     }),
   );
+}
+
+/** Ask the CLI of `run` for `signal`: the request file gets it whole, by rename. */
+function requestSignal(run: Launch, signal: "SIGTERM" | "SIGINT"): void {
+  const pending = `${run.request}.pending`;
+  writeFileSync(pending, signal);
+  renameSync(pending, run.request);
 }
 
 /** A description of `ending` for a failure message. */
@@ -246,7 +351,7 @@ function markerReady(path: string): boolean {
  * first, and at `deadline` (`performance.now()` time). The marker is the only
  * readiness signal, so the wait polls the file.
  */
-async function waitForMarker(run: Supervised, marker: string, deadline: number): Promise<void> {
+async function waitForMarker(run: Launch, marker: string, deadline: number): Promise<void> {
   let ending: Ending | undefined;
   void run.ended.then((value) => {
     ending = value;
@@ -261,10 +366,10 @@ async function waitForMarker(run: Supervised, marker: string, deadline: number):
 }
 
 /** The ending of `run`, or `timed out` when it runs past `boundMs`. */
-async function endingWithin(run: Supervised, boundMs: number): Promise<Ending | "timed out"> {
-  const { promise, resolve } = Promise.withResolvers<"timed out">();
+async function endingWithin(run: Launch, boundMs: number): Promise<Ending | "timed out"> {
+  const { promise, resolve: timeOut } = Promise.withResolvers<"timed out">();
   // The bound only caps a CLI that waits; a prompt exit resolves first.
-  const timer = setTimeout(() => resolve("timed out"), Math.max(0, boundMs));
+  const timer = setTimeout(() => timeOut("timed out"), Math.max(0, boundMs));
   try {
     return await Promise.race([run.ended, promise]);
   } finally {
@@ -281,7 +386,7 @@ function syncLockFree(home: string): boolean {
 }
 
 describe.skipIf(process.platform === "win32")(
-  "signals during a sync (skipped on Windows: process.kill force-terminates the process there instead of delivering the signal, and the supervisor needs POSIX process groups)",
+  "signals during a sync (skipped on Windows: process.kill force-terminates the process there instead of delivering the signal)",
   () => {
     for (const [channel, signal, code] of [
       ["public", "SIGTERM", 130],
@@ -294,19 +399,14 @@ describe.skipIf(process.platform === "win32")(
         async () => {
           // One deadline for every phase of the case, inside the case timeout.
           const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
-          const nativeHost = { nativeHost: true } as const;
-          const fixture = makeFixture("omp.pid");
-          const waiting = launchSync(
-            channel,
-            fixture,
-            makeStubDir({ omp: WAITING_OMP }, nativeHost),
-          );
-          await waitForMarker(waiting, fixture.marker, deadline);
+          const fixture = makeFixture();
+          const waiting = launchSync(channel, fixture, { omp: WAITING_OMP });
+          await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
           // The sync holds its lock while the plugin pass waits for the stub.
           expect(syncLockFree(fixture.home)).toBe(false);
 
-          // The stub sends the signal to its parent CLI, and to nothing else.
-          requestSignal(fixture, signal);
+          // The CLI raises the signal on itself.
+          requestSignal(waiting, signal);
 
           expect(
             described(
@@ -314,8 +414,8 @@ describe.skipIf(process.platform === "win32")(
             ),
           ).toBe(`exit code ${code}, signal null`);
 
-          // The next sync of the same home takes the lock and runs to its end.
-          const next = launchSync(channel, fixture, makeStubDir({}, nativeHost));
+          // The next sync of the same home, with its own launch and request file, runs to its end.
+          const next = launchSync(channel, fixture, {});
           expect(described(await endingWithin(next, deadline - performance.now()))).toBe(
             "exit code 0, signal null",
           );
@@ -329,25 +429,24 @@ describe.skipIf(process.platform === "win32")(
         `exits 130 on one ${signal} before runMain interrupts a public run whose logger finalizer fails`,
         async () => {
           const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
-          const fixture = makeFixture("sleep.pid");
+          const fixture = makeFixture();
           // A held sync lock keeps the run at the interruptible poll sleep.
-          const held: KitLock | undefined = tryAcquireKitLock(syncLockPath(fixture.home), {
-            privateDirectory: true,
-          });
+          const held = tryAcquireKitLock(syncLockPath(fixture.home), { privateDirectory: true });
           if (held === undefined) throw new Error(`expected a free lock in ${fixture.home}`);
           try {
-            const run = supervise(
-              [BUN_RUNTIME, ENGINE_ENTRY, "sync"],
-              runEnv(fixture.home, makeStubDir({}, { nativeHost: true }), {
+            const run = launch(
+              fixture,
+              [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY, "sync"],
+              {},
+              (folder) => ({
                 DOCKS_KIT_SYNC_LOCK_WAIT_MS: String(CASE_TIMEOUT_MS),
-                SIGNAL_ENTRY_SLEEP_MARKER: fixture.marker,
-                [REQUEST_FILE]: fixture.request,
+                SIGNAL_ENTRY_SLEEP_MARKER: join(folder, "ready"),
               }),
             );
-            await waitForMarker(run, fixture.marker, deadline);
+            await waitForMarker(run, join(run.folder, "ready"), deadline);
 
             // The entry raises the signal on itself at its next poll sleep.
-            requestSignal(fixture, signal);
+            requestSignal(run, signal);
 
             // An interrupt first would end the run through the failing finalizer, with exit 1.
             expect(

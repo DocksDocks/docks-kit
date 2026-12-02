@@ -1,62 +1,109 @@
 /**
  * Fixture supervisor for the spawned signal cases (POSIX only). Run it with
- * Bun as `bun signalSupervisor.ts <command> [args...]`, spawned with
- * `detached: true` so that it leads a new process group, and with a stdin
- * pipe as its control channel. It refuses to run when it does not lead its
- * own group, so its cleanup can never reach another group.
+ * Bun as `bun --no-env-file signalSupervisor.ts`, in a fixture-owned working
+ * folder, spawned detached (so that a signal to the group of the test worker
+ * does not reach it) and with a stdin pipe as its control channel, with these
+ * environment entries:
  *
- * It starts `<command>` as its child in that group, with its own environment,
- * and writes one JSON line to stdout when the child ends:
+ * - `SIGNAL_SUPERVISOR_ROOT`: the fixture root, with the stub tickets;
+ * - `SIGNAL_SUPERVISOR_LAUNCH`: the record folder of this launch
+ *   (`supervisedRun.ts`), which the test created;
+ * - `SIGNAL_SUPERVISOR_COMMAND`: the JSON argv of the CLI;
+ * - `SIGNAL_SUPERVISOR_ENV`: the JSON environment of the CLI.
+ *
+ * It records its pid, starts the CLI, records the CLI pid, and writes one
+ * JSON line to stdout when the CLI ends:
  * `{"exit":{"code":<n|null>,"signal":<s|null>}}`, or `{"error":"<message>"}`
- * when the child cannot start. It stays alive after that, so its group keeps
- * its leader.
+ * when the CLI cannot start.
  *
- * When stdin ends (the test closes the pipe, or the test worker dies for any
- * reason), and when it cannot write a report to stdout, it ends its whole
- * group, the child, the grandchildren, and itself, with SIGKILL to group 0.
- * It signals no single pid.
+ * It sends no signal. When stdin ends (the test closes the pipe, or the test
+ * worker dies for any reason), or when it cannot write a report, it writes
+ * `SIGTERM` into the signal request file of the launch, which the preload of
+ * the CLI reads to signal its own process. It then waits for the CLI to end
+ * and until no stub of the root holds a ticket, writes `shutdown-confirmed`,
+ * and exits. A wait past the bound ends it without the confirmation.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-const USAGE =
-  "usage: bun signalSupervisor.ts <command> [args...]; spawn it detached (its own process group) with a stdin pipe\n";
+import {
+  CLI_PID,
+  SHUTDOWN_CONFIRMED,
+  SIGNAL_REQUEST,
+  SUPERVISOR_PID,
+  ticketsReleased,
+} from "./supervisedRun";
 
-const [command, ...args] = process.argv.slice(2);
-if (command === undefined) {
-  process.stderr.write(USAGE);
-  process.exit(2);
-}
+/** How long the shutdown waits for the CLI and its stubs; past it, no confirmation. */
+const SHUTDOWN_BOUND_MS = 120_000;
+const SHUTDOWN_POLL_MS = 20;
 
-// The supervisor must lead its group: group 0 is then this private group.
-const pgid = spawnSync("/bin/ps", ["-o", "pgid=", "-p", String(process.pid)], {
-  encoding: "utf8",
-}).stdout?.trim();
-if (pgid !== String(process.pid)) {
-  process.stderr.write(
-    `signalSupervisor: process group ${String(pgid)} is not led by pid ${process.pid}\n${USAGE}`,
-  );
-  process.exit(2);
-}
+const root = process.env["SIGNAL_SUPERVISOR_ROOT"] ?? "";
+const launch = process.env["SIGNAL_SUPERVISOR_LAUNCH"] ?? "";
+const [command, ...args] = JSON.parse(
+  process.env["SIGNAL_SUPERVISOR_COMMAND"] ?? "[]",
+) as Array<string>;
+const env = JSON.parse(process.env["SIGNAL_SUPERVISOR_ENV"] ?? "{}") as Record<string, string>;
 
-/** End the private group of this supervisor: its child, their children, and itself. */
-const stopGroup = (): void => {
-  process.kill(0, "SIGKILL");
-};
-
-/** Write one event line; a supervisor that cannot report ends its group. */
-const report = (event: object): void => {
+/** Write one event line; true when it was written. */
+const report = (event: object): boolean => {
   try {
     process.stdout.write(`${JSON.stringify(event)}\n`);
+    return true;
   } catch {
-    stopGroup();
+    return false;
   }
 };
 
-process.stdout.on("error", stopGroup);
-process.stdin.once("end", stopGroup);
-process.stdin.once("close", stopGroup);
+if (root === "" || launch === "" || command === undefined) {
+  report({
+    error:
+      "SIGNAL_SUPERVISOR_ROOT, SIGNAL_SUPERVISOR_LAUNCH, or SIGNAL_SUPERVISOR_COMMAND is missing",
+  });
+  process.exit(2);
+}
+
+writeFileSync(join(launch, SUPERVISOR_PID), String(process.pid));
+
+let cliEnded = false;
+let shuttingDown = false;
+
+/** Ask the CLI to end itself, wait for it and its stubs, confirm, and exit. */
+const shutDown = (): void => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (!cliEnded) {
+    // The request appears whole, by rename; the preload of the CLI raises it on its own process.
+    const request = join(launch, SIGNAL_REQUEST);
+    writeFileSync(`${request}.pending`, "SIGTERM");
+    renameSync(`${request}.pending`, request);
+  }
+  const deadline = performance.now() + SHUTDOWN_BOUND_MS;
+  const confirm = (): void => {
+    if (cliEnded && ticketsReleased(root)) {
+      writeFileSync(join(launch, SHUTDOWN_CONFIRMED), "");
+      process.exit(0);
+    }
+    // Without the confirmation, the teardown of the test keeps the fixture root.
+    if (performance.now() > deadline) process.exit(1);
+    setTimeout(confirm, SHUTDOWN_POLL_MS);
+  };
+  confirm();
+};
+
+process.stdout.on("error", shutDown);
+process.stdin.once("end", shutDown);
+process.stdin.once("close", shutDown);
 process.stdin.resume();
 
-const child = spawn(command, args, { env: process.env, stdio: "ignore" });
-child.once("exit", (code, signal) => report({ exit: { code, signal } }));
-child.once("error", (error) => report({ error: error.message }));
+const cli = spawn(command, args, { env, stdio: "ignore" });
+if (cli.pid !== undefined) writeFileSync(join(launch, CLI_PID), String(cli.pid));
+cli.once("exit", (code, signal) => {
+  cliEnded = true;
+  if (!report({ exit: { code, signal } })) shutDown();
+});
+cli.once("error", (error) => {
+  cliEnded = true;
+  if (!report({ error: error.message })) shutDown();
+});
