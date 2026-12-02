@@ -171,7 +171,7 @@ function installConsumer(workDir: string, tarball: string): string {
 // One level of `@scope` directories is expanded at every depth, because a
 // scoped package sits one directory deeper than an unscoped one and would
 // otherwise be scanned as if the scope itself were the package.
-function installedPackageDirs(nodeModulesDir: string): ReadonlyArray<string> {
+export function installedPackageDirs(nodeModulesDir: string): ReadonlyArray<string> {
   const level: Array<{ readonly path: string; readonly linked: boolean }> = [];
   for (const entry of readdirSync(nodeModulesDir, { withFileTypes: true })) {
     if (Object.hasOwn(IGNORED_NODE_MODULES_ENTRIES, entry.name)) {
@@ -318,8 +318,8 @@ export interface SdkBoundary {
   readonly packedManifest: unknown;
   /** Each member of the tarball, directory entries included. */
   readonly tarballMembers: ReadonlyArray<string>;
-  /** Whether the consumer install has a `node_modules/@oh-my-pi` folder. */
-  readonly consumerHasSdkScope: boolean;
+  /** The consumer path of each `node_modules/@oh-my-pi` folder, at each depth that the smoke visits. */
+  readonly consumerSdkScopes: ReadonlyArray<string>;
   /** Each package of the consumer install at any depth. */
   readonly consumerPackages: ReadonlyArray<InstalledPackage>;
 }
@@ -346,19 +346,35 @@ export function sdkDeclarations(
 
 /**
  * Each way in which the package or its consumer install holds the omp SDK or the SDK check
- * folder; empty when it holds neither. An installed package counts by the name in its manifest,
- * so an alias folder cannot hide it.
+ * folder; empty when it holds neither. The consumer install counts both by path and by name: an
+ * `@oh-my-pi` scope folder at any depth, and a package whose installed manifest names an
+ * `@oh-my-pi` package, so an alias folder cannot hide it.
  */
 export function sdkBoundaryFindings(boundary: SdkBoundary): ReadonlyArray<string> {
   const declared = sdkDeclarations(boundary.packedManifest, PACKED_DEPENDENCY_SECTIONS);
   const packed = boundary.tarballMembers.filter((member) =>
     member.startsWith(PACKED_SDK_CHECK_PREFIX),
   );
-  const scope = boundary.consumerHasSdkScope ? [`the consumer has node_modules/${SDK_SCOPE}`] : [];
+  const scopes = boundary.consumerSdkScopes.map((path) => `the consumer has ${path}`);
   const installed = boundary.consumerPackages
     .filter(({ name }) => String(name).startsWith(`${SDK_SCOPE}/`))
     .map(({ path, name }) => `the consumer installs ${String(name)} at ${path}`);
-  return [...declared, ...packed, ...scope, ...installed];
+  return [...declared, ...packed, ...scopes, ...installed];
+}
+
+/**
+ * The consumer path of each `node_modules/@oh-my-pi` folder: in the root `node_modules` folder and
+ * in the nested `node_modules` folder of each visited package, so a nested scope with an alias
+ * name is also found.
+ */
+export function consumerSdkScopeFolders(
+  consumerDir: string,
+  packageDirs: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  return [join(consumerDir, "node_modules"), ...packageDirs.map((dir) => join(dir, "node_modules"))]
+    .map((folder) => join(folder, SDK_SCOPE))
+    .filter((scope) => existsSync(scope))
+    .map((scope) => displayPath(consumerDir, scope));
 }
 
 function assertSdkBoundary(
@@ -375,7 +391,7 @@ function assertSdkBoundary(
   const findings = sdkBoundaryFindings({
     packedManifest: JSON.parse(manifest.stdout),
     tarballMembers: members,
-    consumerHasSdkScope: existsSync(join(consumerDir, "node_modules", SDK_SCOPE)),
+    consumerSdkScopes: consumerSdkScopeFolders(consumerDir, packageDirs),
     consumerPackages: packageDirs.map((dir) => ({
       path: displayPath(consumerDir, dir),
       // A folder without a manifest, such as an empty scope folder, names no package.

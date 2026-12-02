@@ -11,13 +11,16 @@
  */
 import type {
   BashToolCallEvent,
+  BashToolResultEvent,
   EditToolResultEvent,
   ExtensionContext,
   ExtensionFactory,
   SessionStopEvent,
+  ToolCallEvent,
   ToolExecutionEndEvent,
   ToolResultEvent,
   WriteToolCallEvent,
+  WriteToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent";
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
@@ -38,8 +41,22 @@ type EditDetails = NonNullable<EditToolResultEvent["details"]>;
 type EditFileResult = NonNullable<EditDetails["perFileResults"]>[number];
 type TextBlock = Extract<ToolResultEvent["content"][number], { type: "text" }>;
 
+/**
+ * The member of an event union that the tool name `Name` selects. The custom-tool member has any
+ * string as its name, so it never matches one literal name.
+ */
+type Member<Union, Name extends string> = Extract<Union, { toolName: Name }>;
+
 /** The fields of built-in omp events and of the context that the adapters read. */
 export type ConsumedEventFields = [
+  // Each adapter narrows by `toolName`: each built-in event keeps its own literal name in its union.
+  Holds<Same<Member<ToolCallEvent, "bash">, BashToolCallEvent>>,
+  Holds<Same<Member<ToolCallEvent, "write">, WriteToolCallEvent>>,
+  Holds<Same<Member<ToolResultEvent, "bash">, BashToolResultEvent>>,
+  Holds<Same<Member<ToolResultEvent, "edit">, EditToolResultEvent>>,
+  Holds<Same<Member<ToolResultEvent, "write">, WriteToolResultEvent>>,
+  Holds<Same<BashToolResultEvent["toolName"], "bash">>,
+  Holds<Same<WriteToolResultEvent["toolName"], "write">>,
   // verify-gate.ts and hygiene.ts: the bash call.
   Holds<Same<BashToolCallEvent["toolName"], "bash">>,
   Holds<Same<BashToolCallEvent["toolCallId"], string>>,
@@ -59,6 +76,7 @@ export type ConsumedEventFields = [
   Holds<Same<ReturnType<ExtensionContext["sessionManager"]["getSessionId"]>, string>>,
   // context-tree-nudge.ts: the paths of an edit result and the target of a write call.
   Holds<Same<EditToolResultEvent["toolName"], "edit">>,
+  Holds<Same<EditDetails["perFileResults"], Array<EditFileResult> | undefined>>,
   Holds<Same<EditFileResult["path"], string>>,
   Holds<Same<EditFileResult["sourcePath"], string | undefined>>,
   Holds<Same<EditDetails["path"], string | undefined>>,

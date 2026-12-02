@@ -35,7 +35,7 @@ describe("check:sdk", () => {
       log.mockRestore();
     }
     expect(lines).toEqual([
-      "[check:sdk] FAIL cli/sdk-check/bun.lock exists, so the install is locked",
+      "[check:sdk] FAIL cli/sdk-check/bun.lock is missing, so no install ran",
     ]);
     expect(existsSync(join(checkout, "cli", "sdk-check", "node_modules"))).toBe(false);
   });

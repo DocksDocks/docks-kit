@@ -73,9 +73,11 @@ export function sdkCheck(checkout: string): boolean {
   };
 
   const lockfile = join(checkPackage, "bun.lock");
-  if (!report(existsSync(lockfile), "cli/sdk-check/bun.lock exists, so the install is locked")) {
-    return false;
-  }
+  const locked = existsSync(lockfile);
+  const lockLine = locked
+    ? "cli/sdk-check/bun.lock exists, so the install is locked"
+    : "cli/sdk-check/bun.lock is missing, so no install ran";
+  if (!report(locked, lockLine)) return false;
   const install = bun(["install", "--frozen-lockfile", "--cwd", checkPackage]);
   if (!report(install.ok, "install of the locked cli/sdk-check packages", install.output)) {
     return false;

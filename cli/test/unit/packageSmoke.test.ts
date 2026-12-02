@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
+  consumerSdkScopeFolders,
+  installedPackageDirs,
   sdkBoundaryFindings,
   sdkDeclarations,
   startTimeWithinLimit,
 } from "../../scripts/package-smoke";
+import { tempDir } from "../lib/extensions/harness";
 
 // Medians measured by `smoke:package` on Linux x64 with Bun 1.4.4: the
 // installed bin, the installed cli/src/main.ts, and `bun -e 0`.
@@ -39,7 +44,7 @@ describe("omp SDK boundary", () => {
       devDependencies: { "@types/bun": "1.4.5" },
     },
     tarballMembers: ["package/package.json", "package/cli/dist/docks-kit.js", "package/cli/src/"],
-    consumerHasSdkScope: false,
+    consumerSdkScopes: [],
     consumerPackages: [
       { path: "node_modules/effect", name: "effect" },
       { path: "node_modules/@effect/platform-bun", name: "@effect/platform-bun" },
@@ -88,9 +93,21 @@ describe("omp SDK boundary", () => {
       ...CLEAN.consumerPackages,
       { path: "node_modules/@oh-my-pi/pi-ai", name: "@oh-my-pi/pi-ai" },
     ];
-    expect(sdkBoundaryFindings({ ...CLEAN, consumerHasSdkScope: true, consumerPackages })).toEqual([
+    const consumerSdkScopes = ["node_modules/@oh-my-pi"];
+    expect(sdkBoundaryFindings({ ...CLEAN, consumerSdkScopes, consumerPackages })).toEqual([
       "the consumer has node_modules/@oh-my-pi",
       "the consumer installs @oh-my-pi/pi-ai at node_modules/@oh-my-pi/pi-ai",
+    ]);
+  });
+
+  it("fails a nested @oh-my-pi scope whose package has an alias manifest name", () => {
+    const consumerPackages = [
+      ...CLEAN.consumerPackages,
+      { path: "node_modules/effect/node_modules/@oh-my-pi/wire", name: "omp-wire" },
+    ];
+    const consumerSdkScopes = ["node_modules/effect/node_modules/@oh-my-pi"];
+    expect(sdkBoundaryFindings({ ...CLEAN, consumerSdkScopes, consumerPackages })).toEqual([
+      "the consumer has node_modules/effect/node_modules/@oh-my-pi",
     ]);
   });
 
@@ -116,5 +133,39 @@ describe("SDK declarations", () => {
       "dependencies aliases wire to npm:@oh-my-pi/pi-wire@19.2.1",
       "devDependencies names @oh-my-pi/pi-ai",
     ]);
+  });
+});
+
+describe("SDK scope folders of a consumer install", () => {
+  /** A consumer folder with one manifest for each installed package path. */
+  function consumer(packages: Readonly<Record<string, string>>): string {
+    const dir = tempDir("package-smoke-consumer-");
+    for (const [path, name] of Object.entries(packages)) {
+      mkdirSync(join(dir, path), { recursive: true });
+      writeFileSync(join(dir, path, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+    }
+    return dir;
+  }
+
+  it("finds an @oh-my-pi scope at the root and below a nested package", () => {
+    const dir = consumer({
+      "node_modules/effect": "effect",
+      "node_modules/effect/node_modules/@oh-my-pi/wire": "omp-wire",
+      "node_modules/@oh-my-pi/pi-ai": "@oh-my-pi/pi-ai",
+    });
+    const packageDirs = installedPackageDirs(join(dir, "node_modules"));
+    expect([...consumerSdkScopeFolders(dir, packageDirs)].sort()).toEqual([
+      "node_modules/@oh-my-pi",
+      "node_modules/effect/node_modules/@oh-my-pi",
+    ]);
+  });
+
+  it("finds no scope in an install without @oh-my-pi folders", () => {
+    const dir = consumer({
+      "node_modules/effect": "effect",
+      "node_modules/effect/node_modules/@effect/platform-bun": "@effect/platform-bun",
+    });
+    const packageDirs = installedPackageDirs(join(dir, "node_modules"));
+    expect(consumerSdkScopeFolders(dir, packageDirs)).toEqual([]);
   });
 });

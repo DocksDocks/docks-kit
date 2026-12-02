@@ -2046,40 +2046,51 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 
   // Hygiene tools: the model calls scratch_new, tidy_report, and scratch_remove through the host, so omp
   // validates each argument against the registered schema and runs the tool with the docks-kit on PATH.
-  // The scratch folder lives in the scratch home. The second and third turns read the folder that the first
-  // call printed; the second also records whether that folder existed before the report ran.
+  // The scratch folder lives in the scratch home. The second turn checks the path that the first call
+  // printed: it must be a new directory whose canonical path is strictly inside the fixture scratch root.
+  // Only such a folder is recorded, so the third turn never sends another path to scratch_remove.
   const scratchRoot = join(realpathSync(run.isolation.home), ".cache", "docks-kit", "scratch");
+  const scratchBefore = new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []);
+  /** The canonical fixture folder that `printed` names, or the reason that it is not one. */
+  const fixtureFolder = (printed: string | undefined): { folder: string } | { problem: string } => {
+    if (printed === undefined || !isAbsolute(printed))
+      return { problem: `the result ${short(printed ?? "")} is not an absolute path` };
+    let canonical: string;
+    try {
+      canonical = realpathSync(printed);
+      if (!statSync(canonical).isDirectory()) return { problem: `${printed} is not a directory` };
+    } catch {
+      return { problem: `${printed} does not exist after the call` };
+    }
+    if (!canonical.startsWith(`${scratchRoot}${sep}`))
+      return { problem: `${canonical} is not strictly inside ${scratchRoot}` };
+    const entry = canonical.slice(scratchRoot.length + 1).split(sep)[0] ?? "";
+    if (scratchBefore.has(entry))
+      return { problem: `${canonical} was in the scratch root before the call` };
+    return { folder: canonical };
+  };
   let createdFolder: string | undefined;
-  let createdExisted = false;
+  let createdProblem = "the session made no request after the scratch_new call";
   const tools = await session("hygiene-tools", {
     turns: [
       [{ id: "tool-scratch-new", name: "scratch_new", arguments: { label: "smoke" } }],
       (request) => {
-        createdFolder = toolResultText(request, "tool-scratch-new")?.trim();
-        createdExisted = createdFolder !== undefined && existsSync(createdFolder);
+        const found = fixtureFolder(toolResultText(request, "tool-scratch-new")?.trim());
+        if ("folder" in found) createdFolder = found.folder;
+        createdProblem = "problem" in found ? found.problem : "";
         return [{ id: "tool-tidy-report", name: "tidy_report", arguments: {} }];
       },
-      () => [
-        {
-          id: "tool-scratch-remove",
-          name: "scratch_remove",
-          arguments: { paths: createdFolder === undefined ? [] : [createdFolder] },
-        },
-      ],
+      () =>
+        createdFolder === undefined
+          ? []
+          : [{ id: "tool-scratch-remove", name: "scratch_remove", arguments: { paths: [createdFolder] } }],
     ],
   });
   const created = callOutcome(tools.messages, "tool-scratch-new");
   if (!created) check("hygiene-tool-scratch-new", "no tool result in the event stream");
   else if (created.isError)
     check("hygiene-tool-scratch-new", `the call failed: ${short(created.text)}`);
-  else if (createdFolder === undefined || !createdFolder.startsWith(`${scratchRoot}${sep}`))
-    check(
-      "hygiene-tool-scratch-new",
-      `the result ${short(created.text)} is not a folder below ${scratchRoot}`,
-    );
-  else if (!createdExisted)
-    check("hygiene-tool-scratch-new", `${createdFolder} did not exist after the call`);
-  else check("hygiene-tool-scratch-new", null);
+  else check("hygiene-tool-scratch-new", createdFolder === undefined ? createdProblem : null);
   const report = callOutcome(tools.messages, "tool-tidy-report");
   if (!report) check("hygiene-tool-tidy-report", "no tool result in the event stream");
   else if (report.isError)
