@@ -10,14 +10,15 @@
  * module keeps the entry routing and re-exports the public surface so
  * existing import paths keep working.
  */
-import { Effect, type FileSystem } from "effect";
+import { Cause, Effect, Exit, type FileSystem } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
+import type { KitHomeInvalid } from "../kitHome";
 import { DependencyManagerService, LoggerService, PlatformService } from "../services";
-import type { LegacyStepFailed } from "./bridge";
 import type { BunInstallFolderFailed } from "./bun";
-import { EngineContext, makeCtx, type KitHomeInvalid } from "./engineCtx";
-import type { LeaseHeld } from "./logger";
+import { EngineContext, makeCtx } from "./engineCtx";
+import type { HostProcess, ProcessStopFailed } from "./exec";
+import type { LeaseHeld, LoggerWriteFailed } from "./logger";
 import { modeToolchain } from "./modes";
 import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "./ompKitPlugin";
 import type { OmpYamlInvalid } from "./ompYaml";
@@ -34,10 +35,10 @@ export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
  * `PlatformError` (a failed upgrade-log removal only warns), a YAML merge or
  * prune with `OmpYamlInvalid`, a kit plugin prune removal with
  * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`, and the temporary
- * installer folder of the Bun bootstrap with `BunInstallFolderFailed`.
+ * installer folder of the Bun bootstrap with `BunInstallFolderFailed`, and
+ * the failed stop of an interrupted child with `ProcessStopFailed`.
  */
 export type EngineFailure =
-  | LegacyStepFailed
   | LockAcquireError
   | KitHomeInvalid
   | LeaseHeld
@@ -45,7 +46,9 @@ export type EngineFailure =
   | OmpYamlInvalid
   | PluginFolderRemoveFailed
   | PluginFileRemoveFailed
-  | BunInstallFolderFailed;
+  | BunInstallFolderFailed
+  | ProcessStopFailed
+  | LoggerWriteFailed;
 
 /**
  * Run one engine operation and succeed with its exit code. Help, a refused
@@ -59,7 +62,7 @@ export const runEngineNative: (
 ) => Effect.Effect<
   number,
   EngineFailure,
-  LoggerService | DependencyManagerService | PlatformService | FileSystem.FileSystem
+  LoggerService | DependencyManagerService | PlatformService | HostProcess | FileSystem.FileSystem
 > = Effect.fn("runEngineNative")(function* (
   argv: ReadonlyArray<string>,
   options: { readonly envGlobals?: boolean } = {},
@@ -70,13 +73,12 @@ export const runEngineNative: (
     progress: (msg) => baseLogger.progress(msg),
     clearProgress: () => baseLogger.clearProgress(),
     // `ctx` exists before any line prints: makeCtx prints nothing.
-    verbose: (msg) => {
-      if (ctx.verbose) baseLogger.verbose(msg);
-    },
+    verbose: (msg) => Effect.suspend(() => (ctx.verbose ? baseLogger.verbose(msg) : Effect.void)),
     warn: (msg) => baseLogger.warn(msg),
     err: (msg) => baseLogger.err(msg),
     echo: (line) => baseLogger.echo(line),
-    acquireTerminal: (message) => baseLogger.acquireTerminal(message),
+    withTerminal: (message, use) => baseLogger.withTerminal(message, use),
+    settle: baseLogger.settle,
   };
   const ctx = yield* makeCtx(
     { logger, deps: yield* DependencyManagerService, platform: yield* PlatformService },
@@ -86,17 +88,24 @@ export const runEngineNative: (
     argv[0] === "toolchain"
       ? modeToolchain(argv.slice(1))
       : engineSync(argv[0] === "sync" ? argv.slice(1) : argv);
-  const refused = (message: string) =>
-    Effect.sync(() => {
-      logger.err(message);
-      return 2;
-    });
-  return yield* operation.pipe(
-    Effect.provideService(EngineContext, ctx),
-    Effect.catchTags({
-      HelpShown: () => Effect.succeed(0),
-      UsageRefused: (refusal) => refused(refusal.message),
-      LockWaitInvalid: (invalid) => refused(invalid.message),
-    }),
+  const refused = (message: string) => Effect.as(logger.err(message), 2);
+  const exit = yield* Effect.exit(
+    operation.pipe(
+      Effect.provideService(EngineContext, ctx),
+      Effect.catchTags({
+        HelpShown: () => Effect.succeed(0),
+        UsageRefused: (refusal) => refused(refusal.message),
+        LockWaitInvalid: (invalid) => refused(invalid.message),
+      }),
+    ),
+  );
+  // An interrupted run does not wait for its writes. Otherwise the run waits
+  // until every write settled, and a write error fails the run after its own
+  // failure, as the throwing `finally` of the Promise seam did.
+  if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* exit;
+  const settled = yield* Effect.exit(logger.settle);
+  if (Exit.isSuccess(settled)) return yield* exit;
+  return yield* Effect.failCause(
+    Exit.isSuccess(exit) ? settled.cause : Cause.combine(exit.cause, settled.cause),
   );
 });

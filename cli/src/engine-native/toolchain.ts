@@ -2,13 +2,11 @@
  * Verified-version-floor layer over SoT/toolchain.json. Probe commands spawn
  * deterministic argv arrays and are covered by golden regression cases.
  *
- * The passes are Effects. Their calls into the logger and the kit store
- * (`kitDb.ts`), which a later child of plan #290 moves, run through the
- * bridge; the upstream request runs in one `Effect.tryPromise`.
+ * The passes are Effects over the logger and the kit store (`kitDb.ts`); the
+ * upstream request runs in one `Effect.tryPromise`.
  */
 import { Clock, Effect, Schema } from "effect";
 
-import { bridgeSync } from "./bridge";
 import type { ToolId } from "./deps";
 import type { Ctx } from "./index";
 import { compareCodepoints, isObject, parseJson } from "./jq";
@@ -86,9 +84,7 @@ function row(cells: [string, string, string, string, string, string]): string {
 
 export const report = Effect.fn("report")(function* (ctx: Ctx) {
   const { echo } = ctx.services.logger;
-  yield* bridgeSync("logger", () =>
-    echo(row(["TOOL", "KIND", "INSTALLED", "FLOOR", "VERIFIED", "STATUS"])),
-  );
+  yield* echo(row(["TOOL", "KIND", "INSTALLED", "FLOOR", "VERIFIED", "STATUS"]));
   const pn = ctx.services.platform.name();
   const platformOs = hostOs(pn).toolchainOs;
   for (const tool of Object.keys(manifest()).sort(compareCodepoints)) {
@@ -115,7 +111,7 @@ export const report = Effect.fn("report")(function* (ctx: Ctx) {
       status = "missing";
     }
     const cells = row([tool, dash(kind), installed, dash(floor), dash(verified), status]);
-    yield* bridgeSync("logger", () => echo(cells));
+    yield* echo(cells);
   }
 });
 
@@ -230,9 +226,7 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
   const { home, refresh, now, fetchImpl = globalThis.fetch, env = process.env } = inputs;
   const key = `upstream:${tool}`;
   if (!refresh) {
-    const cached = yield* bridgeSync("readCache", () =>
-      readCache(home, key, UPSTREAM_CACHE_MS, now),
-    );
+    const cached = yield* readCache(home, key, UPSTREAM_CACHE_MS, now);
     if (cached !== undefined) {
       const hit: UpstreamResult = { ok: true, version: cached };
       return hit;
@@ -245,7 +239,7 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
       Effect.succeed(lookupFailed(failed.reason)),
     ),
   );
-  if (result.ok) yield* bridgeSync("writeCache", () => writeCache(home, key, result.version, now));
+  if (result.ok) yield* writeCache(home, key, result.version, now);
   return result;
 });
 
@@ -290,6 +284,6 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
     lines.push(row([tool, field(tool, "kind"), verified, latest, status, label]));
   });
   lines.push("Report only: update a verified pin after testing that release (SoT/toolchain.json).");
-  for (const line of lines) yield* bridgeSync("logger", () => echo(line));
+  for (const line of lines) yield* echo(line);
   return 0;
 });

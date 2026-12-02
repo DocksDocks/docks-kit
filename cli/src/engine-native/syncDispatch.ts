@@ -96,10 +96,10 @@ const lockFailure = (path: string) => (cause: unknown) =>
 const NANOS_PER_MS = 1_000_000n;
 
 /**
- * How a lock wait polls. A sync keeps the poll that it had with
- * `kitLock.ts acquireKitLock`: the wall clock, a sync lock deadline that
- * starts before its lock folder is prepared, and one more try after the sleep
- * that reaches the deadline. The root tier toggles run on the monotonic clock,
+ * How a lock wait polls. A sync keeps the poll of its former Promise lock
+ * wait: the wall clock, a sync lock deadline that starts before its lock
+ * folder is prepared, and one more try after the sleep that reaches the
+ * deadline. The root tier toggles run on the monotonic clock,
  * so a wall-clock change cannot extend their wait, and start no try after it.
  */
 interface LockPoll {
@@ -264,12 +264,7 @@ export const engineSync = Effect.fn("engineSync")(function* (args: ReadonlyArray
   yield* parseArgs(args);
   if (ctx.dryRun) return yield* runPipeline(yield* ompWriteFolders());
   return yield* Effect.scoped(lockedSync(ctx)).pipe(
-    Effect.catchTag("KitLockHeld", (held) =>
-      Effect.sync(() => {
-        ctx.services.logger.err(held.message);
-        return 1;
-      }),
-    ),
+    Effect.catchTag("KitLockHeld", (held) => Effect.as(ctx.services.logger.err(held.message), 1)),
   );
 });
 
@@ -290,46 +285,51 @@ const lockedSync = Effect.fn("lockedSync")(function* (ctx: Ctx) {
 /** Run the omp pipeline in the omp folders `omp`, then print the summary and advice. */
 const runPipeline = Effect.fn("runPipeline")(function* (omp: OmpWriteFolders) {
   const ctx = yield* EngineContext;
-  const { acquireTerminal, echo } = ctx.services.logger;
+  const { echo, withTerminal } = ctx.services.logger;
 
-  const ompState = yield* Effect.scoped(
-    Effect.gen(function* () {
-      ctx.terminalLease = yield* acquireTerminal("Syncing omp...");
-      yield* Effect.addFinalizer(() =>
+  const ompState = yield* withTerminal("Syncing omp...", (lease) =>
+    Effect.suspend(() => {
+      ctx.terminalLease = lease;
+      return ompSync(omp);
+    }).pipe(
+      Effect.ensuring(
         Effect.sync(() => {
           ctx.terminalLease = undefined;
         }),
-      );
-      return yield* ompSync(omp);
-    }),
+      ),
+    ),
   ).pipe(
-    // A failed pipeline skips the summary. Print the failures that it recorded before it stopped.
-    Effect.onError((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => printFailures(ctx)),
+    // A failed pipeline skips the summary. Print the failures that it recorded
+    // before it stopped; a failed print comes after the pipeline failure.
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : printFailures(ctx).pipe(
+            Effect.catchCause((printed) => Effect.failCause(Cause.combine(cause, printed))),
+            Effect.andThen(Effect.failCause(cause)),
+          ),
     ),
   );
 
-  return yield* Effect.sync(() => {
-    echo("");
-    echo("--- Sync complete ---");
-    echo(`Repo:     ${ctx.repoDir}`);
-    ompSummary(ctx, ompState);
+  yield* echo("");
+  yield* echo("--- Sync complete ---");
+  yield* echo(`Repo:     ${ctx.repoDir}`);
+  yield* ompSummary(ctx, ompState);
 
-    const advice = ompNextSteps(ctx);
-    if (advice.length > 0) {
-      echo("");
-      for (const line of advice) echo(line);
-    }
-    return printFailures(ctx) ? 1 : 0;
-  });
+  const advice = ompNextSteps(ctx);
+  if (advice.length > 0) {
+    yield* echo("");
+    for (const line of advice) yield* echo(line);
+  }
+  return (yield* printFailures(ctx)) ? 1 : 0;
 });
 
-/** Print the `--- Failures ---` ledger. Returns true when the ledger has entries. */
-function printFailures(ctx: Ctx): boolean {
+/** Print the `--- Failures ---` ledger. Succeeds with true when the ledger has entries. */
+const printFailures = Effect.fnUntraced(function* (ctx: Ctx) {
   const { echo } = ctx.services.logger;
   if (ctx.failures.length === 0) return false;
-  echo("");
-  echo("--- Failures ---");
-  for (const failure of ctx.failures) echo(`- ${failure}`);
+  yield* echo("");
+  yield* echo("--- Failures ---");
+  for (const failure of ctx.failures) yield* echo(`- ${failure}`);
   return true;
-}
+});

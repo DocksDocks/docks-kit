@@ -6,27 +6,24 @@
  * - The replaced file keeps its permission bits unless the caller sets them.
  * - Each write uses its own temporary name, so two writers never write into
  *   the same temporary file.
- * - A write that throws tries to remove its temporary file. A failed removal,
+ * - A write that fails tries to remove its temporary file. A failed removal,
  *   or a process that is killed during a write, can leave one. The temporary
  *   name holds the PID of its writer, so the next write of the same target
  *   removes such a file when its writer exited (`removeStaleTemporaries`).
+ * - The write, the chmod, the rename, and the cleanup run as one mutation
+ *   region (`signalGuard.ts mutationRegion`), so an interrupt leaves the old
+ *   or the new content and no temporary file.
+ *
+ * Every file operation goes through the Effect `FileSystem`; a failed
+ * operation fails with its `PlatformError`, whose cause is the Node error.
  */
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { Cause, Effect, Exit, FileSystem } from "effect";
+
+import { nodeError, pathExists, readTextKeepingBom } from "./fileText";
 import { processExited } from "./processes";
+import { mutationRegion } from "./signalGuard";
 
 /** The longest file name that common filesystems accept, in UTF-8 bytes. */
 const MAX_NAME_BYTES = 255;
@@ -48,29 +45,26 @@ export interface ReplaceFileOptions {
 }
 
 /** The file a write must replace: the link target for a symlink, else the path itself. */
-function writeTarget(target: string): string {
-  let isLink: boolean;
-  try {
-    isLink = lstatSync(target).isSymbolicLink();
-  } catch {
-    return target;
-  }
+const writeTarget = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const isLink = yield* fs.lstat(target).pipe(
+    Effect.map((info) => info.type === "SymbolicLink"),
+    Effect.orElseSucceed(() => false),
+  );
   if (!isLink) return target;
-  try {
-    return realpathSync(target);
-  } catch {
+  return yield* fs.realPath(target).pipe(
     // A dangling link: create the file it names, and keep the link.
-    return resolve(dirname(target), readlinkSync(target));
-  }
-}
+    Effect.catch(() => Effect.map(fs.readLink(target), (link) => resolve(dirname(target), link))),
+  );
+});
 
-function permissionBits(file: string): number | undefined {
-  try {
-    return statSync(file).mode & 0o777;
-  } catch {
-    return undefined;
-  }
-}
+const permissionBits = Effect.fnUntraced(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.stat(file).pipe(
+    Effect.map((info): number | undefined => info.mode & 0o777),
+    Effect.orElseSucceed(() => undefined),
+  );
+});
 
 /** The tag of a short temporary name: the first 16 hex of sha256(`name`). */
 function nameTag(name: string): string {
@@ -116,14 +110,6 @@ function parseTemporaryName(entry: string): TemporaryName | undefined {
   };
 }
 
-function isRegularFile(path: string): boolean {
-  try {
-    return lstatSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Remove each temporary file in `dir` that a killed write left. An entry is
  * removed only when all of these are true:
@@ -135,37 +121,34 @@ function isRegularFile(path: string): boolean {
  * This cleanup is best effort: it ignores every error, so it never makes a
  * write fail.
  */
-export function removeStaleTemporaries(
+export const removeStaleTemporaries = Effect.fnUntraced(function* (
   dir: string,
   owns: (target: TemporaryTarget) => boolean,
-): void {
-  let entries: Array<string>;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
-  }
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
   for (const entry of entries) {
     const parsed = parseTemporaryName(entry);
     if (parsed === undefined || parsed.pid === process.pid || !owns(parsed.target)) continue;
     const path = join(dir, entry);
-    if (!isRegularFile(path) || !processExited(parsed.pid)) continue;
-    try {
-      unlinkSync(path);
-    } catch {
-      // Ignore it: the next write of the target tries again.
-    }
+    const regular = yield* fs.lstat(path).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!regular || !(yield* processExited(parsed.pid))) continue;
+    // A failed removal is ignored: the next write of the target tries again.
+    yield* fs.remove(path).pipe(Effect.ignore);
   }
-}
+});
 
 /** Remove the temporary files that killed writes of `file` left. */
-function removeStaleTemporariesOf(file: string): void {
+const removeStaleTemporariesOf = (file: string) => {
   const name = basename(file);
   const tag = nameTag(name);
-  removeStaleTemporaries(dirname(file), (target) =>
+  return removeStaleTemporaries(dirname(file), (target) =>
     target.kind === "name" ? target.name === name : target.tag === tag,
   );
-}
+};
 
 function errorSyscall(error: unknown): unknown {
   return typeof error === "object" && error !== null && "syscall" in error
@@ -174,51 +157,60 @@ function errorSyscall(error: unknown): unknown {
 }
 
 /**
- * Remove the temporary file of a failed write. The caller rethrows the error of
- * the failed write, so a removal error must not replace it.
+ * Replace `target` with `content`. A failed operation fails with its
+ * `PlatformError`; the removal of the temporary file after a failure cannot
+ * replace that error.
  */
-function removeTemporary(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch {
-    // Ignore it: the error of the failed write tells the user what went wrong.
-  }
-}
-
-export function replaceFile(
+export const replaceFile = (
   target: string,
   content: string | Uint8Array,
   options: ReplaceFileOptions = {},
-): void {
-  const file = writeTarget(target);
-  const mode = options.mode ?? permissionBits(file);
-  const temporary = temporaryPath(file);
-  try {
-    // Flag `wx` creates the file or fails, so this write never uses a file of another writer.
-    writeFileSync(temporary, content, mode === undefined ? { flag: "wx" } : { flag: "wx", mode });
-    // writeFileSync applies `mode` only when it creates the file, and through the umask.
-    if (mode !== undefined) chmodSync(temporary, mode);
-    renameSync(temporary, file);
-  } catch (error) {
-    // A failed `open` is the exclusive create. This writer does not own the path,
-    // so it touches nothing.
-    if (errorSyscall(error) !== "open") removeTemporary(temporary);
-    throw error;
-  }
-  removeStaleTemporariesOf(file);
-}
+) =>
+  mutationRegion(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* writeTarget(target);
+      const mode = options.mode ?? (yield* permissionBits(file));
+      const temporary = temporaryPath(file);
+      const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
+      const written = yield* Effect.exit(
+        Effect.gen(function* () {
+          // Flag `wx` creates the file or fails, so this write never uses a file of another writer.
+          yield* fs.writeFile(
+            temporary,
+            data,
+            mode === undefined ? { flag: "wx" } : { flag: "wx", mode },
+          );
+          // The write applies `mode` only when it creates the file, and through the umask.
+          if (mode !== undefined) yield* fs.chmod(temporary, mode);
+          yield* fs.rename(temporary, file);
+        }),
+      );
+      if (Exit.isFailure(written)) {
+        // A failed `open` is the exclusive create. This writer does not own the
+        // path, so it touches nothing. The error of the failed write tells the
+        // user what went wrong, so a failed removal is ignored.
+        const failure = written.cause.reasons.find(Cause.isFailReason);
+        const openFailed =
+          failure !== undefined && errorSyscall(nodeError(failure.error)) === "open";
+        if (!openFailed) yield* fs.remove(temporary).pipe(Effect.ignore);
+        return yield* written;
+      }
+      yield* removeStaleTemporariesOf(file);
+    }),
+  );
 
 /**
- * Replace `path` through `replaceFile` only when its content differs. Returns
+ * Replace `path` through `replaceFile` only when its content differs. Gives
  * false when the file already holds `content`, else true. When it holds
  * `content`, it still removes the temporary files that killed writes of
  * `path` left, because no `replaceFile` call does it.
  */
-export function replaceTextIfChanged(path: string, content: string): boolean {
-  if (existsSync(path) && readFileSync(path, "utf8") === content) {
-    removeStaleTemporariesOf(writeTarget(path));
+export const replaceTextIfChanged = Effect.fnUntraced(function* (path: string, content: string) {
+  if ((yield* pathExists(path)) && (yield* readTextKeepingBom(path)) === content) {
+    yield* removeStaleTemporariesOf(yield* writeTarget(path));
     return false;
   }
-  replaceFile(path, content);
+  yield* replaceFile(path, content);
   return true;
-}
+});

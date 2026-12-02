@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -40,12 +41,12 @@ function makeCtx(stdout: Array<string>): Ctx {
 }
 
 const lookup = (tool: string, inputs: UpstreamInputs) =>
-  Effect.runPromise(latestUpstream(tool, inputs));
+  Effect.runPromise(latestUpstream(tool, inputs).pipe(Effect.provide(BunServices.layer)));
 
 const runReport = (
   ctx: Ctx,
   options: { readonly refresh: boolean; readonly fetchImpl?: FetchLike },
-) => Effect.runPromise(outdatedReport(ctx, options));
+) => Effect.runPromise(outdatedReport(ctx, options).pipe(Effect.provide(BunServices.layer)));
 
 /** The manifest tools that `toolchain outdated` looks up: a verified pin and an upstream. */
 function upstreamTools(): Array<{ readonly tool: string; readonly verified: string }> {
@@ -226,7 +227,13 @@ describe("toolchain outdated", () => {
           const proxy = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
           const tools = upstreamTools();
           expect(tools.length).toBeGreaterThan(0);
-          for (const { tool } of tools) writeCache(home, `upstream:${tool}`, "999.0.0", Date.now());
+          for (const { tool } of tools) {
+            await Effect.runPromise(
+              writeCache(home, `upstream:${tool}`, "999.0.0", Date.now()).pipe(
+                Effect.provide(BunServices.layer),
+              ),
+            );
+          }
 
           // The environment starts empty and Bun reads no `.env` file, so no
           // proxy, token, engine, or NO_PROXY value of the runner leaks in.

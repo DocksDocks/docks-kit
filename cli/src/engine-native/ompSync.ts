@@ -17,7 +17,6 @@
 
 import { Effect } from "effect";
 
-import { bridgeSync } from "./bridge";
 import { bunBootstrap } from "./bun";
 import { EngineContext, type Ctx } from "./engineCtx";
 import { p } from "./exec";
@@ -59,11 +58,9 @@ export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
 
 /**
  * Run the omp pipeline in `folders`, the folders that `engineSync` resolved
- * and locked. The passes are Effect code; only their calls into code that a
- * later child of plan #290 moves run through the bridge (the logger, the
- * atomic writer, and the omp children inside the passes), so an interrupt
- * waits until that call settles. The Bun bootstrap runs without
- * interruption.
+ * and locked. The passes are Effect code: an interrupt stops a running omp
+ * child through the process service and waits only for a started mutation
+ * (`signalGuard.ts mutationRegion`), such as an atomic write.
  */
 export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders) {
   const ctx = yield* EngineContext;
@@ -117,11 +114,9 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
   if (!ctx.dryRun) {
     const currentRoot = (yield* currentOmpPaths(ctx)).dataRoot;
     if (currentRoot !== paths.dataRoot) {
-      yield* bridgeSync("recordFailure", () =>
-        recordFailure(
-          ctx,
-          `omp data root moved to ${currentRoot} during the sync; run docks-kit sync again`,
-        ),
+      yield* recordFailure(
+        ctx,
+        `omp data root moved to ${currentRoot} during the sync; run docks-kit sync again`,
       );
     }
   }
@@ -131,16 +126,16 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
 
 // -------------------------------------------------------------- summary ----
 
-export function ompSummary(ctx: Ctx, state: OmpState): void {
+export const ompSummary = Effect.fnUntraced(function* (ctx: Ctx, state: OmpState) {
   const { echo } = ctx.services.logger;
-  echo(`omp:      ${state.agentDir}`);
+  yield* echo(`omp:      ${state.agentDir}`);
   if (ctx.dryRun) return;
-  echo(
+  yield* echo(
     state.pluginsInstalled === undefined
       ? "omp plugins: unknown (plugin inventory unavailable)"
       : `omp plugins: ${state.pluginsInstalled} installed`,
   );
-}
+});
 
 /** The omp next steps. */
 export function ompNextSteps(ctx: Ctx): Array<string> {

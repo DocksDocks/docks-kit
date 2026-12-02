@@ -25,7 +25,7 @@ state directory and the database file; `readCache` treats a failed read as a
 cache miss.
 
 `withKitDb` refuses a store whose `user_version` is above
-`KIT_DB_SCHEMA_VERSION` with `KitDbTooNewError`, which tells the user to run
+`KIT_DB_SCHEMA_VERSION` with `KitDbTooNew`, which tells the user to run
 `docks-kit update`. The check runs again under the migration lock, so a
 newer kit that migrates in parallel is never downgraded.
 `readCache` treats a missing, corrupt, or too-new store as a cache miss, and

@@ -13,7 +13,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
 import { payloadBytes, payloadPaths } from "../payload";
 import { replaceFile } from "./atomicWrite";
-import { bridgeSync, failureText } from "./bridge";
+import { failureText } from "./errorText";
 import { p } from "./exec";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
@@ -121,9 +121,7 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
 
   if (ctx.dryRun) {
     // One line for the folder: a line per file would grow with each plugin file.
-    yield* bridgeSync("logger", () =>
-      echo(`[dry-run] sync embedded:${SOURCE_PREFIX} -> ${pluginDir}`),
-    );
+    yield* echo(`[dry-run] sync embedded:${SOURCE_PREFIX} -> ${pluginDir}`);
     return;
   }
 
@@ -140,9 +138,7 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
     yield* ensureDirectory(target.slice(0, target.lastIndexOf("/")));
     if ((yield* pathExists(target)) && content.equals(yield* fs.readFile(target))) continue;
     // A rename, so a session that reads the file during a sync sees the old or the new file.
-    yield* mutationRegion(
-      bridgeSync("replaceFile", () => replaceFile(target, content, { mode: 0o600 })),
-    );
+    yield* replaceFile(target, content, { mode: 0o600 });
     changed = true;
   }
   if (yield* pathExists(pluginDir)) {
@@ -150,15 +146,13 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   }
 
   if (changed) {
-    yield* bridgeSync("logger", () =>
-      change(
-        before === undefined || before === GENERATED_PACKAGE_VERSION
-          ? "omp kit plugin files synced"
-          : `omp kit plugin files synced (${KIT_PLUGIN_NAME} ${before} -> ${GENERATED_PACKAGE_VERSION})`,
-      ),
+    yield* change(
+      before === undefined || before === GENERATED_PACKAGE_VERSION
+        ? "omp kit plugin files synced"
+        : `omp kit plugin files synced (${KIT_PLUGIN_NAME} ${before} -> ${GENERATED_PACKAGE_VERSION})`,
     );
     ctx.nextStepTriggers.ompRestart = true;
   } else {
-    yield* bridgeSync("logger", () => verbose("omp kit plugin files already in sync"));
+    yield* verbose("omp kit plugin files already in sync");
   }
 });

@@ -14,11 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import type * as ExecModule from "../../src/engine-native/exec";
 
 const mocks = vi.hoisted(() => ({
   payloadText: vi.fn<(path: string) => string>(),
-  spawnProcess: vi.fn(),
+  processRun: vi.fn(),
 }));
 
 vi.mock("../../src/payload", () => ({
@@ -27,10 +26,6 @@ vi.mock("../../src/payload", () => ({
   // ompSync also writes the kit plugin files; these cases need none of them.
   payloadPaths: () => [],
 }));
-vi.mock("../../src/engine-native/exec", async () => {
-  const actual = await vi.importActual<typeof ExecModule>("../../src/engine-native/exec");
-  return { ...actual, spawnProcess: mocks.spawnProcess };
-});
 vi.mock("../../src/engine-native/bun", async () => {
   // The hoisted factory runs before the static imports of this file.
   const { Effect } = await import("effect");
@@ -38,18 +33,27 @@ vi.mock("../../src/engine-native/bun", async () => {
 });
 
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { syncOmpModelRemovals, syncOmpRemovals } from "../../src/engine-native/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { p } from "../../src/engine-native/exec";
+import { HostProcess, p } from "../../src/engine-native/exec";
 import type { Ctx } from "../../src/engine-native";
 import { makeLogger } from "../../src/engine-native/logger";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { kitHome } from "../../src/kitHome";
 
 const roots: Array<string> = [];
+const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
+
+/** A process service that answers each child with `mocks.processRun`. */
+const recordingProcess = Layer.succeed(
+  HostProcess,
+  HostProcess.of({
+    run: (command, args, options) => Effect.promise(() => mocks.processRun(command, args, options)),
+  }),
+);
 
 function testCtx(root: string, dryRun = false, stdout: Array<string> = []): Ctx {
   const home = p(root, "home");
@@ -65,11 +69,11 @@ function testCtx(root: string, dryRun = false, stdout: Array<string> = []): Ctx 
       probe: vi.fn(() => Effect.succeed({ state: "missing" as const })),
       version: () => Effect.succeed(""),
       path: () => Effect.succeed(""),
-      warnMissing: () => {},
+      warnMissing: () => Effect.void,
     },
   };
   return {
-    repoDir: kitHome(),
+    repoDir: KIT_HOME,
     home,
     dryRun,
     verbose: false,
@@ -116,7 +120,7 @@ async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> 
     if (path === "SoT/.omp/AGENTS.md") return "# omp\n";
     return "{}\n";
   });
-  mocks.spawnProcess.mockResolvedValue({
+  mocks.processRun.mockResolvedValue({
     error: undefined,
     exitCode: 0,
     stdout: "",
@@ -129,7 +133,7 @@ async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> 
     await Effect.runPromise(
       Effect.flatMap(ompWriteFolders(), ompSync).pipe(
         Effect.provideService(EngineContext, ctx),
-        Effect.provide(BunServices.layer),
+        Effect.provide(Layer.mergeAll(BunServices.layer, recordingProcess)),
       ),
     );
     return stdout;
@@ -622,7 +626,7 @@ describe("retired omp bash.patterns rules", () => {
   });
 
   it("retires no key or rule the SoT config still ships", async () => {
-    const source = readFileSync(join(kitHome(), "SoT", ".omp", "config.yml"), "utf8");
+    const source = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
     const { file, root } = deployConfig(source);
 
     expect(await prune(testCtx(root), file, false)).toBe(0);

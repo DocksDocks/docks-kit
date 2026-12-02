@@ -10,6 +10,7 @@ import {
   type TidyHost,
   type TidyInputs,
 } from "../../src/engine-native/tidy";
+import { HostProcess } from "../../src/engine-native/exec";
 import { buildTidyReport, type TidyReportSection } from "../../src/engine-native/tidyReport";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
@@ -62,7 +63,7 @@ const ROWS: ReadonlyArray<ProcessRow> = [
 ];
 
 function stubHost(processes: ReadonlyArray<ProcessRow> | undefined): TidyHost {
-  const real = defaultTidyHost();
+  const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
   const missing = { code: null, stdout: "", stderr: "", missing: true };
   return {
     git: real.git,
