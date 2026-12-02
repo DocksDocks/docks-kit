@@ -37,7 +37,7 @@ const report = Flag.Boolean("report").pipe(
 );
 
 /** The try of the tidy lock failed; `cause` is the error of the lock primitive. */
-export class TidyLockFailed extends Schema.TaggedError<
+class TidyLockFailed extends Schema.TaggedError<
   TidyLockFailed,
   { readonly brand: unique symbol }
 >()("TidyLockFailed", {

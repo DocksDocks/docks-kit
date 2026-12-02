@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { runBounded, type SyncTask } from "../../src/engine-native";
@@ -219,4 +219,76 @@ describe("runBounded", () => {
       );
     });
   }
+
+  it("drains the started task after a defect and keeps the defect in its cause", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const defect = new Error("task 0 died");
+        const gates = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
+        const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
+        const zeroEnded = yield* Deferred.make<void>();
+        const events: Array<string> = [];
+        const task0: SyncTask<string> = Deferred.succeed(starts.zero, undefined).pipe(
+          Effect.andThen(Deferred.await(gates.zero)),
+          Effect.andThen(Effect.die(defect)),
+          Effect.ensuring(Deferred.succeed(zeroEnded, undefined)),
+        );
+        const task1: SyncTask<string> = Deferred.succeed(starts.one, undefined).pipe(
+          Effect.andThen(Deferred.await(gates.one)),
+          Effect.andThen(Effect.sync(() => events.push("task 1 ended"))),
+          Effect.as("task 1 result"),
+          Effect.onInterrupt(() => Effect.sync(() => events.push("task 1 interrupted"))),
+        );
+        const task2: SyncTask<string> = Effect.sync(() => {
+          events.push("task 2 started");
+          return "task 2 result";
+        });
+        const run = yield* Effect.forkChild(runBounded([task0, task1, task2], 2));
+
+        yield* Deferred.await(starts.zero);
+        yield* Deferred.await(starts.one);
+        yield* Deferred.succeed(gates.zero, undefined);
+        yield* Deferred.await(zeroEnded);
+        yield* settle;
+        // The defect neither interrupts task 1 nor ends the run before it.
+        expect(events).toEqual([]);
+        expect(run.pollUnsafe()).toBeUndefined();
+
+        yield* Deferred.succeed(gates.one, undefined);
+        const exit = yield* Fiber.await(run);
+        expect(events).toEqual(["task 1 ended"]);
+        expect(Exit.isFailure(exit)).toBe(true);
+        const reasons = Exit.isFailure(exit) ? exit.cause.reasons : [];
+        expect(reasons.filter(Cause.isDieReason).map((reason) => reason.defect)).toEqual([defect]);
+      }),
+    );
+  });
+
+  it("interrupts both started tasks and starts no queued task when its caller is interrupted", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
+        const events: Array<string> = [];
+        const waiting = (name: string, start: Deferred.Deferred<void>): SyncTask<string> =>
+          Deferred.succeed(start, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Effect.sync(() => events.push(`${name} interrupted`))),
+          );
+        const task2: SyncTask<string> = Effect.sync(() => {
+          events.push("task 2 started");
+          return "task 2 result";
+        });
+        const run = yield* Effect.forkChild(
+          runBounded([waiting("task 0", starts.zero), waiting("task 1", starts.one), task2], 2),
+        );
+
+        yield* Deferred.await(starts.zero);
+        yield* Deferred.await(starts.one);
+        yield* Fiber.interrupt(run);
+        yield* settle;
+
+        expect([...events].sort()).toEqual(["task 0 interrupted", "task 1 interrupted"]);
+      }),
+    );
+  });
 });

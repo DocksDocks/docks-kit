@@ -30,6 +30,7 @@ import {
   notLocalMessage,
   orphanParents,
   PROCESS_LIST_UNAVAILABLE,
+  readTextKeepingBom,
   repositoryWorktrees,
   shorten,
   shortRef,
@@ -51,7 +52,7 @@ export interface TidyReportSection {
  * A report section cannot be built. `message` is its `unavailable:` text;
  * `cause` is the Node error of a failed read when one exists.
  */
-export class ReportSectionFailed extends Schema.TaggedError<
+class ReportSectionFailed extends Schema.TaggedError<
   ReportSectionFailed,
   { readonly brand: unique symbol }
 >()("ReportSectionFailed", {
@@ -354,12 +355,11 @@ const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) 
   const lines = yield* sizeLines([{ path: files }], home, host);
   if (lines.length === 0) return [];
   const info = join(home, ".local", "share", "Trash", "info");
-  const fs = yield* FileSystem.FileSystem;
   let oldest: string | undefined;
   for (const name of yield* sortedEntries(info)) {
     if (!name.endsWith(".trashinfo")) continue;
     // An unreadable entry does not change the oldest date.
-    const text = yield* fs.readFileString(join(info, name)).pipe(Effect.option);
+    const text = yield* readTextKeepingBom(join(info, name));
     if (Option.isNone(text)) continue;
     const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
     if (date !== undefined && (oldest === undefined || date < oldest)) oldest = date;
@@ -485,10 +485,7 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
  * its global `package.json`; its `node_modules` also holds their dependencies.
  */
 const bunGlobalPackages = Effect.fnUntraced(function* (home: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs
-    .readFileString(join(home, ".bun", "install", "global", "package.json"))
-    .pipe(Effect.option);
+  const text = yield* readTextKeepingBom(join(home, ".bun", "install", "global", "package.json"));
   const manifest = Option.isNone(text) ? undefined : parseJson(text.value);
   const dependencies =
     typeof manifest === "object" && manifest !== null && "dependencies" in manifest

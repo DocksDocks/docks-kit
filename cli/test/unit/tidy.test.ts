@@ -15,10 +15,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, type FileSystem, type Scope } from "effect";
+import { Deferred, Effect, FileSystem, type Scope } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
@@ -45,6 +45,7 @@ import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { REPO_DIR, childEnv } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { PID_RECORD_ENV } from "../lib/supervisedRun";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -129,6 +130,28 @@ function runWithServices<A, E>(
 
 function plan(tidyInputs: TidyInputs, host: TidyHost): Promise<TidyPlan> {
   return runWithServices(planTidy(tidyInputs, host));
+}
+
+/**
+ * Plan with the Bun services, except the `FileSystem` methods that `wrap`
+ * returns for the real `FileSystem`.
+ */
+function planWithFileSystem(
+  tidyInputs: TidyInputs,
+  host: TidyHost,
+  wrap: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
+): Promise<TidyPlan> {
+  return runWithServices(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* planTidy(tidyInputs, host).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({ ...fs, ...wrap(fs) }),
+        ),
+      );
+    }),
+  );
 }
 
 function apply(tidyPlan: TidyPlan, tidyInputs: TidyInputs, host: TidyHost) {
@@ -285,6 +308,34 @@ describe("resolveProcessCwds", () => {
     });
 
     expect(resolved).toBeUndefined();
+  });
+
+  it("reads the cwds at the same time and fails with the first failed read in row order", async () => {
+    const listedRows = [listed(1, "node"), listed(2, "node"), listed(3, "node")];
+    const failure = await Effect.runPromise(
+      Effect.gen(function* () {
+        const allStarted = yield* Deferred.make<void>();
+        let started = 0;
+        const read = (pid: number): Effect.Effect<CwdProbe, string> =>
+          Effect.gen(function* () {
+            started += 1;
+            if (started === listedRows.length) yield* Deferred.succeed(allStarted, undefined);
+            // One read at a time never gets past the first row: it waits for every read.
+            yield* Deferred.await(allStarted);
+            if (pid === 1) {
+              // Row 2 fails first; row 1 still decides the failure.
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+              return yield* Effect.fail("row 1 failed");
+            }
+            if (pid === 2) return yield* Effect.fail("row 2 failed");
+            return { kind: "cwd", path: "/w" };
+          });
+        return yield* Effect.flip(resolveProcessCwds(listedRows, read));
+      }),
+    );
+
+    expect(failure).toBe("row 1 failed");
   });
 });
 
@@ -478,6 +529,75 @@ describe("planTidy", () => {
     } finally {
       sandbox.git(sandbox.main, "worktree", "remove", "--force", outside);
     }
+  });
+});
+
+describe("scratch and marker reads", () => {
+  const host = (): TidyHost => stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+  /** True for a direct child of a first-level scratch entry named `old-entry`. */
+  const entryChild = (path: string): boolean => basename(dirname(path)) === "old-entry";
+
+  it("keeps an idle scratch entry when a file appears in it during the scan of its children", async () => {
+    const quiet = quietInputs("scan-race");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    let written = false;
+
+    const tidyPlan = await planWithFileSystem(quiet, host(), (fs) => ({
+      lstat: (path) => {
+        // An agent writes into the entry while the scan reads its listed children.
+        if (entryChild(path) && !written) {
+          written = true;
+          writeFileSync(join(entry, "new.txt"), "y\n");
+        }
+        return fs.lstat(path);
+      },
+    }));
+
+    expect(written).toBe(true);
+    expect(kinds(tidyPlan, "remove-scratch")).toEqual([]);
+    expect(keptReason(tidyPlan, `scratch ${entry}`)).toBe(
+      `cannot check ${entry}: changed during the check`,
+    );
+  });
+
+  it("reads the children of a scratch entry at the same time", async () => {
+    const quiet = quietInputs("scan-overlap");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    for (const name of ["b.txt", "c.txt"]) {
+      writeFileSync(join(entry, name), "x\n");
+      setAge(join(entry, name), 8 * DAY_MS);
+    }
+    setAge(entry, 8 * DAY_MS);
+    const allStarted = Deferred.makeUnsafe<void>();
+    let started = 0;
+
+    const tidyPlan = await planWithFileSystem(quiet, host(), (fs) => ({
+      lstat: (path) => {
+        if (!entryChild(path)) return fs.lstat(path);
+        // One read at a time never gets past the first child: it waits for all three.
+        started += 1;
+        if (started === 3) Deferred.doneUnsafe(allStarted, Effect.void);
+        return Deferred.await(allStarted).pipe(Effect.andThen(fs.lstat(path)));
+      },
+    }));
+
+    expect(kinds(tidyPlan, "remove-scratch")).toEqual([
+      { kind: "remove-scratch", path: entry, reason: "idle 8 d" },
+    ]);
+  });
+
+  it("keeps a directory whose .git marker starts with a byte order mark as not a linked worktree", async () => {
+    const quiet = quietInputs("bom-marker");
+    const directory = join(quiet.worktreeRoot, "repo", "bom-worktree");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, ".git"), `\uFEFFgitdir: ${join(quiet.home, "admin")}\n`);
+
+    const tidyPlan = await plan(quiet, host());
+
+    expect(keptReason(tidyPlan, `directory ${directory}`)).toBe("not a linked worktree");
+    expect(keptReason(tidyPlan, `worktree ${directory}`)).toBeUndefined();
   });
 });
 
@@ -682,6 +802,38 @@ describe("runTidy", () => {
 });
 
 describe("applyTidy", () => {
+  it("reports a log line that it cannot stamp as one failed line and keeps the action lines", async () => {
+    const quiet = quietInputs("invalid-clock");
+    const action: TidyAction = {
+      kind: "remove-containers",
+      project: "proj-gone",
+      workingDir: join(quiet.home, "gone"),
+      ids: ["c-gone"],
+      reason: "directory is gone",
+    };
+    // A clock that gives an invalid date: the timestamp of the log append throws.
+    const host: TidyHost = { ...stubHost(), now: () => Number.NaN };
+    const invalidDate = (() => {
+      try {
+        return new Date(Number.NaN).toISOString();
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+
+    const outcome = await apply(
+      { ...planOf([action]), docker: { kind: "missing", reason: "command not found" } },
+      quiet,
+      host,
+    );
+
+    expect(outcome.lines).toEqual([
+      `failed 1 container of proj-gone in ${join(quiet.home, "gone")}: docker unavailable`,
+      `failed log ${tidyLogPath(quiet.home)}: ${invalidDate}`,
+    ]);
+    expect(outcome.failures).toBe(2);
+  });
+
   it("fails each container action when the plan carries no local endpoint", async () => {
     const host = stubHost();
     const tidyPlan = await plan(inputs, host);
@@ -831,20 +983,23 @@ describe("applyTidy", () => {
 /**
  * Spawned `docks-kit tidy` runs. Each case has one fixture root in the system
  * temporary folder with the working folder, the home, the Bun caches, and a
- * stub folder that is the whole PATH of the CLI: `ps`, which prints valid
- * rows only for its parent process (the CLI, which `joinRows` drops as its
- * own process), `lsof`, which prints nothing, and the stubs or the links to
- * the real tools that a case needs. No case puts a real `docker` on it.
+ * stub folder that is the whole PATH of the CLI on POSIX: `ps`, which prints
+ * valid rows only for its parent process (the CLI, which `joinRows` drops as
+ * its own process), `lsof`, which prints nothing, and the stubs or the links
+ * to the real tools that a case needs. No case puts a real `docker` on it.
+ * On Windows a `--repo` case adds the folder of the real `git`.
  *
- * A signal case asks the CLI to raise SIGTERM on itself through the request
- * file that `cli/test/lib/signalSelfPreload.ts` watches; no process of these
- * cases signals another process. Each stub run holds a ticket in the root
- * while it runs and renames it to its exit record on every exit path; a
- * waiting stub also ends on its own once its parent is gone, or after a hard
- * lifetime past every bound of the case. A root goes only after the CLI has
- * exited and the ticket folder could be closed with a non-recursive `rmdir`,
- * which fails while a stub holds a ticket; after it, no stub can start its
- * body there.
+ * The self-signal preload of the CLI (`cli/test/lib/signalSelfPreload.ts`)
+ * publishes its pid record before the CLI entry runs. A signal case asks the
+ * CLI to raise SIGTERM on itself through the request file that the preload
+ * watches; no process of these cases signals another process. Each stub run
+ * holds a ticket in the root while it runs and renames it to its exit record
+ * on every exit path. A waiting stub reads the pid record of its CLI once and
+ * ends on its own once that CLI is gone, once the teardown writes the release
+ * file of the root, or after a hard lifetime past every bound of the case. A
+ * root goes only after the CLI has exited and the ticket folder could be
+ * closed with a non-recursive `rmdir`, which fails while a stub holds a
+ * ticket; after it, no stub can start its body there.
  */
 const SIGNAL_PRELOAD = join(REPO_DIR, "cli", "test", "lib", "signalSelfPreload.ts");
 /** The hard lifetime of a waiting stub, past the exit bound and the case timeout. */
@@ -853,6 +1008,8 @@ const STUB_MAX_LIFETIME_MS = 90_000;
 const EXIT_BOUND_MS = 10_000;
 /** How long the teardown waits for the CLI and the stubs of a root. */
 const TEARDOWN_BOUND_MS = 10_000;
+/** The size that the `du` stubs print for a path that they do not measure, in KiB. */
+const STUB_DU_KB = 4;
 
 interface Ending {
   readonly code: number | null;
@@ -864,8 +1021,6 @@ interface Launch {
   readonly stdout: () => string;
   readonly stderr: () => string;
   readonly running: () => boolean;
-  /** End the CLI child that this test spawned, when it still runs. */
-  readonly stop: () => void;
 }
 
 interface Fixture {
@@ -876,17 +1031,22 @@ interface Fixture {
   readonly tickets: string;
   readonly records: string;
   readonly request: string;
+  /** Written by the teardown: every waiting stub of the root then exits. */
+  readonly release: string;
   readonly env: Record<string, string>;
   readonly launches: Array<Launch>;
 }
 
 const caseFixtures = new Set<Fixture>();
 
-/** The real path of `name` on the PATH of the test run. */
+/** The real path of the tool `name` on the PATH of the test run. */
 function realTool(name: string): string {
+  const names = POSIX ? [name] : [`${name}.exe`, `${name}.cmd`];
   for (const directory of (process.env["PATH"] ?? "").split(delimiter)) {
-    const candidate = join(directory, name);
-    if (directory !== "" && existsSync(candidate)) return realpathSync(candidate);
+    if (directory === "") continue;
+    for (const candidate of names.map((file) => join(directory, file))) {
+      if (existsSync(candidate)) return realpathSync(candidate);
+    }
   }
   throw new Error(`${name} is not on PATH`);
 }
@@ -906,6 +1066,7 @@ function makeFixture(): Fixture {
     tickets: folder("active"),
     records: folder("stub-records"),
     request: folder("signal-request"),
+    release: folder("release-stubs"),
     env: {
       HOME: folder("home"),
       USERPROFILE: folder("home"),
@@ -916,6 +1077,7 @@ function makeFixture(): Fixture {
       BUN_INSTALL_CACHE_DIR: folder("bun-cache"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: folder("bun-transpiler"),
       SIGNAL_REQUEST_FILE: folder("signal-request"),
+      [PID_RECORD_ENV]: folder("cli.pid"),
     },
     launches: [],
   };
@@ -929,23 +1091,20 @@ function makeFixture(): Fixture {
 /**
  * A POSIX stub `name` whose sh `body` runs while it holds a ticket of the
  * root. `before` runs first, without a ticket, for a branch that hands the
- * run to a waiting stub with `exec`.
+ * run to another program with `exec`. Every path is quoted, and the exit trap
+ * calls a function, so a path may hold any character.
  */
 function writeShStub(fixture: Fixture, name: string, body: string, before = ""): void {
-  const mv = realTool("mv");
-  // The paths go into double quotes inside the single-quoted trap text.
-  for (const path of [mv, fixture.tickets, fixture.records]) {
-    if (/["'$`\\]/.test(path)) throw new Error(`unsupported character in stub path ${path}`);
-  }
-  const ticket = `"${fixture.tickets}/${name}-$$"`;
-  const record = `"${fixture.records}/${name}-$$.exited"`;
   const path = join(fixture.stubs, name);
   writeFileSync(
     path,
     `#!/bin/sh
 ${before}
-if ! (set -C; : > ${ticket}) 2>/dev/null; then exit 1; fi
-trap '"${mv}" -f ${ticket} ${record}' EXIT
+ticket=${shQuote(join(fixture.tickets, name))}-$$
+record=${shQuote(join(fixture.records, name))}-$$.exited
+if ! (set -C; : > "$ticket") 2>/dev/null; then exit 1; fi
+release_ticket() { ${shQuote(realTool("mv"))} -f "$ticket" "$record"; }
+trap release_ticket EXIT
 ${body}
 `,
   );
@@ -953,15 +1112,17 @@ ${body}
 }
 
 /**
- * The Bun runner of a waiting stub: it takes its ticket, asks the CLI to raise
- * SIGTERM on itself through the request file, and waits until its parent is
- * gone or its hard lifetime ends. Its exit record is the renamed ticket.
+ * The Bun runner of a waiting stub: it takes its ticket, reads the pid record
+ * of its CLI once, asks the CLI to raise SIGTERM on itself through the request
+ * file, and waits until that CLI is gone or is no longer its parent, until the
+ * release file exists, or until its hard lifetime ends. Its exit record is the
+ * renamed ticket.
  */
 function writeWaitingRunner(fixture: Fixture): string {
   const runner = join(fixture.stubs, "waiting-stub.mjs");
   writeFileSync(
     runner,
-    `import { closeSync, openSync, renameSync, writeFileSync } from "node:fs"
+    `import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 const name = process.argv[2]
 const ticket = join(${JSON.stringify(fixture.tickets)}, \`\${name}-\${process.pid}\`)
@@ -979,23 +1140,35 @@ process.on("exit", () => {
   }
 })
 setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
-const parent = process.ppid
-const parentGone = () => {
-  if (process.ppid !== parent) return true
+// The CLI published its pid record before its entry ran, so before it started this stub.
+let cli
+try {
+  const text = readFileSync(process.env[${JSON.stringify(PID_RECORD_ENV)}], "utf8").trim()
+  if (/^\\d+$/.test(text) && Number(text) > 0) cli = Number(text)
+} catch (error) {
+  process.stderr.write(\`waiting stub: \${String(error)}\\n\`)
+}
+if (cli === undefined) {
+  process.stderr.write("waiting stub: no valid pid record of its CLI\\n")
+  process.exit(1)
+}
+const done = () => {
+  if (existsSync(${JSON.stringify(fixture.release)}) || process.ppid !== cli) return true
   try {
-    process.kill(parent, 0)
+    process.kill(cli, 0)
     return false
   } catch {
     return true
   }
 }
+if (done()) process.exit(0)
 // The CLI raises the signal on itself; the request appears whole, by rename.
 const request = process.env["SIGNAL_REQUEST_FILE"]
 writeFileSync(\`\${request}.pending\`, "SIGTERM")
 renameSync(\`\${request}.pending\`, request)
-// A watch, not a delay: the stub waits until its CLI ends.
+// A watch, not a delay: the stub waits until its CLI ends or the teardown releases it.
 setInterval(() => {
-  if (parentGone()) process.exit(0)
+  if (done()) process.exit(0)
 }, 50)
 `,
   );
@@ -1016,15 +1189,37 @@ esac`,
   writeShStub(fixture, "lsof", ":");
 }
 
-/** A `du` stub that waits on `waitPath` and prints 4 KiB for any other path. */
+/** A `du` stub that runs the real `du` for `measured` and prints `STUB_DU_KB` for any other path. */
+function writeMeasuringDu(fixture: Fixture, measured: string): void {
+  writeShStub(
+    fixture,
+    "du",
+    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
+    `if [ "$2" = ${shQuote(measured)} ]; then exec ${shQuote(realTool("du"))} "$@"; fi`,
+  );
+}
+
+/** A `du` stub that waits on `waitPath` and prints `STUB_DU_KB` for any other path. */
 function writeWaitingDu(fixture: Fixture, waitPath: string): void {
   const runner = writeWaitingRunner(fixture);
   writeShStub(
     fixture,
     "du",
-    `printf '4\\t%s\\n' "$2"`,
+    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
     `if [ "$2" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi`,
   );
+}
+
+/**
+ * The PATH of a CLI that needs the real `git`: on POSIX, the stub folder with
+ * a link to it; on Windows, where a link needs a privilege, the stub folder
+ * and the folder of the real `git`.
+ */
+function pathWithGit(fixture: Fixture): string {
+  const git = realTool("git");
+  if (!POSIX) return `${fixture.stubs}${delimiter}${dirname(git)}`;
+  symlinkSync(git, join(fixture.stubs, "git"));
+  return fixture.stubs;
 }
 
 /** Start `docks-kit tidy <args>` in the fixture with the self-signal preload and `preloads`. */
@@ -1077,9 +1272,6 @@ function launchTidy(
     stdout: () => stdout,
     stderr: () => stderr,
     running: () => open,
-    stop: () => {
-      if (open) child.kill();
-    },
   };
   fixture.launches.push(launch);
   return launch;
@@ -1089,7 +1281,7 @@ function launchTidy(
 async function endingWithin(run: Launch, boundMs: number): Promise<Ending | "timed out"> {
   const { promise, resolve: timeOut } = Promise.withResolvers<"timed out">();
   // The bound only caps a CLI that waits; a prompt exit resolves first.
-  const timer = setTimeout(() => timeOut("timed out"), boundMs);
+  const timer = setTimeout(() => timeOut("timed out"), Math.max(0, boundMs));
   try {
     return await Promise.race([run.ended, promise]);
   } finally {
@@ -1119,14 +1311,16 @@ function exitRecords(fixture: Fixture, name: string): Array<string> {
 }
 
 /**
- * Wait until every launch of the fixture has ended and its ticket folder can
- * be closed, then remove the root. Return a problem line when the root stays.
+ * Release every waiting stub of the fixture through its release file, wait
+ * until every launch of the fixture has ended and its ticket folder can be
+ * closed, then remove the root. It sends no signal. Return a problem line
+ * when the root stays.
  */
 async function removeFixture(fixture: Fixture): Promise<string | undefined> {
   const deadline = performance.now() + TEARDOWN_BOUND_MS;
-  for (const run of fixture.launches) run.stop();
+  writeFileSync(fixture.release, "");
   for (const run of fixture.launches) {
-    if ((await endingWithin(run, TEARDOWN_BOUND_MS)) === "timed out") {
+    if ((await endingWithin(run, deadline - performance.now())) === "timed out") {
       return `a CLI of ${fixture.root} did not exit; the root stays`;
     }
   }
@@ -1136,7 +1330,10 @@ async function removeFixture(fixture: Fixture): Promise<string | undefined> {
       rmdirSync(fixture.tickets);
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+      // Only this teardown closes the folder, so a missing folder proves no closure.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return `the ticket folder of ${fixture.root} is gone; the root stays`;
+      }
       if (performance.now() > deadline) {
         return `a stub of ${fixture.root} still holds a ticket; the root stays`;
       }
@@ -1196,22 +1393,27 @@ describe("spawned docks-kit tidy", () => {
     "prints the measured entry of a seeded .npm folder in the package cache section of --report",
     async () => {
       const fixture = makeFixture();
-      if (POSIX) {
-        writeProcessStubs(fixture);
-        symlinkSync(realTool("du"), join(fixture.stubs, "du"));
-      }
       const npm = join(fixture.home, ".npm");
       mkdirSync(npm);
-      writeFileSync(join(npm, "index.json"), "{}\n");
+      // A cache that `du` measures above 0.0 MB, the size of the stub answer.
+      writeFileSync(join(npm, "content.bin"), Buffer.alloc(1024 * 1024, 7));
+      if (POSIX) {
+        writeProcessStubs(fixture);
+        writeMeasuringDu(fixture, npm);
+      }
 
       const run = launchTidy(fixture, ["--report"]);
 
       expect(await run.ended).toEqual({ code: 0, signal: null });
       if (POSIX) {
+        // The report formats KiB below 1 GiB as MB with one decimal.
+        const megabytes = (kb: number): string => `${(kb / 1024).toFixed(1)} MB`;
+        const measured = spawnSync(realTool("du"), ["-sk", npm], { encoding: "utf8" });
+        const expected = megabytes(Number.parseInt(measured.stdout, 10));
+        expect(expected).not.toBe(megabytes(0));
+        expect(expected).not.toBe(megabytes(STUB_DU_KB));
         const caches = reportSection(run.stdout(), "Package and tool caches");
-        const npmLines = caches.filter((line) => line.endsWith(`  ${npm}`));
-        expect(npmLines).toHaveLength(1);
-        expect(npmLines[0]!.slice(0, -`  ${npm}`.length)).toMatch(/^\d+\.\d (MB|GB)$/);
+        expect(caches.filter((line) => line.endsWith(`  ${npm}`))).toEqual([`${expected}  ${npm}`]);
         expect(caches).toContain("hint: npm cache verify");
       } else {
         expect(reportSection(run.stdout(), "Report")).toContain(
@@ -1226,15 +1428,38 @@ describe("spawned docks-kit tidy", () => {
     "prints the error and exits 2 for a --repo folder that is not a git repository",
     async () => {
       const fixture = makeFixture();
-      if (POSIX) symlinkSync(realTool("git"), join(fixture.stubs, "git"));
       const folder = join(fixture.work, "plain");
       mkdirSync(folder);
 
-      const run = launchTidy(fixture, ["--repo", folder]);
+      const run = launchTidy(fixture, ["--repo", folder], { env: { PATH: pathWithGit(fixture) } });
 
       expect(await run.ended).toEqual({ code: 2, signal: null });
       expect(run.stderr()).toContain(`--repo ${folder} is not a git repository`);
       expect(run.stdout()).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "plans the worktrees of a --repo folder that is a git repository",
+    async () => {
+      const fixture = makeFixture();
+      if (POSIX) writeProcessStubs(fixture);
+      const repository = join(fixture.work, "repository");
+      const init = spawnSync(realTool("git"), ["init", "-q", repository], {
+        encoding: "utf8",
+        env: childEnv({ HOME: fixture.home, USERPROFILE: fixture.home, GIT_CONFIG_NOSYSTEM: "1" }),
+      });
+      expect(init.status, init.stderr).toBe(0);
+
+      const run = launchTidy(fixture, ["--repo", repository], {
+        env: { PATH: pathWithGit(fixture) },
+      });
+
+      expect(await run.ended).toEqual({ code: 0, signal: null });
+      expect(run.stderr()).toBe("");
+      // The main worktree is no candidate, so the plan has no action.
+      expect(run.stdout().split("\n")).toContain("Nothing to tidy.");
     },
     SPAWN_TIMEOUT_MS,
   );
