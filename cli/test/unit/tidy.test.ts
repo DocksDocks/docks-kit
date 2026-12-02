@@ -47,7 +47,7 @@ import {
 import { HostProcess } from "../../src/engine-native/exec";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
-import { REPO_DIR, childEnv } from "../lib/goldenResources";
+import { REPO_DIR, childEnv, processIsAlive } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { PID_RECORD_ENV } from "../lib/supervisedRun";
 
@@ -1054,11 +1054,14 @@ describe("applyTidy", () => {
  * The self-signal preload of the CLI (`cli/test/lib/signalSelfPreload.ts`)
  * publishes its pid record before the CLI entry runs. A signal case asks the
  * CLI to raise SIGTERM on itself through the request file that the preload
- * watches; no process of these cases signals another process. Each stub run
- * holds a ticket in the root while it runs and renames it to its exit record
- * on every exit path. A waiting stub reads the pid record of its CLI once and
- * ends on its own once that CLI is gone, once the teardown writes the release
- * file of the root, or after a hard lifetime past every bound of the case. A
+ * watches; the test itself signals no process. The CLI then stops its
+ * running child with SIGTERM. Each stub run holds a ticket in the root while
+ * it runs and renames it to its exit record on every exit path. A waiting
+ * stub reads the pid record of its CLI once and ends on its own once that CLI
+ * is gone, once the teardown writes the release file of the root, or after a
+ * hard lifetime past every bound of the case. On the SIGTERM of its CLI it
+ * writes its pid into its acknowledgment file and waits until the test opens
+ * the barrier of the root (or the teardown writes the release file). A
  * root goes only after the CLI has exited and the ticket folder could be
  * closed with a non-recursive `rmdir`, which fails while a stub holds a
  * ticket; after it, no stub can start its body there.
@@ -1095,6 +1098,8 @@ interface Fixture {
   readonly request: string;
   /** Written by the teardown: every waiting stub of the root then exits. */
   readonly release: string;
+  /** Written by a case: a waiting stub that its CLI stopped then exits. */
+  readonly barrier: string;
   readonly env: Record<string, string>;
   readonly launches: Array<Launch>;
 }
@@ -1129,6 +1134,7 @@ function makeFixture(): Fixture {
     records: folder("stub-records"),
     request: folder("signal-request"),
     release: folder("release-stubs"),
+    barrier: folder("barrier"),
     env: {
       HOME: folder("home"),
       USERPROFILE: folder("home"),
@@ -1177,8 +1183,9 @@ ${body}
  * The Bun runner of a waiting stub: it takes its ticket, reads the pid record
  * of its CLI once, asks the CLI to raise SIGTERM on itself through the request
  * file, and waits until that CLI is gone or is no longer its parent, until the
- * release file exists, or until its hard lifetime ends. Its exit record is the
- * renamed ticket.
+ * release file exists, or until its hard lifetime ends. On a SIGTERM it
+ * writes its pid into `stopped-<name>` of the root and waits until the
+ * barrier or the release file exists. Its exit record is the renamed ticket.
  */
 function writeWaitingRunner(fixture: Fixture): string {
   const runner = join(fixture.stubs, "waiting-stub.mjs");
@@ -1224,6 +1231,13 @@ const done = () => {
   }
 }
 if (done()) process.exit(0)
+// The stop of the CLI: acknowledge it, then wait at the barrier of the test.
+process.on("SIGTERM", () => {
+  writeFileSync(join(${JSON.stringify(fixture.root)}, \`stopped-\${name}\`), String(process.pid))
+  setInterval(() => {
+    if (existsSync(${JSON.stringify(fixture.barrier)}) || existsSync(${JSON.stringify(fixture.release)})) process.exit(0)
+  }, 20)
+})
 // The CLI raises the signal on itself; the request appears whole, by rename.
 const request = process.env["SIGNAL_REQUEST_FILE"]
 writeFileSync(\`\${request}.pending\`, "SIGTERM")
@@ -1374,6 +1388,27 @@ async function signalRequested(fixture: Fixture, run: Launch): Promise<void> {
     if (performance.now() > deadline) throw new Error("no signal request appeared");
     await sleep(20);
   }
+}
+
+/**
+ * Wait until the CLI stopped the waiting stub `name` and the stub
+ * acknowledged it, check that the CLI still runs, then open the barrier.
+ * Return the pid of the stub.
+ */
+async function stopAcknowledged(fixture: Fixture, run: Launch, name: string): Promise<number> {
+  const deadline = performance.now() + SPAWN_TIMEOUT_MS / 2;
+  const acknowledgment = join(fixture.root, `stopped-${name}`);
+  while (!existsSync(acknowledgment) || readFileSync(acknowledgment, "utf8") === "") {
+    if (!run.running()) {
+      throw new Error(`the CLI ended before it stopped ${name}: ${run.stdout()}${run.stderr()}`);
+    }
+    if (performance.now() > deadline) throw new Error(`${name} got no stop`);
+    await sleep(20);
+  }
+  // The CLI waits for its stopped child.
+  expect(run.running()).toBe(true);
+  writeFileSync(fixture.barrier, "");
+  return Number(readFileSync(acknowledgment, "utf8"));
 }
 
 /** The exit records of the waiting stub `name`. */
@@ -1636,10 +1671,12 @@ describe("spawned docks-kit tidy", () => {
 
           const run = launchTidy(fixture, ["--report"]);
           await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "du-wait");
 
           expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          // The CLI ended only after its stopped child.
+          expect(processIsAlive(stub)).toBe(false);
           expect(run.stdout()).not.toContain("== Package and tool caches");
-          // The waiting stub sees its parent gone and records its exit; the teardown waits for it.
           await removeFixtureAfterRecord(fixture, "du-wait");
         },
         SPAWN_TIMEOUT_MS,
@@ -1666,10 +1703,18 @@ esac`,
 
           const run = launchTidy(fixture, ["--apply"]);
           await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "docker-wait");
 
           expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          expect(processIsAlive(stub)).toBe(false);
           expect(run.stdout()).toContain(
             `remove 1 container of proj-gone in ${gone}: directory is gone`,
+          );
+          // The interrupted removal did not finish, so neither the output nor the log has a step line.
+          expect(run.stdout()).not.toContain("removed container");
+          const log = tidyLogPath(fixture.home);
+          expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain(
+            "removed container",
           );
           await removeFixtureAfterRecord(fixture, "docker-wait");
         },
@@ -1689,10 +1734,15 @@ esac`,
 
           const run = launchTidy(fixture, ["--apply", "--report"]);
           await signalRequested(fixture, run);
+          const stub = await stopAcknowledged(fixture, run, "du-wait");
 
           expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+          expect(processIsAlive(stub)).toBe(false);
           expect(run.stdout().split("\n")).toContain(`removed scratch ${entry}`);
           expect(existsSync(entry)).toBe(false);
+          expect(readFileSync(tidyLogPath(fixture.home), "utf8")).toContain(
+            `removed scratch ${entry}`,
+          );
           await removeFixtureAfterRecord(fixture, "du-wait");
         },
         SPAWN_TIMEOUT_MS,
@@ -1702,12 +1752,15 @@ esac`,
        * A test preload of the CLI wraps one file operation: when it is
        * reached, it asks for SIGTERM through the request file and holds the
        * result of that operation until the signal has reached the process.
-       * The apply defers the signal exit, so the run still prints every line
-       * and writes the log, and exits 130 after it.
+       * At the recheck of the second entry, the interrupt ends the actions,
+       * so that entry stays; at the log rotation, the log step finishes. In
+       * both cases the run prints and logs every finished step and exits 130.
        */
       for (const point of ["recheck", "rotation"] as const) {
         it(
-          `defers a SIGTERM at the ${point === "recheck" ? "recheck of the second scratch entry" : "log rotation, before the append"} until the apply has printed its lines`,
+          point === "recheck"
+            ? "stops the apply on a SIGTERM at the recheck of the second scratch entry, and logs and prints the first"
+            : "finishes the log step on a SIGTERM at the log rotation, before the append, and prints every line",
           async () => {
             const fixture = makeFixture();
             writeProcessStubs(fixture);
@@ -1734,15 +1787,18 @@ esac`,
             await signalRequested(fixture, run);
 
             expect(await endingWithin(run, EXIT_BOUND_MS)).toEqual({ code: 130, signal: null });
+            const finished =
+              point === "recheck"
+                ? [`removed scratch ${first}`]
+                : [`removed scratch ${first}`, `removed scratch ${second}`];
             const lines = run.stdout().split("\n");
-            expect(lines).toContain(`removed scratch ${first}`);
-            expect(lines).toContain(`removed scratch ${second}`);
+            for (const line of finished) expect(lines).toContain(line);
+            expect(existsSync(first)).toBe(false);
+            expect(existsSync(second)).toBe(point === "recheck");
+            if (point === "recheck") expect(lines).not.toContain(`removed scratch ${second}`);
             expect(readFileSync(`${log}.1`, "utf8")).toBe(old);
             const logged = readFileSync(log, "utf8").split("\n").filter(Boolean);
-            expect(logged.map((line) => line.replace(/^\S+ /, ""))).toEqual([
-              `removed scratch ${first}`,
-              `removed scratch ${second}`,
-            ]);
+            expect(logged.map((line) => line.replace(/^\S+ /, ""))).toEqual(finished);
           },
           SPAWN_TIMEOUT_MS,
         );

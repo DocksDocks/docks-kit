@@ -10,7 +10,7 @@ import type { ProcessStopFailed } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { releaseKitLock, tryAcquireKitLock } from "../engine-native/kitLock";
 import { scratchRoot, tidyApplyLockPath } from "../engine-native/scratch";
-import { exitOnSignal, PUBLIC_SIGNAL_EXIT_CODES } from "../engine-native/signalGuard";
+import { PUBLIC_SIGNAL_EXIT_CODES, recordSignal } from "../engine-native/signalGuard";
 import {
   actionSubject,
   actionVerb,
@@ -54,9 +54,8 @@ export interface TidyOptions {
 
 /**
  * Print the plan, then perform it when `perform` is true or print the dry-run
- * line. Return the plan. The apply and the printing of its result run as one
- * region that an interrupt does not stop, in a scope that defers a signal exit
- * (`applyTidy`) and closes right after the printing.
+ * line. Return the plan. The apply prints its own lines after it logged them
+ * (`applyTidy`), also after an interrupt; a failed action sets exit code 1.
  */
 const planAndApply = Effect.fnUntraced(function* (
   perform: boolean,
@@ -73,19 +72,12 @@ const planAndApply = Effect.fnUntraced(function* (
   if (plan.actions.length === 0) {
     yield* Console.log("Nothing to tidy.");
   } else if (perform) {
-    yield* Effect.uninterruptible(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const outcome = yield* applyTidy(plan, inputs, host);
-          for (const line of outcome.lines) yield* Console.log(line);
-          if (outcome.failures > 0) {
-            yield* Effect.sync(() => {
-              process.exitCode = 1;
-            });
-          }
-        }),
-      ),
-    );
+    const outcome = yield* applyTidy(plan, inputs, host);
+    if (outcome.failures > 0) {
+      yield* Effect.sync(() => {
+        process.exitCode = 1;
+      });
+    }
   } else {
     // In --repo mode a bare `tidy --apply` would perform a different plan.
     const applyCommand =
@@ -162,15 +154,16 @@ export const runTidy = Effect.fn("runTidy")(function* (
 });
 
 /**
- * Resolve the inputs and run tidy inside `exitOnSignal`: a SIGINT or SIGTERM
- * exits with 130 at once, except inside the apply, which defers it. A typed
+ * Resolve the inputs and run tidy with the signal record (`recordSignal`): a
+ * SIGINT or SIGTERM interrupts the run, which stops a running tool call, logs
+ * and prints the finished apply steps, and exits 130. A typed
  * failure ends the command as a defect of its original cause (the Node error
  * of a failed file operation), so the runtime prints it and exits 1.
  */
 export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config) =>
   Effect.scoped(
     Effect.gen(function* () {
-      yield* exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES);
+      yield* recordSignal(PUBLIC_SIGNAL_EXIT_CODES);
       const host = yield* defaultTidyHost;
       const home = engineHome();
       let repository: string | undefined;

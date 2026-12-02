@@ -8,17 +8,17 @@ metadata:
     - path: cli/src/commands/toolchain.ts
       lines: "1-72"
     - path: cli/src/engine-native/modes.ts
-      lines: "1-66"
+      lines: "1-64"
     - path: cli/src/engine-native/toolchain.ts
-      lines: "1-295"
+      lines: "1-289"
     - path: cli/src/engine-native/bun.ts
-      lines: "1-221"
+      lines: "1-231"
     - path: cli/src/engine-native/deps.ts
-      lines: "1-247"
+      lines: "1-262"
     - path: cli/src/engine-native/kitDb.ts
       lines: "1-177"
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-152"
+      lines: "1-147"
     - path: cli/src/engine-native/sharedTypes.d.ts
       lines: "1-12"
     - path: SoT/toolchain.json
@@ -35,9 +35,11 @@ the only managed install.
 The toolchain passes are Effects (#298): `present`, `installedVersion`,
 `report`, `latestUpstream`, `outdatedReport`, and `bunBootstrap`, and also the
 dependency methods `probe`, `version`, and `path` of `services.ts
-DependencyManager`. Their calls into `exec.ts`, `home.ts`, `kitDb.ts`, and the
-logger go through `bridge.ts bridgeSync` or `bridgePromise` until #297, so a
-throw or a rejection there is `LegacyStepFailed`. `field`, `isNewer`, and
+DependencyManager`. Their calls into the process service (`exec.ts
+HostProcess`), `home.ts`, `kitDb.ts`, and the logger are Effects too (#297),
+with typed errors: a failed stop of a probe is `ProcessStopFailed`, and
+`kitDb.ts` fails with `KitDbTooNew` or `KitDbFailed`, which `readCache` reads
+as a cache miss and `writeCache` ignores. `field`, `isNewer`, and
 `belowFloor` stay plain functions.
 
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.

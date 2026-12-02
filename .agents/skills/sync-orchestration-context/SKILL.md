@@ -1,6 +1,6 @@
 ---
 name: sync-orchestration-context
-description: "Use when editing docks-kit, cli/src/main.ts, cli/src/argv.ts, cli/src/argvValidate.ts, cli/src/engine.ts, or cli/src/engine-native index.ts, engineCtx.ts, syncDispatch.ts, syncConcurrency.ts, parseArgs.ts, parseHelp.ts, bridge.ts, or modes.ts: sync flags, the sync locks (engineSync, folderLockPaths, homeAndFolderLocks, sync-lock.db, DOCKS_KIT_SYNC_LOCK_WAIT_MS), the failure ledger, the typed aborts, or dry-run and idempotency rules. Not for toolchain (use toolchain-context), omp (use omp-sync-context), the lock module itself (use tidy-context), or the golden harness (use engine-native-context)."
+description: "Use when editing docks-kit, cli/src/main.ts, cli/src/argv.ts, cli/src/argvValidate.ts, cli/src/engine.ts, or cli/src/engine-native index.ts, engineCtx.ts, syncDispatch.ts, syncConcurrency.ts, parseArgs.ts, parseHelp.ts, signalGuard.ts, or modes.ts: sync flags, the sync locks (engineSync, folderLockPaths, homeAndFolderLocks, sync-lock.db, DOCKS_KIT_SYNC_LOCK_WAIT_MS), the failure ledger, the typed aborts, or dry-run and idempotency rules. Not for toolchain (use toolchain-context), omp (use omp-sync-context), the lock module itself (use tidy-context), or the golden harness (use engine-native-context)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
@@ -8,7 +8,7 @@ metadata:
     - path: docks-kit
       lines: "1-100"
     - path: cli/src/main.ts
-      lines: "1-84"
+      lines: "1-102"
     - path: cli/src/commands/root.ts
       lines: "1-150"
     - path: cli/src/argv.ts
@@ -20,13 +20,13 @@ metadata:
     - path: cli/src/engine.ts
       lines: "1-92"
     - path: cli/src/engine-native/signalGuard.ts
-      lines: "1-113"
+      lines: "1-63"
     - path: cli/src/kitHome.ts
-      lines: "1-99"
+      lines: "1-115"
     - path: cli/src/payload.ts
       lines: "1-19"
     - path: cli/src/commands/sync.ts
-      lines: "1-68"
+      lines: "1-84"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/commands/update.ts
@@ -34,27 +34,25 @@ metadata:
     - path: cli/src/engine-native/index.ts
       lines: "1-98"
     - path: cli/src/engine-native/engineCtx.ts
-      lines: "1-86"
+      lines: "1-72"
     - path: cli/src/engine-native/syncDispatch.ts
       lines: "1-335"
-    - path: cli/src/engine-native/bridge.ts
-      lines: "1-54"
     - path: cli/src/engine-native/kitLock.ts
-      lines: "1-121"
+      lines: "1-112"
     - path: cli/src/engine-native/syncConcurrency.ts
       lines: "1-43"
     - path: cli/src/engine-native/failures.ts
-      lines: "1-16"
+      lines: "1-19"
     - path: cli/src/engine-native/parseArgs.ts
       lines: "1-32"
     - path: cli/src/engine-native/parseHelp.ts
       lines: "1-31"
     - path: cli/src/engine-native/modes.ts
-      lines: "1-66"
+      lines: "1-64"
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-151"
+      lines: "1-147"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-434"
+      lines: "1-413"
     - path: cli/src/engine-native/bun.ts
       lines: "1-120"
     - path: cli/src/engine-native/toolchain.ts
@@ -140,7 +138,7 @@ For the doctor report and Bun managed install, use
 | Invocation | Path | Notes |
 |-----------|------|-------|
 | `./docks-kit <args>` | Host check, then Bun-from-source | The launcher rejects a host outside the support matrix, finds or installs Bun, runs `bun install --frozen-lockfile` when `node_modules/effect` is absent, and then runs `cli/src/main.ts`. It never runs a file in `cli/dist/`, so a leftover binary cannot mask newer source. |
-| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` bypasses `prepareArgv` and the Effect CLI: it runs the `runEngineNative` Effect with `{ envGlobals: true }`, the live engine layers, and `BunServices.layer` inside `signalGuard.ts exitOnSignal(RAW_SIGNAL_EXIT_CODES)`, and exits with its code; a SIGINT exits 130 and a SIGTERM 143 at once, except inside a started mutation, which `deferSignalExit` lets settle first. Otherwise `sync` and `toolchain` run through `engine(args)`. Some other commands call engine-native modules directly, for example: the root tier toggles in `commands/root.ts` call `syncDispatch.ts homeAndFolderLocks` and `ompFastMode.ts toggleDeployedOpenAiTier`, and `tidy` and `scratch` call their own modules. `main.ts` adds `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use, to `commands/root.ts rootCommand` through `Command.withSubcommands`. A new subcommand needs an entry there and a line in the hand-written root overview `root.ts SUMMARY`. A new engine mode also needs a branch in the mode selection of `index.ts runEngineNative`, which picks `modeToolchain` for `toolchain` and `engineSync` otherwise. |
+| `cli/src/main.ts` | Raw-channel branch, then `prepareArgv`, then the Effect CLI root command | `DOCKS_KIT_ENGINE=native-raw` bypasses `prepareArgv` and the Effect CLI: it runs the `runEngineNative` Effect with `{ envGlobals: true }`, the live engine layers, and `BunServices.layer` in a fiber (`Effect.runFork`) with `signalGuard.ts recordSignal(RAW_SIGNAL_EXIT_CODES)`, and exits with its code; a SIGINT or SIGTERM interrupts the fiber, and after the fiber ends the process exits with the recorded code: 130 for SIGINT and 143 for SIGTERM. Otherwise `sync` and `toolchain` run through `engine(args)`. Some other commands call engine-native modules directly, for example: the root tier toggles in `commands/root.ts` call `syncDispatch.ts homeAndFolderLocks` and `ompFastMode.ts toggleDeployedOpenAiTier`, and `tidy` and `scratch` call their own modules. `main.ts` adds `argv.ts COMMANDS`, the one subcommand list that the argv surfaces also use, to `commands/root.ts rootCommand` through `Command.withSubcommands`. A new subcommand needs an entry there and a line in the hand-written root overview `root.ts SUMMARY`. A new engine mode also needs a branch in the mode selection of `index.ts runEngineNative`, which picks `modeToolchain` for `toolchain` and `engineSync` otherwise. |
 | `cli/src/argv.ts` | `prepareArgv` | Validates and normalizes argv before Effect parses it. See § Public Argv Layer. |
 | `cli/src/engine.ts` | `engine` | Exits 2 on an unsupported host or `DOCKS_KIT_ENGINE=bash`, then yields EngineNative in-process with `{ envGlobals: false }`, and maps a failed run or a defect to `engine operation '<args>' failed: <message>` (`engineFailureDetail`). `native-raw` is the harness-private golden channel. |
 | `cli/src/engine-native/index.ts` | `runEngineNative(argv, options?)` | An Effect that reads `LoggerService`, `DependencyManagerService`, `PlatformService`, and `FileSystem` from its layers, builds `ctx` through `engineCtx.ts makeCtx`, provides it as `EngineContext`, then dispatches `toolchain` and `sync`. Any other first word also runs sync. It succeeds with the exit code and fails with `EngineFailure`. `options.envGlobals` defaults to false; only the `main.ts` `native-raw` branch passes `{ envGlobals: true }`. |
@@ -219,41 +217,37 @@ writing sync runs `lockedSync` in one lock scope (see § Sync Lock):
 5. When any step called `recordFailure`, the `--- Failures ---` ledger lists
    each message, and `engineSync` returns 1.
 
-Each call into a module that a later child of plan #290 moves runs through
-`bridge.ts bridgeSync` or `bridgePromise`, so an interrupt waits until that
-step settles (`references/dispatch-flow.md`). The omp passes are Effect code
-(#296): only their calls into the logger, `atomicWrite.ts`, and `exec.ts` are
-bridged. The toolchain passes and the dependency probes are Effect code too
-(#298), and the Bun bootstrap runs as one uninterruptible region. The bridge
-text of a failure is `bridge.ts failureText`, which never coerces the thrown
-value. `kitHome()` (`cli/src/kitHome.ts`, #297) is bridged the same way, and
-`makeCtx` maps its `LegacyStepFailed` to `KitHomeInvalid` with the original
-message and cause. A failed `FileSystem` operation of a pass fails the run
+Every pass is Effect code (#296, #297, #298): the omp passes, the toolchain
+passes, the dependency probes, the logger, the file helpers, and the process
+service (`exec.ts HostProcess`). An interrupt stops a running child through
+the process service and waits for it, and a started mutation settles first
+(`signalGuard.ts mutationRegion`). The Bun bootstrap runs interruptibly; only
+its claim and its shared outcome are protected (`bun.ts bunBootstrap`). The
+text of a failure is `errorText.ts failureText`, which never coerces the
+thrown value. `kitHome()` (`cli/src/kitHome.ts`) is an Effect that fails with
+`KitHomeInvalid`, and `makeCtx` yields it. A failed `FileSystem` operation of a pass fails the run
 with its `PlatformError`, a YAML merge or prune with `OmpYamlInvalid`, a
 removal of the kit plugin prune with `PluginFileRemoveFailed` or
 `PluginFolderRemoveFailed`, and the temporary installer folder of the Bun
 bootstrap with `BunInstallFolderFailed`; `engine.ts engineFailureDetail`
-prints the message of the Node error or of the YAML failure, as the bridge
-did. An existence probe, the marketplace registry read, and the removal of
+prints the message of the Node error or of the YAML failure. An existence probe, the marketplace registry read, and the removal of
 the retired upgrade log do not fail the run (`omp-sync-context`).
 
-While an engine run is active, a SIGINT or SIGTERM ends the process at once,
-as before the Effect seam, because a bridged pass cannot stop its `omp` or
-installer child until #297: exit 130 on the public channel (`signalGuard.ts
-exitOnSignal(PUBLIC_SIGNAL_EXIT_CODES)` in `engine.ts`, installed only for the
-run) and 130 or 143 on the raw channel (`exitOnSignal(RAW_SIGNAL_EXIT_CODES)`
-in `main.ts`). The exception is a started mutation of a pass (a write or copy
+While an engine run is active, a SIGINT or SIGTERM interrupts it.
+`signalGuard.ts recordSignal` records the exit code of the first signal: 130
+on the public channel (`PUBLIC_SIGNAL_EXIT_CODES`, in `engine.ts` for the
+run; `BunRuntime.runMain` interrupts the fiber), and 130 or 143 on the raw
+channel (`RAW_SIGNAL_EXIT_CODES`, in `main.ts`, whose listener interrupts
+the fiber). The process service stops each running child: a POSIX group gets
+`SIGTERM`, then `SIGKILL` after `exec.ts PROCESS_STOP_GRACE_MS`, and the stop
+waits until the group is gone. A started mutation of a pass (a write or copy
 with its chmod, a directory creation with its chmod, a removal, or a
-`replaceFile` call) that runs in `signalGuard.ts mutationRegion`, which is
-uninterruptible and inside `deferSignalExit`: a signal during it is recorded
-and the process exits with that code once the mutation settled. Only
-`mutationRegion` defers a signal. The Bun bootstrap runs under a fiber
-interruption mask, not in `mutationRegion`, and that mask does not defer the
-signal handler: the handler ends the process as soon as it runs, also during
-the installer or the folder creation. A synchronous call blocks the handler
-until it returns: a signal during the `rmSync` removal of the installer folder
-runs the handler only after the removal ends. The OS releases the locks with
-the process.
+`replaceFile` call) runs in `signalGuard.ts mutationRegion`, which is
+uninterruptible, so it settles first. The scope then closes and releases the
+locks, and the process exits with the recorded code: the `teardown` of
+`runMain` in `main.ts` and the raw branch read `recordedSignalCode`, so a
+finalizer that fails after the signal does not change the code. A second
+signal does not shorten the stop.
 (verify: `bunx vitest run cli/test/unit/syncSignals.test.ts`)
 
 The omp pipeline reads SoT from the embedded payload.
@@ -289,16 +283,12 @@ lock module).
   `another docks-kit sync holds <path>; run sync again after it ends` and
   returns 1 before the pipeline.
 - Every lock of a sync is an `Effect.acquireRelease` in one scope, so it goes
-  when the scope closes: after the run, a failure, or an interrupt. An
-  in-process interrupt during a bridged pass, the Bun bootstrap, or a started
-  mutation waits until it settles, and the locks stay held until then. A
-  SIGINT or SIGTERM ends the process at once, except inside a started mutation
-  in `mutationRegion`, which `deferSignalExit` lets settle first (see
-  § Dispatch Order), and the OS releases the locks with it. The interruption
-  mask of the Bun bootstrap does not defer the signal handler, but a
-  synchronous call, such as the removal of the installer folder, delays the
-  handler until that call returns.
-  (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap settles"`, `bunx vitest run cli/test/unit/bridge.test.ts -t "ends an interrupted run only after the bridged Promise settles"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "finishes a started deploy write with its chmod"`, and `bunx vitest run cli/test/unit/syncLock.test.ts -t "lock wait deadline"`)
+  when the scope closes: after the run, a failure, or an interrupt. A SIGINT
+  or SIGTERM interrupts the run (see § Dispatch Order): the locks stay held
+  until the process service has stopped each child and its group is gone,
+  and until a started mutation in `mutationRegion` settled. A competing sync
+  finds every lock held until then.
+  (verify: `bunx vitest run cli/test/unit/syncSignals.test.ts -t "keeps every lock"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "keeps the sync lock and the omp folder locks until an interrupted Bun bootstrap stops its probe"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "finishes a started deploy write with its chmod"`, and `bunx vitest run cli/test/unit/syncLock.test.ts -t "lock wait deadline"`)
 
 (verify: `bunx vitest run cli/test/unit/syncLock.test.ts -t "exits 1 with the held line and leaves HOME unchanged"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "takes no lock in a dry run"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "rejects an unknown argument with exit 2 before it takes the lock"`, `bunx vitest run cli/test/unit/engine-di.test.ts -t "with exit 2 before it takes a lock or writes an omp file"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "exits 2 when the lock wait is not a non-negative safe integer"`, `bunx vitest run cli/test/unit/syncLock.test.ts -t "DRY_RUN env global"`, and `bunx vitest run cli/test/unit/syncLock.test.ts -t "prints the help with -h and --help while another sync holds the lock"`)
 

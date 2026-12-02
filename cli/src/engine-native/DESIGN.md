@@ -157,6 +157,32 @@ Per-OS facts live in `os/linux.ts`, `os/darwin.ts`, and `os/windows.ts` behind
 `HostOs`; consumers select those facts through the package rather than branching
 on the host directly.
 
+### Process service
+
+Every child of the engine and of the CLI commands starts through the process
+service `exec.ts HostProcess` (`run(command, args, options)`, an Effect; the
+live layer is `HostProcess.layer`). No module calls `node:child_process` for a
+tool resolved by name, so the Windows shim invocation, its verbatim-arguments
+flag, and the absolute path of a resolved name stay together.
+
+- `run` owns the child in its scope. An interrupt stops the child and waits
+  for it before a scope above it, such as a held lock, closes. A POSIX
+  `"own"` child (the default) gets `SIGTERM` on its process group, then
+  `SIGKILL` on the group after `PROCESS_STOP_GRACE_MS`, and the stop waits
+  until the group is gone. A `"shared"` child, which keeps the terminal of
+  the CLI, gets `SIGTERM` alone. On Windows the stop kills the direct child
+  and waits for a `writer` child until its exit. A failed stop is
+  `ProcessStopFailed`. A deadline (`timeoutMs`) stops the child the same way
+  and gives the partial output with `timedOut`.
+- An argument that the host cannot put on a command line fails `run` with
+  the typed error `HostArgumentRefused`, and nothing is spawned. The service
+  never exits the process: `refusalAsResult` folds the refusal into a failed
+  result for a caller that records or warns, and `docks-kit update` and the
+  update nudge of `docks-kit sync` print the text of the encoder and exit 2.
+- A SIGINT or SIGTERM interrupts the run (`signalGuard.ts recordSignal`); the
+  CLI exits with the recorded code after the stops and the finalizers. Only a
+  started mutation (`signalGuard.ts mutationRegion`) runs to its end.
+
 ### Verbosity plumbing
 
 `--verbose` / `-v` on the public `sync` and `toolchain` commands selects
@@ -188,7 +214,7 @@ active logger binding.
 | `toolchain.ts`       | tool presence/version probes, verified-version floor reporting, report table                                                                                                                                                                                                                                                 |
 | `modes.ts`           | direct `toolchain` mode                                                                                                                                                                                                                                                                                                      |
 | `jq.ts`              | the `Json` value type, object narrowing, jq-compatible codepoint ordering, and a parse that yields `undefined` instead of throwing                                                                                                                                                                                           |
-| `exec.ts`            | slash-stable path helpers, host-aware PATH probes and invocation, capture/spawn wrappers, and change-detecting write/copy helpers                                                                                                                                                                                            |
+| `exec.ts`            | slash-stable path helpers, host-aware PATH probes, the process service `HostProcess` with its stop rules, and the `capture`/`captureWithin` probes                                                                                                                                                                           |
 | `logger.ts`          | Logger shape + stable raw stdout/stderr sink factory; the run-scoped verbosity gate lives in `index.ts`                                                                                                                                                                                                                      |
 | `deps.ts`            | external-tool registry: identity, presence probe, supported-host install hints; the Bun hint renders the pinned download-then-run installer of the host (`HostOs.bunInstaller`)                                                                                                                                              |
 | `os/`                | host reader, injected platform normalization, and per-OS `HostOs` fact modules                                                                                                                                                                                                                                               |

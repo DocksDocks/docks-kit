@@ -6,17 +6,17 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/ompSync.ts
-      lines: "1-151"
+      lines: "1-147"
     - path: cli/src/engine-native/ompFileDeploy.ts
-      lines: "1-131"
+      lines: "1-126"
     - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-434"
+      lines: "1-413"
     - path: cli/src/engine-native/ompKitPlugin.ts
-      lines: "1-164"
+      lines: "1-158"
     - path: cli/src/engine-native/ompRemovals.ts
-      lines: "1-466"
+      lines: "1-460"
     - path: cli/src/engine-native/failures.ts
-      lines: "1-16"
+      lines: "1-19"
     - path: cli/src/engine-native/ompPaths.ts
       lines: "1-128"
     - path: cli/src/engine-native/ompYaml.ts
@@ -34,7 +34,7 @@ metadata:
     - path: cli/src/engine-native/ompFastMode.ts
       lines: "1-63"
     - path: cli/src/engine-native/ompChild.ts
-      lines: "1-32"
+      lines: "1-35"
     - path: cli/src/engine-native/fileText.ts
       lines: "1-65"
   updated: "2026-12-02"
@@ -86,11 +86,12 @@ the run with `PluginFileRemoveFailed`, and a failed folder removal with
 `FileSystem` has no removal of an empty folder alone, and the
 `FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
 
-The calls of the passes into `atomicWrite.ts`, `exec.ts` (through
-`ompChild.ts spawnOmp`), and the logger (also through `recordFailure` and
-`deps.warnMissing`) stay behind `bridge.ts bridgeSync` or `bridgePromise`
-until #297. The dependency probes are Effects since #298, so the plugin pass
-calls them directly.
+The calls of the passes into `atomicWrite.ts`, the process service
+(`exec.ts HostProcess`, through `ompChild.ts spawnOmp`), and the logger (also
+through `recordFailure` and `deps.warnMissing`) are Effects (#297), and so are
+the dependency probes (#298). An interrupt stops a running `omp` child and
+waits until its group is gone; a started write settles first
+(`signalGuard.ts mutationRegion`).
 Every text read that a comparison or a parser uses goes through
 `fileText.ts readTextKeepingBom`, which keeps a leading byte order mark, as
 `readFileSync(path, "utf8")` did; `FileSystem.readFileString` drops it.

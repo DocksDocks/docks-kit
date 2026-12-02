@@ -8,7 +8,7 @@
  */
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { Cause, Effect, FileSystem, Option, Result, Schema, type Scope } from "effect";
+import { Cause, Console, Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { errorMessage } from "./errorText";
@@ -17,7 +17,7 @@ import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
 import { processExited } from "./processes";
 import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
-import { deferSignalExit, signalExitPoint } from "./signalGuard";
+import { mutationRegion } from "./signalGuard";
 import { runBounded } from "./syncConcurrency";
 
 export const HOUR_MS = 3_600_000;
@@ -1345,10 +1345,12 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
  * entries. Never `git worktree remove --force`. Every Docker call uses the
  * endpoint that the plan verified.
  *
- * It defers a signal exit for the rest of the scope of its caller
- * (`deferSignalExit`), so its plain steps, the log rotation and the log
- * append included, run to their end; only a `git` or `docker` call that waits
- * is a signal exit point (`signalExitPoint`), as the awaited tool calls were.
+ * The actions run interruptibly: an interrupt stops a running `git` or
+ * `docker` call through the process service; each `process.kill` stop and
+ * each scratch removal is one step that an interrupt does not split. After
+ * the actions, also after an interrupt or a failure, one mutation region
+ * rotates and appends `tidy.log` with the lines so far and prints them,
+ * inside the apply lock of the caller.
  */
 export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,
@@ -1357,43 +1359,83 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
 ): Effect.fn.Return<
   { readonly failures: number; readonly lines: ReadonlyArray<string> },
   ProcessStopFailed | PlatformError,
-  FileSystem.FileSystem | Scope.Scope
+  FileSystem.FileSystem
 > {
-  yield* deferSignalExit;
+  const outcome: ApplyOutcome = { lines: [], failures: 0 };
+  yield* applyActions(plan, inputs, host, outcome).pipe(
+    Effect.onExit(() => mutationRegion(logAndPrint(inputs, host, outcome))),
+  );
+  return outcome;
+});
+
+/** The lines of an apply so far, and the count of its failed lines. */
+interface ApplyOutcome {
+  readonly lines: Array<string>;
+  failures: number;
+}
+
+/** Append the lines of the apply to `tidy.log`, then print them; a log failure is one failed line. */
+const logAndPrint = Effect.fnUntraced(function* (
+  inputs: TidyInputs,
+  host: TidyHost,
+  outcome: ApplyOutcome,
+) {
+  // Every failure and defect of the log is one failed line.
+  const logFailure = yield* Effect.suspend(() =>
+    appendLog(tidyLogPath(inputs.home), outcome.lines, host.now()),
+  ).pipe(
+    Effect.as(undefined),
+    Effect.catchCause((cause) => Effect.succeed(causeMessage(cause))),
+  );
+  if (logFailure !== undefined) {
+    outcome.failures += 1;
+    outcome.lines.push(`failed log ${tidyLogPath(inputs.home)}: ${logFailure}`);
+  }
+  for (const line of outcome.lines) yield* Console.log(line);
+});
+
+const applyActions = Effect.fnUntraced(function* (
+  plan: TidyPlan,
+  inputs: TidyInputs,
+  host: TidyHost,
+  outcome: ApplyOutcome,
+) {
   yield* ensureDirectory(kitCacheDir(inputs.home));
-  const lines: Array<string> = [];
-  let failures = 0;
-  const done = (outcome: "removed" | "stopped", subject: string): void => {
-    lines.push(`${outcome} ${subject}`);
+  const lines = outcome.lines;
+  const done = (result: "removed" | "stopped", subject: string): void => {
+    lines.push(`${result} ${subject}`);
   };
   const failed = (subject: string, detail: string): void => {
-    failures += 1;
+    outcome.failures += 1;
     lines.push(`failed ${subject}: ${detail}`);
   };
   const byKind = <K extends TidyAction["kind"]>(kind: K) =>
     plan.actions.filter(
       (action): action is Extract<TidyAction, { kind: K }> => action.kind === kind,
     );
-  const git = (args: ReadonlyArray<string>) => signalExitPoint(host.git(args));
 
   for (const action of byKind("stop-process")) {
     const subject = actionSubject(action);
-    const sent = yield* Effect.result(
-      Effect.try({
-        try: () => process.kill(action.pid, "SIGTERM"),
-        catch: (cause) => new TidyCheckFailed({ message: errorMessage(cause), cause }),
-      }),
+    // The signal and its line are one step: an interrupt does not come between them.
+    yield* mutationRegion(
+      Effect.result(
+        Effect.try({
+          try: () => process.kill(action.pid, "SIGTERM"),
+          catch: (cause) => new TidyCheckFailed({ message: errorMessage(cause), cause }),
+        }),
+      ).pipe(
+        Effect.map((sent) => {
+          if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
+            done("stopped", subject);
+          } else {
+            failed(subject, sent.failure.message);
+          }
+        }),
+      ),
     );
-    if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
-      done("stopped", subject);
-    } else {
-      failed(subject, sent.failure.message);
-    }
   }
   // A container action without a verified local endpoint fails and changes nothing.
-  const verified = localDocker(host, plan.docker);
-  const runDocker: DockerRunner | undefined =
-    verified === undefined ? undefined : (args) => signalExitPoint(verified(args));
+  const runDocker = localDocker(host, plan.docker);
   const noDocker =
     plan.docker.kind === "missing" ? "docker unavailable" : notLocalMessage(plan.docker.endpoint);
 
@@ -1413,12 +1455,12 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       yield* removeProjectNetworks(action.projects, runDocker);
     }
     touched.add(action.repo);
-    const result = yield* git(["-C", action.repo, "worktree", "remove", "--", action.path]);
+    const result = yield* host.git(["-C", action.repo, "worktree", "remove", "--", action.path]);
     if (result.code === 0) done("removed", subject);
     else failed(subject, firstLine(result));
   }
   for (const repo of touched) {
-    const result = yield* git(["-C", repo, "worktree", "prune"]);
+    const result = yield* host.git(["-C", repo, "worktree", "prune"]);
     if (result.code !== 0) failed(`worktree prune in ${repo}`, firstLine(result));
   }
 
@@ -1468,20 +1510,14 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }
-    const outcome = yield* removeTemporaryPath(action.path, [scratch], inputs.home);
-    if (outcome.kind === "removed") done("removed", subject);
-    else failed(subject, outcome.reason);
+    // The removal and its line are one step: an interrupt does not come between them.
+    yield* mutationRegion(
+      removeTemporaryPath(action.path, [scratch], inputs.home).pipe(
+        Effect.map((removal) => {
+          if (removal.kind === "removed") done("removed", subject);
+          else failed(subject, removal.reason);
+        }),
+      ),
+    );
   }
-
-  // Every failure and defect of the log, not an interruption, is one failed line.
-  const logFailure = yield* Effect.suspend(() =>
-    appendLog(tidyLogPath(inputs.home), lines, host.now()),
-  ).pipe(
-    Effect.as(undefined),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(causeMessage(cause)),
-    ),
-  );
-  if (logFailure !== undefined) failed(`log ${tidyLogPath(inputs.home)}`, logFailure);
-  return { failures, lines };
 });

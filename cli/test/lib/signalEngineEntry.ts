@@ -4,8 +4,9 @@
  * `BunRuntime.runMain`, as `main.ts` does, with the live process service
  * (`HostProcess.layer`) and two test layers:
  *
- * - a `LoggerService` layer whose scoped finalizer fails, so an interrupt
- *   that ends the run in-process exits 1, not 130;
+ * - a `LoggerService` layer whose scoped finalizer fails, so the default
+ *   teardown of an interrupt would exit 1; the teardown of `main.ts`, which
+ *   this entry gives `runMain` too, exits with the recorded 130;
  * - a `Clock` whose sleeps drive the case: the first sleep (the poll sleep
  *   of a held lock, an interruptible point) writes the file that
  *   `SIGNAL_ENTRY_SLEEP_MARKER` names; a later sleep, once the file that
@@ -19,9 +20,11 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Clock, Effect, Layer } from "effect";
+import { defaultTeardown } from "effect/Runtime";
 
 import { engine } from "../../src/engine";
 import { HostProcess } from "../../src/engine-native/exec";
+import { recordedSignalCode } from "../../src/engine-native/signalGuard";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { DependencyManagerService, LoggerService, PlatformService } from "../../src/services";
 import { publishPidRecordOrExit } from "./supervisedRun";
@@ -76,5 +79,13 @@ engine(process.argv.slice(2)).pipe(
       Layer.succeed(PlatformService, services.platform),
     ),
   ),
-  BunRuntime.runMain,
+  (program) =>
+    BunRuntime.runMain(program, {
+      // The teardown of main.ts: the recorded signal code, after every finalizer.
+      teardown: (exit, onExit) => {
+        const signalled = recordedSignalCode();
+        if (signalled !== undefined) onExit(signalled);
+        else defaultTeardown(exit, onExit);
+      },
+    }),
 );

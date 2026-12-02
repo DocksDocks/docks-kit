@@ -147,11 +147,16 @@ function streamState(stream: WritableStreamLike): StreamState {
 }
 
 /**
- * Write `chunk` to `stream`. A synchronous EPIPE is ignored and another
- * synchronous error is thrown; the write stays pending until its callback
- * runs, which records an error that is not EPIPE.
+ * Write `chunk` to `stream`. A synchronous EPIPE is ignored, and another
+ * synchronous error goes to `failed`; the write stays pending until its
+ * callback runs, which records an error that is not EPIPE.
  */
-function writeToStream(stream: WritableStreamLike, state: StreamState, chunk: string): void {
+function writeToStream(
+  stream: WritableStreamLike,
+  state: StreamState,
+  chunk: string,
+  failed: (error: unknown) => void,
+): void {
   state.pending += 1;
   const settled = (error?: Error | null): void => {
     state.pending -= 1;
@@ -162,17 +167,27 @@ function writeToStream(stream: WritableStreamLike, state: StreamState, chunk: st
     stream.write(chunk, settled);
   } catch (error) {
     state.pending -= 1;
-    if (!isEpipe(error)) throw error;
+    if (!isEpipe(error)) failed(error);
   }
 }
 
 export function makeLogger(sinks: LoggerSinks): Logger {
   const streams: Array<{ readonly stream: WritableStreamLike; readonly state: StreamState }> = [];
+  // The synchronous error of the last stream write, which fails the current call.
+  let syncFailure: { readonly error: unknown } | undefined;
+  const takeSyncFailure = (): { readonly error: unknown } | undefined => {
+    const failure = syncFailure;
+    syncFailure = undefined;
+    return failure;
+  };
   const writerOf = (sink: LoggerSink): ((chunk: string) => void) => {
     if (typeof sink === "function") return sink;
     const state = streamState(sink);
     if (!streams.some((entry) => entry.stream === sink)) streams.push({ stream: sink, state });
-    return (chunk) => writeToStream(sink, state, chunk);
+    return (chunk) =>
+      writeToStream(sink, state, chunk, (error) => {
+        syncFailure ??= { error };
+      });
   };
   const errWrite = writerOf(sinks.stderr ?? process.stderr);
   const outWrite = writerOf(sinks.stdout ?? process.stdout);
@@ -203,7 +218,19 @@ export function makeLogger(sinks: LoggerSinks): Logger {
       return Effect.try({
         try: body,
         catch: (cause) => new LoggerWriteFailed({ message: failureText(cause), cause }),
-      });
+      }).pipe(
+        Effect.andThen(() => {
+          const failure = takeSyncFailure();
+          return failure === undefined
+            ? Effect.void
+            : Effect.fail(
+                new LoggerWriteFailed({
+                  message: failureText(failure.error),
+                  cause: failure.error,
+                }),
+              );
+        }),
+      );
     });
 
   const eraseProgress = (): void => {
@@ -237,6 +264,11 @@ export function makeLogger(sinks: LoggerSinks): Logger {
             durable();
           } catch (error) {
             if (!failed) firstError = error;
+            failed = true;
+          }
+          const streamFailure = takeSyncFailure();
+          if (streamFailure !== undefined && !failed) {
+            firstError = streamFailure.error;
             failed = true;
           }
         }

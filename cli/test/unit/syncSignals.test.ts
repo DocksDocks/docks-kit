@@ -1,12 +1,14 @@
 /**
- * Signals during a sync (plan #294, Research: Signals). A bridged pass cannot
- * stop an `omp` child until #297, so while an engine run is active a SIGINT
- * or SIGTERM to the CLI process ends it at once, as before the Effect seam:
- * exit 130 for both on the public channel, and 143 for SIGTERM and 130 for
- * SIGINT on the raw channel. The OS releases the sync lock with the process,
- * so the next sync of the same home runs to its end. A signal that comes
- * inside a started mutation, such as a deploy write and its chmod (plan
- * #296), ends the process with the same code once the mutation settled.
+ * Signals during a sync (plans #294 and #297). A SIGINT or SIGTERM to the CLI
+ * process interrupts the engine run: the process service stops a running
+ * `omp` child with SIGTERM, kills its group after the grace period when a
+ * process of it stays, and waits until the group is gone; only then do the
+ * locks go. The exit code is the recorded one: 130 for both on the public
+ * channel, and 143 for SIGTERM and 130 for SIGINT on the raw channel, also
+ * when a finalizer fails after the signal. The next sync of the same home
+ * runs to its end. A signal that comes inside a started mutation, such as a
+ * deploy write and its chmod (plan #296), ends the process with the same code
+ * once the mutation settled.
  *
  * No process of these cases signals another process. The test writes the
  * signal that it wants into the request file of a launch, or names the file
@@ -49,7 +51,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { syncLockPath } from "../../src/engine-native/scratch";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
@@ -84,6 +86,16 @@ const SUPERVISED_RUN = join(LIB, "supervisedRun.ts");
 
 /** The environment key of the readiness marker of the waiting `omp` stub. */
 const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
+/** The environment key of the file where the waiting stub acknowledges the stop of its CLI. */
+const STOPPED_FILE = "SYNC_SIGNAL_STUB_STOPPED";
+/** The environment key of the test barrier: the stopped stub exits once this file exists. */
+const BARRIER_FILE = "SYNC_SIGNAL_STUB_BARRIER";
+/**
+ * The environment key of the wrapper mode: when set, the waiting stub starts
+ * a writer child that ignores `SIGTERM` and writes its pid into this file,
+ * and the stub itself exits on the first `SIGTERM`.
+ */
+const WRITER_FILE = "SYNC_SIGNAL_STUB_WRITER";
 
 /** The environment key that `signalSelfPreload.ts` reads: `<signal>:<path>` of the chmod that raises it. */
 const SIGNAL_AT_CHMOD = "SIGNAL_AT_CHMOD";
@@ -100,13 +112,36 @@ const STUB_MAX_LIFETIME_MS = 90_000;
  * It exits when that CLI is gone or is no longer its parent, also when the
  * CLI ended before the stub ran, and fails after a hard maximum lifetime: the
  * plugin pass then warns that the inventory is unavailable, and it can still
- * run `omp plugin link`. It signals nothing; a liveness check only reads.
- * Every other command answers as the golden stub does.
+ * run `omp plugin link`. On the `SIGTERM` with which the CLI stops its group,
+ * it writes its pid as the acknowledgment and waits until the test opens the
+ * barrier, then exits. In the wrapper mode it starts a writer child in its
+ * group that ignores `SIGTERM`, and it exits on the first `SIGTERM` itself.
+ * It signals nothing; a liveness check only reads. Every other command
+ * answers as the golden stub does.
  */
 const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   // The body goes inside the switch of the generated runner, which takes no other static import.
-  const { readFileSync, writeFileSync } = await import("node:fs")
+  const { existsSync, readFileSync, writeFileSync } = await import("node:fs")
+  const { spawn } = await import("node:child_process")
   setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
+  const writerFile = process.env["${WRITER_FILE}"]
+  if (writerFile !== undefined && writerFile !== "") {
+    // The writer ignores SIGTERM, so only the SIGKILL of the group ends it, or its lifetime.
+    spawn(process.execPath, ["-e", [
+      "process.on('SIGTERM', () => {});",
+      \`require('node:fs').writeFileSync(\${JSON.stringify(writerFile)}, String(process.pid));\`,
+      "setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS});",
+    ].join(" ")], { stdio: "ignore" })
+    process.on("SIGTERM", () => process.exit(0))
+  } else {
+    process.on("SIGTERM", () => {
+      writeFileSync(process.env["${STOPPED_FILE}"], String(process.pid))
+      // A watch, not a delay: the stub waits at the barrier that the test opens.
+      setInterval(() => {
+        if (existsSync(process.env["${BARRIER_FILE}"])) process.exit(0)
+      }, 20)
+    })
+  }
   let cli
   try {
     const text = readFileSync(process.env["${PID_RECORD_ENV}"], "utf8").trim()
@@ -464,6 +499,8 @@ function launchSync(
     stubOverrides,
     (folder) => ({
       [MARKER_FILE]: join(folder, "ready"),
+      [STOPPED_FILE]: join(folder, "stopped"),
+      [BARRIER_FILE]: join(folder, "barrier"),
       ...(channel === "raw" ? { DOCKS_KIT_ENGINE: "native-raw" } : {}),
     }),
     options,
@@ -624,20 +661,138 @@ describe.skipIf(process.platform === "win32")(
           // The sync holds its lock while the plugin pass waits for the stub.
           expect(syncLockFree(fixture.home)).toBe(false);
 
-          // The CLI raises the signal on itself.
+          // The CLI raises the signal on itself and stops its omp child with SIGTERM.
           requestSignal(waiting, signal);
+          const stopped = join(waiting.folder, "stopped");
+          await waitForMarker(waiting, stopped, deadline);
+          // The CLI waits for its child, with its lock held.
+          expect(syncLockFree(fixture.home)).toBe(false);
+          writeFileSync(join(waiting.folder, "barrier"), "");
 
           expect(
             described(
               await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
             ),
           ).toBe(`exit code ${code}, signal null`);
+          expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
 
           // The next sync of the same home, with its own launch and request file, runs to its end.
           const next = launchSync(channel, fixture, {});
           expect(described(await endingWithin(next, deadline - performance.now()))).toBe(
             "exit code 0, signal null",
           );
+        },
+        CASE_TIMEOUT_MS,
+      );
+    }
+
+    /**
+     * The three locks of a writing sync whose agent folder and data root are
+     * different folders: the sync lock of the home, the folder lock of the
+     * agent folder, and the folder lock of the XDG data root. Each probe
+     * takes the lock as a competing sync would, and gives it back at once.
+     */
+    const syncLocks = (fixture: Fixture, dataRoot: string) => ({
+      home: syncLockPath(fixture.home),
+      agent: folderSyncLockPath(join(fixture.home, ".omp", "agent")),
+      data: folderSyncLockPath(dataRoot),
+    });
+    const lockFree = (path: string): boolean => {
+      const lock = tryAcquireKitLock(path, { privateDirectory: false });
+      if (lock === undefined) return false;
+      releaseKitLock(lock);
+      return true;
+    };
+    /** A data root at `$XDG_DATA_HOME/omp` that exists before the sync, apart from the agent folder. */
+    const xdgDataRoot = (fixture: Fixture) => {
+      const xdg = join(fixture.root, "xdg");
+      mkdirSync(join(xdg, "omp"), { recursive: true });
+      return { env: { XDG_DATA_HOME: xdg }, dataRoot: join(xdg, "omp") };
+    };
+
+    for (const [channel, code] of [
+      ["public", 130],
+      ["raw", 143],
+    ] as const) {
+      it(
+        `keeps every lock of the ${channel} sync until its stopped omp child ends, then exits ${code}`,
+        async () => {
+          const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+          const fixture = makeFixture();
+          const { env, dataRoot } = xdgDataRoot(fixture);
+          const locks = syncLocks(fixture, dataRoot);
+          const waiting = launchSync(channel, fixture, { omp: WAITING_OMP }, { cliEnv: env });
+          await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
+
+          requestSignal(waiting, "SIGTERM");
+          // The CLI stops its child with a catchable signal; the child acknowledges it.
+          const stopped = join(waiting.folder, "stopped");
+          await waitForMarker(waiting, stopped, deadline);
+          // While the child shuts down, a same-home sync and syncs of other homes find each lock held.
+          expect(lockFree(locks.home)).toBe(false);
+          expect(lockFree(locks.agent)).toBe(false);
+          expect(lockFree(locks.data)).toBe(false);
+
+          writeFileSync(join(waiting.folder, "barrier"), "");
+          expect(
+            described(
+              await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
+            ),
+          ).toBe(`exit code ${code}, signal null`);
+          expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
+          expect([lockFree(locks.home), lockFree(locks.agent), lockFree(locks.data)]).toEqual([
+            true,
+            true,
+            true,
+          ]);
+        },
+        CASE_TIMEOUT_MS,
+      );
+
+      it(
+        `keeps every lock of the ${channel} sync until the group of a wrapper child is gone, then exits ${code}`,
+        async () => {
+          const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+          const fixture = makeFixture();
+          const { env, dataRoot } = xdgDataRoot(fixture);
+          const locks = syncLocks(fixture, dataRoot);
+          const writerFile = join(fixture.root, "writer");
+          const waiting = launchSync(
+            channel,
+            fixture,
+            { omp: WAITING_OMP },
+            { cliEnv: { ...env, [WRITER_FILE]: writerFile } },
+          );
+          await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
+          await waitForMarker(waiting, writerFile, deadline);
+          const writer = Number(readFileSync(writerFile, "utf8"));
+
+          // The wrapper exits on the SIGTERM; its writer ignores it until the SIGKILL of the group.
+          requestSignal(waiting, "SIGTERM");
+          let ending: Ending | undefined;
+          void waiting.ended.then((value) => {
+            ending = value;
+          });
+          // No lock is free while a process of the group runs; the test helps nothing end.
+          while (processIsAlive(writer)) {
+            expect(ending).toBeUndefined();
+            expect(lockFree(locks.home)).toBe(false);
+            expect(lockFree(locks.agent)).toBe(false);
+            expect(lockFree(locks.data)).toBe(false);
+            if (performance.now() > deadline) throw new Error("the writer of the group still runs");
+            await sleep(50);
+          }
+
+          expect(
+            described(
+              await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
+            ),
+          ).toBe(`exit code ${code}, signal null`);
+          expect([lockFree(locks.home), lockFree(locks.agent), lockFree(locks.data)]).toEqual([
+            true,
+            true,
+            true,
+          ]);
         },
         CASE_TIMEOUT_MS,
       );
@@ -704,7 +859,7 @@ describe.skipIf(process.platform === "win32")(
             // The entry raises the signal on itself at its next poll sleep.
             requestSignal(run, signal);
 
-            // An interrupt first would end the run through the failing finalizer, with exit 1.
+            // The default teardown would end the run through the failing finalizer with exit 1.
             expect(
               described(
                 await endingWithin(run, Math.min(EXIT_BOUND_MS, deadline - performance.now())),

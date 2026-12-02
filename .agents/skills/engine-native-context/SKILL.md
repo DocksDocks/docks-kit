@@ -10,7 +10,7 @@ metadata:
     - path: cli/src/engine.ts
       lines: "1-92"
     - path: cli/src/main.ts
-      lines: "1-84"
+      lines: "1-102"
     - path: cli/src/engine-native/exec.ts
       lines: "1-346"
     - path: cli/src/engine-native/jq.ts
