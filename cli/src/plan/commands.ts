@@ -44,11 +44,13 @@ import {
   changedLines,
   contractVersion,
   dependencyStep,
+  delegationLinesRemovedOnly,
   hasClosingKeyword,
   headerStrip,
   isPhaseLabel,
   labelsToRemove,
   LEGACY_MARKER,
+  liveDelegationLines,
   MARKER,
   normalizePlan,
   parentRowChildren,
@@ -404,10 +406,13 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
   const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+  // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+  const authority = authorityEvents(issue).at(-1);
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
+    authority ? `authority: latest comment ${authority.id}` : "authority: none",
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),
@@ -525,6 +530,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const { issue, parsed, status } = yield* readWritablePlan(value, {
     history: true,
     comments: true,
+    parent: true,
   });
   const origin = yield* readOrigin(file, fileBytes);
   if (!origin)
@@ -560,13 +566,25 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   yield* printLine(headerStrip(issue, status));
   yield* printLine(`changed: ${changes.length} line(s)`);
   for (const line of changes) yield* printLine(line);
-  const changedWork =
+  let changedWork =
     reviewVerdicts(issue).plan === "pass" ? plannedWorkChanges(parsed, incomingPlan) : [];
+  // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
+  // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
+  if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
+    const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+    if (grant.line.startsWith("grant: ended by parent "))
+      changedWork = changedWork.filter((name) => name !== "Goal");
+  }
   const extra = changedWork.length
     ? [
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
+  const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "").length;
+  if (delegationLines > 1)
+    extra.push(
+      `the Goal has ${delegationLines} live delegation lines; keep exactly one, the line of the grant in force`,
+    );
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(
       `check for new scope; move new work into a child plan (new --parent ${issue.number})`,

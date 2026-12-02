@@ -643,6 +643,13 @@ describe("plan reviews", () => {
       true,
       `Fix the parser.\n\n${ultra}`,
     ],
+    // The exemption covers one valid line only, so a second line beside the first is reviewed work.
+    [
+      "the ultra-yolo line added beside a live yolo line",
+      `Fix the parser.\n\n${delegation}\n\n${ultra}\n\nMode: plan-and-implement`,
+      true,
+      `Fix the parser.\n\n${delegation}`,
+    ],
     [
       "a yolo run adopts the plan",
       `Fix the parser.\n\n${delegation}\n\nmode: plan-and-implement`,
@@ -736,5 +743,24 @@ describe("plan reviews", () => {
         SPAWN_TIMEOUT_MS,
       );
     },
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "edit advises keeping one delegation line when the Goal has more than one",
+    () => {
+      const { createPlan, edit } = planCliContext();
+      const plan = createPlan("two lines");
+      const keepOne =
+        /^advice: the Goal has 2 live delegation lines; keep exactly one, the line of the grant in force$/m;
+      const twoLines = edit(plan, (text) =>
+        text.replace("Fix the parser.\n", `Fix the parser.\n\n${delegation}\n${ultra}\n`),
+      );
+      expectSuccess(twoLines, "edit in a second delegation line");
+      expect(twoLines.stdout).toMatch(keepOne);
+      const oneLine = edit(plan, (text) => text.replace(`${delegation}\n`, ""));
+      expectSuccess(oneLine, "edit back to one delegation line");
+      expect(oneLine.stdout).not.toMatch(/live delegation lines/);
+    },
+    SPAWN_TIMEOUT_MS,
   );
 });

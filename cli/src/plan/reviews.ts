@@ -2,7 +2,12 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import { liveGoalLines, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
+import {
+  DELEGATED_LINE,
+  liveDelegationLines,
+  ULTRA_YOLO_DELEGATION_LINE,
+  YOLO_DELEGATION_LINE,
+} from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
 export type ReviewKind = "plan" | "code";
@@ -256,10 +261,9 @@ const GRANT_EVENT = /^Delegation grant: (?:(yolo): )?(.*\S)$/;
 // An ultra-yolo grant holds the merge, so it has its own prefix: no record under the older prefix changes meaning.
 const ULTRA_YOLO_GRANT_EVENT = /^Ultra-yolo grant: (.*\S)$/;
 const PARENT_EVENT = /^Parent event:(.*)$/;
+const ULTRA_YOLO_PARENT_EVENT = /^Parent event: (\d+)$/;
 const PRIOR_EVENT = /^Prior event: (\d+|none)$/;
 const RUN_START = /^Run start: (.*)$/;
-const DELEGATED_LINE =
-  /^Delegated: the user delegated the design and tradeoff decisions to the agent\. User: (.*)$/;
 
 type GrantEvent = {
   readonly id: string;
@@ -277,6 +281,8 @@ export type AuthorityEvent =
       readonly priorEvent: string | null | undefined;
       /** The `Run start:` time in milliseconds, `undefined` when the line is missing or malformed. */
       readonly runStart: number | undefined;
+      /** Whether the event has no line after `Run start:` other than one exact `Parent event: <digits>` line. */
+      readonly exactForm: boolean;
     });
 
 type UltraYoloEvent = Extract<AuthorityEvent, { readonly kind: "ultra-yolo" }>;
@@ -300,21 +306,26 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
   if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
-  const [first, second = "", third = "", fourth = ""] = body.split(/\r?\n/);
-  // A malformed `Parent event:` value still counts as a link, and it never matches a parent event.
-  const ultra = ULTRA_YOLO_GRANT_EVENT.exec(first);
+  // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
+  // so a displaced or malformed link never turns a linked event into a direct grant.
+  const ultra = ULTRA_YOLO_GRANT_EVENT.exec(body.split(/\r?\n/)[0]);
   if (ultra) {
+    const [, second = "", third = "", ...rest] = body.trimEnd().split(/\r?\n/);
     const prior = PRIOR_EVENT.exec(second)?.[1];
+    const parentEvent = rest.length === 1 ? ULTRA_YOLO_PARENT_EVENT.exec(rest[0])?.[1] : undefined;
     return {
       id,
       createdAt,
       kind: "ultra-yolo",
       quote: ultra[1],
-      parentEvent: PARENT_EVENT.exec(fourth)?.[1].trim(),
+      parentEvent,
       priorEvent: prior === "none" ? null : prior,
       runStart: runStartTime(third),
+      exactForm: rest.length === 0 || parentEvent !== undefined,
     };
   }
+  const [first, second = ""] = body.split(/\r?\n/);
+  // A malformed `Parent event:` value still counts as a link, and it never matches a parent event.
   const grant = GRANT_EVENT.exec(first);
   if (!grant) return undefined;
   return {
@@ -340,6 +351,8 @@ function priorEventFailure(
   const { id, priorEvent, runStart } = grant;
   if (priorEvent === undefined) return `comment ${id} has no valid Prior event line`;
   if (runStart === undefined) return `comment ${id} has no valid Run start line`;
+  if (!grant.exactForm)
+    return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
   const earlier = events.slice(0, events.indexOf(grant));
   const before = earlier.at(-1);
   if (priorEvent === null && before)
@@ -387,14 +400,7 @@ export function grantState(
 ): GrantState | { readonly readParent: number } {
   const events = authorityEvents(issue);
   const latest = events.at(-1);
-  const lines = liveGoalLines(goal)
-    .map(({ text }) => text)
-    .filter(
-      (text) =>
-        text === YOLO_DELEGATION_LINE ||
-        text === ULTRA_YOLO_DELEGATION_LINE ||
-        DELEGATED_LINE.test(text),
-    );
+  const lines = liveDelegationLines(goal);
   const none = (reason?: string): GrantState => ({
     line: reason ? `grant: none; ${reason}` : "grant: none",
     advice: [],

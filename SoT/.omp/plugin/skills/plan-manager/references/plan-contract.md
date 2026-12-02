@@ -476,7 +476,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `child #<c> · <status> · <title>` line per child, then advice |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id>` or `authority: none`, which names the latest trusted authority event that the parser of the `grant:` line finds (Ultra-yolo runs), then one `child #<c> · <status> · <title>` line per child, then advice |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -1552,6 +1552,7 @@ question of Delegated decisions.
 | Yolo rule | Ultra-yolo rule |
 |---|---|
 | Delegation line and `Delegation grant: yolo: <quote>` event | Delegation line and grant event below |
+| Adoption and Draft posting steps of the yolo skill | Startup below: one sequence and one post per plan |
 | Child grant events | Inherited grants below: one level only |
 | Adoption step of the yolo skill | Adoption across kinds below |
 | One child per run | Continuation below |
@@ -1566,26 +1567,28 @@ line:
 
 `Ultra-yolo: the user delegated every decision to the agent, the merge included.`
 
-The first tool call of the run, before any read of the plan, reads the `Date`
-header of a GitHub API response. That header is the run start. It comes from
-GitHub's clock, in GitHub's whole-second precision:
+The first tool call of the run, before any reference load and any read of a
+plan, reads the `Date` header of a GitHub API response. That header is the
+run start. It comes from GitHub's clock, in GitHub's whole-second precision:
 
 ```sh
 gh api --hostname <verified host> -i /zen
 ```
 
-Right before the run posts a grant event, it reads the latest trusted
-authority event of the plan (Authority events). The grant event has these
-lines, in this order:
+Right before each grant post, a new child's post included, the run reads the
+`authority:` line of `show <n>`. That line names the latest trusted authority
+event that the helper's own parser finds, so the run never parses comments
+itself. The grant event has exactly these three lines, in this order:
 
 ```text
 Ultra-yolo grant: <quote>
-Prior event: <comment id of that latest event, or none>
+Prior event: <the comment id of the authority: line, or none>
 Run start: <the Date header, such as Wed, 02 Dec 2026 10:00:00 GMT>
 ```
 
-A linked child event adds a fourth line, `Parent event: <comment id>`
-(Inherited grants). The helper accepts the grant only when all of these hold:
+A linked child event adds exactly one fourth line, `Parent event: <comment id>`
+with digits only (Inherited grants). Any other line refuses the grant. The
+helper accepts the grant only when all of these hold:
 
 - The `Prior event:` line names the latest trusted authority event that was
   created before the grant, or reads `none` when no such event exists.
@@ -1603,6 +1606,28 @@ Known limit, accepted under the grant: a revocation that the user posts
 between the invoking message and the moment GitHub makes the run start
 response comes before the run start, so the grant does not see it. A user
 event after the grant is newer, and it wins.
+
+### Startup
+
+After the run start read, the run loads its references. Then, for each plan
+that the request names directly, parents first, it runs this sequence once:
+
+1. Apply the eligibility rules of Continuation. A plan that Continuation skips
+   gets no Goal edit and no post.
+2. Confirm the plan target, as yolo adoption step 1 says.
+3. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
+   step 2 says, so that the line replaces any live delegation line, and
+   publish the edit.
+4. Read the prior event from the `authority:` line.
+5. Post the one grant event of this plan.
+6. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
+   comment <id>` for that event.
+
+A plan that the run creates gets steps 3 to 6 right after `new`. The run never
+enters the posting step of yolo adoption or Draft again. It makes no delegated
+decision before every startup grant reads `in force (ultra-yolo)`. After that,
+grant-checked decisions that prepare or repair a plan for review are allowed,
+and implementation waits for the plan pass that a new grant needs.
 
 ### Inherited grants
 
@@ -1686,24 +1711,38 @@ question.
 Right before the merge, check each gate below. Try the merge without the
 merge question only when all of them hold:
 
-1. `show <n>` reads `grant: in force (ultra-yolo) by comment <id>`.
-2. The Branch check of Linked branch passes, and
+1. The Branch check of Linked branch passes, and
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the reviewed head, the default branch, and the tested base.
-3. The check evidence of Checks and merge holds for that head and base.
-4. The landing self-check of Checks and merge ticks every Checklist item.
-5. The rules of the default branch,
+2. Positive check evidence exists: each required check ran on the reviewed
+   head against the tested base from its configured source, with the run, the
+   attempt, the head SHA, and the base SHA, as Checks and merge records them.
+   Absent evidence counts as a missing check.
+3. The landing self-check rebuilds the required Checklist from the
+   repository template and the plan (Pull requests, Checklist), compares it
+   with the pushed body, and finds every item ticked. A missing or unreadable
+   section or item counts as unticked.
+4. The rules of the default branch,
    `gh api --hostname <verified host> repos/<owner>/<repo>/rules/branches/<default> --paginate`,
    hold a `required_status_checks` rule with
    `strict_required_status_checks_policy: true` that names the required check.
-6. The ruleset of that rule,
+5. The ruleset of that rule,
    `gh api --hostname <verified host> repos/<owner>/<repo>/rulesets/<ruleset_id>`,
    reports `enforcement` `active` and `current_user_can_bypass` `never`. So
    the rule applies to the merge credential, and the merge write refuses a
    changed head or a base that the head does not contain.
+6. After every other gate, a new read of the pull request target with
+   `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
+   shows the same head, the default branch, and the tested base.
+7. Last, right before the merge write, the Grant check reads
+   `grant: in force (ultra-yolo) by comment <id>` for the same comment that
+   the run posted on this plan.
 
-The merge write is the synchronous REST merge. Never use `gh pr merge`,
-`--auto`, or an admin bypass:
+The no-question rule and the REST-only rule apply to this unattended merge
+only.
+
+The merge write is the synchronous REST merge. For this merge, never use
+`gh pr merge`, `--auto`, or an admin bypass:
 
 ```sh
 gh api --hostname <verified host> --include -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f sha=<reviewed-head> -f merge_method=merge
@@ -1724,26 +1763,45 @@ connection. After a 200, confirm the landing before any later step:
 1. `gh pr view <verified-pr-url> --json state,mergeCommit` shows the state
    `MERGED`, and the pull request's own merge commit equals the `sha` of the
    merge response, so the landing is this pull request's own.
-2. Through the API of the verified host, the merge commit is on the default
+2. The `MergedEvent` of the pull request names the returned merge commit, and
+   its `mergeRefName` equals the verified default branch:
+
+   ```sh
+   gh api graphql --hostname <verified host> -F owner=<owner> -F repo=<repo> -F number=<n> -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }'
+   ```
+
+3. Through the API of the verified host, the merge commit is on the default
    branch: `compare/<merge-commit>...<default>` has the status `identical` or
    `ahead`.
-3. `commits/<merge-commit>` shows `.parents[0].sha` equal to the tested base
+4. `commits/<merge-commit>` shows `.parents[0].sha` equal to the tested base
    and `.parents[1].sha` equal to the reviewed head.
 
 When one of these checks fails, report a landing deviation in the run
 summary and the final report, and run no later step.
 
-Known limit, accepted under the grant: the only base move that the strict
-rule lets through is a move to a commit that the reviewed head already
-contains, so the merged tree is the reviewed and tested tree.
+Known limits, accepted under the grant:
+
+- The only base move that the strict rule lets through is a move to a commit
+  that the reviewed head already contains, so the merged tree is the reviewed
+  and tested tree.
+- A retarget of the pull request in the seconds after the last target read,
+  or a revocation in the seconds after the last Grant check, is not seen. No
+  GitHub merge operation checks issue comments or binds the base ref. The
+  checks after the merge report a merge into another branch as a landing
+  deviation.
 
 ### Gates that differ
 
 | Gate that fails | Action |
 |---|---|
-| The grant line does not read `in force (ultra-yolo)` | Stop as Ended grant says |
-| The head or the base changed, or a check failed or is missing | Go back to landing: update, review again, and request checks, as a yolo run does |
-| An unticked Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
+| The last Grant check does not read `in force (ultra-yolo)` by the same comment | Stop as Ended grant says |
+| The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
+| An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
+
+The fallback merge question is an ordinary question. After a fresh `Merge now`
+answer, merge with the guarded merge of Checks and merge: read the default
+branch again, confirm the head and the base, and run `gh pr merge` with
+`--match-head-commit`. The narrower Teardown below applies.
 
 ### Teardown
 

@@ -134,6 +134,10 @@ const FIXED_DELEGATION_LINES: ReadonlySet<string> = new Set([
   YOLO_DELEGATION_LINE,
   ULTRA_YOLO_DELEGATION_LINE,
 ]);
+export const DELEGATED_LINE =
+  /^Delegated: the user delegated the design and tradeoff decisions to the agent\. User: (.*)$/;
+const isDelegationLine = (text: string): boolean =>
+  FIXED_DELEGATION_LINES.has(text) || DELEGATED_LINE.test(text);
 const CONTRACT_MARKER = /^\s*<!-- plan-contract: v([345]) -->/i;
 // A reopen that races GitHub's close can leave an issue closed with reason REOPENED, and GitHub then refuses every
 // state change on it, also in the web page (#90). The derived status stays `unreadable`.
@@ -483,17 +487,19 @@ export const liveGoalLines = (
   blankFencedRegions(goal)
     .split("\n")
     .flatMap((line, index) => (/^(?: {4}|\t)/.test(line) ? [] : [{ index, text: line.trim() }]));
-// The indexes of the live fixed delegation lines of Goal text whose text is in `kinds`. A fenced or indented code
-// line that quotes a delegation line is example text, so it stays reviewed work.
-const liveDelegationLines = (goal: string, kinds: ReadonlySet<string>): Set<number> =>
-  new Set(liveGoalLines(goal).flatMap(({ index, text }) => (kinds.has(text) ? [index] : [])));
-// Normalization ends Goal with its one canonical Mode line. The comparison removes each live delegation line of
-// `kinds` with the blank line that separated it from the text before it, the blank lines that a leading delegation
+// The live delegation lines of Goal text: the fixed yolo and ultra-yolo lines and the `Delegated:` lines.
+export const liveDelegationLines = (goal: string): Array<string> =>
+  liveGoalLines(goal).flatMap(({ text }) => (isDelegationLine(text) ? [text] : []));
+// The Goal text without each live line that `drop` selects, and without the Mode line unless `keepMode`. Each removed
+// line goes with the blank line that separated it from the text before it, the blank lines that a leading removed
 // line leaves at the start, and the blank lines at the end. Every other blank line and indentation stays, because
-// example text can depend on them.
-function goalWork(goal: string, kinds: ReadonlySet<string>): string {
-  const lines = goal.replace(/(?:^|\n)Mode: [^\n]*$/, "").split("\n");
-  const live = liveDelegationLines(lines.join("\n"), kinds);
+// example text can depend on them. A fenced or indented code line that quotes a delegation line is example text, so
+// it stays reviewed work.
+function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boolean): string {
+  const lines = (keepMode ? goal : goal.replace(/(?:^|\n)Mode: [^\n]*$/, "")).split("\n");
+  const live = new Set(
+    liveGoalLines(lines.join("\n")).flatMap(({ index, text }) => (drop(text) ? [index] : [])),
+  );
   const kept: Array<string> = [];
   let removedAtStart = false;
   lines.forEach((line, index) => {
@@ -506,22 +512,33 @@ function goalWork(goal: string, kinds: ReadonlySet<string>): string {
   return kept.join("\n").trimEnd();
 }
 
-// Only the fixed lines that the edited Goal holds are exempt, so a fixed line added where no line was keeps the
-// exemption, and a live line of another kind that the edit replaces stays a change of reviewed work.
+// The Mode line and one fixed line are exempt only when the edited Goal holds exactly that one live delegation
+// line. So a fixed line added where no line was keeps the exemption, while a live line of another kind that the edit
+// replaces, or a second line beside the first, stays a change of reviewed work.
 export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array<string> {
-  const afterGoal = after.sections.get("Goal") ?? "";
-  const kinds = new Set(
-    liveGoalLines(afterGoal).flatMap(({ text }) =>
-      FIXED_DELEGATION_LINES.has(text) ? [text] : [],
-    ),
-  );
+  const lines = liveDelegationLines(after.sections.get("Goal") ?? "");
+  const fixed = lines.length === 1 && FIXED_DELEGATION_LINES.has(lines[0]) ? lines[0] : undefined;
   return PLANNED_WORK_SECTIONS.filter((name) => {
     const was = before.sections.get(name) ?? "";
     const now = after.sections.get(name) ?? "";
-    return name === "Goal" && kinds.size > 0
-      ? goalWork(was, kinds) !== goalWork(now, kinds)
+    return name === "Goal" && fixed !== undefined
+      ? goalWork(was, (text) => text === fixed, false) !==
+          goalWork(now, (text) => text === fixed, false)
       : was !== now;
   });
+}
+
+// Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text
+// unchanged. After a parent event ends a child grant, that removal only removes authority (contract, Authority
+// events), so it needs no plan-review round.
+export function delegationLinesRemovedOnly(before: ParsedPlan, after: ParsedPlan): boolean {
+  const was = before.sections.get("Goal") ?? "";
+  const now = after.sections.get("Goal") ?? "";
+  return (
+    liveDelegationLines(was).length > 0 &&
+    liveDelegationLines(now).length === 0 &&
+    goalWork(was, isDelegationLine, true) === goalWork(now, isDelegationLine, true)
+  );
 }
 
 export function bodyDigest(body: string): string {
