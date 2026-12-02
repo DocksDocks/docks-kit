@@ -21,12 +21,17 @@
  * reports why. No sweep of `goldenResources.ts` matches its name. The stubs
  * get a PATH with only their own folder, HOME is inside the root, and every
  * process works in a root folder without a `.env` file.
+ *
+ * The fault cases of the fixture itself own their teardown: each uses a
+ * short supervisor shutdown bound, waits until the supervisor, the CLI or its
+ * stand-in, and the stubs have ended, and then removes its root.
  */
 import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -49,9 +54,12 @@ import {
 } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import {
-  LAUNCHES_DIR,
-  SIGNAL_REQUEST,
   CLI_PID,
+  LAUNCHES_DIR,
+  PID_RECORD_ENV,
+  PID_RECORD_FAILED_EXIT,
+  SHUTDOWN_CONFIRMED,
+  SIGNAL_REQUEST,
   TICKETS_DIR,
   launchConfirmed,
   launches,
@@ -62,6 +70,7 @@ const LIB = join(REPO_DIR, "cli", "test", "lib");
 const SUPERVISOR = join(LIB, "signalSupervisor.ts");
 const PRELOAD = join(LIB, "signalSelfPreload.ts");
 const ENGINE_ENTRY = join(LIB, "signalEngineEntry.ts");
+const SUPERVISED_RUN = join(LIB, "supervisedRun.ts");
 
 /** The environment key of the readiness marker of the waiting `omp` stub. */
 const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
@@ -69,40 +78,32 @@ const MARKER_FILE = "SYNC_SIGNAL_STUB_MARKER";
 /** The hard maximum lifetime of the waiting stub, past the timeout of any case. */
 const STUB_MAX_LIFETIME_MS = 90_000;
 
-/** The environment key of the CLI pid record of the launch, which the waiting stub watches. */
-const CLI_PID_FILE = "SYNC_SIGNAL_CLI_PID_FILE";
-
 /**
  * The `omp` stub: `plugin list`, the first `omp` child of a sync pass, waits,
- * so the bridged plugin pass of the sync never settles. It reads the CLI pid
- * that the supervisor recorded and arms its watch first, then writes its pid
- * as the readiness marker. It exits when that CLI is gone or is no longer its
- * parent, also when the CLI ended before the stub ran, and fails after a hard
- * maximum lifetime: the plugin pass then warns that the inventory is
- * unavailable, and it can still run `omp plugin link`. It signals nothing; a
- * liveness check only reads. Every other command answers as the golden stub
- * does.
+ * so the bridged plugin pass of the sync never settles. It reads the pid
+ * record of its CLI once: the CLI published it before its entry ran, so
+ * before it could start this stub; without a valid record the stub fails at
+ * once. It arms its watch first, then writes its pid as the readiness marker.
+ * It exits when that CLI is gone or is no longer its parent, also when the
+ * CLI ended before the stub ran, and fails after a hard maximum lifetime: the
+ * plugin pass then warns that the inventory is unavailable, and it can still
+ * run `omp plugin link`. It signals nothing; a liveness check only reads.
+ * Every other command answers as the golden stub does.
  */
 const WAITING_OMP = `if (args[0] === "plugin" && args[1] === "list") {
   // The body goes inside the switch of the generated runner, which takes no other static import.
   const { readFileSync, writeFileSync } = await import("node:fs")
   setTimeout(() => process.exit(1), ${STUB_MAX_LIFETIME_MS})
-  // The supervisor publishes the record by rename, possibly after the CLI started this stub.
-  const startParent = process.ppid
-  const recordedCli = () => {
-    try {
-      const text = readFileSync(process.env["${CLI_PID_FILE}"], "utf8").trim()
-      return /^\\d+$/.test(text) && Number(text) > 0 ? Number(text) : undefined
-    } catch {
-      return undefined
-    }
+  let cli
+  try {
+    const text = readFileSync(process.env["${PID_RECORD_ENV}"], "utf8").trim()
+    if (/^\\d+$/.test(text) && Number(text) > 0) cli = Number(text)
+  } catch (error) {
+    process.stderr.write(\`waiting omp stub: \${String(error)}\\n\`)
   }
-  let cli = recordedCli()
-  while (cli === undefined) {
-    // A record that never comes must not keep a stub whose CLI has ended.
-    if (process.ppid !== startParent) process.exit(0)
-    await new Promise((settle) => setTimeout(settle, 20))
-    cli = recordedCli()
+  if (cli === undefined) {
+    process.stderr.write("waiting omp stub: no valid pid record of its CLI\\n")
+    process.exit(1)
   }
   const parentGone = () => {
     if (process.ppid !== cli) return true
@@ -134,6 +135,10 @@ const TEARDOWN_BUDGET_MS = 10_000;
 const TEARDOWN_HOOK_TIMEOUT_MS = TEARDOWN_BUDGET_MS + 5_000;
 /** How long the signal path of a cancelled worker waits, within its own two-second bound. */
 const SIGNAL_PATH_BUDGET_MS = 1_500;
+/** The supervisor shutdown bound of a fault case of the fixture, which owns its teardown. */
+const FAULT_SHUTDOWN_MS = 2_000;
+/** How long a fault case waits for its own processes before it removes its root. */
+const FAULT_TEARDOWN_BOUND_MS = 15_000;
 
 /** The way a supervised CLI ended: its exit code or signal, or the error that ended its run. */
 type Ending =
@@ -150,6 +155,11 @@ interface Fixture {
   /** The launches of this root whose supervisor has not closed. */
   readonly running: Set<Launch>;
   launchCount: number;
+  /**
+   * Set by the teardown path whose non-recursive `rmdir` of the ticket folder
+   * succeeded, and only then; both teardown paths read it.
+   */
+  closed: boolean;
 }
 
 interface Launch {
@@ -158,6 +168,13 @@ interface Launch {
   readonly request: string;
   /** Settles once, from launch, with the end of the CLI or of its supervisor. */
   readonly ended: Promise<Ending>;
+  /** Settles when the supervisor process has closed, with its exit code or signal. */
+  readonly supervisorClosed: Promise<{
+    readonly code: number | null;
+    readonly signal: string | null;
+  }>;
+  /** The `diagnostic` events of the supervisor, in order. */
+  readonly diagnostics: Array<string>;
   /** End the control input; the supervisor then asks the CLI to end. */
   readonly stop: () => void;
 }
@@ -171,11 +188,13 @@ const caseFixtures = new Set<Fixture>();
  * Stop the supervisors of `scope` and wait within `budgetMs` until each
  * launch confirmed its shutdown. Then close the ticket folder of the root
  * with a non-recursive `rmdir`, retried while a stub still holds a ticket;
- * once it succeeds, no stub can start its body in the root. A root goes only
- * then. Return one line for each root that does not get there: it stays on
- * disk, leaves the tracking, and no sweep removes it. A root that the other
- * teardown path has taken over meanwhile (it left the tracking) is done here,
- * with no line. It sends no signal.
+ * once it succeeds, no stub can start its body in the root, and the path that
+ * closed it sets `closed` on the fixture. A root goes only then. A missing
+ * ticket folder counts as closed only when `closed` is set; otherwise the root
+ * stays as unconfirmed. Return one line for each root that does not get
+ * there: it stays on disk, leaves the tracking, and no sweep removes it. A
+ * root that the other teardown path has taken over meanwhile (it left the
+ * tracking) is done here, with no line. It sends no signal.
  */
 async function stopAndRemove(
   scope: ReadonlySet<Fixture>,
@@ -186,21 +205,27 @@ async function stopAndRemove(
   for (const fixture of pending) for (const run of fixture.running) run.stop();
   const unconfirmed = (fixture: Fixture): Array<string> =>
     launches(fixture.root).filter((folder) => !launchConfirmed(folder));
-  const closed = new Set<Fixture>();
+  /** Roots whose ticket folder is gone although no teardown closed it. */
+  const lost = new Set<Fixture>();
   const settled = (): boolean =>
-    pending.every((fixture) => closed.has(fixture) || !fixtures.has(fixture));
+    pending.every((fixture) => fixture.closed || lost.has(fixture) || !fixtures.has(fixture));
   for (;;) {
     for (const fixture of pending) {
-      if (closed.has(fixture) || !fixtures.has(fixture) || unconfirmed(fixture).length > 0) {
+      if (
+        fixture.closed ||
+        lost.has(fixture) ||
+        !fixtures.has(fixture) ||
+        unconfirmed(fixture).length > 0
+      ) {
         continue;
       }
       try {
         // It fails while a stub holds a ticket; after it, no ticket can be created.
         rmdirSync(join(fixture.root, TICKETS_DIR));
-        closed.add(fixture);
+        fixture.closed = true;
       } catch (error) {
-        // The other teardown path closed it already; otherwise a stub still holds a ticket.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") closed.add(fixture);
+        // Any other error: a stub still holds a ticket, and the next round tries again.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") lost.add(fixture);
       }
     }
     if (settled() || performance.now() >= deadline) break;
@@ -211,13 +236,19 @@ async function stopAndRemove(
     // The other teardown path removed or reported it already.
     if (!fixtures.has(fixture)) continue;
     fixtures.delete(fixture);
-    if (!closed.has(fixture)) {
+    if (!fixture.closed) {
       const open = unconfirmed(fixture);
-      problems.push(
-        ...(open.length > 0
-          ? open.map((folder) => `launch ${folder} has no shutdown confirmation; its root stays`)
-          : [`a stub of ${fixture.root} still holds a ticket; the root stays`]),
-      );
+      if (open.length > 0) {
+        for (const folder of open) {
+          problems.push(`launch ${folder} has no shutdown confirmation; its root stays`);
+        }
+      } else if (lost.has(fixture)) {
+        problems.push(
+          `the ticket folder of ${fixture.root} is gone, but no teardown closed it; the root stays unconfirmed`,
+        );
+      } else {
+        problems.push(`a stub of ${fixture.root} still holds a ticket; the root stays`);
+      }
       continue;
     }
     try {
@@ -241,7 +272,12 @@ afterEach(async () => {
   if (problems.length > 0) throw new Error(`teardown:\n${problems.join("\n")}`);
 }, TEARDOWN_HOOK_TIMEOUT_MS);
 
-function makeFixture(): Fixture {
+/**
+ * A new fixture root. `tracking` `case` gives it to the teardown of the case
+ * and of a cancelled worker; `teardown` only to `stopAndRemove`, which the
+ * case calls itself; `none` leaves its whole teardown to the case.
+ */
+function makeFixture(tracking: "case" | "teardown" | "none" = "case"): Fixture {
   const root = mkdtempSync(join(tmpdir(), "docks-kit-signal-fixture-"));
   const fixture: Fixture = {
     root,
@@ -252,6 +288,7 @@ function makeFixture(): Fixture {
     transpilerCache: join(root, "bun-transpiler"),
     running: new Set(),
     launchCount: 0,
+    closed: false,
   };
   const { tickets, records } = supervisedStubFolders(root);
   try {
@@ -270,9 +307,17 @@ function makeFixture(): Fixture {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
-  fixtures.add(fixture);
-  caseFixtures.add(fixture);
+  if (tracking !== "none") fixtures.add(fixture);
+  if (tracking === "case") caseFixtures.add(fixture);
   return fixture;
+}
+
+/** The options of one supervised launch. */
+interface LaunchOptions {
+  /** Extra environment of the supervisor, such as its shutdown bound. */
+  readonly supervisorEnv?: Record<string, string>;
+  /** Runs on the new launch folder before the supervisor starts. */
+  readonly prepare?: (folder: string) => void;
 }
 
 /**
@@ -285,6 +330,7 @@ function launch(
   command: ReadonlyArray<string>,
   stubOverrides: Record<string, string>,
   extraEnv: (folder: string) => Record<string, string>,
+  options: LaunchOptions = {},
 ): Launch {
   fixture.launchCount += 1;
   const folder = join(fixture.root, LAUNCHES_DIR, String(fixture.launchCount));
@@ -298,6 +344,7 @@ function launch(
     dir: stubs,
     supervised: supervisedStubFolders(fixture.root),
   });
+  options.prepare?.(folder);
   const cliEnv: Record<string, string> = {
     HOME: fixture.home,
     USERPROFILE: fixture.home,
@@ -319,12 +366,18 @@ function launch(
       SIGNAL_SUPERVISOR_LAUNCH: folder,
       SIGNAL_SUPERVISOR_COMMAND: JSON.stringify(command),
       SIGNAL_SUPERVISOR_ENV: JSON.stringify(cliEnv),
+      ...options.supervisorEnv,
     },
     stdio: ["pipe", "pipe", "ignore"],
     // Outside the process group of the worker, so a signal to that group leaves its shutdown to run.
     detached: true,
   });
   const ended = Promise.withResolvers<Ending>();
+  const supervisorClosed = Promise.withResolvers<{
+    readonly code: number | null;
+    readonly signal: string | null;
+  }>();
+  const diagnostics: Array<string> = [];
   let buffered = "";
   supervisor.stdout?.setEncoding("utf8");
   supervisor.stdout?.on("data", (chunk: string) => {
@@ -333,10 +386,12 @@ function launch(
       const event = JSON.parse(buffered.slice(0, newline)) as {
         exit?: { code: number | null; signal: string | null };
         error?: string;
+        diagnostic?: string;
       };
       buffered = buffered.slice(newline + 1);
       if (event.exit !== undefined) ended.resolve({ kind: "exit", ...event.exit });
       if (event.error !== undefined) ended.resolve({ kind: "error", error: event.error });
+      if (event.diagnostic !== undefined) diagnostics.push(event.diagnostic);
     }
   });
   supervisor.once("error", (error) => {
@@ -346,6 +401,8 @@ function launch(
     folder,
     request,
     ended: ended.promise,
+    supervisorClosed: supervisorClosed.promise,
+    diagnostics,
     stop: () => supervisor.stdin?.end(),
   };
   supervisor.once("close", (code, signal) => {
@@ -354,6 +411,7 @@ function launch(
       kind: "error",
       error: `the supervisor closed (code ${String(code)}, signal ${String(signal)})`,
     });
+    supervisorClosed.resolve({ code, signal });
   });
   fixture.running.add(started);
   return started;
@@ -364,6 +422,7 @@ function launchSync(
   channel: "public" | "raw",
   fixture: Fixture,
   stubOverrides: Record<string, string>,
+  options: LaunchOptions = {},
 ): Launch {
   // The entry may come relative from DOCKS_KIT_TEST_CLI_ENTRY; the CLI runs in the fixture folder.
   const entry = resolve(cliEntry());
@@ -373,9 +432,9 @@ function launchSync(
     stubOverrides,
     (folder) => ({
       [MARKER_FILE]: join(folder, "ready"),
-      [CLI_PID_FILE]: join(folder, CLI_PID),
       ...(channel === "raw" ? { DOCKS_KIT_ENGINE: "native-raw" } : {}),
     }),
+    options,
   );
 }
 
@@ -438,6 +497,41 @@ function syncLockFree(home: string): boolean {
   if (lock === undefined) return false;
   releaseKitLock(lock);
   return true;
+}
+
+/** The supervisor environment of a fault case: its short shutdown bound. */
+function faultSupervisor(shutdownMs = FAULT_SHUTDOWN_MS): LaunchOptions["supervisorEnv"] {
+  return { SIGNAL_SUPERVISOR_SHUTDOWN_MS: String(shutdownMs) };
+}
+
+/** Wait until `path` exists; fail at `deadline` (`performance.now()` time). */
+async function fileAppears(path: string, deadline: number): Promise<void> {
+  while (!existsSync(path)) {
+    if (performance.now() > deadline) throw new Error(`${path} did not appear`);
+    await sleep(20);
+  }
+}
+
+/**
+ * The teardown of a fault case that owns its root: wait within its bound
+ * until every process of the case has ended (`ended`), then remove the root.
+ * When one has not ended, the root stays and the case fails.
+ */
+async function removeOwnedRoot(
+  fixture: Fixture,
+  ended: ReadonlyArray<Promise<unknown>>,
+): Promise<void> {
+  const { promise, resolve: timeOut } = Promise.withResolvers<"timed out">();
+  const timer = setTimeout(() => timeOut("timed out"), FAULT_TEARDOWN_BOUND_MS);
+  try {
+    if ((await Promise.race([Promise.all(ended), promise])) === "timed out") {
+      throw new Error(`a process of ${fixture.root} did not end; the root stays`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  fixtures.delete(fixture);
+  rmSync(fixture.root, { recursive: true, force: true });
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -516,5 +610,144 @@ describe.skipIf(process.platform === "win32")(
         CASE_TIMEOUT_MS,
       );
     }
+
+    it(
+      "keeps the ticket and the root when a stub cannot publish its exit record",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const fixture = makeFixture("teardown");
+        const { tickets, records } = supervisedStubFolders(fixture.root);
+        // A file in place of the record folder: the start record and the exit-record rename fail.
+        rmdirSync(records);
+        writeFileSync(records, "");
+        const run = launchSync("public", fixture, {}, { supervisorEnv: faultSupervisor() });
+        try {
+          const ending = await endingWithin(run, deadline - performance.now());
+          expect(ending !== "timed out" && ending.kind).toBe("exit");
+          const held = readdirSync(tickets);
+          expect(held.length).toBeGreaterThan(0);
+
+          // The teardown of every other case keeps the root of an unreleased ticket.
+          expect(await stopAndRemove(new Set([fixture]), FAULT_SHUTDOWN_MS + 2_000)).toEqual([
+            `launch ${run.folder} has no shutdown confirmation; its root stays`,
+          ]);
+          expect(readdirSync(tickets)).toEqual(held);
+          expect(existsSync(join(run.folder, SHUTDOWN_CONFIRMED))).toBe(false);
+          expect(await run.supervisorClosed).toEqual({ code: 1, signal: null });
+        } finally {
+          run.stop();
+          // The CLI ran to its end, so each stub that it started has ended.
+          await removeOwnedRoot(fixture, [run.ended, run.supervisorClosed]);
+        }
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "ends a CLI whose pid record cannot be written before its entry runs, and the supervisor exits 1 without a confirmation",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const shutdownMs = 20_000;
+        const fixture = makeFixture("none");
+        const entered = join(fixture.root, "entry-ran");
+        const entry = join(fixture.root, "bounded-entry.mjs");
+        // The entry ends at once; it only shows whether it ran.
+        writeFileSync(
+          entry,
+          `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(entered)}, "")\n`,
+        );
+        const run = launch(
+          fixture,
+          [BUN_RUNTIME, "--no-env-file", "--preload", PRELOAD, entry],
+          {},
+          () => ({}),
+          {
+            supervisorEnv: faultSupervisor(shutdownMs),
+            // A folder in place of the pending record: the write of the pid record fails.
+            prepare: (folder) => mkdirSync(join(folder, `${CLI_PID}.pending`)),
+          },
+        );
+        try {
+          expect(described(await endingWithin(run, deadline - performance.now()))).toBe(
+            `exit code ${PID_RECORD_FAILED_EXIT}, signal null`,
+          );
+          const exitedAt = performance.now();
+          // The supervisor ends on its own: no stop request, and no wait for the bound.
+          expect(await run.supervisorClosed).toEqual({ code: 1, signal: null });
+          expect(performance.now() - exitedAt).toBeLessThan(shutdownMs);
+          expect(run.diagnostics).toEqual([
+            `the CLI ended without its pid record ${join(run.folder, CLI_PID)}`,
+          ]);
+          expect(existsSync(entered)).toBe(false);
+          expect(existsSync(join(run.folder, SHUTDOWN_CONFIRMED))).toBe(false);
+        } finally {
+          run.stop();
+          // The entry starts no stub, so the CLI and the supervisor are every process of the case.
+          await removeOwnedRoot(fixture, [run.ended, run.supervisorClosed]);
+        }
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "reports a stop request that cannot be written and keeps the bounded shutdown wait of a CLI that still runs",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const fixture = makeFixture("none");
+        const standIn = join(fixture.root, "stand-in-cli.ts");
+        const standInEnded = join(fixture.root, "stand-in-ended");
+        // Past the shutdown bound and within the case timeout: the stand-in ends on its own.
+        const lifetimeMs = FAULT_SHUTDOWN_MS + 8_000;
+        writeFileSync(
+          standIn,
+          `import { writeFileSync } from "node:fs"
+import { publishPidRecordOrExit } from ${JSON.stringify(SUPERVISED_RUN)}
+publishPidRecordOrExit("stand-in CLI")
+process.on("exit", () => writeFileSync(${JSON.stringify(standInEnded)}, ""))
+// A hard lifetime, not a test delay: no stop request and no teardown ends this process.
+setTimeout(() => process.exit(0), ${lifetimeMs})
+`,
+        );
+        const run = launch(fixture, [BUN_RUNTIME, "--no-env-file", standIn], {}, () => ({}), {
+          supervisorEnv: faultSupervisor(),
+          // A folder in place of the pending request: the stop request cannot be written.
+          prepare: (folder) => mkdirSync(join(folder, `${SIGNAL_REQUEST}.pending`)),
+        });
+        let supervisorClosed = false;
+        void run.supervisorClosed.then(() => {
+          supervisorClosed = true;
+        });
+        try {
+          await waitForMarker(run, join(run.folder, CLI_PID), deadline);
+          const stoppedAt = performance.now();
+          run.stop();
+          while (run.diagnostics.length === 0) {
+            if (supervisorClosed || performance.now() > deadline) {
+              throw new Error("the supervisor reported no failed stop request");
+            }
+            await sleep(20);
+          }
+          const prefix = `cannot write the stop request ${run.request}: `;
+          expect(run.diagnostics).toHaveLength(1);
+          expect(run.diagnostics[0]!.slice(0, prefix.length)).toBe(prefix);
+          // The CLI still runs, and the supervisor still waits for it.
+          expect(existsSync(standInEnded)).toBe(false);
+          expect(supervisorClosed).toBe(false);
+
+          expect(await run.supervisorClosed).toEqual({ code: 1, signal: null });
+          expect(performance.now() - stoppedAt).toBeGreaterThanOrEqual(FAULT_SHUTDOWN_MS);
+          // The stand-in was alive through the whole bound.
+          expect(existsSync(standInEnded)).toBe(false);
+          expect(existsSync(join(run.folder, SHUTDOWN_CONFIRMED))).toBe(false);
+        } finally {
+          run.stop();
+          await removeOwnedRoot(fixture, [
+            run.supervisorClosed,
+            fileAppears(standInEnded, performance.now() + FAULT_TEARDOWN_BOUND_MS),
+          ]);
+        }
+      },
+      CASE_TIMEOUT_MS,
+    );
   },
 );

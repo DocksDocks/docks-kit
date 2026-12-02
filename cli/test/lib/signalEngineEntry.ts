@@ -11,7 +11,9 @@
  *   `SIGNAL_REQUEST_FILE` names holds `SIGTERM` or `SIGINT`, raises that
  *   signal on this process once.
  *
- * The process signals only itself, so no pid can name another process.
+ * It runs without the self-signal preload, so it publishes its own pid record
+ * (`supervisedRun.ts publishPidRecordOrExit`) when it starts. The process
+ * signals only itself, so no pid can name another process.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
@@ -20,6 +22,9 @@ import { Clock, Effect, Layer } from "effect";
 import { engine } from "../../src/engine";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { DependencyManagerService, LoggerService, PlatformService } from "../../src/services";
+import { publishPidRecordOrExit } from "./supervisedRun";
+
+publishPidRecordOrExit("signal engine entry");
 
 const services = makeEngineServices();
 const marker = process.env["SIGNAL_ENTRY_SLEEP_MARKER"] ?? "";
