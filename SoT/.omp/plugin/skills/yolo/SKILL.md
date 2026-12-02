@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "96557b0def656551bbdeb53adcc87073d6bf4b55163283c7264dc2b983fafa8d"
+  content_hash: "1b969c93af5865b4a810daa676c40a3cddd72cb2634845ec4cfbedd4f32bdaa3"
 ---
 
 # Yolo
@@ -276,16 +276,17 @@ trigger, follow the repository's documented request procedure instead.
 6. Request manual CI as above, then wait for checks as the contract says.
    Apply the 60-minute cutoff rule of the contract's Checks and merge before
    any later step, with its one exception for a wait in which no poll was
-   classified; a pending result never qualifies. If a check failed outside the
-   candidate, do the infrastructure re-run above and wait again, with no
-   Checklist rebuild and no new request. For any other failure, fix it, rerun
-   acceptance, review again, and push. Right after the push, build the
-   Checklist again from the evidence for the new head, and update the body
-   with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request
-   manual CI as above before waiting again. When the same check still fails
-   after the third fix attempt on either path, stop fixing it. That is a
-   stall: apply the Stall rule of the contract's Delegated decisions, then the
-   contract's Round ceiling, as its Checks and merge says.
+   classified; a pending result never qualifies. When the landing rules allow
+   it, do the infrastructure re-run above for a check that failed outside the
+   candidate, then wait again, with no Checklist rebuild and no new request.
+   For any other failure, fix it, rerun acceptance, review again, and push.
+   Right after the push, build the Checklist again from the evidence for the
+   new head, and update the body with
+   `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request manual CI
+   as above before waiting again. When the same check still fails after the
+   third fix attempt on either path, stop fixing it. That is a stall: apply
+   the Stall rule of the contract's Delegated decisions, then the contract's
+   Round ceiling, as its Checks and merge says.
 7. Confirm that `gh pr view <url> --json headRefOid,baseRefName` shows the
    reviewed head and the default branch. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run
