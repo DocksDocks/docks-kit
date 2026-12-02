@@ -29,7 +29,7 @@ Per-finding reproduction is mandatory. Before any finding lands in the `#### Iss
 | `name` | a YAML string, kebab-case, ≤64 chars, equal to the file name; not `main` or `sub` (omp reserves them and skips the file); not a bundled agent name (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) unless the plan states the override |
 | `description` | a YAML string, ≤1024 chars, 3rd person, specific; starts `Use when` and has a `Not for` clause |
 | `tools` | omp tool names only, minimal; or omitted for the default set. The report states that omp adds MCP, extension, and custom tools to an explicit list |
-| `spawns` | present only on an agent that delegates, and then it names its child agents; a nested delegation chain fits inside `task.maxRecursionDepth` (default 2) |
+| `spawns` | present only on an agent that delegates, and then it names its child agents; a nested delegation chain must fit inside `task.maxRecursionDepth`: a chain of N generations needs a negative value (`-1` is the documented form) or a value greater than N minus 1, and `0` disables subagents. The effective value depends on the omp release and on the launch (its profile, overlays, and project settings), so confirm the effective value for the launch you use before you rely on nesting |
 | Skill sources | the body names each source it needs (`autoloadSkills`, a `skill://<name>/…` read, or an explicit file read); no rule that depends on `AGENTS.md`, which a subagent does not get |
 | Forbidden keys | no `model` (a user pin goes to `task.agentModelOverrides.<agent>`), no `maxTurns`, no `disallowedTools` |
 | Body | system prompt <200 lines; no scope overlaps with another agent |

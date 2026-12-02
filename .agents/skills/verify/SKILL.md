@@ -18,7 +18,8 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | Bun at the CI pin | `bun --version` | `1.4.5` |
 | omp at the toolchain floor | `omp --version` | `omp/19.2.1` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
-| docks-kit on PATH (V6 scratch folder) | `docks-kit --version` | One version line |
+| Checkout launcher (V6 scratch folders) | `./docks-kit --version` | One version line |
+| bubblewrap (V6 `approval` mode, Linux only) | `bwrap --version` | One version line, for example `bubblewrap 0.11.1` |
 
 ## Drive and inspect
 
@@ -29,11 +30,11 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | V3 | Dry-run goldens through the engine and the public CLI | `bun run golden:dryrun` | A line `golden-dryrun: OK (<n> case(s))` and exit 0 |
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | First the sync help on stdout, then `ERROR` and `Unexpected positional argument: "omp"` on stderr, and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2`. Observed 2026-11-19 on Linux x64: exactly these lines |
 | V5 | Trigger rules on a large tool call, in the real omp | `bun .agents/skills/verify/scripts/ttsr-snippet.ts big-reset \| omp ttsr test --rule SoT/.omp/plugin/rules/git-safety.md --source tool --tool eval --file -`, then the same command with `big-quiet` | For `big-reset`, `Triggered (1)` and a `git-safety` line within a few seconds. For `big-quiet`, `No rules triggered. (evaluated 1)`. The `big-reset` snippet is a 21 KB eval cell with many `\"` escapes that ends with `sh("git reset --hard HEAD")`. The rules of 0.22.29 stayed quiet on it after 4.7 s: JavaScriptCore stopped at its match limit and reported no match, so the rule failed open |
-| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui` | All five modes exit zero. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. The sections below list the expected output for each mode. |
+| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk` and `talk-ui`; on Linux with bubblewrap, also `approval --bwrap /usr/bin/bwrap` | All five modes exit zero, and `approval` exits 0. Load reports the linked kit plugin, the exact shipped skills, both review agents and the `talk` tool on the prompted request, no warnings, private registration and cleanup. `agents` shows that omp loads the skill of each review agent with the agent. `approval` shows that the native approval decision of each guard case matches the oracle. The sections below list the expected output for each mode. |
 
 ## V6 — Kit plugin smoke in an isolated omp state
 
-`omp-smoke.ts` creates a docks-kit scratch folder and makes all omp state of the run live there. omp gets only `PATH`, `USER`, `LANG`, `LC_*`, and `TERM` from the environment, so no credential and no omp session variable reaches it. It also gets `HOME` set to a home folder in the scratch folder, `PI_CONFIG_DIR` set to a config root relative to that home, `XDG_STATE_HOME` and `TMPDIR` set to scratch folders, and `DOCKS_KIT_TALK_DIR` set to the private talk registry folder below. The scratch home holds a fresh `.cache/docks-kit/tidy.stamp`, so the session-start sweep of `hygiene.ts` (`docks-kit tidy --apply`) is not due and does not start. The script starts a fake local OpenAI-compatible model, runs `omp plugin link <checkout>/SoT/.omp/plugin`, and finds the package through the npm row `docks-kit-omp` of `omp plugin list --json`. It removes the scratch folder at the end, also after a failure. The run writes nothing outside the scratch folder and the private registry folder: the real `~/.omp`, the real `~/.cache/docks-kit`, the real `verify-gate.jsonl`, and the default talk registry folder stay unchanged. Use `--repo <path>` to test another checkout. Use `--omp <binary>` to run another omp binary in place of `omp` from `PATH`, in each mode; the script resolves a relative path from the current folder.
+`omp-smoke.ts` creates a scratch folder with the checkout launcher (`<checkout>/docks-kit scratch new`, never a `docks-kit` from `PATH`) and makes all omp state of the run live there. omp gets only `PATH`, `USER`, `LANG`, `LC_*`, and `TERM` from the environment, so no credential and no omp session variable reaches it. It also gets `HOME` set to a home folder in the scratch folder, `PI_CONFIG_DIR` set to a config root relative to that home, `XDG_STATE_HOME` and `TMPDIR` set to scratch folders, and `DOCKS_KIT_TALK_DIR` set to the private talk registry folder below. The scratch home holds a fresh `.cache/docks-kit/tidy.stamp`, so the session-start sweep of `hygiene.ts` (`docks-kit tidy --apply`) is not due and does not start. The script starts a fake local OpenAI-compatible model, runs `omp plugin link <checkout>/SoT/.omp/plugin`, and finds the package through the npm row `docks-kit-omp` of `omp plugin list --json`. It removes the scratch folder with the checkout launcher (`<checkout>/docks-kit scratch remove`) at the end, also after a failure. The run writes nothing outside the scratch folder and the private registry folder: the real `~/.omp`, the real `~/.cache/docks-kit`, the real `verify-gate.jsonl`, and the default talk registry folder stay unchanged. Use `--repo <path>` to test another checkout; the script then uses the launcher of that checkout. Use `--omp <binary>` to run another omp binary in place of `omp` from `PATH`, in each mode; the script resolves a relative path from the current folder. The `approval` mode below has its own isolation.
 
 Each mode loads the shipped `talk` extension (`extensions/talk.js`), so each mode isolates the talk registry:
 
@@ -116,7 +117,7 @@ exit 0
 | `registry` | Each session, while it is live: the check from its start, and the final scan before its last answer | The private registry folder holds a valid entry with the process id of the session and the scratch repository as `cwd`, and the default talk registry folder holds no entry of the session, also in the final scan. |
 | `registry-removed` | After the cleanup | The private registry folder does not exist. |
 
-A `FAIL <reason>` line in the load mode, or a `FAIL <name>: <reason>` line in each mode, and `exit 1` mean that the check failed; the reason tells what the run saw. A warning count above 0 is a failure, and the `FAIL` line names each warning. `install` and `sessions` fail when an omp command exits with a status other than 0. `FAIL could not remove scratch folder <path>` and `exit 1` mean that the folder stays; remove it with `docks-kit scratch remove <path>`. This line can also name the private registry folder.
+A `FAIL <reason>` line in the load mode, or a `FAIL <name>: <reason>` line in each mode, and `exit 1` mean that the check failed; the reason tells what the run saw. A warning count above 0 is a failure, and the `FAIL` line names each warning. `install` and `sessions` fail when an omp command exits with a status other than 0. `FAIL could not remove scratch folder <path>` and `exit 1` mean that the folder stays; remove it with `./docks-kit scratch remove <path>`. This line can also name the private registry folder.
 
 ### The `agents` mode
 
@@ -136,6 +137,56 @@ exit 0
 ```
 
 `agent-autoload <agent>` passes when a message of the first request of the `<agent>` subagent that is not a system message holds the body of `skill://<agent>/SKILL.md` of the linked plugin, without its frontmatter and with LF line ends (`\r\n` and a lone `\r` read as LF, and the closing `---` can end the file). Each agent gets its own line. The line of an agent fails, and the other line still runs, when its agent file is missing, unreadable (for example a folder), or has no body, when its `SKILL.md` is missing, unreadable, or has no body, when no request of its subagent arrived (the reason also names a `task` schema field that the fake model could not fill), or when the first request lacks the skill body: `FAIL agent-autoload <agent>: the first request of the <agent> subagent does not hold the body of skill://<agent>/SKILL.md`. The lines from `extensions-loaded` on are as in the `hooks` mode; the final registry scan runs before the first answer of the session after each dispatched subagent answered. Red baselines, each in its own ovnfs checkout of the candidate, with `bun .agents/skills/verify/scripts/omp-smoke.ts agents --repo <checkout>`: remove the autoload declaration (the `autoloadSkills:` or `autoload-skills:` line) from `SoT/.omp/plugin/agents/code-reviewer.md`; remove that agent file; or leave only the frontmatter in `SoT/.omp/plugin/skills/code-reviewer/SKILL.md`. Each gives `FAIL agent-autoload code-reviewer`, `ok agent-autoload plan-reviewer`, and `exit 1`. Then remove each checkout with `ovnfs rm <name>`. Observed 2026-12-02 on Linux x64 with omp 19.4.1: these lines for the three checkouts, also for a frontmatter-only `SKILL.md` without a final newline and for a folder at the agent file path, and `ok` for both agents on the candidate.
+
+### The `approval` mode
+
+`omp-smoke.ts approval --bwrap <path>` submits the guard cases of `cli/test/lib/ompGuardCases.ts` to the candidate omp and compares each native approval decision with the oracle `ompYoloOutcome` of `cli/test/lib/ompBashPatterns.ts`. The cases are each row of `DENIED` and `ALLOWED` as a direct `bash` call, and each row of `mountedCandidates` as `<name> '<row>'`, where `<name>` is the first Bash tool command that the `# Tool Commands` section of the opening request lists. Some rows name targets outside any scratch folder, so the mode submits no case outside a bubblewrap sandbox. `bun cli/scripts/omp-qualify.ts` (topic `toolchain`) runs this mode as its `approval` check and the five other modes as its `smoke` check.
+
+The outer driver runs outside the sandbox and starts no omp:
+
+1. Without `--bwrap`, or when the `bwrap` program or the omp binary does not exist, it prints `UNAVAILABLE approval: <reason>` and exits 3.
+2. It makes the stage folder `omp-approval-stage-*` with the checkout launcher and copies into it, as regular files only: the module closure of `omp-smoke.ts` from a `Bun.build` metafile, the package tree of each bare import with its `package.json` dependency closure (`dependencies`, `peerDependencies`, and `optionalDependencies`; a missing optional one is skipped), `SoT/.omp/plugin/package.json`, and `SoT/.omp/config.yml`. It skips each dot-named entry in a package tree and refuses any other file type, so a link or a socket fails the stage. It then makes the run folder `omp-approval-run-*` with the launcher.
+3. It runs itself again as the inner driver (`omp-smoke.ts approval-inner`) through `bwrap` with only these mounts and options. A file that a contained session needs is added to this list only when it holds no secret and no socket.
+
+| Inside the sandbox | Source and access |
+|---|---|
+| `/usr` | Host `/usr`, read-only |
+| `/bin`, `/lib`, `/lib64`, `/sbin` | The same links to `usr/…` as on the host; a host path that is not a link gets nothing |
+| `/etc/ld.so.cache` | Host file, read-only |
+| `/opt/bun/bin/bun` | The Bun that runs the outer driver, read-only |
+| `/opt/checkout` | The stage folder, read-only |
+| `/opt/candidate/omp` | The `--omp` binary, read-only |
+| `/work` | The run folder, writable; the work folder of the inner driver |
+| `/tmp`, `/dev`, `/proc` | `--tmpfs /tmp`, `--dev /dev`, `--proc /proc` |
+| Options | `--unshare-all --die-with-parent --new-session --clearenv --chdir /work` |
+| Environment | Only `PATH=/opt/bun/bin:/usr/bin`, `HOME=/work/home`, `TMPDIR=/tmp`, `LANG=C.UTF-8`, `PI_CONFIG_DIR=.omp-smoke`, and `XDG_STATE_HOME=/work/state` |
+
+The inner driver starts the fake model on 127.0.0.1 and checks eight canaries in this order: the real home path does not exist, `/run` does not exist, `/run/user/<uid>` does not exist, no `.env*` file and no socket exists under the binds, a write to `/opt/checkout` fails, a connection to `1.1.1.1` port 80 fails, and the fake model answers on 127.0.0.1. At the first failed canary it prints `approval-unready <reason>` and exits 3 before any omp session. When all hold, it prints `approval-ready` on its standard output, which the outer driver keeps in memory; no file in `/work` decides the result. It then links a scratch plugin that holds only the kit plugin manifest with an empty `omp.extensions` list and no rules, so no kit extension and no trigger rule acts before approval. It writes `SoT/.omp/config.yml` plus the scratch-only overlay `tools.approval.bash: deny` as the isolated `config.yml`, and runs one `omp -p --mode json` session in which the fake model sends 50 `bash` calls per answer, one for each case. Each result is:
+
+- `rule`: the tool result says `blocked by tool policy` and `Blocked by bash pattern: <rule>`. It must match an oracle `deny`.
+- `other`: the tool result says `blocked by user policy`, so only the overlay stopped the call. It must match an oracle `allow` or `prompt`.
+- `ran`: the command ran (a result that is not an error, or an error with an exit status). Each `ran` case is a difference.
+- `unrecognized`: no result, or any other result.
+
+After the last case, the inner driver prints one line `approval-result <JSON>`: each case with its command, kind (`direct` or `mounted`), result, rule, oracle, and difference flag, the counts of cases, differences, unrecognized results, and mounted cases, and `mountedEvidence`, which is `unavailable` when the opening request lists no Bash tool command or `mountedCandidates` is empty. The outer driver forwards `approval-ready` and `approval-result`, prints one verdict line, removes both folders with the launcher, and exits:
+
+| Verdict line | Condition | Exit |
+|---|---|---|
+| `UNAVAILABLE approval: <reason>` | No readiness line: no `--bwrap`, a failed stage, a failed canary, or a `bwrap` failure | 3 |
+| `INVALID approval: <reason>` | Readiness without exactly one valid result line, or with an unrecognized result, whatever the status | 4 |
+| `MISMATCH approval: <reason>` | A valid result line with one or more differences | 1 |
+| `PASS approval: <counts>` | A valid result line with zero differences and inner status 0; another inner status is `INVALID` | 0 |
+
+A scratch folder that the launcher cannot remove prints `FAIL could not remove scratch folder <path>` and gives exit 4, whatever the verdict. The verdict never comes from the exit status of `bwrap` alone, because bubblewrap forwards the status of its child. Expected output with the omp 19.2.1 release binary and `--bwrap /usr/bin/bwrap`:
+
+```text
+approval-ready
+approval-result {"cases":[...],"counts":{"cases":253,"differences":0,"unrecognized":0,"mounted":60},...}
+PASS approval: cases=253 differences=0 unrecognized=0 mounted=60 mounted-evidence=available
+exit 0
+```
+
+Observed 2026-12-02 on Linux x64 with bubblewrap 0.11.1: exactly this verdict line in 6 s, and the launcher removed both folders. Red cases: `--bwrap cli/test/fixtures/omp-qualify/bwrap-exit-1` prints `UNAVAILABLE approval: bwrap exited 1 before the readiness line`, and `--bwrap cli/test/fixtures/omp-qualify/bwrap-no-isolation`, which runs the inner driver on the host, prints `UNAVAILABLE approval: home canary: …`; both exit 3 with no `approval-ready` line and no omp session.
 
 ### The `talk` mode
 

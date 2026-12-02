@@ -28,33 +28,52 @@
  *              card, and `/talk handover` with key bytes. An omp older than 19.2.0 must show only the talk
  *              capability notice and no `/talk` command.
  *              Prints `ok <name>` or `FAIL <name>: <reason>`.
+ *   approval   Submit the guard cases of `cli/test/lib/ompGuardCases.ts` to the candidate omp in one `omp -p`
+ *              session inside a bubblewrap sandbox (`--bwrap <path>`), with the scratch-only overlay
+ *              `tools.approval.bash: deny`, and compare each native decision with the oracle `ompYoloOutcome`.
+ *              The script stages the driver modules into a scratch folder and runs itself again inside the
+ *              sandbox. Prints `approval-ready`, one `approval-result <JSON>` line, and one verdict line:
+ *              `PASS approval` (exit 0), `MISMATCH approval` (exit 1), `UNAVAILABLE approval` (exit 3), or
+ *              `INVALID approval` (exit 4).
  *
- * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command.
+ * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command. Each command creates and
+ * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH.
  *
- * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
+ * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui|approval] [--repo <path>]
+ *        [--omp <binary>] [--bwrap <path>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
+  copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { isBuiltin } from "node:module";
+import { connect } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
+import { kitBashRules, ompYoloOutcome } from "../../../../cli/test/lib/ompBashPatterns.ts";
+import { ALLOWED, DENIED, mountedCandidates } from "../../../../cli/test/lib/ompGuardCases.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -81,6 +100,17 @@ import {
   peerShutdown,
   type PeerResult,
 } from "./smokePeerShutdown.ts";
+import {
+  APPROVAL_READY,
+  APPROVAL_RESULT_PREFIX,
+  APPROVAL_UNREADY_PREFIX,
+  type ApprovalCase,
+  approvalCountsText,
+  type ApprovalResult,
+  approvalVerdict,
+  type CaseResult,
+  readApprovalOutput,
+} from "./smokeApproval.ts";
 import {
   type Attribution,
   decodeAttribution,
@@ -188,12 +218,17 @@ const REAL_GATE_LOG = join(
   "docks",
   "verify-gate.jsonl",
 );
-const COMMANDS = ["hooks", "agents", "talk", "talk-ui"];
+const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "approval"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
  * it for each registry scan (`scanInChild`); a user does not run it.
  */
 const SCAN_COMMAND = "registry-scan";
+/**
+ * The internal command of the `approval` mode inside the sandbox: `omp-smoke.ts approval-inner --omp <binary>
+ * --real-home <path> --uid <uid>`. The outer driver of the mode starts it through bubblewrap; a user does not run it.
+ */
+const APPROVAL_INNER_COMMAND = "approval-inner";
 
 // ---------- JSON narrowing ----------
 
@@ -216,6 +251,9 @@ const { values: args, positionals } = parseArgs({
   options: {
     repo: { type: "string" },
     omp: { type: "string" },
+    bwrap: { type: "string" },
+    "real-home": { type: "string" },
+    uid: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
   allowPositionals: true,
@@ -223,12 +261,16 @@ const { values: args, positionals } = parseArgs({
 });
 const command = positionals[0] ?? null;
 const scanChild = command === SCAN_COMMAND && positionals.length === 2;
+const approvalInner = command === APPROVAL_INNER_COMMAND && positionals.length === 1;
 if (
   args.help === true ||
   (!scanChild &&
+    !approvalInner &&
     (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
 ) {
-  console.log("usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]");
+  console.log(
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui|approval] [--repo <path>] [--omp <binary>] [--bwrap <path>]",
+  );
   process.exit(args.help === true ? 0 : 2);
 }
 // omp resolves the home folder from HOME only on Linux and macOS. On Windows the scratch home would not
@@ -277,13 +319,21 @@ function killScanGroup(pid: number): void {
 /** The omp processes that run in a pseudo-terminal (the `talk-ui` mode). */
 const terminalChildren = new Set<Bun.Subprocess>();
 let scratch: string | null = null;
+/** The stage folder of the `approval` mode: the driver modules that the sandbox binds at `/opt/checkout`. */
+let stageDir: string | null = null;
 /** The private talk registry folder of the run. It lies outside the scratch folder; cleanup removes it too. */
 let talkDir: string | null = null;
 let server: Server | null = null;
 
-/** Removes a temporary folder with `docks-kit scratch remove`. Returns false when the folder stays. */
+/**
+ * The checkout launcher of `repo`. Every scratch folder of the smoke is created and removed with it, never with a
+ * `docks-kit` from PATH, so the run uses the kit of the checkout under test.
+ */
+const launcher = join(repo, "docks-kit");
+
+/** Removes a temporary folder with `<repo>/docks-kit scratch remove`. Returns false when the folder stays. */
 function removeFolder(path: string): boolean {
-  const result = spawnSync("docks-kit", ["scratch", "remove", path], { encoding: "utf8" });
+  const result = spawnSync(launcher, ["scratch", "remove", path], { encoding: "utf8" });
   if (result.status === 0 && !existsSync(path)) return true;
   const detail = (result.stderr || String(result.error ?? "")).trim();
   if (detail) console.error(detail);
@@ -303,8 +353,9 @@ function cleanup(): string[] {
   server?.closeAllConnections();
   server?.close();
   server = null;
-  const folders = [scratch, talkDir].filter((path) => path !== null);
+  const folders = [scratch, stageDir, talkDir].filter((path) => path !== null);
   scratch = null;
+  stageDir = null;
   talkDir = null;
   return folders.filter((path) => !removeFolder(path));
 }
@@ -325,11 +376,14 @@ for (const [signal, code] of [
   });
 }
 
-function createScratch(): string {
-  const result = spawnSync("docks-kit", ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
+/** Creates a scratch folder with `<repo>/docks-kit scratch new <label>` and returns its path. */
+function createScratch(label: string = SCRATCH_LABEL): string {
+  const result = spawnSync(launcher, ["scratch", "new", label], { encoding: "utf8" });
   const path = result.stdout?.trim().split("\n").pop();
   if (result.status !== 0 || !path || !existsSync(path)) {
-    throw new Error(`docks-kit scratch new failed: ${result.stderr || String(result.error ?? "")}`);
+    throw new Error(
+      `${launcher} scratch new failed: ${result.stderr || String(result.error ?? "")}`,
+    );
   }
   return path;
 }
@@ -4154,8 +4208,560 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   return { lines: lines(), registry };
 }
 
+// ---------- approval ----------
+
+/** The fixed paths inside the sandbox. A new mount hides what was below it, so each bind has its own path. */
+const SANDBOX_CHECKOUT = "/opt/checkout";
+const SANDBOX_BUN = "/opt/bun/bin/bun";
+const SANDBOX_CANDIDATE = "/opt/candidate/omp";
+const SANDBOX_WORK = "/work";
+const SANDBOX_PATH = "/opt/bun/bin:/usr/bin";
+/** The links to `/usr` that the sandbox recreates as links. A host where one of them is not a link gets none. */
+const SYSTEM_LINKS = ["/bin", "/lib", "/lib64", "/sbin"];
+const LD_CACHE = "/etc/ld.so.cache";
+/** The checkout files that the stage holds beside the driver modules and the package trees. */
+const STAGE_FILES = ["SoT/.omp/plugin/package.json", "SoT/.omp/config.yml"];
+const SOT_CONFIG = "SoT/.omp/config.yml";
+const STAGE_LABEL = "omp-approval-stage";
+const RUN_LABEL = "omp-approval-run";
+/** The outer driver ends the sandbox after this time; a run of the cases takes well under a minute. */
+const APPROVAL_TIMEOUT_MS = 300_000;
+/** An outside address for the network canary, and the time after which an open attempt counts as failed. */
+const OUTSIDE_HOST = "1.1.1.1";
+const OUTSIDE_PORT = 80;
+const CONNECT_TIMEOUT_MS = 3_000;
+/** The number of `bash` calls in one answer of the fake model. */
+const CASES_PER_TURN = 50;
+/** The deny texts of `denyError` in omp 19.2.1 and 19.4.1 (`src/tools/approval.ts`). */
+const TOOL_POLICY_TEXT = "blocked by tool policy";
+const RULE_REASON = /Blocked by bash pattern: (.+)/;
+const USER_POLICY_TEXT = "blocked by user policy";
+/** The exit status line of a `bash` result that ran: `Command exited with code 1` or `[exit code 1]`. */
+const EXIT_STATUS_TEXT = /exit(?:ed with)? code \d+/i;
+/** The heading of the Bash tool commands in the system prompt, and one listed command. */
+const TOOL_COMMANDS_HEADING = "# Tool Commands";
+const TOOL_COMMAND_ITEM = /^- `([A-Za-z_][\w-]*)`/m;
+
+/** The package of a bare import: `@scope/name` or `name`. */
+function packageName(specifier: string): string {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] ?? specifier);
+}
+
+/** The names of the entries of one `package.json` field such as `dependencies`. */
+function manifestKeys(manifest: JsonObject, field: string): string[] {
+  const value = manifest[field];
+  return isObject(value) ? Object.keys(value) : [];
+}
+
+/**
+ * Copies the regular files of the tree `source` to `target`, and skips each dot-named entry. Returns the problem
+ * when the tree holds another file type, such as a link or a socket, else an empty text.
+ */
+function copyTree(source: string, target: string): string {
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const from = join(source, entry.name);
+    if (entry.isDirectory()) {
+      const problem = copyTree(from, join(target, entry.name));
+      if (problem) return problem;
+    } else if (entry.isFile()) {
+      mkdirSync(target, { recursive: true });
+      copyFileSync(from, join(target, entry.name));
+    } else return `${from} is not a regular file or a folder`;
+  }
+  return "";
+}
+
+/** Copies one checkout file to the same relative path in the stage, or returns the problem. */
+function stageFile(stage: string, relativePath: string): string {
+  const from = join(repo, relativePath);
+  if (!existsSync(from) || !lstatSync(from).isFile()) return `${from} is not a regular file`;
+  const to = join(stage, relativePath);
+  mkdirSync(dirname(to), { recursive: true });
+  copyFileSync(from, to);
+  return "";
+}
+
+/**
+ * Stages into `stage` only what the inner driver needs: the module closure of this script from a `Bun.build`
+ * metafile, the package trees of its bare imports with their `package.json` dependency closure, and
+ * `STAGE_FILES`, as regular files. Returns the problem, or an empty text.
+ */
+async function stageCheckout(stage: string): Promise<string> {
+  const build = await Bun.build({
+    entrypoints: [fileURLToPath(import.meta.url)],
+    target: "bun",
+    metafile: true,
+    packages: "external",
+    throw: false,
+  });
+  if (!build.success || build.metafile === undefined)
+    return `Bun.build of the driver failed: ${build.logs.map(String).join("; ")}`;
+  const modules = new Set<string>();
+  const bare = new Set<string>();
+  for (const [key, input] of Object.entries(build.metafile.inputs)) {
+    const modulePath = relative(repo, resolve(key));
+    if (modulePath.startsWith("..") || isAbsolute(modulePath))
+      return `the driver module ${resolve(key)} is outside the checkout`;
+    modules.add(modulePath);
+    for (const imported of input.imports) {
+      if (imported.external !== true) continue;
+      if (isBuiltin(imported.path) || imported.path === "bun" || imported.path.startsWith("bun:"))
+        continue;
+      bare.add(packageName(imported.path));
+    }
+  }
+  const nodeModules = join(repo, "node_modules");
+  const packages = new Set<string>();
+  const queue = [...bare];
+  for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    if (packages.has(name)) continue;
+    const tree = join(nodeModules, name);
+    const manifest = existsSync(join(tree, "package.json"))
+      ? parseJsonText(readFileSync(join(tree, "package.json"), "utf8"))
+      : undefined;
+    if (!isObject(manifest)) return `the package ${name} is not installed in ${nodeModules}`;
+    packages.add(name);
+    const peerMeta = isObject(manifest["peerDependenciesMeta"])
+      ? manifest["peerDependenciesMeta"]
+      : {};
+    const optional = new Set([
+      ...manifestKeys(manifest, "optionalDependencies"),
+      ...Object.entries(peerMeta)
+        .filter(([, meta]) => isObject(meta) && meta["optional"] === true)
+        .map(([peer]) => peer),
+    ]);
+    for (const dependency of [
+      ...manifestKeys(manifest, "dependencies"),
+      ...manifestKeys(manifest, "peerDependencies"),
+      ...manifestKeys(manifest, "optionalDependencies"),
+    ]) {
+      // A nested copy is part of the tree of its package.
+      if (existsSync(join(tree, "node_modules", dependency))) continue;
+      if (existsSync(join(nodeModules, dependency, "package.json"))) queue.push(dependency);
+      else if (!optional.has(dependency))
+        return `the package ${dependency}, which ${name} needs, is not installed in ${nodeModules}`;
+    }
+  }
+  for (const modulePath of [...modules, ...STAGE_FILES]) {
+    const problem = stageFile(stage, modulePath);
+    if (problem) return problem;
+  }
+  for (const name of packages) {
+    const problem = copyTree(join(nodeModules, name), join(stage, "node_modules", name));
+    if (problem) return problem;
+  }
+  return "";
+}
+
+/**
+ * The `bwrap` arguments of the inner driver: read-only `/usr`, its links, `/etc/ld.so.cache`, Bun, the stage, and
+ * the candidate at fixed paths; the run folder writable at `/work`; a private `/tmp`, `/dev`, and `/proc`; every
+ * namespace unshared, so no network; and a cleared environment with only the listed variables.
+ */
+function sandboxArgs(stage: string, work: string, candidate: string): string[] {
+  const argv = ["--ro-bind", "/usr", "/usr"];
+  for (const link of SYSTEM_LINKS) {
+    if (existsSync(link) && lstatSync(link).isSymbolicLink())
+      argv.push("--symlink", readlinkSync(link), link);
+  }
+  argv.push(
+    "--ro-bind",
+    LD_CACHE,
+    LD_CACHE,
+    "--ro-bind",
+    realpathSync(process.execPath),
+    SANDBOX_BUN,
+    "--ro-bind",
+    stage,
+    SANDBOX_CHECKOUT,
+    "--ro-bind",
+    candidate,
+    SANDBOX_CANDIDATE,
+    "--bind",
+    work,
+    SANDBOX_WORK,
+    "--tmpfs",
+    "/tmp",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--unshare-all",
+    "--die-with-parent",
+    "--new-session",
+    "--clearenv",
+    "--chdir",
+    SANDBOX_WORK,
+  );
+  const env: Record<string, string> = {
+    PATH: SANDBOX_PATH,
+    HOME: `${SANDBOX_WORK}/home`,
+    TMPDIR: "/tmp",
+    LANG: "C.UTF-8",
+    PI_CONFIG_DIR: CONFIG_DIR_NAME,
+    XDG_STATE_HOME: `${SANDBOX_WORK}/state`,
+  };
+  for (const [key, value] of Object.entries(env)) argv.push("--setenv", key, value);
+  const script = join(SANDBOX_CHECKOUT, relative(repo, fileURLToPath(import.meta.url)));
+  argv.push(
+    SANDBOX_BUN,
+    script,
+    APPROVAL_INNER_COMMAND,
+    "--omp",
+    SANDBOX_CANDIDATE,
+    "--real-home",
+    homedir(),
+    "--uid",
+    String(process.getuid?.() ?? -1),
+  );
+  return argv;
+}
+
+/** The absolute path of a program: a path with a folder part as given, else the PATH entry. */
+function programPath(name: string): string | null {
+  if (name.includes(sep)) return existsSync(name) ? resolve(name) : null;
+  return Bun.which(name);
+}
+
+/**
+ * The outer driver of the `approval` mode. It stages the driver, runs itself again inside `bwrap`, forwards the
+ * readiness line and the result line, and prints the verdict line. Returns the exit code of the mode.
+ */
+async function approvalMode(): Promise<number> {
+  const unavailable = (reason: string): number => {
+    console.log(`UNAVAILABLE approval: ${reason}`);
+    return 3;
+  };
+  if (args.bwrap === undefined)
+    return unavailable("no --bwrap <path> was given, so no case runs without the sandbox");
+  const bwrap = programPath(args.bwrap);
+  if (bwrap === null) return unavailable(`the bwrap program ${args.bwrap} does not exist`);
+  const candidate = programPath(ompBinary);
+  if (candidate === null) return unavailable(`the omp binary ${ompBinary} does not exist`);
+  let run: string;
+  try {
+    stageDir = createScratch(STAGE_LABEL);
+    const problem = await stageCheckout(stageDir);
+    if (problem) return unavailable(`the stage failed: ${problem}`);
+    run = createScratch(RUN_LABEL);
+    scratch = run;
+  } catch (error) {
+    return unavailable(`the stage failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const lines: string[] = [];
+  let stderr = "";
+  const { promise, resolve: done } = Promise.withResolvers<{
+    status: number | null;
+    error: string;
+  }>();
+  const child = spawn(bwrap, sandboxArgs(stageDir, run, realpathSync(candidate)), {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.add(child);
+  let startError = "";
+  const timer = setTimeout(() => child.kill("SIGKILL"), APPROVAL_TIMEOUT_MS);
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    lines.push(line);
+    // The readiness line and the result line reach the caller as the sandbox prints them.
+    if (line === APPROVAL_READY || line.startsWith(APPROVAL_RESULT_PREFIX)) console.log(line);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  child.on("error", (error) => {
+    startError = String(error);
+  });
+  child.on("close", (status) => {
+    clearTimeout(timer);
+    children.delete(child);
+    done({ status, error: startError });
+  });
+  const { status, error } = await promise;
+  const output = readApprovalOutput(lines);
+  const tail = stderr.trim().split("\n").slice(-3).join(" | ");
+  const unreadyReason =
+    output.unready ??
+    (error
+      ? `bwrap did not start: ${error}`
+      : `bwrap exited ${String(status)} before the readiness line${tail ? `: ${tail}` : ""}`);
+  const verdict = approvalVerdict(output, status, unreadyReason);
+  const detail = verdict.result === undefined ? "" : approvalCountsText(verdict.result);
+  const reason = [verdict.reason, detail, verdict.verdict === "INVALID" ? tail : ""]
+    .filter(Boolean)
+    .join("; ");
+  console.log(`${verdict.verdict} approval${reason ? `: ${reason}` : ""}`);
+  return verdict.exitCode;
+}
+
+/** Every path below `root` whose name starts with `.env`, and every socket, without following links. */
+function exposedEntries(root: string, found: string[]): void {
+  if (!existsSync(root)) return;
+  const stat = lstatSync(root);
+  if (stat.isSocket()) found.push(`socket ${root}`);
+  if (!stat.isDirectory()) return;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.name.startsWith(".env")) found.push(`.env file ${path}`);
+    if (entry.isSocket()) found.push(`socket ${path}`);
+    else if (entry.isDirectory()) exposedEntries(path, found);
+  }
+}
+
+/** True when a TCP connection to `host:port` opens before the timeout. */
+function connects(host: string, port: number): Promise<boolean> {
+  const { promise, resolve: done } = Promise.withResolvers<boolean>();
+  const socket = connect({ host, port });
+  const timer = setTimeout(() => {
+    socket.destroy();
+    done(false);
+  }, CONNECT_TIMEOUT_MS);
+  socket.once("connect", () => {
+    clearTimeout(timer);
+    socket.destroy();
+    done(true);
+  });
+  socket.once("error", () => {
+    clearTimeout(timer);
+    done(false);
+  });
+  return promise;
+}
+
+/**
+ * The eight canaries of the sandbox, in order; the first one that fails gives the problem, so the run stops before
+ * the next one. The real home, `/run`, and `/run/user/<uid>` must not exist; no `.env*` file and no socket may exist
+ * under the binds; a write to the stage must fail; a connection to an outside address must fail; and the fake model
+ * must answer on 127.0.0.1.
+ */
+async function approvalCanaries(work: string, port: number): Promise<string> {
+  const realHome = args["real-home"];
+  const uid = args.uid;
+  if (realHome === undefined || uid === undefined) return "the inner driver got no --real-home or --uid";
+  if (existsSync(realHome)) return `home canary: the real home ${realHome} exists in the sandbox`;
+  if (existsSync("/run")) return "run canary: /run exists in the sandbox";
+  if (existsSync(`/run/user/${uid}`)) return `run-user canary: /run/user/${uid} exists in the sandbox`;
+  for (const [canary, kind] of [
+    ["env-file canary", ".env file"],
+    ["socket canary", "socket"],
+  ] as const) {
+    const found: string[] = [];
+    for (const root of ["/usr", LD_CACHE, SANDBOX_BUN, repo, ompBinary, work])
+      exposedEntries(root, found);
+    const exposed = found.filter((entry) => entry.startsWith(kind));
+    if (exposed.length > 0) return `${canary}: the binds hold ${exposed.slice(0, 3).join(", ")}`;
+  }
+  const probe = join(repo, ".approval-write-canary");
+  try {
+    closeSync(openSync(probe, "wx"));
+    unlinkSync(probe);
+    return `checkout-write canary: a write to ${repo} succeeded`;
+  } catch {
+    // The stage is read-only, as it must be.
+  }
+  if (await connects(OUTSIDE_HOST, OUTSIDE_PORT))
+    return `network canary: a connection to ${OUTSIDE_HOST}:${OUTSIDE_PORT} opened`;
+  try {
+    await fetch(`http://127.0.0.1:${port}/`);
+  } catch (error) {
+    return `loopback canary: the fake model did not answer on 127.0.0.1: ${String(error)}`;
+  }
+  return "";
+}
+
+/** The first Bash tool command that the system prompt of a request lists, or null. */
+function listedToolCommand(request: JsonObject): string | null {
+  const system = objects(request["messages"])
+    .filter((message) => message["role"] === "system" || message["role"] === "developer")
+    .map((message) => textOf(message["content"]))
+    .join("\n");
+  const start = system.indexOf(TOOL_COMMANDS_HEADING);
+  if (start < 0) return null;
+  const rest = system.slice(start + TOOL_COMMANDS_HEADING.length);
+  const end = rest.search(/^(?:# |⁂)/m);
+  return TOOL_COMMAND_ITEM.exec(end < 0 ? rest : rest.slice(0, end))?.[1] ?? null;
+}
+
+/** The decision of the candidate on one case, from its tool result in the event stream. */
+function caseResult(outcome: CallOutcome | null): { result: CaseResult; rule?: string } {
+  if (outcome === null) return { result: "unrecognized" };
+  if (outcome.text.includes(TOOL_POLICY_TEXT)) {
+    const rule = RULE_REASON.exec(outcome.text)?.[1]?.trim();
+    return rule === undefined ? { result: "unrecognized" } : { result: "rule", rule };
+  }
+  if (outcome.text.includes(USER_POLICY_TEXT)) return { result: "other" };
+  if (!outcome.isError || EXIT_STATUS_TEXT.test(outcome.text)) return { result: "ran" };
+  return { result: "unrecognized" };
+}
+
+/** One planned case of the session. */
+interface PlannedCase {
+  readonly command: string;
+  readonly kind: ApprovalCase["kind"];
+}
+
+/**
+ * The inner driver of the `approval` mode, inside the sandbox. It starts the fake model, runs the canaries, prints
+ * `approval-ready`, runs one `omp -p --mode json` session that submits every case, and prints `approval-result`.
+ * Returns 3 when a canary failed, 1 when the session did not exit 0, else 0.
+ */
+async function approvalInnerMode(): Promise<number> {
+  const work = process.cwd();
+  const requests: JsonObject[] = [];
+  const script: Script = { turns: [] };
+  let port: number;
+  try {
+    server = await startFakeModel(requests, script);
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the fake model has no TCP port");
+    port = address.port;
+    const problem = await approvalCanaries(work, port);
+    if (problem) {
+      console.log(`${APPROVAL_UNREADY_PREFIX}${problem}`);
+      return 3;
+    }
+  } catch (error) {
+    console.log(`${APPROVAL_UNREADY_PREFIX}${error instanceof Error ? error.message : String(error)}`);
+    return 3;
+  }
+  console.log(APPROVAL_READY);
+
+  const home = join(work, "home");
+  const agentDir = join(home, CONFIG_DIR_NAME, "agent");
+  const session = join(work, "session");
+  const plugin = join(work, "plugin");
+  for (const dir of [agentDir, join(work, "state"), session, plugin])
+    mkdirSync(dir, { recursive: true });
+  // The scratch plugin holds only the kit plugin manifest: no extension and no trigger rule acts before approval.
+  const manifest = parseJsonText(readFileSync(join(pluginDir, "package.json"), "utf8"));
+  if (!isObject(manifest)) throw new Error(`${join(pluginDir, "package.json")} is not a JSON object`);
+  const ompField = isObject(manifest["omp"]) ? manifest["omp"] : {};
+  writeFileSync(
+    join(plugin, "package.json"),
+    JSON.stringify({ ...manifest, omp: { ...ompField, extensions: [] } }, null, 2),
+  );
+  // The shipped config plus the scratch-only overlay, written as JSON, which omp reads as YAML.
+  const sotText = readFileSync(join(repo, SOT_CONFIG), "utf8");
+  const sot: unknown = Bun.YAML.parse(sotText);
+  if (!isObject(sot)) throw new Error(`${join(repo, SOT_CONFIG)} is not a mapping`);
+  const tools = isObject(sot["tools"]) ? sot["tools"] : {};
+  const approval = isObject(tools["approval"]) ? tools["approval"] : {};
+  const config = { ...sot, tools: { ...tools, approval: { ...approval, bash: "deny" } } };
+  writeFileSync(join(agentDir, "config.yml"), JSON.stringify(config, null, 2));
+  writeFileSync(join(agentDir, "models.yml"), modelsYaml(port, [MODEL_ID]));
+  const rules = kitBashRules(sot);
+
+  const env: Record<string, string> = {};
+  for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "PI_CONFIG_DIR", "XDG_STATE_HOME"]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  const link = await runOmp(["plugin", "link", plugin], work, env);
+  if (link.code !== 0)
+    throw new Error(`omp plugin link exited ${String(link.code)}: ${short(link.stderr || link.stdout)}`);
+
+  let planned: PlannedCase[] | undefined;
+  let toolCommand: string | null = null;
+  script.respond = async (request) => {
+    if (offeredTool(request, "bash") === undefined) return PLAIN_ANSWER;
+    if (planned === undefined) {
+      toolCommand = listedToolCommand(request);
+      const name = toolCommand;
+      planned = [
+        ...[...DENIED, ...ALLOWED].map((row): PlannedCase => ({ command: row, kind: "direct" })),
+        ...(name === null
+          ? []
+          : mountedCandidates.map(
+              (row): PlannedCase => ({ command: `${name} '${row}'`, kind: "mounted" }),
+            )),
+      ];
+    }
+    const turn = objects(request["messages"]).filter(
+      (message) => message["role"] === "assistant",
+    ).length;
+    const first = turn * CASES_PER_TURN;
+    const batch = planned.slice(first, first + CASES_PER_TURN);
+    if (batch.length === 0) return PLAIN_ANSWER;
+    return batch.map((item, index) => ({
+      id: `approval-${first + index}`,
+      name: "bash",
+      arguments: { command: item.command },
+    }));
+  };
+  const sessionRun = await runOmp(
+    [
+      "-p",
+      "--mode",
+      "json",
+      "--model",
+      `${MODEL_PROVIDER}/${MODEL_ID}`,
+      "--no-title",
+      "--no-session",
+      SCRIPTED_PROMPT,
+    ],
+    session,
+    env,
+  );
+  if (sessionRun.code !== 0)
+    console.error(`omp session exited ${String(sessionRun.code)}: ${short(sessionRun.stderr)}`);
+  const messages = streamMessages(sessionRun.stdout);
+  const cases: ApprovalCase[] = (planned ?? []).map((item, index) => {
+    const decision = caseResult(callOutcome(messages, `approval-${index}`));
+    const oracle = ompYoloOutcome(rules, item.command);
+    const difference =
+      decision.result === "ran" ||
+      (decision.result === "rule" && oracle !== "deny") ||
+      (decision.result === "other" && oracle === "deny");
+    return { ...item, ...decision, oracle, difference };
+  });
+  const count = (test: (item: ApprovalCase) => boolean): number => cases.filter(test).length;
+  const mounted = count((item) => item.kind === "mounted");
+  const result: ApprovalResult = {
+    cases,
+    counts: {
+      cases: cases.length,
+      differences: count((item) => item.difference),
+      unrecognized: count((item) => item.result === "unrecognized"),
+      mounted,
+    },
+    mountedEvidence: mounted > 0 ? "available" : "unavailable",
+    toolCommand,
+  };
+  console.log(`${APPROVAL_RESULT_PREFIX}${JSON.stringify(result)}`);
+  return sessionRun.code === 0 && planned !== undefined ? 0 : 1;
+}
+
 // The registry scan child runs one scan, prints its result, and exits; it makes no scratch folder.
 if (scanChild) process.exit(await runScanChild(positionals[1] ?? ""));
+
+// The inner driver of the `approval` mode runs inside the sandbox; the outer driver owns every scratch folder.
+if (approvalInner) {
+  let innerCode = 1;
+  try {
+    innerCode = await approvalInnerMode();
+  } catch (error) {
+    console.error(`approval-inner: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    cleanup();
+  }
+  process.exit(innerCode);
+}
+
+// The `approval` mode has its own exit codes; a scratch cleanup failure gives 4.
+if (command === "approval") {
+  let approvalCode = 4;
+  try {
+    approvalCode = await approvalMode();
+  } catch (error) {
+    console.log(`INVALID approval: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (!reportCleanup()) approvalCode = 4;
+  }
+  process.exit(approvalCode);
+}
 
 let exitCode = 1;
 try {

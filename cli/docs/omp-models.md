@@ -128,6 +128,20 @@ omp 19.2.0 was not checked: running another omp release against a home that a
 live session uses rewrites its databases, and the check needs the provider
 logins of that home. So the floor is 19.2.1.
 
+`bun cli/scripts/omp-qualify.ts` (topic `toolchain`) runs the catalog check
+without credentials. It runs `omp models --json` in an empty control home and
+then with the shipped `config.yml` and `models.yml`. A control that fails is
+`invalid`, and a shipped run that fails or prints a new `config.yml` or
+`models.yml` line is a mismatch (`config-rejected`). Each selector is `exact`
+(the row exists and the role level is in the `thinking` ladder that the
+shipped `models.yml` sets), `mismatch` (the provider has rows, but not this id
+or level), or `unavailable` (no row of the provider: a missing login). A home
+without logins has no `anthropic` or `openai-codex` rows, so those selectors
+are always `unavailable` there, and `unavailable` is never a pass. A pin needs
+`exact` for every required selector: get those rows from a logged-in catalog
+of the same release, with the same shipped `config.yml` and `models.yml` that
+sync deployed.
+
 What omp's settings catalog establishes about these roles:
 
 - `cycleOrder` lists the roles the model switcher cycles. `fable` is the

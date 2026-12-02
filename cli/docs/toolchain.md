@@ -63,3 +63,49 @@ Set `GITHUB_TOKEN` or `GH_TOKEN` to raise the GitHub rate limit. Successful
 lookups cache for 24 hours in `~/.docks-kit/kit.db`; `--refresh` bypasses the
 cache. The report never installs anything and never edits a pin. A failed
 lookup prints `lookup failed: <reason>` and the command still exits 0.
+
+## Qualify an omp release before a pin change
+
+Run this command from a checkout on Linux or macOS before a plan raises the
+omp `verified` pin. It tests one omp release binary against the kit and needs
+no login, no model call, and no live omp home:
+
+```text
+bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--bwrap <path>]
+  [--checks <list>] [--no-talk] [--report <file>]
+```
+
+Check `version` runs first: `<binary> --version` must print `omp/<x.y.z>`.
+When it fails, no other check runs. `--checks` selects a comma-separated
+subset of the other checks. Each check runs omp in a disposable home in a
+scratch folder that the checkout launcher `./docks-kit` creates and removes.
+
+| Check | What it compares |
+|-------|------------------|
+| `config` | Each value of the shipped `config.yml` with its effective value in unscoped `config list --json`, with `config.yml` and `models.yml` written as a first sync writes them. A SoT key without a setting id is a mismatch. The report keeps the `--scope global` listing as evidence of the global layer only. |
+| `rules` | Each trigger case of `cli/test/lib/ompTriggerCases.ts` through `ttsr test --rule` of its rule file. |
+| `discovery` | The first wrong and the first correct case of each rule through `ttsr test` without `--rule`, with the kit plugin linked: each kit rule must come from the linked plugin. |
+| `catalog` | `models --json` in an empty control home, then with the shipped `config.yml` and `models.yml`, for each selector of `modelRoles` and `retry.fallbackChains` (no `web/` entries). |
+| `approval` | The `approval` mode of verify flow V6: the guard cases of `cli/test/lib/ompGuardCases.ts` in a bubblewrap sandbox. Without `--bwrap`, the check is unavailable and no case runs. |
+| `smoke` | The V6 load, `hooks`, `agents`, `talk`, and `talk-ui` modes. `--no-talk` makes the two talk modes unavailable. |
+
+The command prints one summary line per check (`PASS`, `MISMATCH`,
+`UNAVAILABLE`, or `INVALID`, the check name, and its counts) and
+`launcher ./docks-kit <version>`. Printed text shows the checkout, scratch,
+and home paths as `<checkout>`, `<scratch>`, and `<home>`. The `--report`
+file keeps full paths, each detail, and an `effective` map of setting id to
+value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
+or an invalid result, 2 on a usage error or on Windows, and 3 when every
+other check passes and one or more checks are unavailable. Exit 3 is not a
+pass.
+
+The `approval` check needs bubblewrap (`bwrap`) on a Linux host that permits
+unprivileged user namespaces and Unix sockets. On macOS, and on a Linux host
+without them, the check reports `UNAVAILABLE approval`.
+
+The catalog check runs without credentials, so a home without logins has no
+`anthropic` or `openai-codex` rows: those selectors are `unavailable`, and the
+check cannot show that they exist. A pin needs `exact` for every required
+selector. Get those rows from a logged-in catalog of the same release with the
+same shipped `config.yml` and `models.yml` that sync deployed (topic
+`omp-models`).

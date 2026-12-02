@@ -53,6 +53,36 @@ export interface OmpBashRule {
   readonly approval: OmpApproval;
 }
 
+function isApproval(value: unknown): value is OmpApproval {
+  return value === "allow" || value === "prompt" || value === "deny";
+}
+
+/**
+ * The `bash.patterns` list of a parsed omp `config.yml`, in order. Throws on a
+ * config without the list and on an entry without a string `match` and a known
+ * `approval`. The caller parses the YAML, so this module needs no YAML package.
+ */
+export function kitBashRules(config: unknown): Array<OmpBashRule> {
+  const bash =
+    typeof config === "object" && config !== null && "bash" in config ? config.bash : undefined;
+  const patterns =
+    typeof bash === "object" && bash !== null && "patterns" in bash ? bash.patterns : undefined;
+  if (!Array.isArray(patterns)) throw new Error("config.yml declares no bash.patterns list");
+  return patterns.map((rule: unknown) => {
+    if (
+      typeof rule !== "object" ||
+      rule === null ||
+      !("match" in rule) ||
+      typeof rule.match !== "string" ||
+      !("approval" in rule) ||
+      !isApproval(rule.approval)
+    ) {
+      throw new Error(`malformed bash.patterns entry: ${JSON.stringify(rule)}`);
+    }
+    return { match: rule.match, approval: rule.approval };
+  });
+}
+
 const SHELL_CONTROL = /[\n\r;&|<>`$()]/u;
 const REINTERPRETED_ARGUMENT = /(?:^|[ \t])(?:-[^- \t]*[ce]|--(?:command|eval))(?:[= \t]|$)/u;
 
