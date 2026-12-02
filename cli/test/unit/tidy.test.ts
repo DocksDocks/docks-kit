@@ -1110,8 +1110,9 @@ describe("applyTidy", () => {
  * publishes its pid record before the CLI entry runs. A signal case asks the
  * CLI to raise SIGTERM on itself through the request file that the preload
  * watches; the test itself signals no process. The CLI then stops its
- * running child with SIGTERM. Each stub run holds a ticket in the root while
- * it runs and renames it to its exit record on every exit path. A waiting
+ * running child with SIGTERM to its process group. Each stub run holds a
+ * ticket in the root while it runs and renames it to its exit record on
+ * every exit path. A waiting
  * stub reads the pid record of its CLI once and ends on its own once that CLI
  * is gone, once the teardown writes the release file of the root, or after a
  * hard lifetime past every bound of the case. On the SIGTERM of its CLI it
@@ -1215,7 +1216,11 @@ function makeFixture(): Fixture {
  * A POSIX stub `name` whose sh `body` runs while it holds a ticket of the
  * root. `before` runs first, without a ticket, for a branch that hands the
  * run to another program with `exec`. Every path is quoted, and the exit trap
- * calls a function, so a path may hold any character.
+ * calls a function, so a path may hold any character. From its ticket to its
+ * exit the stub ignores SIGHUP, SIGINT, and SIGTERM: the stop of its CLI
+ * signals the whole group, which would otherwise end the shell after it took
+ * the ticket but before its exit trap was set, or end the `mv` of that trap,
+ * and leave the ticket. A `body` therefore ends on its own, at once.
  */
 function writeShStub(fixture: Fixture, name: string, body: string, before = ""): void {
   const path = join(fixture.stubs, name);
@@ -1223,6 +1228,7 @@ function writeShStub(fixture: Fixture, name: string, body: string, before = ""):
     path,
     `#!/bin/sh
 ${before}
+trap '' HUP INT TERM
 ticket=${shQuote(join(fixture.tickets, name))}-$$
 record=${shQuote(join(fixture.records, name))}-$$.exited
 if ! (set -C; : > "$ticket") 2>/dev/null; then exit 1; fi
