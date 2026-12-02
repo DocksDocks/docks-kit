@@ -13,6 +13,7 @@ import type {
   BashToolCallEvent,
   BashToolResultEvent,
   EditToolResultEvent,
+  ExtensionAPI,
   ExtensionContext,
   ExtensionFactory,
   SessionStopEvent,
@@ -61,7 +62,11 @@ export type ConsumedEventFields = [
   Holds<Same<BashToolCallEvent["toolName"], "bash">>,
   Holds<Same<BashToolCallEvent["toolCallId"], string>>,
   Holds<Same<BashToolCallEvent["input"]["command"], string>>,
-  Holds<Same<BashToolCallEvent["input"]["cwd"], string | undefined>>,
+  Holds<Same<BashToolCallEvent["input"]["name"], string | undefined>>,
+  // The bash call has no folder input, so each command starts in the session folder.
+  Holds<Same<"cwd" extends keyof BashToolCallEvent["input"] ? true : false, false>>,
+  // verify-gate.ts: the tool names of the session.
+  Holds<Same<ExtensionAPI["getActiveTools"], () => string[]>>,
   // hygiene.ts: the bash result, its output text, and its error flag.
   Holds<Same<ToolResultEvent["toolCallId"], string>>,
   Holds<Same<ToolResultEvent["input"], Record<string, unknown>>>,

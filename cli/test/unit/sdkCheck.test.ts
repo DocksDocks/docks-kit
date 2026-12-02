@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { companionPinMismatches, sdkCheck } from "../../scripts/sdk-check";
+import { approvalResult, companionPinMismatches, sdkCheck } from "../../scripts/sdk-check";
 import { tempDir } from "../lib/extensions/harness";
 
 const SDK_MANIFEST = {
@@ -59,5 +59,19 @@ describe("check:sdk", () => {
     expect(companionPinMismatches(CHECK_MANIFEST, sdkManifest)).toEqual([
       "@oh-my-pi/omptype 19.2.1, @oh-my-pi/pi-coding-agent requires undefined",
     ]);
+  });
+
+  it("passes the approval check only on exit 0 with a summary of at least one case and no difference", () => {
+    expect(approvalResult(true, "approval: 12 cases, 0 differences\n")).toEqual({
+      ok: true,
+      line: "approval: 12 cases, 0 differences",
+    });
+    expect(approvalResult(true, "")).toEqual({
+      ok: false,
+      line: "approval: the check printed no count",
+    });
+    expect(approvalResult(true, "approval: 0 cases, 0 differences\n").ok).toBe(false);
+    expect(approvalResult(true, "approval: 3 cases, 1 differences\n").ok).toBe(false);
+    expect(approvalResult(false, "approval: 12 cases, 0 differences\n").ok).toBe(false);
   });
 });

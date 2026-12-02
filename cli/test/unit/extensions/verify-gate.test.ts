@@ -87,8 +87,25 @@ async function coreCheckCommand(): Promise<CheckCommand> {
 const tempFolder = (label: string): string => tempDir(`verify-gate-${label}-`);
 
 // Run the extension factory with a fake `pi` that records each handler, and return the one `tool_call` handler.
-const toolCallHandler = (): Promise<Handler<GateResult>> =>
-  extensionHandler<GateResult>(EXTENSION, "tool_call");
+// `getActiveTools` of the fake `pi` returns `activeTools`.
+const toolCallHandler = (activeTools: ReadonlyArray<string> = []): Promise<Handler<GateResult>> =>
+  extensionHandler<GateResult>(EXTENSION, "tool_call", activeTools);
+
+// The tool names that a kit session lists as active: top-level tools and the hygiene tools.
+const SESSION_TOOLS = [
+  "read",
+  "bash",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "todo",
+  "ask",
+  "web_search",
+  "scratch_new",
+  "scratch_remove",
+  "tidy_report",
+];
 
 const sessionContext = (cwd: string, session: string): object => ({
   cwd,
@@ -101,6 +118,8 @@ interface GateCall {
   readonly command: string;
   readonly cwd?: string;
   readonly inputCwd?: string;
+  readonly name?: string;
+  readonly activeTools?: ReadonlyArray<string>;
   readonly session?: string;
   readonly toolName?: string;
   readonly ctx?: object;
@@ -108,20 +127,27 @@ interface GateCall {
 }
 
 // Drive a tool_call handler once with a bash call. `ctx` replaces the default session context, and `handler`
-// replaces a new handler. A call without `state` uses the state folder of the suite.
+// replaces a new handler. A call without `state` uses the state folder of the suite. `inputCwd` and `name`
+// become the `cwd` and `name` fields of the input.
 async function runGate({
   state = SUITE_STATE,
   mode,
   command,
   cwd = os.tmpdir(),
   inputCwd,
+  name,
+  activeTools = [],
   session = "s1",
   toolName = "bash",
   ctx = sessionContext(cwd, session),
   handler,
 }: GateCall): Promise<GateResult> {
-  const toolCall = handler ?? (await toolCallHandler());
-  const input = inputCwd === undefined ? { command } : { command, cwd: inputCwd };
+  const toolCall = handler ?? (await toolCallHandler(activeTools));
+  const input = {
+    command,
+    ...(inputCwd === undefined ? {} : { cwd: inputCwd }),
+    ...(name === undefined ? {} : { name }),
+  };
   const event = { type: "tool_call", toolName, toolCallId: "call_1", input };
   return withEnv({ XDG_STATE_HOME: state, DOCKS_VERIFY_GATE: mode }, () => toolCall(event, ctx));
 }
@@ -417,25 +443,119 @@ describe("verify-gate extension", () => {
     expect(await runGate({ state, mode: "enforce", cwd, command: stdinHeredoc })).toBe(undefined);
   });
 
-  it("input.cwd of the bash call sets the commit base folder below ctx.cwd", async () => {
-    const state = tempFolder("input-cwd");
-    const cwd = tempFolder("input-cwd-session");
+  it("a leading cd moves the commit base folder below ctx.cwd", async () => {
+    const state = tempFolder("leading-cd");
+    const cwd = tempFolder("leading-cd-session");
     const sub = path.join(cwd, "sub");
     fs.mkdirSync(sub);
     // The same file name holds no trailer in the session folder and a trailer in sub.
     fs.writeFileSync(path.join(cwd, "message.txt"), "fix: x\n\nBody only.\n");
     fs.writeFileSync(path.join(sub, "message.txt"), "fix: x\n\nVerified: bun test\n");
-    const command = "git commit -F message.txt";
-    expectDenied(await runGate({ state, mode: "enforce", cwd, command }));
-    expect(await runGate({ state, mode: "enforce", cwd, inputCwd: "sub", command })).toBe(
-      undefined,
+    expectDenied(
+      await runGate({ state, mode: "enforce", cwd, command: "git commit -F message.txt" }),
     );
-    expect(await runGate({ state, mode: "enforce", cwd, inputCwd: sub, command })).toBe(undefined);
-    // The log names the resolved base folder, not ctx.cwd.
+    expect(
+      await runGate({
+        state,
+        mode: "enforce",
+        cwd,
+        command: "cd sub && git commit -F message.txt",
+      }),
+    ).toBe(undefined);
+  });
+
+  it("a cwd field of the bash input does not move the commit base folder", async () => {
+    const state = tempFolder("input-cwd");
+    const cwd = tempFolder("input-cwd-session");
+    const sub = path.join(cwd, "sub");
+    fs.mkdirSync(sub);
+    // omp 19.3 and later give the bash tool no cwd, so the command reads message.txt of ctx.cwd.
+    fs.writeFileSync(path.join(cwd, "message.txt"), "fix: x\n\nBody only.\n");
+    fs.writeFileSync(path.join(sub, "message.txt"), "fix: x\n\nVerified: bun test\n");
+    const command = "git commit -F message.txt";
+    expectDenied(await runGate({ state, mode: "enforce", cwd, inputCwd: "sub", command }));
+    expectDenied(await runGate({ state, mode: "enforce", cwd, inputCwd: sub, command }));
+    // The log names ctx.cwd, not the cwd field.
     await runGate({ state, mode: "observe", cwd, inputCwd: "sub", command: UNVERIFIED });
     const lines = logLines(state);
     expect(lines.length).toBe(1);
-    expect(lines[0]?.cwd).toBe(sub);
+    expect(lines[0]?.cwd).toBe(cwd);
+  });
+
+  describe("a named service", () => {
+    const SERVICE_REASON =
+      "verify-gate: a named service cannot run the tool command `tidy_report`. " +
+      "Run tool commands without `name`, and start the service with a shell command.";
+
+    it.each(["off", "observe", "enforce"])(
+      "that runs a tool command is refused in %s mode",
+      async (mode) => {
+        const state = tempFolder(`service-${mode}`);
+        const call = { state, mode, name: "report", activeTools: SESSION_TOOLS };
+        expect(await runGate({ ...call, command: "tidy_report" })).toStrictEqual({
+          block: true,
+          reason: SERVICE_REASON,
+        });
+        // Each simple command counts, also after leading NAME=value words.
+        expect(await runGate({ ...call, command: "sleep 1; X=1 tidy_report" })).toStrictEqual({
+          block: true,
+          reason: SERVICE_REASON,
+        });
+        expect(logLines(state)).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["the tool command without a name", "tidy_report", undefined],
+      ["the tool command with a blank name", "tidy_report", "  "],
+      ["bash -c", "bash -c 'sleep 1'", "sleeper"],
+      ["a shell command", "bun run dev", "dev"],
+      // A case label and an array value are data, not command words.
+      ["a case label", 'case "$MODE" in serve|read) bun run dev ;; esac', "labels"],
+      [
+        "a case label after the first branch",
+        'case "$M" in a) bun run a ;; read|b) bun run b ;; esac',
+        "labels",
+      ],
+      ["an array value", "modes=(read write); bun run dev", "array"],
+      // grep is an active tool name that the rule does not check.
+      ["an excluded tool name", "grep -r todo .", "search"],
+    ])("passes %s", async (_label, command, name) => {
+      const state = tempFolder("service-pass");
+      expect(await runGate({ state, mode: "off", command, name, activeTools: SESSION_TOOLS })).toBe(
+        undefined,
+      );
+    });
+
+    it("refuses a name that the rule checks also when the session lists no active tool", async () => {
+      const state = tempFolder("service-extra");
+      expect(
+        await runGate({
+          state,
+          mode: "off",
+          command: "report_issue x",
+          name: "qa",
+          activeTools: [],
+        }),
+      ).toStrictEqual({
+        block: true,
+        reason:
+          "verify-gate: a named service cannot run the tool command `report_issue`. " +
+          "Run tool commands without `name`, and start the service with a shell command.",
+      });
+    });
+
+    it("refuses a tool command after a case branch and after an array assignment", async () => {
+      const state = tempFolder("service-after-data");
+      const call = { state, mode: "off", name: "dev", activeTools: SESSION_TOOLS };
+      expect(
+        await runGate({ ...call, command: 'case "$M" in serve) tidy_report ;; esac' }),
+      ).toStrictEqual({ block: true, reason: SERVICE_REASON });
+      expect(await runGate({ ...call, command: "modes=(read write); tidy_report" })).toStrictEqual({
+        block: true,
+        reason: SERVICE_REASON,
+      });
+    });
   });
 
   it("a context without a session id logs the session id unknown", async () => {

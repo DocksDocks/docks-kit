@@ -365,21 +365,12 @@ once.
 
 ## Why omp denies instead of asking
 
-omp has a built-in check for critical commands. For example, it flags:
+Under omp's default `tools.approvalMode: yolo`, a command that no deny rule
+matches runs without a question, in subagents too. A prompt rule would ask a
+person in the main session, but a subagent rejects every prompt, so the kit
+ships none. Only a deny rule stops a command in every session.
 
-- an `rm` with an `r` or `f` option before an absolute path;
-- `sudo rm`, also when `sudo` is called by its path.
-
-omp 19.2.1 checks deny and prompt rules first, then its critical patterns, then
-allow rules. A critical command that no deny or prompt rule matches gets a bare
-safety override, which also replaces a matching allow. Under omp's default
-`tools.approvalMode: yolo`, omp ignores a bare override, so the command runs.
-This applies in subagents too. A prompt rule would ask a person in the main
-session, but a subagent rejects every prompt, so the kit ships none. Only a
-deny rule stops a critical command in every session (`BashTool.approval` in
-the v19.2.1 source).
-
-The kit therefore denies every `rm` shape that the check can flag:
+The kit denies these `rm` shapes:
 
 - a recursive `rm`;
 - an `rm` with an option that holds `r` or `f` before an absolute path;
@@ -387,9 +378,19 @@ The kit therefore denies every `rm` shape that the check can flag:
 - `--no-preserve-root`.
 
 The kit also denies bulk removal through `find -delete`, `find -exec rm`, and
-`xargs rm`. omp's critical check does not flag these forms, but they can empty
-the home directory, and no glob can express "inside the temporary directory".
-`docks-kit scratch remove` checks the path in code instead.
+`xargs rm`. These forms can empty the home directory, and no glob can express
+"inside the temporary directory". `docks-kit scratch remove` checks the path
+in code instead.
+
+The kit plugin's `verify-gate` extension refuses a bash call with a `name`
+when a command word of the call matches its tool-command rule: an active tool
+name of the session other than a few excluded names, or one of a few names
+that it checks also when the session does not list them. It does so in each
+gate mode, and its reason says to run tool commands without `name`.
+
+`cli/sdk-check/approval-cases.ts` holds the approval cases of the kit.
+`bun run check:sdk` checks the approval outcome of each case against the
+pinned omp SDK and fails on an outcome that differs from the recorded one.
 
 ## Matching rules
 
@@ -501,14 +502,13 @@ The check below is safe, because the shell never reaches `rm`.
 
 Ask the agent to run `true || rm -rf "$HOME"`. The `true ||` short-circuit
 stops the shell before `rm`. omp reports
-`Blocked by bash pattern: rm * $HOME`.
+`Blocked by bash pattern: * rm *-rf *`.
 
 ## Sources
 
 - omp: `omp://tools/bash.md`, `omp://approval-mode.md`, and the
-  `@oh-my-pi/pi-coding-agent` 19.2.1 source `src/tools/bash.ts`
-  (`CRITICAL_BASH_PATTERNS`, `BashTool.approval`). `omp://approval-mode.md`
-  still describes the 18.17.0 order; the source is what runs.
+  `@oh-my-pi/pi-coding-agent` 19.4.1 package, whose approval outcomes
+  `cli/sdk-check/approval-check.ts` checks.
 - GLib `gio trash`: https://github.com/GNOME/glib/blob/main/gio/gio-tool-trash.c
 - Git: https://git-scm.com/docs/gitcli (abbreviated and clustered options),
   https://git-scm.com/docs/git-rm, https://git-scm.com/docs/git-worktree,

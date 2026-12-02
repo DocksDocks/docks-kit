@@ -45,6 +45,10 @@ type RetiredValue = string | number | boolean | ReadonlyArray<string>;
  * - The 18 entries from `task.maxConcurrency` to `github.enabled`: overrides
  *   that the owner returned to the omp 19.0.0 defaults. Pruning one restores
  *   the omp default, for example `task.maxEffort` `max` instead of `xhigh`.
+ *
+ * `task.maxRecursionDepth: 2` is not listed. The kit shipped it until 0.22.22,
+ * when it equaled the omp default. omp 19.4 lowered the default to 1, so a
+ * deployed 2 now allows nested delegation, and sync keeps it.
  */
 export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> = [
   ["symbolPreset", "unicode"],
@@ -75,7 +79,6 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> 
   ["task.softRequestBudgetNotice", true],
   ["task.batch", true],
   ["task.enableEffort", false],
-  ["task.maxRecursionDepth", 2],
   ["modelRoles.advisor", "anthropic/claude-opus-5-5:medium"],
   ["providers.anthropic.serverSideFallback", false],
   ["providers.fetch", "auto"],

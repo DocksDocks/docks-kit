@@ -21,7 +21,7 @@
  */
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -95,7 +95,11 @@ function textResult(
   return { content: [{ type: "text", text }], details };
 }
 
-/** The command and the directory of a bash call that TRIGGER matches, else undefined. */
+/**
+ * The command of a bash call that TRIGGER matches and the session folder, else
+ * undefined. The bash tool of omp 19.3 and later has no folder input, so the
+ * command starts in the session folder; detectResources follows a leading `cd`.
+ */
 function bashCall(
   event: ToolCallEvent | ToolResultEvent,
   ctx: ExtensionContext,
@@ -103,7 +107,7 @@ function bashCall(
   if (event.toolName !== "bash") return undefined;
   const command = event.input?.["command"];
   if (typeof command !== "string" || !TRIGGER.test(command)) return undefined;
-  return { command, cwd: resolve(ctx.cwd, String(event.input?.["cwd"] ?? ".")) };
+  return { command, cwd: ctx.cwd };
 }
 
 /**

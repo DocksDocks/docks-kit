@@ -128,6 +128,18 @@ omp 19.2.0 was not checked: running another omp release against a home that a
 live session uses rewrites its databases, and the check needs the provider
 logins of that home. So the floor is 19.2.1.
 
+On 2026-12-02, omp 19.4.1 became both the floor and the verified pin. The
+`omp models --json` catalog of 19.4.1 listed the same 12 selectors (6
+distinct `provider/id` rows, no `web/` entries) as exact rows, and each role
+level is in the `thinking` ladder of its model. The check read the catalog
+only, on the installed omp, whose SHA-256 matches the v19.4.1 release asset.
+The same binary loaded each of the 54 settings of `SoT/.omp/config.yml` with
+its SoT value, and the 19.4.1 SDK gives the recorded decision for each bash
+approval case of `cli/sdk-check/approval-cases.ts`. The `agents` smoke passed
+on 19.4.1; it fails on 19.2.1 (DocksDocks/docks-kit#322), so the floor moved
+too. omp 19.4 lowered the `task.maxRecursionDepth` default to 1, and the kit
+keeps the omp default.
+
 What omp's settings catalog establishes about these roles:
 
 - `cycleOrder` lists the roles the model switcher cycles. `fable` is the

@@ -41,6 +41,7 @@ interface FakeTypeBuilder {
 interface FakePi<Result> {
   on(name: string, handler: Handler<Result>): void;
   registerTool(tool: { readonly name: string }): void;
+  getActiveTools(): string[];
   readonly typebox: { readonly Type: FakeTypeBuilder };
 }
 
@@ -59,8 +60,12 @@ export interface Registrations<Result> {
 /**
  * Run the factory of the extension at `file` with a fake `pi` that records
  * each handler and the name of each tool. Each event must get one handler.
+ * `getActiveTools` of the fake `pi` returns `activeTools`.
  */
-export async function extensionRegistrations<Result>(file: string): Promise<Registrations<Result>> {
+export async function extensionRegistrations<Result>(
+  file: string,
+  activeTools: ReadonlyArray<string> = [],
+): Promise<Registrations<Result>> {
   // A runtime path: the suite names the adapter, and this is the module load omp does for an extension entry.
   const extension: { readonly default?: unknown } = await import(file);
   const factory = extension.default;
@@ -75,6 +80,7 @@ export async function extensionRegistrations<Result>(file: string): Promise<Regi
       handlers.set(name, handler);
     },
     registerTool: (tool) => tools.push(tool.name),
+    getActiveTools: () => [...activeTools],
     typebox: { Type: { Object: () => schema, String: () => schema, Array: () => schema } },
   });
   return { handlers, tools };
@@ -82,13 +88,15 @@ export async function extensionRegistrations<Result>(file: string): Promise<Regi
 
 /**
  * Run the factory of the extension at `file` with a fake `pi` that records
- * each handler, and return the one handler of `eventName`.
+ * each handler, and return the one handler of `eventName`. `getActiveTools`
+ * of the fake `pi` returns `activeTools`.
  */
 export async function extensionHandler<Result>(
   file: string,
   eventName: string,
+  activeTools: ReadonlyArray<string> = [],
 ): Promise<Handler<Result>> {
-  const handler = (await extensionRegistrations<Result>(file)).handlers.get(eventName);
+  const handler = (await extensionRegistrations<Result>(file, activeTools)).handlers.get(eventName);
   expect(handler, `the extension must register one ${eventName} handler`).toBeDefined();
   if (handler === undefined) throw new Error(`${file} registers no ${eventName} handler`);
   return handler;

@@ -1235,6 +1235,7 @@ describe("extension handlers", () => {
 
   /**
    * Sends tool_call and tool_result for one bash call, the same as omp does.
+   * `cwd` is the session folder (`ctx.cwd`), `/w` when it is not given.
    * `execute` runs between the two events in place of the command.
    */
   async function bash(
@@ -1244,16 +1245,13 @@ describe("extension handlers", () => {
     call: { cwd?: string; execute?: () => void } = {},
   ): Promise<string | undefined> {
     callCount++;
-    const event = {
-      toolName: "bash",
-      toolCallId: `call-${callCount}`,
-      input: call.cwd === undefined ? { command } : { command, cwd: call.cwd },
-    };
-    expect(await handlers.get("tool_call")?.(event, { cwd: "/w" })).toBeUndefined();
+    const event = { toolName: "bash", toolCallId: `call-${callCount}`, input: { command } };
+    const ctx = { cwd: call.cwd ?? "/w" };
+    expect(await handlers.get("tool_call")?.(event, ctx)).toBeUndefined();
     call.execute?.();
     const result = (await handlers.get("tool_result")?.(
       { ...event, content: [{ type: "text", text: output }], isError: false },
-      { cwd: "/w" },
+      ctx,
     )) as { additionalContext: string } | undefined;
     return result?.additionalContext;
   }
@@ -1355,14 +1353,14 @@ describe("extension handlers", () => {
       const event = {
         toolName: "bash",
         toolCallId: "failed-call",
-        input: { command: "git stash push -q -m agent && false", cwd: repo.main },
+        input: { command: "git stash push -q -m agent && false" },
       };
 
-      await handlers.get("tool_call")?.(event, { cwd: "/w" });
+      await handlers.get("tool_call")?.(event, { cwd: repo.main });
       repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
       const result = (await handlers.get("tool_result")?.(
         { ...event, content: [], isError: true },
-        { cwd: "/w" },
+        { cwd: repo.main },
       )) as { additionalContext: string } | undefined;
       expect(result?.additionalContext).toContain(
         `the git stash entry ${shortStash(repo)} (On main: agent)`,
@@ -1399,19 +1397,44 @@ describe("extension handlers", () => {
       const event = {
         toolName: "bash",
         toolCallId: "blocked-call",
-        input: { command: "git stash push -q -m agent", cwd: repo.main },
+        input: { command: "git stash push -q -m agent" },
       };
 
       // omp sends tool_execution_end and no tool_result for a blocked call.
       // A later tool_result with the same ID then has no list to compare.
-      await handlers.get("tool_call")?.(event, { cwd: "/w" });
-      await handlers.get("tool_execution_end")?.({ toolCallId: "blocked-call" }, { cwd: "/w" });
+      await handlers.get("tool_call")?.(event, { cwd: repo.main });
+      await handlers.get("tool_execution_end")?.(
+        { toolCallId: "blocked-call" },
+        { cwd: repo.main },
+      );
       repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
       const result = await handlers.get("tool_result")?.(
         { ...event, content: [], isError: false },
-        { cwd: "/w" },
+        { cwd: repo.main },
       );
       expect(result).toBeUndefined();
+    });
+
+    it("reads the stash list of ctx.cwd and not of a cwd field of the bash input", async () => {
+      const { handlers } = await load();
+      const repo = repository();
+      writeFileSync(join(repo.main, "README"), "agent change\n");
+      // omp 19.3 and later give the bash tool no cwd, so the command runs in ctx.cwd, which is
+      // no repository here.
+      const event = {
+        toolName: "bash",
+        toolCallId: "input-cwd-call",
+        input: { command: "git stash push -q -m agent", cwd: repo.main },
+      };
+
+      await handlers.get("tool_call")?.(event, { cwd: repo.base });
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
+      const result = await handlers.get("tool_result")?.(
+        { ...event, content: [], isError: false },
+        { cwd: repo.base },
+      );
+      expect(result).toBeUndefined();
+      expect(await stopText(handlers)).not.toContain("git stash");
     });
   });
 

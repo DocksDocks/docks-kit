@@ -1,11 +1,14 @@
 // The host-neutral core of the verify-gate omp extension (`verify-gate.ts`): check that each
 // `git commit` in a shell command carries a `Verified:` git trailer, the record of how the
 // commit was verified. Format: `Verified: <command>[; <command>]` or `Verified: none - <reason>`.
+// It also refuses a bash call with a non-blank `name` when a command word matches its tool-command
+// rule (`serviceToolCommand`): an active tool name of the session other than the excluded names,
+// or one of the separately listed names. It does so in each mode.
 //
 // Mode comes from DOCKS_VERIFY_GATE:
-//   off      allow every command and write nothing.
-//   observe  (default) allow every command. A bash command that holds a commit without the
-//            trailer writes one log line for that command to
+//   off      check no commit and write nothing.
+//   observe  (default) never block a command for a missing trailer. A bash command that holds a
+//            commit without the trailer writes one log line for that command to
 //            ${XDG_STATE_HOME:-~/.local/state}/docks/verify-gate.jsonl, with the message sources
 //            of its first commit without the trailer. The line holds metadata only: time,
 //            session_id, cwd, mode, and the kinds of message source. It never holds the raw
@@ -50,10 +53,14 @@ const STDIN_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0']);
 
 // ---------- shell tokenizer ----------
 
-// One simple command of a shell command: its words and the text on its stdin, when it has one.
+// One simple command of a shell command: its words, the text on its stdin, when it has one, the
+// separator characters between the previous command and this one (`ops`), and the separator
+// character that ends it (`end`, empty at the end of the text).
 interface ShellCommand {
   readonly words: ReadonlyArray<string>;
   readonly stdin: string | null;
+  readonly ops: string;
+  readonly end: string;
 }
 
 // The stdin of a command whose heredoc body comes after the end of the command line.
@@ -74,10 +81,11 @@ interface PendingHeredoc extends Heredoc {
 // Words keep quotes removed; `$(...)` stays as raw text. `stdin` holds
 // the body of a heredoc or a here-string on that command, when one exists.
 function parseShell(src: string): ShellCommand[] {
-  const commands: Array<{ words: string[]; stdin: string | HeredocTarget | null }> = [];
+  const commands: Array<{ words: string[]; stdin: string | HeredocTarget | null; ops: string; end: string }> = [];
   let words: string[] = [];
   let word: string | null = null;
   let stdin: string | HeredocTarget | null = null;
+  let ops = '';
   const pendingHeredocs: PendingHeredoc[] = [];
   let i = 0;
 
@@ -85,9 +93,12 @@ function parseShell(src: string): ShellCommand[] {
     if (word !== null) words.push(word);
     word = null;
   };
-  const endCommand = (): void => {
+  const endCommand = (end: string): void => {
     pushWord();
-    if (words.length > 0) commands.push({ words, stdin });
+    if (words.length > 0) {
+      commands.push({ words, stdin, ops, end });
+      ops = end;
+    } else ops += end;
     words = [];
     stdin = null;
   };
@@ -110,7 +121,7 @@ function parseShell(src: string): ShellCommand[] {
   while (i < src.length) {
     const c = src[i];
     if (c === '\n') {
-      endCommand();
+      endCommand('\n');
       i += 1;
       if (pendingHeredocs.length > 0) readHeredocBodies();
       continue;
@@ -125,7 +136,7 @@ function parseShell(src: string): ShellCommand[] {
       continue;
     }
     if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
-      endCommand();
+      endCommand(c);
       i += 1;
       continue;
     }
@@ -165,11 +176,13 @@ function parseShell(src: string): ShellCommand[] {
     word = (word ?? '') + value;
     i = next;
   }
-  endCommand();
+  endCommand('');
   // Resolve heredoc targets to their text.
-  return commands.map(({ words: commandWords, stdin: commandStdin }) => ({
+  return commands.map(({ words: commandWords, stdin: commandStdin, ops: before, end }) => ({
     words: commandWords,
     stdin: commandStdin !== null && typeof commandStdin === 'object' ? commandStdin.stdin : commandStdin,
+    ops: before,
+    end,
   }));
 }
 
@@ -293,6 +306,82 @@ function expandCatHeredocs(text: string): string {
   );
 }
 
+// ---------- named services ----------
+
+// Active tool names that the rule does not check.
+const NOT_COMMANDS: ReadonlySet<string> = new Set(['bash', 'todo', 'yield', 'ask', 'grep', 'web_search']);
+// Tool names that the rule checks also when the session does not list them as active.
+const EXTRA_COMMANDS: ReadonlyArray<string> = ['resolve', 'reject', 'propose', 'report_issue'];
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+
+// The index of the command name in the words of a simple command: the first word after the
+// leading `NAME=value` words.
+function commandIndex(words: ReadonlyArray<string>): number {
+  let k = 0;
+  while (k < words.length && ASSIGNMENT.test(words[k])) k += 1;
+  return k;
+}
+
+// The first command name of `commands` that `names` holds: the command name of each simple
+// command, without the patterns of a `case` branch (from `in` or `;;` to the `)` that ends the
+// pattern list) and without the values of an array assignment (`NAME=(...)`), which the parser
+// splits at `|`, `(`, and `)`. Gives undefined when no command name matches.
+function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: ReadonlySet<string>): string | undefined {
+  let inCase = false;
+  let pattern = false;
+  let arrayValues = false;
+  let previous: ShellCommand | undefined;
+  for (const command of commands) {
+    const { words } = command;
+    const afterAssignment =
+      previous !== undefined && previous.end === '(' && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/u.test(previous.words.at(-1) ?? '');
+    previous = command;
+    if (afterAssignment) arrayValues = true;
+    if (arrayValues) {
+      if (command.end === ')') arrayValues = false;
+      continue;
+    }
+    if (inCase && words[0] === 'esac') {
+      inCase = false;
+      pattern = false;
+      continue;
+    }
+    if (inCase && command.ops.includes(';;')) pattern = true;
+    if (pattern) {
+      if (command.end === ')') pattern = false;
+      continue;
+    }
+    if (words[0] === 'case') {
+      inCase = true;
+      // The words after `in` start the first pattern list, which ends at its `)`.
+      pattern = words.includes('in') && command.end !== ')';
+      continue;
+    }
+    const head = words[commandIndex(words)];
+    if (head !== undefined && names.has(head)) return head;
+  }
+  return undefined;
+}
+
+// Check a bash call before it runs, in each mode: refuse it when `name` is a non-blank string and
+// a command word of `command` is a checked tool name: an active tool of `activeTools()` that is
+// not in NOT_COMMANDS, or a name of EXTRA_COMMANDS. `activeTools` runs only for a named call.
+// Returns the reason, or null to allow the call.
+export function serviceToolCommand(
+  command: string,
+  name: unknown,
+  activeTools: () => ReadonlyArray<string>,
+): string | null {
+  if (typeof name !== 'string' || name.trim() === '') return null;
+  const names = new Set([...activeTools().filter((tool) => !NOT_COMMANDS.has(tool)), ...EXTRA_COMMANDS]);
+  const head = firstToolCommand(parseShell(command), names);
+  if (head === undefined) return null;
+  return (
+    `verify-gate: a named service cannot run the tool command \`${head}\`. ` +
+    'Run tool commands without `name`, and start the service with a shell command.'
+  );
+}
+
 // ---------- git commit detection ----------
 
 const GIT_GLOBAL_WITH_VALUE = new Set([
@@ -333,8 +422,7 @@ function findCommits(command: string, baseCwd: string): Commit[] {
   const found: Commit[] = [];
   let cwd = baseCwd;
   for (const { words, stdin } of parseShell(command)) {
-    let k = 0;
-    while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[k])) k += 1;
+    const k = commandIndex(words);
     const head = words[k];
     if (head === 'cd' && words[k + 1]) {
       cwd = path.resolve(cwd, words[k + 1]);

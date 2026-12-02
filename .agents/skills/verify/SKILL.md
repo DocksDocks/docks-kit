@@ -16,7 +16,7 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.2.1` |
+| omp at the toolchain floor | `omp --version` | `omp/19.4.1` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | docks-kit on PATH (V6 scratch folder) | `docks-kit --version` | One version line |
 
@@ -33,7 +33,7 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 
 ### Pin bump
 
-An omp pin bump runs the `hooks` mode with the release binary of the incoming version. The checksum check must cover the exact file that `--omp` runs, and that file must report the incoming version. Run this one chained command in a docks-kit scratch folder, with `asset` set to `omp-linux-x64` on Linux x64 or `omp-darwin-arm64` on macOS arm64 and `version` set to the incoming version, for example `19.2.1`:
+An omp pin bump runs the `hooks` mode with the release binary of the incoming version. The checksum check must cover the exact file that `--omp` runs, and that file must report the incoming version. Run this one chained command in a docks-kit scratch folder, with `asset` set to `omp-linux-x64` on Linux x64 or `omp-darwin-arm64` on macOS arm64 and `version` set to the incoming version, for example `19.4.1`:
 
 ```bash
 curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/releases/download/v${version}/${asset}" "https://github.com/can1357/oh-my-pi/releases/download/v${version}/SHA256SUMS.txt" && grep -E "^[0-9a-f]{64}  ${asset}\$" SHA256SUMS.txt > asset.sha256 && sha256sum -c asset.sha256 && chmod +x "$asset" && "./$asset" --version
@@ -100,6 +100,7 @@ ok hygiene-stop-reminder
 ok hygiene-tool-scratch-new
 ok hygiene-tool-tidy-report
 ok hygiene-tool-scratch-remove
+ok service-tool-command-refused
 ok extensions-loaded
 ok sessions
 ok isolated
@@ -128,6 +129,7 @@ exit 0
 | `hygiene-tool-scratch-new` | A new session: the model calls `scratch_new` with `{ "label": "smoke" }` | The tool result is not an error, and when the next request arrives it names a directory that was not in the fixture scratch root before the call and whose canonical path is strictly inside `<scratch home>/.cache/docks-kit/scratch/`. Only that folder goes to the later calls. omp checks the arguments against the registered schema, so this line also covers the TypeBox schema of the tool. |
 | `hygiene-tool-tidy-report` | Same session: `tidy_report` with `{}` | The result is not an error and names the scratch folder of the first call. |
 | `hygiene-tool-scratch-remove` | Same session: `scratch_remove` with that folder in `paths` | The result is not an error and names the folder, and the folder no longer exists. The smoke makes its home folders private (0700) whatever the umask, because `docks-kit scratch remove` refuses a path below a folder that another user can change. |
+| `service-tool-command-refused` | A new session with `DOCKS_VERIFY_GATE=off`: `bash` with `{ "command": "tidy_report", "name": "smoke-report" }` | The call is refused. Its tool result is an error with the reason `verify-gate: a named service cannot run the tool command \`tidy_report\`.`, so the verify-gate refuses a named service that runs a tool command of the session also in `off`. |
 | `extensions-loaded` | All sessions | omp reported no warning that names the linked plugin folder or `docks-kit-omp`, and no `Failed to load extension` record for a plugin file, `hygiene.ts` included. |
 | `isolated` | The whole run | The `tidy.stamp` of the scratch home kept its modification time, so no hygiene sweep started. |
 | `real-state` | The whole run | The real omp registry files kept their modification times. The real `verify-gate.jsonl` has no new line with a `cwd` inside the scratch folder. Lines that other omp sessions add during the run do not count. |
@@ -137,6 +139,8 @@ exit 0
 A `FAIL <reason>` line in the load mode, or a `FAIL <name>: <reason>` line in each mode, and `exit 1` mean that the check failed; the reason tells what the run saw. A warning count above 0 is a failure, and the `FAIL` line names each warning. `install` and `sessions` fail when an omp command exits with a status other than 0. `FAIL could not remove scratch folder <path>` and `exit 1` mean that the folder stays; remove it with `docks-kit scratch remove <path>`. This line can also name the private registry folder.
 
 ### The `agents` mode
+
+The `agents` mode needs omp 19.4.1 or later. It fails on omp 19.2.1 (DocksDocks/docks-kit#322).
 
 `omp-smoke.ts agents` proves skill delivery: omp sends the skill of each review agent to the agent's subagent before its first turn. It checks the delivered message, not a key spelling, so either spelling of the autoload declaration passes. The isolated `config.yml` sets `async.enabled: false`, so each `task` call waits for its subagent. The mode runs one `omp -p --mode json` session in the work folder of the run. On the opening request, the fake model reads the parameter schema of the `task` tool. It then calls `task` once for each agent of `REQUIRED_AGENTS`, one call per turn, with arguments in the shape of that schema. It answers each subagent request with the final text `agent smoke done`. A subagent request is a request without the `task` tool whose system prompt holds the body of the agent file. Expected output, in order:
 

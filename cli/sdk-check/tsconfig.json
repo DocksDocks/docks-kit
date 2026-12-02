@@ -18,6 +18,8 @@
   "include": [
     "witness.ts",
     "tool-schemas.ts",
+    "approval-cases.ts",
+    "approval-check.ts",
     "../../SoT/.omp/plugin/extensions/hygiene.ts",
     "../../SoT/.omp/plugin/extensions/verify-gate.ts",
     "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts"
