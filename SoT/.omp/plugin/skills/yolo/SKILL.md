@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-02"
-  content_hash: "df2f621bda305e1168e6f25457136ecb1cac61f8695d6cbd94c0b744eb5c9007"
+  content_hash: "96557b0def656551bbdeb53adcc87073d6bf4b55163283c7264dc2b983fafa8d"
 ---
 
 # Yolo
@@ -240,9 +240,17 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
   same reviewed head and base. If a fresh request is needed, convert it to a
   draft with `gh pr ready <url> --undo` before updating or repairing it.
 - After the code pass lands, verify the remote head and current base still
-  match the reviewed commits. If either changed, update and review again.
-  With push access, run `gh pr ready <url>` on the verified draft to request
-  CI. Do this before waiting, including after a repair. Do not rerun old jobs.
+  match the reviewed commits. If either changed, update and review again. With
+  push access, run `gh pr ready <url>` on the verified draft to request CI. Do
+  this before waiting, including after a repair. Do not rerun jobs of an older
+  candidate. If the repository's landing rules allow it, use the contract's
+  infrastructure re-run, not a new request: before any request, save the
+  attempt-specific `databaseId` of each eligible job, whatever its conclusion
+  (`gh run view <run-id> --attempt <n> --json jobs`), and run
+  `gh run rerun --job <databaseId>` for one job, or
+  `gh run rerun <run-id> --failed` for several. Retry a leg that `--failed`
+  leaves out with `--job` and its saved ID. A rejected request leaves
+  `run_attempt` unchanged; a completed attempt shows a left-out leg.
 - Wait for the required run on that candidate and verify its result before
   asking to merge. If the request fails or the required check never appears,
   leave the PR open. A local pass or a diagnostic workflow cannot replace it.
@@ -268,15 +276,16 @@ trigger, follow the repository's documented request procedure instead.
 6. Request manual CI as above, then wait for checks as the contract says.
    Apply the 60-minute cutoff rule of the contract's Checks and merge before
    any later step, with its one exception for a wait in which no poll was
-   classified; a pending result never qualifies. If a check fails, fix it,
-   rerun acceptance, review again, and push.
-   Right after the push, build the
+   classified; a pending result never qualifies. If a check failed outside the
+   candidate, do the infrastructure re-run above and wait again, with no
+   Checklist rebuild and no new request. For any other failure, fix it, rerun
+   acceptance, review again, and push. Right after the push, build the
    Checklist again from the evidence for the new head, and update the body
    with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request
    manual CI as above before waiting again. When the same check still fails
-   after the third fix attempt, stop fixing it. That is a stall: apply the
-   Stall rule of the contract's Delegated decisions, then the contract's
-   Round ceiling, as its Checks and merge says.
+   after the third fix attempt on either path, stop fixing it. That is a
+   stall: apply the Stall rule of the contract's Delegated decisions, then the
+   contract's Round ceiling, as its Checks and merge says.
 7. Confirm that `gh pr view <url> --json headRefOid,baseRefName` shows the
    reviewed head and the default branch. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run

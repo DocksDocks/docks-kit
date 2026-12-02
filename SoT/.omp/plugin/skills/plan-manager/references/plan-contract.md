@@ -1108,6 +1108,16 @@ review. After you push the fix, update the body as Checklist says before you
 wait for checks again. If the repository has no configured checks, use the
 green local gate as the check result and say so in the merge question.
 
+An infrastructure re-run is the one exception to that fix path. It applies
+only when the landing rules of the repository allow a re-run of failed jobs,
+the job failed outside the candidate (it got no runner or lost its runner, and
+no step of the candidate failed), and the head and base still match the
+review. Re-run that job on the same run. An infrastructure re-run needs no
+fix, no code review, no push, and no Checklist rebuild. Record the run, the
+new attempt, the failed job, its conclusion, and its step count, then wait for
+checks again as this section says. Each infrastructure re-run counts as a fix
+attempt of that check. Any other failure keeps the fix path.
+
 When the same check still fails after the third fix attempt on one plan, stop
 fixing it. That is a stall. In a yolo run, follow Round ceiling; in an
 ultra-yolo run, follow Stalls in Ultra-yolo runs. Otherwise,

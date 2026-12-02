@@ -60,8 +60,18 @@ CI runs on request, not when a pull request opens, receives a push, or merges.
 Open a draft pull request. Update it against `main`, then review that exact
 candidate, including changes to workflows and commands they run. A maintainer
 requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
-If the head or base changes, or the run fails, convert the PR back to draft
-(`gh pr ready <pr> --undo`). Repeat the update, review and request.
+If the head or base changes, or a step of the candidate or the `request` job
+fails, convert the PR back to draft (`gh pr ready <pr> --undo`). Repeat the
+update, review and request. A job that got no runner or lost its runner, with
+no failed step of the candidate, can run again on the same run while the head
+and base match the review. First save the `databaseId` of each such job from
+`gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job with
+`gh run rerun --job <databaseId>`, or several jobs with
+`gh run rerun <run-id> --failed`. A leg that `--failed` leaves out runs again
+with `--job` and its saved ID. A re-run keeps the first authorization and the
+jobs that passed, so **Full CI** passes only when `request` passed on
+attempt 1 and every job passed. **Re-run all jobs** always fails. The rules
+are in `AGENTS.md` (Landing changes).
 Merge only when GitHub accepts the successful required check for that candidate.
 The rule identifies GitHub Actions, not immutable workflow contents. A local
 pass or a targeted `probe.yml` run cannot authorize a merge.

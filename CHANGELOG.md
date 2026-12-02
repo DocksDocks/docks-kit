@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.3: re-runs of failed jobs in the manual full CI gate
+
+A job that got no runner or lost its runner can now run again on the same
+run, without a new request for every job (DocksDocks/docks-kit#323):
+
+- The `ci-speed` skill keeps the strict gate as the default. It documents an
+  opt-in for re-runs of failed jobs: the trade, the workflow change, who can
+  re-run, the `gh run rerun --job <databaseId>` and
+  `gh run rerun <run-id> --failed` commands, and the changed verification.
+- The plan contract and the `yolo` skill allow an infrastructure re-run when
+  the landing rules of the repository allow it. Each re-run counts as a fix
+  attempt of that check.
+- The `Full CI` gate of docks-kit accepts a later attempt when `request`
+  passed on attempt 1 and every job passed. `Re-run all jobs` always fails.
+
 ## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
 
 Ctrl-C or a SIGTERM during `docks-kit sync`, `docks-kit update`, or

@@ -6,6 +6,7 @@
 - [Fork pull requests](#fork-pull-requests)
 - [Required ruleset](#required-ruleset)
 - [Verify a gate result](#verify-a-gate-result)
+- [Re-runs of failed jobs](#re-runs-of-failed-jobs)
 - [Triggers and concurrency](#triggers-and-concurrency)
 - [Path filters and required checks](#path-filters-and-required-checks)
 - [Job graph](#job-graph)
@@ -23,8 +24,8 @@ The full gate runs only when a maintainer marks a draft pull request ready for r
 - Trigger on `pull_request: types: [ready_for_review]` only. Opening, pushing, synchronizing, labeling, or reviewing a pull request then creates no run and no check suite for the workflow, so no unrelated event can replace the gate result ([`pull_request`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)). A pull request opened as ready never starts the gate: convert it to draft first ([stages](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/changing-the-stage-of-a-pull-request)). Drafts must be available on the plan of the repository ([`gh pr ready`](https://cli.github.com/manual/gh_pr_ready)).
 - The run checks out the test merge commit (`GITHUB_SHA`, the merge of the head into the base) and runs the workflow file of that commit. A pull request that changes a workflow, a composite action, or a script that CI runs changes the gate. The maintainer reviews those files at the exact head and base before the ready event.
 - The pull request author can mark it ready without push access. The first job fails unless the ready actor (`github.actor`) and the re-run actor (`github.triggering_actor`) have push access.
-- A re-run uses the privileges of the original actor and the same `GITHUB_SHA`. A re-run of failed or selected jobs keeps the other job results of the earlier attempt ([re-runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). So every job that runs candidate code has `if: github.run_attempt == '1'`.
-- A job that `if:` skips reports "Success" to a required check. So the aggregate has one fixed name and `if: always()`, and it runs on every attempt. It fails on any attempt after the first, and it requires `success` for each gating job by its ID, so a missing job or result fails.
+- A re-run uses the privileges of the original actor and the same `GITHUB_SHA`. A re-run of failed or selected jobs keeps the other job results of the earlier attempt ([re-runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). So by default every job that runs candidate code has `if: github.run_attempt == '1'`.
+- A job that `if:` skips reports "Success" to a required check. So the aggregate has one fixed name and `if: always()`, and it runs on every attempt. By default it fails on any attempt after the first, and it requires `success` for each gating job by its ID, so a missing job or result fails.
 - Do not set workflow-level `concurrency`: in a shared group, a newer run replaces or cancels the requested gate.
 
 The workflow sketch is the required-check GOOD example in SKILL.md, section BAD / GOOD.
@@ -53,7 +54,7 @@ gh api repos/OWNER/REPO/actions/permissions/fork-pr-workflows-private-repos \
 
 ## Verify a gate result
 
-Run this procedure before the merge, and again after any change. Record the head and base SHAs at the review, and the run ID of the ready event. A local pass, a probe run, an empty check list, a re-run, or an older run does not unlock the merge.
+Run this procedure before the merge, and again after any change. Record the head and base SHAs at the review, and the run ID of the ready event. A local pass, a probe run, an empty check list, a re-run without the owner opt-in, or an older run does not unlock the merge. For a later attempt in a repository that opted in, apply the changes in [Re-runs of failed jobs](#re-runs-of-failed-jobs).
 
 ```bash
 # Set REPO (owner/name), PR, RUN, TESTED_MERGE (from the request job), and BASE_BRANCH.
@@ -91,6 +92,21 @@ Each fact must hold. Otherwise request the gate again or leave the pull request 
 - The tested merge commit has two parents: the reviewed base, which is still the base tip, and the head.
 - Check the commit GitHub evaluates. If the current test merge commit has checks or commit statuses, use its result; otherwise use the head. On that commit require the latest `Full CI` from the requested run and attempt: match job ID, GitHub Actions app ID 15368, suite ID and `success`. Do not require a second copy on the other commit. A matching name alone is insufficient ([head and merge commit](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit)).
 - Read `mergeStateStatus` for diagnosis, not as a substitute for required checks. `BEHIND` calls for an update and a new request. An optional failure can show `UNSTABLE` even when required checks pass. Check the repository's merge policy separately. Merge only when the merge box accepts the correlated required result and the repository permits the merge.
+
+## Re-runs of failed jobs
+
+The strict gate above is the default. A repository owner can opt in to re-runs of failed jobs, so that a job that got no runner runs again without a new request. Only the owner makes this choice, because it weakens the guard.
+
+- The trade: a re-run tests the same `GITHUB_SHA` with the workflow file of that commit. It uses the privileges of the ready actor, and `github.actor` stays that actor. It keeps the results and outputs of the jobs that passed in the earlier attempt, so a flaky job can pass on a later attempt ([re-runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs), [contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
+- The workflow change: keep `if: github.run_attempt == '1'` on the request job only, and remove it from every other job. Remove the attempt test from the aggregate, and keep the request job in its required IDs. A later attempt copies the attempt-1 success of the request job. A request job that was skipped or failed on attempt 1 is skipped on every later attempt, so `Full CI` fails.
+- Who can re-run: only the Write, Maintain, and Admin roles ([organization roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization); collaborators on a [personal repository](https://docs.github.com/en/account-and-profile/reference/permission-levels-for-a-personal-account-repository) can push). A token needs the Actions repository permission `write` ([fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens), [GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)).
+- The use: re-run only a job that failed outside the candidate. It got no runner or lost its runner, and no step of the candidate failed. A failed step, a timeout in a test step, and a failed request job need a fix or a new ready transition. Wait until the run completes, and confirm that the head and the base still match the review.
+  - Before any re-run request, save the attempt-specific `databaseId` of each such job, whatever its conclusion: `gh run view <run-id> --attempt <n> --json jobs`. The job list of a later attempt can lack it ([list jobs](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run)).
+  - One job: `gh run rerun --job <databaseId>`.
+  - Several jobs: `gh run rerun <run-id> --failed`.
+  - `gh run rerun` returns after the request. A rejected request prints a gh error and leaves `run_attempt` unchanged; an accepted one raises it. Only a completed higher attempt shows whether `--failed` left a leg out. Then re-run that leg with the `--job` form and its saved ID.
+  - `Re-run all jobs` always fails, because it skips the request job.
+- The verifier change in [Verify a gate result](#verify-a-gate-result): correlate the ready event with `github.actor` (`.actor.login` of the run) on every attempt. On attempt 1, keep the check that `.triggering_actor.login` equals the ready actor. On a later attempt, record `.triggering_actor.login` separately, and require push access for it with the collaborator permission endpoint. Read the latest attempt from step 2, and list `attempts/<n>/jobs` instead of `attempts/1/jobs`. A copied job keeps its first start time.
 
 ## Triggers and concurrency
 

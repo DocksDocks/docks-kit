@@ -8,6 +8,8 @@ permissions:
   contents: read
 
 jobs:
+  # Runs on attempt 1 only. A later attempt copies its success or skips it, and
+  # the gate requires success, so a re-run reuses the attempt-1 authorization.
   request:
     if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -32,7 +34,6 @@ jobs:
   # Workflow lint runs once on its pinned Linux actionlint artifact.
   lint:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -58,7 +59,6 @@ jobs:
 
   portable:
     needs: request
-    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -114,7 +114,6 @@ jobs:
   # file lists together equal the unsharded list, and the test counts add up.
   portable-windows-unit:
     needs: request
-    if: github.run_attempt == '1'
     name: portable (windows-2025) unit ${{ matrix.shard }}/2
     permissions:
       contents: read
@@ -146,7 +145,6 @@ jobs:
   # shards.
   portable-windows-checks:
     needs: request
-    if: github.run_attempt == '1'
     name: portable (windows-2025) checks
     permissions:
       contents: read
@@ -219,14 +217,12 @@ jobs:
         run: |
           const jobs = JSON.parse(process.env.RESULTS);
           const required = ['request', 'lint', 'portable', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
-          if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
-              !required.every(id => jobs[id]?.result === 'success') ||
+          if (!required.every(id => jobs[id]?.result === 'success') ||
               !Object.values(jobs).every(job => job.result === 'success')) process.exit(1);
 
   # Snapshot lane keeps Linux-canonical goldens and their prove-red checks.
   golden-dryrun:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
@@ -277,7 +273,6 @@ jobs:
 
   golden-mutation:
     needs: request
-    if: github.run_attempt == '1'
     permissions:
       contents: read
     runs-on: ubuntu-24.04 # pinned label, never *-latest
