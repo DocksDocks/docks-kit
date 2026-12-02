@@ -13,10 +13,11 @@ run, without a new request for every job (DocksDocks/docks-kit#323):
   the landing rules of the repository allow it. Each re-run counts as a fix
   attempt of that check.
 - The `Full CI` gate of docks-kit accepts any attempt when `request` and
-  every other job passed. `request` checks push access each time it runs. A
-  partial re-run that does not select `request` reuses its earlier success,
-  and the landing check verifies the push access of the re-run actor.
-  `Re-run all jobs` runs every job again and is slower.
+  every other job passed. `request` checks push access of the initial actor
+  and of a different triggering actor each time it runs. A re-run carries
+  forward the result of each job that it does not select from the previous
+  attempt, and the landing check verifies the push access of the triggering
+  actor of every attempt. `Re-run all jobs` runs every job again and is slower.
 
 ## 2026-12-02 - docks-kit 0.33.2: a signal stops the running children before the locks go
 

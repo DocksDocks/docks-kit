@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  # Checks push access of both actors each time it runs. A partial re-run that
-  # does not select it reuses its earlier success; a full re-run checks again.
+  # Checks push access of github.actor and of a different triggering actor. A re-run
+  # carries forward the result of each job it does not select; the gate accepts only success.
   request:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
