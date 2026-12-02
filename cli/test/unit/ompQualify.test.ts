@@ -60,6 +60,13 @@ const root = mkdtempSync(join(tmpdir(), "omp-qualify-test-"));
 const home = join(root, "home");
 // `docks-kit scratch remove` trusts the scratch root only when no other user can change a folder above it.
 mkdirSync(home, { mode: 0o700 });
+/**
+ * The temporary root of each command (TMPDIR), where the qualifier and the V6 driver make the talk registry folders.
+ * `docks-kit scratch remove` refuses a temporary root that holds HOME, so it cannot be the system one, which holds
+ * `root`.
+ */
+const temporary = join(root, "tmp");
+mkdirSync(temporary, { mode: 0o700 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 let stubCount = 0;
@@ -157,7 +164,7 @@ function qualify(
     {
       cwd: REPO_DIR,
       encoding: "utf8",
-      env: { ...process.env, HOME: home, PATH: path },
+      env: { ...process.env, HOME: home, TMPDIR: temporary, PATH: path },
       timeout: CASE_TIMEOUT_MS,
     },
   );
@@ -226,7 +233,7 @@ async function interruptWhen(options: {
     [SCRIPT, "--omp", options.omp, "--omp-version", options.version, ...report, ...options.extra],
     {
       cwd: REPO_DIR,
-      env: { ...process.env, HOME: home, PATH: path },
+      env: { ...process.env, HOME: home, TMPDIR: temporary, PATH: path },
       stdio: ["ignore", "ignore", "pipe"],
     },
   );
@@ -309,18 +316,14 @@ function expectedRuleInputs(): string[] {
 
 /**
  * A copy of the tracked checkout files (`git ls-files`) with each file of `replace` replaced by its text, or left
- * out when the text is null, each file of `extra` (an input of the fixture that git may not track yet) copied too,
- * and the `node_modules` of the checkout linked. Returns the folder of the copy.
+ * out when the text is null, and the `node_modules` of the checkout linked. Returns the folder of the copy.
  */
-function checkoutCopy(
-  replace: Readonly<Record<string, string | null>>,
-  extra: readonly string[] = [],
-): string {
+function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
   stubCount += 1;
   const copy = join(root, `${String(stubCount)}-checkout`);
   const listed = spawnSync("git", ["ls-files", "-z"], { cwd: REPO_DIR, encoding: "utf8" });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  for (const file of [...listed.stdout.split("\0").filter(Boolean), ...extra]) {
+  for (const file of listed.stdout.split("\0").filter(Boolean)) {
     const source = join(REPO_DIR, file);
     const target = join(copy, file);
     if (replace[file] === null || !existsSync(source) || !statSync(source).isFile()) continue;
@@ -333,9 +336,6 @@ function checkoutCopy(
   symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"));
   return copy;
 }
-
-/** The process sweep module that the qualifier and the V6 driver of a checkout copy import. */
-const SWEEP_MODULE = ".agents/skills/verify/scripts/processSweep.ts";
 
 /**
  * True when the process `pid` exists and is no zombie (`ps -o stat=`): a zombie runs no code, and on a host whose
@@ -352,7 +352,7 @@ function removeAfterTest(paths: () => readonly string[]): void {
     for (const path of paths())
       if (existsSync(path))
         spawnSync(join(REPO_DIR, "docks-kit"), ["scratch", "remove", path], {
-          env: { ...process.env, HOME: home },
+          env: { ...process.env, HOME: home, TMPDIR: temporary },
         });
   });
 }
@@ -407,7 +407,7 @@ describe.skipIf(WINDOWS)(
       const result = spawnSync(BUN_RUNTIME, [SCRIPT, "--omp", stub], {
         cwd: REPO_DIR,
         encoding: "utf8",
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, TMPDIR: temporary },
       });
       expect(result.stdout).toContain("usage: bun cli/scripts/omp-qualify.ts");
       expect(result.status).toBe(2);
@@ -599,7 +599,7 @@ describe.skipIf(WINDOWS)(
     });
 
     it("reports approval as invalid without an install when cli/sdk-check/bun.lock is missing", () => {
-      const copy = checkoutCopy({ "cli/sdk-check/bun.lock": null }, [SWEEP_MODULE]);
+      const copy = checkoutCopy({ "cli/sdk-check/bun.lock": null });
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
       const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
@@ -614,7 +614,7 @@ describe.skipIf(WINDOWS)(
       ["no pin", "{}\n"],
       ["a version range", '{"devDependencies":{"@oh-my-pi/pi-coding-agent":"^9.9.9"}}\n'],
     ])("reports approval as invalid without an install when the SDK manifest has %s", (_, text) => {
-      const copy = checkoutCopy({ "cli/sdk-check/package.json": text }, [SWEEP_MODULE]);
+      const copy = checkoutCopy({ "cli/sdk-check/package.json": text });
       const bunLog = join(root, `bun-${String(stubCount)}.log`);
       const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
@@ -734,15 +734,12 @@ describe.skipIf(WINDOWS)(
         expect(qualifier).toMatch(pattern);
         qualifier = qualifier.replace(pattern, `const ${constant} = ${value};`);
       }
-      return checkoutCopy(
-        {
-          "cli/scripts/omp-qualify.ts": qualifier,
-          ...(driver === undefined
-            ? {}
-            : { ".agents/skills/verify/scripts/omp-smoke.ts": [...driver, ""].join("\n") }),
-        },
-        [SWEEP_MODULE],
-      );
+      return checkoutCopy({
+        "cli/scripts/omp-qualify.ts": qualifier,
+        ...(driver === undefined
+          ? {}
+          : { ".agents/skills/verify/scripts/omp-smoke.ts": [...driver, ""].join("\n") }),
+      });
     }
 
     /** The smoke mode entries of the report. */
@@ -874,6 +871,52 @@ describe.skipIf(WINDOWS)(
       expect(records.folders().filter((folder) => existsSync(folder))).toEqual([]);
     });
 
+    it("makes a smoke mode invalid when its own sweep fails after the driver removed its folders", () => {
+      const count = join(root, "qualifier-ps-calls.txt");
+      const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+      // `ps` always works for the driver, which carries the run marker. For the qualifier, which does not, the first
+      // scan (the release of the version home) works and each later one fails.
+      const bin = dirname(
+        writeExecutable(
+          "ps",
+          [
+            'if [ -z "$DOCKS_KIT_QUALIFY_RUN" ]; then',
+            `  calls=$(cat ${shellQuote(count)} 2>/dev/null || echo 0)`,
+            `  echo $((calls + 1)) > ${shellQuote(count)}`,
+            `  if [ "$calls" -ge 1 ]; then echo 'ps stub: refused' >&2; exit 1; fi`,
+            "fi",
+            `exec ${shellQuote(realPs)} "$@"`,
+          ].join("\n"),
+        ),
+      );
+      // A driver that removes both folders through the launcher and passes, so only the sweep of the qualifier fails.
+      const copy = smokeCopy({ deadline: "60_000" }, [
+        'import { spawnSync } from "node:child_process";',
+        'import { parseArgs } from "node:util";',
+        "const { values } = parseArgs({",
+        '  options: { repo: { type: "string" }, omp: { type: "string" }, scratch: { type: "string" }, registry: { type: "string" } },',
+        "  allowPositionals: true,",
+        "});",
+        "for (const folder of [values.scratch!, values.registry!])",
+        '  spawnSync(`${values.repo}/docks-kit`, ["scratch", "remove", folder]);',
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        pathFirst: bin,
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const modes = smokeModes(run).slice(0, 3);
+      expect(modes.map((mode) => [mode["status"], mode["leftover"] ?? null])).toEqual([
+        ["invalid", null],
+        ["invalid", null],
+        ["invalid", null],
+      ]);
+      for (const mode of modes)
+        expect(JSON.stringify(mode["release"])).toMatch(
+          /^\[\{"sweep":"the processes could not be listed: ps failed/,
+        );
+    });
+
     it("keeps the folders of a smoke mode and makes it invalid when ps fails during its sweep", () => {
       const records = hangingRecords("unswept");
       reapAfterTest(records.pids);
@@ -930,6 +973,82 @@ describe.skipIf(WINDOWS)(
         expect(existsSync(kept[0]!)).toBe(true);
       },
     );
+
+    it("ends a process that only the run marker of a home names when its check ends", () => {
+      const pids = join(root, "home-marker-pids.txt");
+      reapAfterTest(pids);
+      // `--version` leaves a sleeper in its own session that ignores SIGTERM and has a HOME outside the home.
+      const spawnSleeper = [
+        'const sleeper = require("node:child_process").spawn("sh", ["-c", "trap \\"\\" TERM; exec sleep 60"],',
+        '  { detached: true, stdio: "ignore", env: { ...process.env, HOME: "/" } });',
+        `require("node:fs").appendFileSync(${JSON.stringify(pids)}, \`\${sleeper.pid}\\n\`);`,
+        "sleeper.unref();",
+      ].join(" ");
+      const run = qualify(
+        stubOmp({
+          version: `${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}; echo omp/9.9.9`,
+        }),
+        ["--checks", "config"],
+      );
+      expect(check(run, "version")["result"]).toBe("pass");
+      expect(fileLines(pids)).toHaveLength(1);
+      expect(fileLines(pids).map(Number).filter(processLive)).toEqual([]);
+    });
+
+    it("on SIGTERM, the V6 driver alone ends each process with its own run marker before it removes its folders", async () => {
+      const records = hangingRecords("standalone");
+      reapAfterTest(records.pids);
+      removeAfterTest(records.folders);
+      const driver = spawn(
+        BUN_RUNTIME,
+        [
+          join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
+          "--repo",
+          REPO_DIR,
+          "--omp",
+          hangingOmp(records),
+        ],
+        { cwd: REPO_DIR, env: { ...process.env, HOME: home, TMPDIR: temporary }, stdio: "ignore" },
+      );
+      onTestFinished(() => {
+        if (driver.exitCode === null && driver.signalCode === null) driver.kill("SIGKILL");
+      });
+      const closed = new Promise<number | null>((done) => driver.on("close", (code) => done(code)));
+      const limit = Date.now() + CASE_TIMEOUT_MS / 3;
+      // The driver and the stub are other processes that report through files, so this poll waits for them.
+      while (records.sleepers().length === 0) {
+        if (Date.now() > limit) throw new Error("the stub omp did not start its sleeper");
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      driver.kill("SIGTERM");
+      expect(await closed).toBe(143);
+      expect(records.sleepers()).toHaveLength(1);
+      expect(records.sleepers().filter(processLive)).toEqual([]);
+      expect(records.folders()).toHaveLength(2);
+      expect(records.folders().filter((folder) => existsSync(folder))).toEqual([]);
+    });
+
+    it("refuses supplied folders that are not empty private folders", () => {
+      const scratchFolder = mkdtempSync(join(root, "supplied-"));
+      const registry = mkdtempSync(join(root, "supplied-"));
+      writeFileSync(join(scratchFolder, "kept.txt"), "kept\n");
+      const result = spawnSync(
+        BUN_RUNTIME,
+        [
+          join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
+          "--repo",
+          REPO_DIR,
+          "--scratch",
+          scratchFolder,
+          "--registry",
+          registry,
+        ],
+        { cwd: REPO_DIR, encoding: "utf8", env: { ...process.env, HOME: home, TMPDIR: temporary } },
+      );
+      expect(result.status).toBe(2);
+      expect(result.stdout).toContain(`${scratchFolder} is not empty`);
+      expect(readFileSync(join(scratchFolder, "kept.txt"), "utf8")).toBe("kept\n");
+    });
 
     it("writes a scratch docks-kit script that runs a launcher whose path holds an apostrophe", () => {
       const folder = join(root, "it's a checkout");

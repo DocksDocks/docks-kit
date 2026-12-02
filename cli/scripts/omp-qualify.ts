@@ -39,6 +39,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -48,7 +49,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parse } from "yaml";
@@ -63,6 +64,7 @@ import {
   type TriggerToolCall,
 } from "../test/lib/ompTriggerRules.ts";
 import { RUN_MARKER, sweepRun } from "../../.agents/skills/verify/scripts/processSweep.ts";
+import { socketFileName, sunPathFault } from "../talk/transport/endpoint.ts";
 
 const USAGE =
   "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
@@ -120,6 +122,10 @@ const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
 /** A model selector: `provider/id` with an optional thinking level. */
 const SELECTOR = /^([^/]+)\/(.+?)(?::(off|minimal|low|medium|high|xhigh|max))?$/;
 const SMOKE_MODES = ["load", "hooks", "agents", "talk", "talk-ui"] as const;
+/** The name prefix of the private talk registry folder of a smoke mode, as the V6 driver makes it when it runs alone. */
+const REGISTRY_PREFIX = "dkt-";
+/** The largest process id (`PID_MAX_LIMIT` of 64-bit Linux), for the longest socket name in a registry folder. */
+const LARGEST_PID = 4_194_304;
 const TALK_MODES: readonly string[] = ["talk", "talk-ui"];
 
 function usage(message: string): never {
@@ -345,20 +351,20 @@ function removeScratch(folder: string): Failure | undefined {
 }
 
 /**
- * A folder that the run could not release: kept because the sweep of the run failed or found processes that did
- * not end, or not removed by the launcher.
+ * A problem of a release: a sweep that failed or found processes that did not end (`sweep`), a folder that stays for
+ * that reason (`kept`), or a folder that the launcher did not remove (`removal`).
  */
-interface ReleaseProblem {
-  readonly folder: string;
-  readonly kept?: string;
-  readonly removal?: Failure;
-}
+type ReleaseProblem =
+  | { readonly sweep: string }
+  | { readonly folder: string; readonly kept: string }
+  | { readonly folder: string; readonly removal: Failure };
 
 /**
  * Removes the folders `folders` of the run after a sweep (`sweepRun`) that ends each process of `markers` and each
  * process whose HOME lies in one of the folders. Only the caller that takes a folder out of `shutdown.folders`
- * releases it, and a folder that no longer exists counts as removed. When the sweep fails, each folder stays and is
- * a problem; otherwise `./docks-kit scratch remove` removes each one. Returns the problems.
+ * releases it, and a folder that no longer exists counts as removed. When the sweep fails, the failure is a problem
+ * also when no folder is left, and each folder that exists stays; otherwise `./docks-kit scratch remove` removes
+ * each one. Returns the problems.
  */
 function releaseFolders(
   folders: readonly string[],
@@ -368,10 +374,11 @@ function releaseFolders(
   const taken = folders.filter((folder) => shutdown.folders.delete(folder));
   if (taken.length === 0) return Promise.resolve([]);
   return track(
-    (async () => {
+    (async (): Promise<ReleaseProblem[]> => {
       const sweep = await sweepRun({ markers, folders: taken }, graceMs, KILL_WAIT_MS);
       const present = taken.filter((folder) => existsSync(folder));
-      if (sweep !== undefined) return present.map((folder) => ({ folder, kept: sweep }));
+      if (sweep !== undefined)
+        return [{ sweep }, ...present.map((folder) => ({ folder, kept: sweep }))];
       return present.flatMap((folder) => {
         const removal = removeScratch(folder);
         return removal === undefined ? [] : [{ folder, removal }];
@@ -399,19 +406,42 @@ function provisionFolder(label: string): { folder?: string; failure?: Failure } 
   };
 }
 
+/**
+ * Makes the private talk registry folder of a smoke mode (mode 0700) in the system temporary root, as the V6 driver
+ * does when it runs alone: a folder below the scratch root can make the socket path too long for `sun_path`. The
+ * folder goes into `shutdown.folders` at once, and `./docks-kit scratch remove` accepts it there. A folder whose
+ * longest socket path (`socketFileName` of the largest process id) does not fit is a problem.
+ */
+function provisionRegistry(): { folder?: string; failure?: string } {
+  let folder: string;
+  try {
+    folder = mkdtempSync(join(tmpdir(), REGISTRY_PREFIX));
+  } catch (error) {
+    return { failure: `the registry folder could not be made: ${errorCode(error)}` };
+  }
+  shutdown.folders.add(folder);
+  const fault = sunPathFault(join(folder, socketFileName(LARGEST_PID)), process.platform);
+  return fault === undefined ? { folder } : { folder, failure: fault };
+}
+
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
 interface Home {
   readonly folder: string;
   readonly agentDir: string;
   readonly workDir: string;
   readonly env: NodeJS.ProcessEnv;
+  /** The run marker of the home, which each program in it carries (`runProgram`). */
+  readonly marker: string;
   readonly omp: (argv: readonly string[], stdin?: string) => Promise<RunResult>;
 }
 
+/** The number of homes so far, for the run marker of each home. */
+let homeCount = 0;
+
 /**
  * Runs `body` in a disposable home that `./docks-kit scratch new` creates (`provisionFolder`) and `releaseFolders`
- * removes after the sweep of its HOME. A setup error, an error of `body`, or an interruption still releases it. A
- * folder that stays makes the check invalid.
+ * removes after the sweep of each process with the run marker of the home (`<runId>-home-<n>`) or with its HOME. A
+ * setup error, an error of `body`, or an interruption still releases it. A folder that stays makes the check invalid.
  */
 async function withHome(
   label: string,
@@ -420,6 +450,8 @@ async function withHome(
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
   const { folder, failure: created } = provisionFolder(`omp-qualify-${label}`);
   if (folder === undefined) return invalid("./docks-kit scratch new failed", created);
+  homeCount += 1;
+  const marker = `${runId}-home-${String(homeCount)}`;
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
     if (created !== undefined) outcome = invalid("./docks-kit scratch new failed", created);
@@ -445,8 +477,14 @@ async function withHome(
         agentDir,
         workDir,
         env,
+        marker,
         omp: (argv, stdin) =>
-          runProgram(omp, argv, { cwd: workDir, env, ...(stdin === undefined ? {} : { stdin }) }),
+          runProgram(omp, argv, {
+            cwd: workDir,
+            env,
+            marker,
+            ...(stdin === undefined ? {} : { stdin }),
+          }),
       });
     }
   } catch (error) {
@@ -454,7 +492,7 @@ async function withHome(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
-    const problems = await releaseFolders([folder], [], GRACE_MS);
+    const problems = await releaseFolders([folder], [marker], GRACE_MS);
     if (problems.length > 0)
       outcome = {
         ...outcome,
@@ -1041,12 +1079,17 @@ async function approvalCheck(): Promise<CheckOutcome> {
     const install = await runProgram("bun", ["install", "--no-env-file", "--frozen-lockfile"], {
       cwd,
       env,
+      marker: home.marker,
     });
     if (install.code !== 0)
       return invalid(`bun install of the locked SDK check exited ${String(install.code)}`, {
         install,
       });
-    const check = await runProgram("bun", ["--no-env-file", "approval-check.ts"], { cwd, env });
+    const check = await runProgram("bun", ["--no-env-file", "approval-check.ts"], {
+      cwd,
+      env,
+      marker: home.marker,
+    });
     const checkStopped = unfinished("approval-check.ts", check);
     if (checkStopped !== undefined) return checkStopped;
     const { ok, line } = approvalResult(check.code === 0, check.stdout);
@@ -1069,22 +1112,23 @@ interface SmokeMode {
   readonly failures?: string[];
   readonly stdout?: string;
   readonly stderr?: string;
-  readonly provision?: Failure;
+  readonly provision?: Failure | string;
   readonly leftover?: string[];
   readonly release?: ReleaseProblem[];
 }
 
 /**
- * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder and its private registry folder
- * with the checkout launcher (`--scratch`, `--registry`), so the gate owns both from the start. The driver runs in
- * its own process group with the run marker `<runId>-smoke-<mode>`, which each of its processes inherits. After the
- * group of the driver is gone, also after the deadline, `releaseFolders` ends each process with that marker or with
- * a HOME in the two folders and then removes the folders; when it cannot confirm that no such process is left, the
- * folders stay and the mode is invalid. A folder that the driver left also makes the mode invalid.
+ * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder with the checkout launcher and its
+ * private registry folder in the system temporary root (`provisionRegistry`), and passes both (`--scratch`,
+ * `--registry`), so the gate owns both from the start. The driver runs in its own process group with the run marker
+ * `<runId>-smoke-<mode>`, which each of its processes inherits. After the group of the driver is gone, also after
+ * the deadline, `releaseFolders` ends each process with that marker or with a HOME in the two folders and then
+ * removes the folders through the checkout launcher; when it cannot confirm that no such process is left, the mode
+ * is invalid and the folders stay. A folder that the driver left also makes the mode invalid.
  */
 async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode> {
   const scratchFolder = provisionFolder("omp-smoke");
-  const registry = provisionFolder("dkt");
+  const registry = provisionRegistry();
   const folders = [scratchFolder.folder, registry.folder].filter((folder) => folder !== undefined);
   const provision = scratchFolder.failure ?? registry.failure;
   const marker = `${runId}-smoke-${mode}`;

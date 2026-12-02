@@ -34,18 +34,22 @@
  * its omp processes find a scratch `docks-kit` script first on PATH that runs the same launcher.
  *
  * Under a supervisor such as `cli/scripts/omp-qualify.ts`, `--scratch <folder>` and `--registry <folder>` give the
- * scratch folder and the private talk registry folder that the supervisor made with the checkout launcher; the smoke
- * then makes no folder itself. The supervisor also sets the run marker (`RUN_MARKER` of `processSweep.ts`), which
- * the smoke passes on to each omp process, so the supervisor finds each process of the run.
+ * scratch folder and the private talk registry folder that the supervisor made; the smoke then makes no folder
+ * itself, and it refuses folders that are not distinct, empty directories of the caller with mode 0700. Each
+ * process that the smoke starts carries the run marker (`RUN_MARKER` of `processSweep.ts`): the one of the
+ * supervisor, or a new one when the smoke runs alone. Before the cleanup removes a folder, it ends each process with
+ * the marker or with a HOME in a folder of the run, and it keeps the folders when it cannot confirm that none is left.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
  *   [--scratch <folder> --registry <folder>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -270,22 +274,58 @@ const provided =
     ? undefined
     : { scratch: resolve(args.scratch), registry: resolve(args.registry) };
 
+/**
+ * The problem of a supplied folder, or an empty text: the smoke takes over a folder only when it is a directory (no
+ * link) that the caller owns, with mode 0700, and empty, because its cleanup removes the whole folder.
+ */
+function suppliedFolderProblem(path: string): string {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isDirectory()) return `${path} is no directory`;
+  if (process.getuid !== undefined && stat.uid !== process.getuid())
+    return `${path} is owned by uid ${stat.uid}, not by the caller`;
+  if ((stat.mode & 0o777) !== 0o700)
+    return `${path} has mode ${(stat.mode & 0o777).toString(8)}, not 700`;
+  if (readdirSync(path).length > 0) return `${path} is not empty`;
+  return "";
+}
+
+if (provided !== undefined) {
+  const problems = [provided.scratch, provided.registry].map(suppliedFolderProblem).filter(Boolean);
+  if (provided.scratch === provided.registry) problems.push("--scratch and --registry name one folder");
+  if (problems.length > 0) {
+    console.log(`FAIL the supplied folders cannot be used: ${problems.join("; ")}`);
+    process.exit(2);
+  }
+}
+
+/**
+ * The run marker (`RUN_MARKER` of `processSweep.ts`): the one of a supervisor, or a new one when the smoke runs
+ * alone. The smoke puts it into its own environment at once, so each process that it starts carries it: the omp
+ * processes (`isolatedEnv`), the registry scan children, and the processes that those start. The cleanup ends each
+ * process with the marker before it removes a folder.
+ */
+const runMarker = process.env[RUN_MARKER] ?? `smoke-${randomBytes(8).toString("hex")}`;
+process.env[RUN_MARKER] = runMarker;
+
 // ---------- process and scratch lifecycle ----------
 
 const children = new Set<ChildProcess>();
-/** The process groups of the running registry scan children (`scanInChild`), by the process id of each child. */
+/**
+ * The process groups of the registry scan children (`scanInChild`), by the process id of each child. A group stays
+ * here until its scan ends with a clean result or until the cleanup confirms that no process with the run marker
+ * is left, also after the smoke killed it, because a process in a stalled file system call can outlive SIGKILL.
+ */
 const scanGroups = new Set<number>();
 
 /**
  * Sends SIGKILL to the process group of a scan child, which reaches each process that the child started, such
  * as a macOS `ls -led`. The smoke calls it at the deadline, after an early exit or an invalid result, and in the
- * cleanup. After an early exit or an invalid result the child was already reaped, so its group id can be free
- * when no process of the group is left. The kill then relies on the short time between the reap and this call,
- * and on Linux and macOS giving out process ids in increasing order, so that no new process group gets that id
- * in that time.
+ * cleanup. The group stays in `scanGroups`. After an early exit or an invalid result the child was already reaped,
+ * so its group id can be free when no process of the group is left. The kill then relies on the short time between
+ * the reap and this call, and on Linux and macOS giving out process ids in increasing order, so that no new process
+ * group gets that id in that time.
  */
 function killScanGroup(pid: number): void {
-  scanGroups.delete(pid);
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
@@ -331,10 +371,10 @@ function removeFolder(path: string): boolean {
 const SWEEP_GRACE_MS = 5_000;
 
 /**
- * Stops children and the fake model, ends each process whose HOME lies in the scratch folder or the registry folder,
- * such as the omp worker daemon, and under a supervisor each process with its run marker (`sweepRun`), and only after
- * a scan that finds none removes the scratch folder and the talk registry folder. When the sweep fails, the folders
- * stay. Returns the problems.
+ * Stops children, the scan groups, and the fake model, then ends each process with the run marker or with a HOME in
+ * the scratch folder or the registry folder, such as the omp worker daemon (`sweepRun`). Only after a scan that
+ * finds none does it forget the scan groups and remove the scratch folder and the talk registry folder; when the
+ * sweep fails, the folders stay. Returns the problems.
  */
 async function cleanup(): Promise<string[]> {
   for (const child of children) child.kill("SIGKILL");
@@ -346,24 +386,30 @@ async function cleanup(): Promise<string[]> {
   server?.close();
   server = null;
   const folders = [scratch, talkDir].filter((path) => path !== null);
+  const sweep = await sweepRun({ markers: [runMarker], folders }, SWEEP_GRACE_MS, STOP_WAIT_MS);
+  if (sweep !== undefined)
+    return [
+      folders.length === 0
+        ? `a process of the run can still run: ${sweep}`
+        : `the folders ${folders.join(" and ")} stay, as a process of the run can still use them: ${sweep}`,
+    ];
+  scanGroups.clear();
   scratch = null;
   talkDir = null;
-  if (folders.length === 0) return [];
-  const marker = process.env[RUN_MARKER];
-  const sweep = await sweepRun(
-    { markers: marker === undefined ? [] : [marker], folders },
-    SWEEP_GRACE_MS,
-    STOP_WAIT_MS,
-  );
-  if (sweep !== undefined)
-    return [`the folders ${folders.join(" and ")} stay, as a process of the run can still use them: ${sweep}`];
-  return folders.filter((path) => !removeFolder(path)).map((path) => `could not remove scratch folder ${path}`);
+  return folders
+    .filter((path) => !removeFolder(path))
+    .map((path) => `could not remove scratch folder ${path}`);
 }
 
-async function reportCleanup(): Promise<boolean> {
-  const problems = await cleanup();
-  for (const problem of problems) console.log(`FAIL ${problem}`);
-  return problems.length === 0;
+/** The one cleanup of the run: the normal end and a signal both wait for it, and no second cleanup starts. */
+let cleanupDone: Promise<boolean> | undefined;
+
+function reportCleanup(): Promise<boolean> {
+  cleanupDone ??= cleanup().then((problems) => {
+    for (const problem of problems) console.log(`FAIL ${problem}`);
+    return problems.length === 0;
+  });
+  return cleanupDone;
 }
 
 /** After SIGKILL, the smoke waits at most this long for its own processes and process groups to end. */
@@ -410,8 +456,9 @@ async function stopOwned(): Promise<void> {
 
 /**
  * Set on SIGINT or SIGTERM. The smoke then starts no new process (`assertRunning`), stops the ones that it owns,
- * removes its scratch folder and talk registry folder through the checkout launcher, and exits with 130 or 143.
- * The qualifier gives a smoke mode a grace time after SIGTERM for this.
+ * waits for the one cleanup of the run (`reportCleanup`, also when the normal end already started it), and exits
+ * with 130 or 143. The qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns
+ * no folder and no process of the run, so it exits at once; its cleanup would end the processes of its own run.
  */
 let stopped: Promise<never> | undefined;
 
@@ -424,6 +471,7 @@ for (const [signal, code] of [
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
+    if (scanChild) process.exit(code);
     stopped ??= stopOwned()
       .then(reportCleanup)
       .then(() => process.exit(code));
@@ -500,9 +548,8 @@ function isolatedEnv(isolation: Isolation): Record<string, string> {
   env["XDG_STATE_HOME"] = isolation.stateHome;
   env["TMPDIR"] = isolation.tmpDir;
   env[TALK_DIR_OVERRIDE] = isolation.registry;
-  // Under a supervisor, each omp process carries the run marker, so the supervisor finds it (`processSweep.ts`).
-  const marker = process.env[RUN_MARKER];
-  if (marker !== undefined) env[RUN_MARKER] = marker;
+  // Each omp process carries the run marker, so the cleanup finds it (`processSweep.ts`).
+  env[RUN_MARKER] = runMarker;
   return env;
 }
 

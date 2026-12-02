@@ -88,21 +88,26 @@ selects a comma-separated subset of the other checks; a check named twice is
 a usage error. Each check runs omp in a disposable home in a scratch folder
 that the checkout launcher `./docks-kit` creates and removes when the check
 ends, also after a setup error. For each smoke mode, the gate makes the
-scratch folder and the private registry folder of the V6 driver with the
-checkout launcher before the driver starts, and passes both to it. Each
-program that the gate starts runs in its own process group, with a run
-marker in its environment that each descendant inherits. At its deadline,
-the group gets SIGTERM, a grace time, then SIGKILL, and the gate waits until
-the group is gone; a group that does not end makes the result `invalid`. The
-grace time is 30 seconds for a smoke mode, so that the V6 driver stops its
-own processes and removes its folders through the checkout launcher, and 5
-seconds for the other programs. Before the gate removes a folder, it lists the
-processes with `ps` and ends each one with the run marker or with a `HOME` in
-the folder, such as the omp worker daemon (SIGTERM, the grace time, SIGKILL),
-until a list shows none. When `ps` fails, does not end in time, or prints a
-line without a process id, or when a process does not end, the folder stays,
-the report names it, and the check is `invalid`. A folder that the V6 driver
-did not remove also makes its mode `invalid`. The `rules` and `discovery`
+scratch folder of the V6 driver with the checkout launcher and its private
+registry folder in the system temporary root (a deeper folder can make a
+talk socket path too long for `sun_path`; a registry folder whose longest
+socket path does not fit makes the mode `invalid` before the driver starts)
+and passes both to it. Each program that the gate
+starts runs in its own process group, with a run marker in its environment
+that each descendant inherits: one marker for each home and for each smoke
+mode. At its deadline, the group gets SIGTERM, a grace time, then SIGKILL,
+and the gate waits until the group is gone; a group that does not end makes
+the result `invalid`. The grace time is 30 seconds for a smoke mode, so that
+the V6 driver stops its own processes and removes its folders through the
+checkout launcher, and 5 seconds for the other programs. Before the gate
+removes a folder, also on a normal end, it lists the processes with `ps` and
+ends each one with the marker of the home or mode or with a `HOME` in the
+folder, such as the omp worker daemon (SIGTERM, the grace time, SIGKILL),
+until a list shows none; then the checkout launcher removes the folder. When
+`ps` fails, does not end in time, or prints a line without a process id, or
+when a process does not end, the check is `invalid`, also when no folder is
+left, and each folder that is left stays and the report names it. A folder
+that the V6 driver did not remove also makes its mode `invalid`. The `rules` and `discovery`
 checks start no new case after 20 minutes, and the cases that did not start
 make the check `invalid`. On SIGINT or SIGTERM, the gate starts no new
 program, stops each running process group in the same way, ends the marked
