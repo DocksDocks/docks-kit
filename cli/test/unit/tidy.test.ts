@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -11,20 +11,23 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Deferred, Effect, FileSystem, type Scope } from "effect";
+import { Deferred, Effect, FileSystem, Option, type Scope } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
 import { acquireKitLock, releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-native/scratch";
 import {
+  actionSubject,
   applyTidy,
   defaultTidyHost,
   isLocalDockerEndpoint,
@@ -133,18 +136,17 @@ function plan(tidyInputs: TidyInputs, host: TidyHost): Promise<TidyPlan> {
 }
 
 /**
- * Plan with the Bun services, except the `FileSystem` methods that `wrap`
- * returns for the real `FileSystem`.
+ * Run a tidy Effect with the Bun services, except the `FileSystem` methods
+ * that `wrap` returns for the real `FileSystem`.
  */
-function planWithFileSystem(
-  tidyInputs: TidyInputs,
-  host: TidyHost,
+function withFileSystem<A, E>(
+  effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>,
   wrap: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
-): Promise<TidyPlan> {
+): Promise<A> {
   return runWithServices(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      return yield* planTidy(tidyInputs, host).pipe(
+      return yield* effect.pipe(
         Effect.provideService(
           FileSystem.FileSystem,
           FileSystem.FileSystem.of({ ...fs, ...wrap(fs) }),
@@ -543,7 +545,7 @@ describe("scratch and marker reads", () => {
     seedScratchEntry(entry);
     let written = false;
 
-    const tidyPlan = await planWithFileSystem(quiet, host(), (fs) => ({
+    const tidyPlan = await withFileSystem(planTidy(quiet, host()), (fs) => ({
       lstat: (path) => {
         // An agent writes into the entry while the scan reads its listed children.
         if (entryChild(path) && !written) {
@@ -561,31 +563,90 @@ describe("scratch and marker reads", () => {
     );
   });
 
-  it("reads the children of a scratch entry at the same time", async () => {
-    const quiet = quietInputs("scan-overlap");
-    const entry = join(quiet.scratchRoot, "old-entry");
-    seedScratchEntry(entry);
-    for (const name of ["b.txt", "c.txt"]) {
-      writeFileSync(join(entry, name), "x\n");
-      setAge(join(entry, name), 8 * DAY_MS);
-    }
-    setAge(entry, 8 * DAY_MS);
-    const allStarted = Deferred.makeUnsafe<void>();
-    let started = 0;
+  it("keeps a merged worktree whose admin index only the second metadata scan sees as new", async () => {
+    const merged = sandbox.worktrees.merged;
+    const marker = readFileSync(join(merged, ".git"), "utf8").trim();
+    const index = join(realpathSync(marker.slice("gitdir: ".length)), "index");
+    let reads = 0;
 
-    const tidyPlan = await planWithFileSystem(quiet, host(), (fs) => ({
+    const tidyPlan = await withFileSystem(planTidy(inputs, stubHost()), (fs) => ({
       lstat: (path) => {
-        if (!entryChild(path)) return fs.lstat(path);
-        // One read at a time never gets past the first child: it waits for all three.
-        started += 1;
-        if (started === 3) Deferred.doneUnsafe(allStarted, Effect.void);
-        return Deferred.await(allStarted).pipe(Effect.andThen(fs.lstat(path)));
+        if (path !== index) return fs.lstat(path);
+        reads += 1;
+        // Git writes the index between the two scans: only the second read sees it.
+        return reads === 1
+          ? fs.lstat(path)
+          : fs
+              .lstat(path)
+              .pipe(Effect.map((info) => ({ ...info, mtime: Option.some(new Date()) })));
       },
     }));
 
-    expect(kinds(tidyPlan, "remove-scratch")).toEqual([
-      { kind: "remove-scratch", path: entry, reason: "idle 8 d" },
-    ]);
+    expect(reads).toBe(2);
+    expect(kinds(tidyPlan, "remove-worktree").map((action) => actionSubject(action))).not.toContain(
+      `worktree ${merged} with 1 container`,
+    );
+    expect(keptReason(tidyPlan, `worktree ${merged}`)).toBe("active 0 h ago");
+  });
+
+  it("removes no scratch entry at apply time that its check finds missing", async () => {
+    const quiet = quietInputs("missing-at-apply");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    // The entry exists again when the removal would run, so only the check decides.
+    seedScratchEntry(entry);
+    // The real `lstat` of a path that does not exist gives the ENOENT of a missing entry.
+    const absent = join(quiet.scratchRoot, "absent-entry");
+
+    const outcome = await withFileSystem(
+      applyTidy(
+        planOf([{ kind: "remove-scratch", path: entry, reason: "idle 8 d" }]),
+        quiet,
+        host(),
+      ),
+      (fs) => ({
+        lstat: (path) => fs.lstat(path === entry ? absent : path),
+      }),
+    );
+
+    expect(outcome.lines).toEqual([`failed scratch ${entry}: does not exist`]);
+    expect(outcome.failures).toBe(1);
+    expect(existsSync(entry)).toBe(true);
+  });
+
+  it("reports a log rotation that fails after the log was found as a failed log line", async () => {
+    const quiet = quietInputs("rotation-race");
+    const log = tidyLogPath(quiet.home);
+    mkdirSync(kitCacheDir(quiet.home), { recursive: true, mode: 0o700 });
+    writeFileSync(log, "x".repeat(LOG_ROTATE_BYTES + 1));
+    const action: TidyAction = {
+      kind: "remove-containers",
+      project: "proj-gone",
+      workingDir: join(quiet.home, "gone"),
+      ids: ["c-gone"],
+      reason: "directory is gone",
+    };
+
+    const outcome = await withFileSystem(
+      applyTidy(
+        { ...planOf([action]), docker: { kind: "missing", reason: "command not found" } },
+        quiet,
+        host(),
+      ),
+      (fs) => ({
+        rename: (from, to) => {
+          // The log goes away between its stat and its rotation.
+          if (from === log) unlinkSync(log);
+          return fs.rename(from, to);
+        },
+      }),
+    );
+
+    expect(outcome.lines).toHaveLength(2);
+    expect(outcome.lines[0]).toBe(
+      `failed 1 container of proj-gone in ${join(quiet.home, "gone")}: docker unavailable`,
+    );
+    expect(outcome.lines[1]!.startsWith(`failed log ${log}: ENOENT`)).toBe(true);
+    expect(outcome.failures).toBe(2);
   });
 
   it("keeps a directory whose .git marker starts with a byte order mark as not a linked worktree", async () => {
@@ -1189,13 +1250,19 @@ esac`,
   writeShStub(fixture, "lsof", ":");
 }
 
-/** A `du` stub that runs the real `du` for `measured` and prints `STUB_DU_KB` for any other path. */
+/**
+ * A `du` stub that runs the real `du` for `measured`, inside its ticket and
+ * with its exit status, and prints `STUB_DU_KB` for any other path.
+ */
 function writeMeasuringDu(fixture: Fixture, measured: string): void {
   writeShStub(
     fixture,
     "du",
-    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
-    `if [ "$2" = ${shQuote(measured)} ]; then exec ${shQuote(realTool("du"))} "$@"; fi`,
+    `if [ "$2" = ${shQuote(measured)} ]; then
+  ${shQuote(realTool("du"))} "$@"
+  exit $?
+fi
+printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
   );
 }
 
@@ -1251,6 +1318,11 @@ function launchTidy(
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  return track(fixture, child);
+}
+
+/** Follow `child`, a process that this test spawned, as a launch of `fixture`. */
+function track(fixture: Fixture, child: ChildProcessByStdio<null, Readable, Readable>): Launch {
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -1395,8 +1467,17 @@ describe("spawned docks-kit tidy", () => {
       const fixture = makeFixture();
       const npm = join(fixture.home, ".npm");
       mkdirSync(npm);
-      // A cache that `du` measures above 0.0 MB, the size of the stub answer.
-      writeFileSync(join(npm, "content.bin"), Buffer.alloc(1024 * 1024, 7));
+      // A cache that `du` measures above 0.0 MB, the size of the stub answer. Its bytes come
+      // from a seeded generator: the same on every run, and no file system can compress them.
+      const content = Buffer.alloc(1024 * 1024);
+      let state = 0x2545f491;
+      for (let index = 0; index < content.length; index += 1) {
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        content[index] = state & 0xff;
+      }
+      writeFileSync(join(npm, "content.bin"), content);
       if (POSIX) {
         writeProcessStubs(fixture);
         writeMeasuringDu(fixture, npm);
@@ -1513,6 +1594,36 @@ describe("spawned docks-kit tidy", () => {
   describe.skipIf(!POSIX)(
     "signals (skipped on Windows: process.kill force-terminates the process there instead of delivering the signal)",
     () => {
+      it(
+        "ends a waiting stub at once, with no signal request, when its recorded CLI has exited",
+        async () => {
+          const fixture = makeFixture();
+          const runner = writeWaitingRunner(fixture);
+          // The pid record names a process that has exited: a finished child of this test.
+          const finished = spawnSync(
+            process.execPath,
+            ["-e", "process.stdout.write(String(process.pid))"],
+            { encoding: "utf8" },
+          );
+          writeFileSync(fixture.env[PID_RECORD_ENV]!, finished.stdout);
+
+          // The stub starts after its CLI has ended; its parent, this test, still runs.
+          const stub = track(
+            fixture,
+            spawn(process.execPath, [runner, "du-wait"], {
+              cwd: fixture.work,
+              env: childEnv(fixture.env),
+              stdio: ["ignore", "pipe", "pipe"],
+            }),
+          );
+
+          expect(await endingWithin(stub, EXIT_BOUND_MS)).toEqual({ code: 0, signal: null });
+          expect(existsSync(fixture.request)).toBe(false);
+          expect(exitRecords(fixture, "du-wait")).toHaveLength(1);
+        },
+        SPAWN_TIMEOUT_MS,
+      );
+
       it(
         "exits 130 on one SIGTERM while a du of --report waits",
         async () => {

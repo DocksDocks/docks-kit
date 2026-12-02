@@ -8,7 +8,7 @@
  */
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { Cause, Effect, Exit, FileSystem, Option, Result, Schema, type Scope } from "effect";
+import { Cause, Effect, FileSystem, Option, Result, Schema, type Scope } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { deferSignalExit, signalExitPoint } from "../engine";
@@ -27,8 +27,8 @@ const WORKTREE_IDLE_MS = 24 * HOUR_MS;
 const STACK_IDLE_MS = 24 * HOUR_MS;
 const SCRATCH_IDLE_MS = 7 * DAY_MS;
 const LOG_ROTATE_BYTES = 262_144;
-/** How many independent metadata reads of one check run at a time. */
-const READ_CONCURRENCY = 8;
+/** How many process cwd reads run at a time. */
+const CWD_READ_CONCURRENCY = 8;
 
 export const PROCESS_LIST_UNAVAILABLE = "process list unavailable";
 const PROCESS_LIST_UNAVAILABLE_NOTE =
@@ -139,21 +139,6 @@ export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
     Effect.option,
   );
 });
-
-/**
- * The outcome of `read` for each of `items`, in input order, with up to
- * `READ_CONCURRENCY` reads at a time. A failed read neither stops nor
- * interrupts the others, so a caller that takes the outcomes in input order
- * meets the first failure in scan order, as a serial scan did.
- */
-function readEach<T, A, E, R>(
-  items: ReadonlyArray<T>,
-  read: (item: T) => Effect.Effect<A, E, R>,
-): Effect.Effect<Array<Exit.Exit<A, E>>, never, R> {
-  return Effect.forEach(items, (item) => Effect.exit(read(item)), {
-    concurrency: READ_CONCURRENCY,
-  });
-}
 
 // ------------------------------------------------------------------ host ----
 
@@ -329,14 +314,17 @@ const UNREADABLE_CWD_NAMES: ReadonlyArray<string> = [
  * `cwd: undefined`: it keeps its PID, so `orphanParents` still finds the
  * `systemd` subreaper, and it protects no directory. Any other unreadable cwd
  * returns `undefined`, because that process could use an agent directory.
- * The reads overlap (`readEach`); the rows are then taken in input order, so
- * the first failed read in that order fails the call.
+ * The cwd reads overlap, up to `CWD_READ_CONCURRENCY` at a time, and none of
+ * them stops or interrupts another; the rows are then taken in input order,
+ * so the first failed read in that order fails the call.
  */
 export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   rows: ReadonlyArray<ListedProcess>,
   readCwd: (pid: number) => Effect.Effect<CwdProbe, E, R>,
 ): Effect.fn.Return<ReadonlyArray<ProcessRow> | undefined, E, R> {
-  const probes = yield* readEach(rows, (row) => readCwd(row.pid));
+  const probes = yield* Effect.forEach(rows, (row) => Effect.exit(readCwd(row.pid)), {
+    concurrency: CWD_READ_CONCURRENCY,
+  });
   const resolved: Array<ProcessRow> = [];
   for (const [index, row] of rows.entries()) {
     const probe = yield* probes[index]!;
@@ -857,13 +845,12 @@ function mtimeOf(
 
 /**
  * Latest `lstat` mtime of the paths that exist; `undefined` when none exists.
- * The reads overlap (`readEach`); the first failure in input order fails it.
+ * The reads run one after another and the first failure stops the scan.
  */
 const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
-  const reads = yield* readEach(paths, (path) => lstatIfPresent(path));
   let latest: number | undefined;
-  for (const [index, path] of paths.entries()) {
-    const stats = yield* reads[index]!;
+  for (const path of paths) {
+    const stats = yield* lstatIfPresent(path);
     if (stats === undefined) continue;
     const mtime = yield* mtimeOf(path, stats);
     if (latest === undefined || mtime > latest) latest = mtime;
@@ -1008,7 +995,10 @@ const checkWorktree = Effect.fnUntraced(function* (
   if (ref === undefined) return keep("no remote default branch", latest);
   const merged = yield* host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
   if (merged.code !== 0) return keep(`not merged into ${shortRef(ref)}`, latest);
-  const idle = activity === undefined ? 0 : now - activity;
+  // The newest activity of both scans: a write that only the second scan sees keeps it.
+  const newest =
+    activity === undefined || (latest !== undefined && latest > activity) ? latest : activity;
+  const idle = newest === undefined ? 0 : now - newest;
   if (idle < WORKTREE_IDLE_MS) return keep(`active ${hours(idle)} h ago`, latest);
   const blocked = inUseReason(path, context.inUse);
   if (blocked !== undefined) return keep(blocked, latest);
@@ -1303,14 +1293,16 @@ const appendLog = Effect.fnUntraced(function* (
 ) {
   if (lines.length === 0) return;
   const fs = yield* FileSystem.FileSystem;
-  yield* fs.stat(log).pipe(
-    Effect.flatMap((info) =>
-      info.size > BigInt(LOG_ROTATE_BYTES) ? fs.rename(log, `${log}.1`) : Effect.void,
-    ),
+  const size = yield* fs.stat(log).pipe(
+    Effect.map((info) => info.size),
     Effect.catchTag("PlatformError", (error) =>
-      errorCode(nodeError(error)) === "ENOENT" ? Effect.void : Effect.fail(logFailed(error)),
+      errorCode(nodeError(error)) === "ENOENT" ? Effect.undefined : Effect.fail(logFailed(error)),
     ),
   );
+  // Only a log that the stat does not find is normal; a failed rotation is a log failure.
+  if (size !== undefined && size > BigInt(LOG_ROTATE_BYTES)) {
+    yield* fs.rename(log, `${log}.1`).pipe(Effect.mapError(logFailed));
+  }
   const stamp = new Date(now).toISOString();
   yield* fs
     .writeFileString(log, lines.map((line) => `${stamp} ${line}\n`).join(""), {
@@ -1465,7 +1457,12 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
       continue;
     }
     const activity = checked.success;
-    if (activity !== undefined && host.now() - activity < SCRATCH_IDLE_MS) {
+    // Only a positive idle result permits the removal; a missing entry is not removed.
+    if (activity === undefined) {
+      failed(subject, "does not exist");
+      continue;
+    }
+    if (host.now() - activity < SCRATCH_IDLE_MS) {
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }

@@ -3,13 +3,20 @@
 ## 2026-12-02 - docks-kit 0.32.3: tidy keeps a scratch directory that changes during its check
 
 `docks-kit tidy` and `docks-kit tidy --apply` now look at an idle scratch
-directory again after they read its files (DocksDocks/docks-kit#302). When
-the directory changed during that check, for example because an agent
-created a file in it, tidy keeps it and prints
+directory itself again after they read the dates of its files
+(DocksDocks/docks-kit#302). When the directory itself changed during that
+check, because a file or folder in it was created, removed, or renamed, tidy
+keeps it and prints
 `keep scratch <path>: cannot check <path>: changed during the check` in the
 plan, or `kept scratch <path>: ...` in the result of `--apply`. The next run
-checks it again. Before, `--apply` could remove a directory that an agent
-had just started to use again.
+checks it again. Before, `--apply` could remove a directory in which an
+agent had just created a file. A write to a file that already existed, after
+tidy read that file, does not change the directory and stays unseen.
+
+`docks-kit tidy --apply` no longer removes a scratch directory that is
+missing when it checks the directory again; it reports
+`failed scratch <path>: does not exist`, as before, also when the directory
+reappears before the removal.
 
 ## 2026-12-01 - docks-kit 0.32.2: fast toggles refuse a retargeted or replaced config
 

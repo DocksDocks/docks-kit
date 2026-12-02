@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scheduler } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { runBounded, type SyncTask } from "../../src/engine-native";
@@ -290,5 +290,76 @@ describe("runBounded", () => {
         expect([...events].sort()).toEqual(["task 0 interrupted", "task 1 interrupted"]);
       }),
     );
+  });
+
+  /**
+   * The operation budget of a fiber ends its slice at the first check that
+   * reaches it, and every 32nd inline continuation returns to that check. Task
+   * 0 fails after `padding` operations; task 1 becomes ready in the same step.
+   * The sweep moves the failure across the budget, so in one run the failure
+   * evaluates at the last operation of the slice and its handling reaches the
+   * budget. Recording the failure after `yield* Effect.exit(task)` yields there
+   * first, and the worker of task 1 then takes queued task 2.
+   */
+  it("starts no queued task when a failure meets the end of the operation budget", async () => {
+    const budget = 64;
+    const boundaryHits: Array<number> = [];
+    for (let padding = 0; padding < budget; padding += 1) {
+      let queuedStarted = false;
+      let failedAt = -1;
+      let resumedAt = -1;
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const gates = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
+          const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
+          let pad: Effect.Effect<void> = Effect.sync(() => {
+            resumedAt = Fiber.getCurrent()?.currentOpCount ?? -1;
+          });
+          for (let step = 0; step < padding >> 1; step += 1)
+            pad = pad.pipe(Effect.andThen(Effect.void));
+          // An odd padding adds one operation that is not an inline continuation.
+          if (padding % 2 === 1) pad = pad.pipe(Effect.andThen(Effect.suspend(() => Effect.void)));
+          const task0: SyncTask<string, string> = Deferred.succeed(starts.zero, undefined).pipe(
+            Effect.andThen(Deferred.await(gates.zero)),
+            Effect.andThen(pad),
+            Effect.andThen(
+              Effect.suspend(() => {
+                failedAt = Fiber.getCurrent()?.currentOpCount ?? -1;
+                Deferred.doneUnsafe(gates.one, Effect.void);
+                return Effect.fail("task 0 failed");
+              }),
+            ),
+          );
+          const task1: SyncTask<string, string> = Deferred.succeed(starts.one, undefined).pipe(
+            Effect.andThen(Deferred.await(gates.one)),
+            Effect.as("task 1 result"),
+          );
+          const task2: SyncTask<string, string> = Effect.sync(() => {
+            queuedStarted = true;
+            return "task 2 result";
+          });
+          const run = yield* Effect.forkChild(
+            runBounded([task0, task1, task2], 2).pipe(
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, budget),
+            ),
+          );
+          yield* Deferred.await(starts.zero);
+          yield* Deferred.await(starts.one);
+          yield* Deferred.succeed(gates.zero, undefined);
+          expect(yield* Effect.flip(Fiber.join(run))).toBe("task 0 failed");
+        }),
+      );
+      // The slice ended before the failure (the count restarted, or the next check reaches the
+      // budget): task 1 may run before task 0 fails, so its worker may take task 2.
+      if (failedAt < resumedAt || failedAt + 1 >= budget) continue;
+      expect({ padding, failedAt, queuedStarted }).toEqual({
+        padding,
+        failedAt,
+        queuedStarted: false,
+      });
+      if (failedAt + 1 === budget - 1) boundaryHits.push(padding);
+    }
+    // The sweep reached the run whose failure evaluates at the last operation of the slice.
+    expect(boundaryHits.length).toBeGreaterThan(0);
   });
 });

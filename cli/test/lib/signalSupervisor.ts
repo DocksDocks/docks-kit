@@ -17,9 +17,11 @@
  * `<launch>/cli.pid`; the CLI publishes that record itself before its entry
  * runs (`supervisedRun.ts publishPidRecordOrExit`). The supervisor writes one
  * JSON line to stdout per event: `{"exit":{"code":<n|null>,"signal":<s|null>}}`
- * when the CLI ends, `{"error":"<message>"}` when it cannot start, and
+ * when the CLI ends, `{"error":"<message>"}` when it cannot start,
  * `{"diagnostic":"<message>"}` when the CLI ended without a pid record or a
- * stop request cannot be written.
+ * stop request cannot be written, and, right before it exits from its
+ * shutdown, `{"shutdown":{"elapsedMs":<n>,"confirmed":<boolean>}}`: the time
+ * from the start of its shutdown to its exit decision, on its own clock.
  *
  * It sends no signal. When stdin ends (the test closes the pipe, or the test
  * worker dies for any reason), or when it cannot write a report, it writes
@@ -48,6 +50,8 @@ import {
 /** How long the shutdown waits for the CLI and its stubs by default; past it, no confirmation. */
 const DEFAULT_SHUTDOWN_BOUND_MS = 120_000;
 const SHUTDOWN_POLL_MS = 20;
+/** How long the exit waits for the shutdown report to be written. */
+const SHUTDOWN_REPORT_BOUND_MS = 1_000;
 
 const root = process.env["SIGNAL_SUPERVISOR_ROOT"] ?? "";
 const launch = process.env["SIGNAL_SUPERVISOR_LAUNCH"] ?? "";
@@ -111,16 +115,29 @@ const shutDown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;
   requestTermination();
-  const deadline = performance.now() + shutdownBoundMs;
+  const startedAt = performance.now();
+  const deadline = startedAt + shutdownBoundMs;
+  /** Report the decision with its time on this clock; exit once the line is written. */
+  const decide = (confirmed: boolean): void => {
+    const code = confirmed ? 0 : 1;
+    const line = `${JSON.stringify({ shutdown: { elapsedMs: performance.now() - startedAt, confirmed } })}\n`;
+    // A closed stdout may never call back; the exit then comes from the timer.
+    setTimeout(() => process.exit(code), SHUTDOWN_REPORT_BOUND_MS);
+    try {
+      process.stdout.write(line, () => process.exit(code));
+    } catch {
+      process.exit(code);
+    }
+  };
   const confirm = (): void => {
     if (cliEnded && stubsEnded(root)) {
       // Without the pid record, the launch gets no confirmation.
-      if (!existsSync(record)) process.exit(1);
+      if (!existsSync(record)) return decide(false);
       writeFileSync(join(launch, SHUTDOWN_CONFIRMED), "");
-      process.exit(0);
+      return decide(true);
     }
     // Without the confirmation, the teardown of the test keeps the fixture root.
-    if (performance.now() > deadline) process.exit(1);
+    if (performance.now() > deadline) return decide(false);
     setTimeout(confirm, SHUTDOWN_POLL_MS);
   };
   confirm();

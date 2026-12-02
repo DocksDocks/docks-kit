@@ -95,7 +95,7 @@ export function launchConfirmed(launch: string): boolean {
  * Publish the pid of this process at `record`, whole, by rename: a reader sees
  * the whole record or none. It throws when either step fails.
  */
-export function publishPidRecord(record: string): void {
+function publishPidRecord(record: string): void {
   writeFileSync(`${record}.pending`, String(process.pid));
   renameSync(`${record}.pending`, record);
 }
