@@ -291,7 +291,8 @@ async function main(argv) {
   const options = { '--checkout': values.checkout, '--scratch': values.scratch, '--home': values.home ?? os.homedir() };
   // A bare path ends at white space or punctuation, so another root would move only in part; two equal roots would
   // need a choice of fixed root, so the script refuses them (fail closed).
-  const problem = rootsProblem(options, movedPaths());
+  // After the control listener, so a stop during these reads exits 2 with no output (T2).
+  const problem = rootsProblem(options, await movedPaths());
   if (problem !== undefined) fail(problem);
   const fixedRoots = { '--checkout': FIXTURE_CHECKOUT, '--scratch': FIXTURE_SCRATCH, '--home': FIXTURE_HOME };
   const roots = movedRoots(

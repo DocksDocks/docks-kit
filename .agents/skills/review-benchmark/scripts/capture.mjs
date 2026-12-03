@@ -109,6 +109,7 @@ import {
   hasDotPart,
   movedPaths,
   publishCopies,
+  STICKY,
   untrustedFolder,
 } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
@@ -169,33 +170,39 @@ function homeFolder() {
 /**
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
  * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
- * would not trust, or undefined: untrustedFolder up to and with its deepest existing part (a symbolic link, no folder,
- * an owner other than root or you, or a group or other write without the sticky bit). When the base is not complete,
- * the deepest existing part must also have no group or other write, sticky or not: the sticky bit keeps the entries
- * that exist, not a free name, so another user could make the next part first. `docks-kit scratch new` makes each
- * missing part with mode 0700, which no umask widens, and sets the base to 0700.
+ * would not trust, or undefined. One walk from `/` down to the deepest existing part judges each part by its own lstat
+ * before any lookup below it, by the rule of untrustedFolder: a symbolic link, no folder, an owner other than root or
+ * you, or a group or other write without the sticky bit. A sticky part with a group or other write also needs its next
+ * part to exist and to belong to root or to you: the sticky bit keeps the entries that exist, not a free name, so
+ * another user could make a missing next part first. Only the base itself may be such a part, as its next part is the
+ * new scratch root of this run. `docks-kit scratch new` makes each missing part with mode 0700, which no umask widens,
+ * and sets the base to 0700.
  */
 function scratchBase(home) {
   const base = path.join(home, '.cache', 'docks-kit', 'scratch');
-  let deepest = home;
-  for (const part of ['.cache', 'docks-kit', 'scratch']) {
-    const next = path.join(deepest, part);
+  const uid = process.getuid();
+  const trusted = (entry) => entry.uid === 0 || entry.uid === uid;
+  const chain = [base];
+  for (let dir = path.dirname(base); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
+  // The last part read when it is sticky with a group or other write: its next part decides.
+  let sticky;
+  for (const part of chain) {
     let entry;
     try {
-      entry = fs.lstatSync(next, { throwIfNoEntry: false });
+      entry = fs.lstatSync(part, { throwIfNoEntry: false });
     } catch {
-      deepest = next;
-      break;
+      return { base, bad: part };
     }
-    if (entry === undefined) break;
-    deepest = next;
-    if (!entry.isDirectory()) break;
+    if (entry === undefined) return { base, bad: sticky };
+    if (sticky !== undefined && !trusted(entry)) return { base, bad: sticky };
+    if (!entry.isDirectory() || !trusted(entry)) return { base, bad: part };
+    sticky = undefined;
+    if ((entry.mode & GROUP_OR_OTHER_WRITE) !== 0) {
+      if ((entry.mode & STICKY) === 0) return { base, bad: part };
+      sticky = part;
+    }
   }
-  // The scratch root, a new folder of this run, comes after the deepest existing part.
-  const bad = untrustedFolder(path.join(deepest, SCRATCH_LABEL));
-  if (bad !== undefined) return { base, bad };
-  const open = deepest !== base && (fs.lstatSync(deepest).mode & GROUP_OR_OTHER_WRITE) !== 0;
-  return { base, bad: open ? deepest : undefined };
+  return { base, bad: undefined };
 }
 
 /** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
@@ -391,7 +398,7 @@ async function parent(values) {
   const outDir = outputPath(path.resolve(out));
   const home = homeFolder();
   // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind.
-  const moved = movedPaths();
+  const moved = await movedPaths();
   const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home }, moved);
   if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
   const { base, bad } = scratchBase(home);

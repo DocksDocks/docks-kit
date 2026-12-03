@@ -136,6 +136,8 @@ export const NOT_PORTABLE = 'holds a character other than a letter, a digit, "."
  */
 export function rootsProblem(roots, moved = SCRIPTED_PATHS) {
   const named = Object.entries(roots).filter(([, root]) => root !== undefined);
+  // The final check reads each string after singleSlashes, so the moved paths are read the same way.
+  const candidates = moved.map(singleSlashes);
   for (const [name, root] of named) {
     const parts = root.split('/');
     if (!root.startsWith('/') || parts.slice(1).some((part) => part === '' || part === '.' || part === '..')) {
@@ -145,7 +147,9 @@ export function rootsProblem(roots, moved = SCRIPTED_PATHS) {
     if (root === FIXTURE_HOME || root.startsWith(`${FIXTURE_HOME}/`)) {
       return `${name} ${root} is in ${FIXTURE_HOME}, the folder of the moved paths`;
     }
-    const found = moved.find((movedPath) => anyFolderPattern([root]).test(movedPath));
+    // One matcher of the residual check for the root, without the global flag, so `test` keeps no state.
+    const matcher = new RegExp(anyFolderPattern([root]).source);
+    const found = candidates.find((movedPath) => matcher.test(movedPath));
     if (found !== undefined) {
       return `${name} ${root} is in the moved path ${found} of each capture, so the final check would stop on it; name another folder`;
     }
@@ -219,8 +223,9 @@ export function fixtureHomePaths(records) {
   };
   for (const record of records) {
     visitStrings(record, (text, complete) => {
-      if (complete) add(text);
-      else mapOtherText(text, { prose: (part) => part, quoted: add });
+      const string = singleSlashes(text);
+      if (complete) add(string);
+      else mapOtherText(string, { prose: (part) => part, quoted: add });
     });
   }
   return [...found];

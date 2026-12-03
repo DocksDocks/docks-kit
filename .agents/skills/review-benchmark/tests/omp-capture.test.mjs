@@ -338,7 +338,7 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
   }
 });
 
-test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
+test('redact.mjs moves a root only at whole path components and stops on a root that it left', async () => {
   const dir = trustedScratch();
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
   const runtime = { type: 'session', runtime: { version: '19.4.1' } };
@@ -475,11 +475,15 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   );
   assert.equal(rootsProblem({ 'the checkout': '/SoT' }), scripted('the checkout', '/SoT', SKILL_PATH));
   assert.equal(rootsProblem({ 'the checkout': '/checkout' }), scripted('the checkout', '/checkout', SKILL_PATH));
+  const capturePaths = await movedPaths();
   assert.equal(
-    rootsProblem({ 'the checkout': '/probe-ws' }, movedPaths()),
+    rootsProblem({ 'the checkout': '/probe-ws' }, capturePaths),
     scripted('the checkout', '/probe-ws', '/fixture-home/scratch/probe-ws/probe/C1-low/run-1'),
   );
-  assert.equal(rootsProblem({ 'the checkout': '/work/checkout', 'the scratch root': '/work/s/scratch-a' }, movedPaths()), undefined);
+  assert.equal(
+    rootsProblem({ 'the checkout': '/work/checkout', 'the scratch root': '/work/s/scratch-a' }, capturePaths),
+    undefined,
+  );
 });
 
 test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {

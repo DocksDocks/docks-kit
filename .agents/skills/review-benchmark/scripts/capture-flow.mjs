@@ -15,7 +15,7 @@ import { FIXTURE_KINDS, fixtureHomePaths, jsonlRecords, SCRIPTED_PATHS } from '.
 export class CaptureError extends Error {}
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
-const STICKY = 0o1000;
+export const STICKY = 0o1000;
 export const GROUP_OR_OTHER_WRITE = 0o022;
 // The tracked fixtures of FIXTURE_KINDS, which a capture replaces.
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'fixtures', 'omp');
@@ -23,13 +23,15 @@ const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '
 /**
  * The moved paths of each capture: SCRIPTED_PATHS and each complete path under `/fixture-home` of the tracked fixtures
  * of FIXTURE_KINDS, which the scripted capture writes again. rootsProblem refuses a root that the residual check
- * finds in one of them.
+ * finds in one of them. The reads use fs.promises, so redact.mjs still reads the end of its control input meanwhile.
  */
-export function movedPaths() {
+export async function movedPaths() {
   const paths = new Set(SCRIPTED_PATHS);
-  for (const name of Object.keys(FIXTURE_KINDS)) {
-    const records = jsonlRecords(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
-    for (const found of fixtureHomePaths(records)) paths.add(found);
+  const texts = await Promise.all(
+    Object.keys(FIXTURE_KINDS).map((name) => fs.promises.readFile(path.join(FIXTURES, name), 'utf8')),
+  );
+  for (const text of texts) {
+    for (const found of fixtureHomePaths(jsonlRecords(text))) paths.add(found);
   }
   return [...paths];
 }
