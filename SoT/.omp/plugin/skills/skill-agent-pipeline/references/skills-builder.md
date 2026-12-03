@@ -40,14 +40,14 @@ A generated skill outlives the commit it was written at, so bare `file:line` anc
 `<path>` — `<symbol or config key>` — <one-line purpose> (verify: `<command that re-derives it>`)
 ```
 
-- Convert every 2b `file:line` note to this grammar; line numbers survive ONLY inside clearly-fictional teaching examples (paths that don't exist in the project).
+- Convert every 2b `file:line` note to this grammar; line numbers survive ONLY inside clearly-fictional teaching examples (paths that don't exist in the project and have no `.` or `..` part).
 - Volatile facts (versions, counts, sizes, thresholds, ports, flag defaults) always carry their `verify:` command — a reader re-derives before relying. Prefer the RULE that produces a value ("must equal the highest file under `migrations/`") over the value.
 - No "currently", "as of today", "now has", or "recently" — state the rule, not the moment.
 - No hand-maintained enumerations of things that change (lists of routes, tables, skills, nodes). Name the directory or file that owns the set plus a `verify:` command that lists it (e.g. `ls src/routes/`).
 - One fact, one home: a fact owned by another file (an `AGENTS.md` node, a config file, another skill) gets a backticked repo-root-relative path, not a copy. Every pointer must resolve.
 - Behavior claims ("X enforces/validates/automates Y") get a cue that EXERCISES the behavior (a should-fail probe), never an existence check — a tool can exist and pass while doing less than the sentence says. Unprobeable behavior claims are omitted.
 - Include one stale-tolerance line in each generated body, verbatim: "Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting."
-- Self-check before handing to Phase 6: `grep -nE '[A-Za-z0-9_./-]+\.[a-z]{1,5}:[0-9]+'` over the drafted files; any hit whose path exists in the project is a live line anchor — convert it. Then `grep -nEi '\b(currently|as of today|now has|recently)\b'` — rewrite every hit outside a BAD example.
+- Self-check before handing to Phase 6: a drafted file whose path has a symbolic link in any component is refused and not scanned. Otherwise run `LC_ALL=C grep -anoE '[A-Za-z0-9_./-]+:[0-9]+'` over the drafted files; any hit whose path has a `.` or `..` part, or names a file from the project root or from the folder of its file, is a live line anchor — convert it. Then `grep -nEi '\b(currently|as of today|now has|recently)\b'` — rewrite every hit outside a BAD example.
 
 ## Frontmatter rules
 

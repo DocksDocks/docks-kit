@@ -1,86 +1,184 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  extractFrontmatter,
+  mappingField,
+  parseFrontmatter,
+  skillDirs,
+  skillsDir,
+} from "../../src/skills/frontmatter.ts";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
-const SKILLS_DIR = join(REPO_DIR, ".agents", "skills");
 
 /**
- * Guards the one intentional line-number touchpoint each project skill keeps.
- *
- * `AGENTS.md` lets a skill carry exactly one coarse `metadata.source_files[]`
- * range per file it cites, as the signal that the skill was written against a
- * known shape of that file. A range that ends past the end of its file can
- * never be exceeded, so it reports nothing forever: an audit found eleven of
- * them, one declaring `1-400` against a 52-line file.
- *
- * A range that ends short of the file is left alone on purpose. Several are
- * deliberate region citations - `SoT/.claude/settings.json 220-270` and
- * `index.ts 180-304` name the part of the file the skill explains, and
- * widening them to the whole file would delete that information.
+ * Guards `metadata.source_files` of each project skill (`.agents/skills/`) and
+ * kit plugin skill: a list of repository-relative paths that exist, with no
+ * line range. A line range goes stale on each edit above it, and the path
+ * already routes the reader.
  */
-interface SourceFile {
-  readonly path: string;
-  readonly lines: string;
+
+/** The words that name the kind of an entry that is not a path string. */
+function entryKind(entry: unknown): string {
+  if (entry === null) return "null";
+  if (Array.isArray(entry)) return "a list";
+  if (typeof entry === "object") return `a mapping with the keys ${Object.keys(entry).join(", ")}`;
+  return `a ${typeof entry}`;
 }
 
-const lineCount = (text: string): number => text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+/** True when a path is relative, uses `/` only, and has no empty, `.`, or `..` part. */
+const isNormalized = (path: string): boolean =>
+  !path.startsWith("/") &&
+  !path.includes("\\") &&
+  path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
-function declaredFiles(skillFile: string): ReadonlyArray<SourceFile> {
-  const text = readFileSync(skillFile, "utf8");
-  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(text);
-  if (frontmatter === null) return [];
-  const parsed = parse(frontmatter[1]) as {
-    metadata?: { source_files?: ReadonlyArray<SourceFile> };
-  };
-  return parsed.metadata?.source_files ?? [];
-}
-
-describe("skill source ranges", () => {
-  it("names a file that exists and ends inside it", () => {
-    const skills = readdirSync(SKILLS_DIR, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-      .map((entry) => join(SKILLS_DIR, entry.name, "SKILL.md"))
-      .filter((file) => existsSync(file));
-    expect(skills.length, `no SKILL.md found under ${SKILLS_DIR}`).toBeGreaterThan(0);
-
-    const findings: Array<string> = [];
-    let checked = 0;
-    for (const skill of skills) {
-      const name = skill.slice(SKILLS_DIR.length + 1);
-      for (const declared of declaredFiles(skill)) {
-        checked += 1;
-        const target = join(REPO_DIR, declared.path);
-        if (!existsSync(target)) {
-          findings.push(`${name} cites ${declared.path}, which no longer exists`);
-          continue;
-        }
-        const range = /^(\d+)-(\d+)$/.exec(String(declared.lines));
-        if (range === null) {
-          findings.push(
-            `${name} declares ${declared.path} lines "${declared.lines}", not "<start>-<end>"`,
-          );
-          continue;
-        }
-        const start = Number(range[1]);
-        const end = Number(range[2]);
-        const real = lineCount(readFileSync(target, "utf8"));
-        if (start < 1 || start > end) {
-          findings.push(`${name} declares ${declared.path} lines ${start}-${end}, an empty range`);
-          continue;
-        }
-        if (end > real) {
-          findings.push(
-            `${name} declares ${declared.path} lines ${start}-${end}; the file is ${real} lines`,
-          );
-        }
-      }
+/** The problems of one `metadata.source_files` value of `skill`. */
+function sourceFileProblems(
+  skill: string,
+  value: unknown,
+  exists: (path: string) => boolean,
+): Array<string> {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return [`${skill}: metadata.source_files must be a list of paths`];
+  const problems: Array<string> = [];
+  for (const [index, entry] of value.entries()) {
+    const field = `${skill}: metadata.source_files[${index}]`;
+    if (typeof entry !== "string") {
+      problems.push(
+        `${field} must be a path string, not ${entryKind(entry)}; cite the path with no line range`,
+      );
+    } else if (!isNormalized(entry)) {
+      problems.push(`${field} "${entry}" is not a normalized repository-relative path`);
+    } else if (!exists(entry)) {
+      problems.push(`${field} names ${entry}, which does not exist`);
     }
+  }
+  return problems;
+}
+
+/** The problems of each project skill and kit plugin skill below `repoRoot`. */
+function sourceFileFindings(repoRoot: string): { findings: Array<string>; checked: number } {
+  const exists = (path: string): boolean =>
+    statSync(join(repoRoot, path), { throwIfNoEntry: false }) !== undefined;
+  const findings: Array<string> = [];
+  let checked = 0;
+  for (const { file } of [
+    ...skillDirs(join(repoRoot, ".agents", "skills")),
+    ...skillDirs(skillsDir(repoRoot)),
+  ]) {
+    const skill = relative(repoRoot, file).split(sep).join("/");
+    const extracted = extractFrontmatter(readFileSync(file, "utf8"));
+    const parsed = extracted.ok ? parseFrontmatter(extracted.text) : extracted;
+    if (!parsed.ok) {
+      findings.push(`${skill}: ${parsed.error}`);
+      continue;
+    }
+    const value = mappingField(parsed.value, "metadata")?.["source_files"];
+    if (Array.isArray(value)) checked += value.length;
+    findings.push(...sourceFileProblems(skill, value, exists));
+  }
+  return { findings, checked };
+}
+
+const SKILL = "demo/SKILL.md";
+const exists = (path: string): boolean => path === "a.ts" || path === "dir";
+
+const fixtures: Array<string> = [];
+
+afterEach(() => {
+  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+/** A temporary repository root that holds only the planted files. */
+function plantRoot(files: Readonly<Record<string, string>>): string {
+  const root = mkdtempSync(join(tmpdir(), "skill-source-files-"));
+  fixtures.push(root);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+const MAPPING_FINDING =
+  "metadata.source_files[0] must be a path string, not a mapping with the keys path, lines; cite the path with no line range";
+
+describe("skill source files", () => {
+  it("cites each source file of a project or kit plugin skill by an existing path only", () => {
+    const { findings, checked } = sourceFileFindings(REPO_DIR);
+    expect(findings, `skill source files:\n${findings.join("\n")}`).toEqual([]);
     expect(checked, "no source_files entry was checked").toBeGreaterThan(0);
-    expect(
-      findings,
-      `a range past the end of its file can never be exceeded, so it reports no drift:\n${findings.join("\n")}`,
-    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "an entry with a line range",
+      [{ path: "a.ts", lines: "1-2" }],
+      `${SKILL}: ${MAPPING_FINDING}`,
+    ],
+    [
+      "a mapping entry without a line range",
+      [{ path: "a.ts" }],
+      `${SKILL}: metadata.source_files[0] must be a path string, not a mapping with the keys path; cite the path with no line range`,
+    ],
+    [
+      "a value that is not a list",
+      "a.ts",
+      `${SKILL}: metadata.source_files must be a list of paths`,
+    ],
+    [
+      "an absolute path",
+      ["/a.ts"],
+      `${SKILL}: metadata.source_files[0] "/a.ts" is not a normalized repository-relative path`,
+    ],
+    [
+      "a path with a dot part",
+      ["dir/../a.ts"],
+      `${SKILL}: metadata.source_files[0] "dir/../a.ts" is not a normalized repository-relative path`,
+    ],
+    [
+      "a path that does not exist",
+      ["gone.ts"],
+      `${SKILL}: metadata.source_files[0] names gone.ts, which does not exist`,
+    ],
+  ])("refuses %s", (_name, value, message) => {
+    expect(sourceFileProblems(SKILL, value, exists)).toEqual([message]);
+  });
+
+  it("accepts a list of existing paths and a skill without source_files", () => {
+    expect(sourceFileProblems(SKILL, ["a.ts", "dir"], exists)).toEqual([]);
+    expect(sourceFileProblems(SKILL, undefined, exists)).toEqual([]);
+  });
+
+  it("names a project skill whose source file has a line range on disk", () => {
+    const root = plantRoot({
+      "a.ts": "export {};\n",
+      ".agents/skills/demo/SKILL.md":
+        "---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: '1-2'\n---\n\n# Demo\n",
+    });
+    expect(sourceFileFindings(root).findings).toEqual([
+      `.agents/skills/demo/SKILL.md: ${MAPPING_FINDING}`,
+    ]);
+  });
+
+  it("names a kit plugin skill whose source file has a line range on disk", () => {
+    const root = plantRoot({
+      "a.ts": "export {};\n",
+      "SoT/.omp/plugin/skills/demo/SKILL.md":
+        "---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: 1-2\n---\n\n# Demo\n",
+    });
+    expect(sourceFileFindings(root).findings).toEqual([
+      `SoT/.omp/plugin/skills/demo/SKILL.md: ${MAPPING_FINDING}`,
+    ]);
+  });
+
+  it("names a skill whose frontmatter does not parse", () => {
+    const root = plantRoot({
+      ".agents/skills/demo/SKILL.md": "---\nname: demo\ndescription: a: b\n---\n\n# Demo\n",
+    });
+    const { findings } = sourceFileFindings(root);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.startsWith(".agents/skills/demo/SKILL.md: ")).toBe(true);
   });
 });

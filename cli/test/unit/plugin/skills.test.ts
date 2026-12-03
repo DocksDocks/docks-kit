@@ -13,7 +13,11 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
 import { skillCandidateDirs } from "../../../src/skills/frontmatter.ts";
-import { checkDurableAnchors, checkReferences } from "../../../scripts/pluginContent/references.ts";
+import {
+  checkDurableAnchors,
+  checkReferences,
+  skillRootLinks,
+} from "../../../scripts/pluginContent/references.ts";
 import {
   checkReportSection,
   checkSharedCopies,
@@ -105,6 +109,10 @@ describe("kit plugin skills: live tree", () => {
     for (const row of result.rows) {
       expect(row.score, row.name).toBeGreaterThanOrEqual(config.floors.skills);
     }
+  });
+
+  it("holds no symbolic link at or below either skill root or in the path to it", () => {
+    expect(skillRootLinks(REPO_ROOT)).toEqual([]);
   });
 });
 
@@ -597,6 +605,77 @@ describe("kit plugin skills: references", () => {
     expect(checkDurableAnchors(root)).toEqual([
       "cli/AGENTS.md:3: live line anchor `cli/src/main.ts:42`",
     ]);
+  });
+
+  it("fails an anchor in a project skill or any file of a references folder at any depth and skips other project files", () => {
+    const root = copyFixture();
+    plant(root, "AGENTS.md", "# Agents\n");
+    const planted: ReadonlyArray<readonly [string, string]> = [
+      [".agents/skills/demo/SKILL.md", "See AGENTS.md:42.\n"],
+      [".agents/skills/demo/references/note.md", "See AGENTS.md:7.\n"],
+      [".agents/skills/demo/references/table.json", '{"see": "AGENTS.md:8"}\n'],
+      [".agents/skills/demo/references/target/deep.md", "See AGENTS.md:11.\n"],
+      [".agents/skills/demo/cases/plan.md", "See AGENTS.md:9.\n"],
+      [".agents/skills/target/SKILL.md", "See AGENTS.md:12.\n"],
+      [`${SKILLS}/accessibility/references/node_modules/x.md`, "See AGENTS.md:6.\n"],
+      [`${SKILLS}/accessibility/references/table.txt`, "See AGENTS.md:5.\n"],
+    ];
+    for (const [path, text] of planted) plant(root, path, text);
+    expect(checkDurableAnchors(root)).toEqual([
+      ".agents/skills/demo/SKILL.md:1: live line anchor `AGENTS.md:42`",
+      ".agents/skills/demo/references/note.md:1: live line anchor `AGENTS.md:7`",
+      ".agents/skills/demo/references/table.json:1: live line anchor `AGENTS.md:8`",
+      ".agents/skills/demo/references/target/deep.md:1: live line anchor `AGENTS.md:11`",
+      ".agents/skills/target/SKILL.md:1: live line anchor `AGENTS.md:12`",
+      `${SKILLS}/accessibility/references/node_modules/x.md:1: live line anchor \`AGENTS.md:6\``,
+      `${SKILLS}/accessibility/references/table.txt:1: live line anchor \`AGENTS.md:5\``,
+    ]);
+  });
+
+  it("fails each symbolic link at or below a skill root or in the path to it and never reads it", () => {
+    const root = copyFixture();
+    plant(root, "AGENTS.md", "# Agents\n");
+    plant(root, "outside/secret.md", "See AGENTS.md:1.\n");
+    plant(root, "outside/agents/skills/demo/SKILL.md", "See AGENTS.md:2.\n");
+    symlinkSync(join(root, "outside/agents"), join(root, ".agents"));
+    symlinkSync(
+      join(root, "outside/secret.md"),
+      join(root, `${SKILLS}/accessibility/references/linked.md`),
+    );
+    symlinkSync("accessibility", join(root, `${SKILLS}/linked-skill`));
+    const links = [
+      ".agents is a symbolic link; skill folders hold regular files only",
+      `${SKILLS}/accessibility/references/linked.md is a symbolic link; skill folders hold regular files only`,
+      `${SKILLS}/linked-skill is a symbolic link; skill folders hold regular files only`,
+    ];
+    expect(skillRootLinks(root)).toEqual(links);
+    expect(checkDurableAnchors(root)).toEqual(links);
+  });
+
+  it("fails an anchor whose path resolves from the folder of its file", () => {
+    const root = copyFixture();
+    edit(
+      root,
+      skillFile("accessibility"),
+      (text) => `${text}\nSee references/focus-management.md:12.\n`,
+    );
+    const failures = checkDurableAnchors(root);
+    expect(failures).toHaveLength(1);
+    expectFailure(failures, skillFile("accessibility"), "`references/focus-management.md:12`");
+  });
+
+  it("fails an anchor to an extensionless file or with a dot part and passes a folder", () => {
+    const root = copyFixture();
+    plant(root, "tools/run", "#!/bin/sh\n");
+    edit(
+      root,
+      skillFile("accessibility"),
+      (text) => `${text}\nSee tools/run:4, SoT:3, and tools/run/../run:5.\n`,
+    );
+    const failures = checkDurableAnchors(root);
+    expect(failures).toHaveLength(2);
+    expectFailure(failures, skillFile("accessibility"), "`tools/run:4`");
+    expectFailure(failures, skillFile("accessibility"), "`tools/run/../run:5`");
   });
 });
 

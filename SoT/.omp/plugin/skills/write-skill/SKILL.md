@@ -4,8 +4,8 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-11-20"
-  content_hash: "0a803c0da94df850b75382bd498e81697b2c83e8d3ab6d90939d5c7c3b9aceaf"
+  updated: "2026-12-03"
+  content_hash: "917faf74c1017b7bd2e2effc457de73e182ef9e187c19509e41b630a64e16c71"
 ---
 
 # Write a Skill (docks conventions)
@@ -207,7 +207,8 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 | Mixed terminology — "field"/"box"/"element" for the same thing | Pick one term and use it throughout; the model treats synonyms as potentially distinct concepts. |
 | Dated conditionals — "before Aug 2025 use the old API" | Document the current method; park legacy in a collapsed "old patterns" block. |
 | Bare MCP tool names (`create_issue`) | Fully qualify as `Server:tool` (`GitHub:create_issue`) — bare names misresolve when several servers are connected. |
-| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only on fictional example paths. |
+| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only on fictional example paths without a `.` or `..` part. |
+| A line range in `metadata.source_files` (`lines: "1-726"`) | List paths only. The path already routes the reader, and a range goes stale on the next edit above it. Name code inside a file by symbol (`references/durable-anchors.md`). |
 
 ## Transforming skills (split / migrate / rewrite existing content)
 
