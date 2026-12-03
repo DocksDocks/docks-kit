@@ -189,6 +189,16 @@ describe("skill source files", () => {
     expect(findings[2]).toBe(
       '.agents/skills/demo/SKILL.md: metadata.source_files[2] "a\\u0000.ts" is not a normalized repository-relative path',
     );
+    // A lookup that throws gives the reason code, not "does not exist", and the
+    // next entry is still checked.
+    const loop = (path: string): boolean => {
+      if (path === "loop.ts") throw Object.assign(new Error("loop"), { code: "ELOOP" });
+      return exists(path);
+    };
+    expect(sourceFileProblems(SKILL, ["loop.ts", "gone.ts"], loop)).toEqual([
+      `${SKILL}: metadata.source_files[0] names loop.ts, which the file system cannot look up (ELOOP)`,
+      `${SKILL}: metadata.source_files[1] names gone.ts, which does not exist`,
+    ]);
   });
 
   it("names a kit plugin skill whose source file has a line range on disk", () => {
