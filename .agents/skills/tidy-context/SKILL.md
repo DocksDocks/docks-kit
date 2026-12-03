@@ -6,7 +6,7 @@ metadata:
   pattern: tool-wrapper
   source_files:
     - path: cli/src/engine-native/tidy.ts
-      lines: "1-1541"
+      lines: "1-1544"
     - path: cli/src/engine-native/tidyReport.ts
       lines: "1-586"
     - path: cli/src/engine-native/kitLock.ts
@@ -132,7 +132,7 @@ Probe: `bunx vitest run cli/test/unit/tidy.test.ts -t "removes the merged idle w
 
 - Each first-level entry of the scratch root: a symbolic link is kept; activity is the latest `lstat` mtime of the entry and its immediate children (`entryActivity`), read one after another. The entry itself is read again after its children: a changed mtime or inode of the entry, or an entry that is gone by then, keeps it with `cannot check <path>: changed during the check`. The recheck sees a change of the entry itself, such as a child that is created, removed, or renamed; it does not see a write to an existing child after that child was read.
 - Idle past the scratch threshold and no process cwd inside: `remove-scratch`.
-- `applyTidy` checks activity again before removal and removes through `removeTemporaryPath(path, [scratchRoot], home)` only on a positive idle result; an entry that is missing at that check is not removed and gets `failed scratch <path>: does not exist`; an entry whose first read of that check fails with `ENOTDIR` (its root became a file) stays with `kept scratch <path>: cannot check <path>: ENOTDIR`, and a change after that read gives `changed during the check`.
+- `applyTidy` checks activity again before removal and removes through `removeTemporaryPath(path, [scratchRoot], home)` only on a positive idle result; an entry that is missing at that check is not removed and gets `failed scratch <path>: does not exist`; an entry whose first read of that check fails with `ENOTDIR` (its root became a file) stays with `kept scratch <path>: cannot check <path>: ENOTDIR`. A change that the final `lstat` of the entry detects gives `changed during the check`; an earlier read that fails, such as the read of its children, gives its own `cannot check <path>: <code>`.
 - Probe: `bunx vitest run cli/test/unit/tidy.test.ts -t "keeps an old scratch entry whose children it cannot list"`.
 
 ### Apply order

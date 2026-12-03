@@ -10,7 +10,7 @@
  */
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -25,10 +25,13 @@ import { makeLogger } from "../../src/engine-native/logger";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   childEnv,
+  endFixture,
   fixtureLifeline,
   makeStubDir,
   processIsAlive,
   untilTrue,
+  watchFixtureChild,
+  type FixtureChild,
   type FixtureLifeline,
 } from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -74,6 +77,8 @@ interface Controlled {
   readonly child: childProcess.ChildProcess;
   /** The real `kill` of the child, kept before a case replaces it. */
   readonly stop: () => boolean;
+  /** The child for the teardown, watched from its spawn, with that real stop. */
+  readonly watched: FixtureChild;
   /** Give the held `exit` notification, and let later ones pass. */
   readonly releaseExit: () => void;
   /** Give the held `close` notification, and let later ones pass. */
@@ -122,17 +127,13 @@ function controlNextSpawn(
     started({
       child,
       stop: () => stop(),
+      watched: watchFixtureChild(child, () => stop()),
       releaseExit: releaseOf("exit"),
       releaseClose: releaseOf("close"),
     });
     return child;
   }) as typeof childProcess.spawn);
   return promise;
-}
-
-/** Whether the exit of `child` happened; a held `exit` event does not hide it. */
-function exited(child: childProcess.ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 /** The pid in the record `path`, once it is a complete positive number; else 0. */
@@ -227,8 +228,8 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   let lifeline: FixtureLifeline | undefined;
   /** The children of the case, each with its real stop. */
   const owned: Array<Controlled> = [];
-  /** The readers of the pid records of the case; a record can come late. */
-  const recorded: Array<() => number> = [];
+  /** The pid record files of the case; a record can come late. */
+  const recorded: Array<string> = [];
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "docks-windows-stop-"));
@@ -239,26 +240,20 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
     vi.mocked(childProcess.spawn).mockImplementation(realSpawn);
     vi.unstubAllEnvs();
     const children = owned.splice(0);
-    const readers = recorded.splice(0);
-    lifeline?.release();
+    const records = recorded.splice(0);
+    const fixture = lifeline;
     lifeline = undefined;
-    for (const { child, stop, releaseExit, releaseClose } of children) {
+    // Held notifications pass from here on, so the teardown sees each real `close`.
+    for (const { releaseExit, releaseClose } of children) {
       releaseExit();
       releaseClose();
-      if (!exited(child)) stop();
     }
-    // The folder goes only after each child and each recorded process has ended; a process
-    // that is still unconfirmed at the deadline fails the hook, and the folder stays.
-    const childDeadline = performance.now() + 5_000;
-    for (const { child } of children) {
-      await untilTrue(() => exited(child), childDeadline, `the exit of child ${child.pid}`);
-    }
-    const pidDeadline = performance.now() + 5_000;
-    for (const pid of readers.map((read) => read())) {
-      if (pid > 0) await untilTrue(() => !processIsAlive(pid), pidDeadline, `the end of ${pid}`);
-    }
-    // A process that just ended can still hold the folder for a moment on Windows (EBUSY).
-    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await endFixture({
+      folder,
+      lifeline: fixture,
+      children: children.map(({ watched }) => watched),
+      records,
+    });
   }, TEST_TIMEOUT_MS);
 
   it(
@@ -295,7 +290,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       lifeline = fixture;
       const lifetime = TEST_TIMEOUT_MS * 2;
       const descendantPid = join(folder, "descendant");
-      recorded.push(() => positivePid(descendantPid));
+      recorded.push(descendantPid);
       const descendantCode = `${fixture.guard} setTimeout(() => {}, ${lifetime});`;
       // The descendant holds stdout past the deadline; the probe prints its partial output.
       const code = [
@@ -452,10 +447,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       const probePid = join(folder, "probe.pid");
       const runnerPid = join(folder, "probe-runner.pid");
       // The probe ends with the CLI (its job object); the runner of the probe ends with the lifeline.
-      recorded.push(
-        () => positivePid(probePid),
-        () => positivePid(runnerPid),
-      );
+      recorded.push(probePid, runnerPid);
       const cli = realSpawn(
         BUN_RUNTIME,
         ["--no-env-file", "--preload", preload, resolve(cliEntry()), "toolchain", "check"],
@@ -475,7 +467,13 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         },
       );
       const stop = cli.kill.bind(cli);
-      owned.push({ child: cli, stop: () => stop(), releaseExit: () => {}, releaseClose: () => {} });
+      owned.push({
+        child: cli,
+        stop: () => stop(),
+        watched: watchFixtureChild(cli, () => stop()),
+        releaseExit: () => {},
+        releaseClose: () => {},
+      });
       let stdout = "";
       cli.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         stdout += chunk;

@@ -81,8 +81,11 @@ jobs:
           if (run.error) throw run.error;
           if (json) {
             const results = JSON.parse(readFileSync(report, 'utf8'));
-            // A file error: a message, or a failed file with no failed test (a worker that died).
+            // A file error: a message; a test that never finished (`pending`, the json state of a
+            // started or queued test), which marks a file that did not finish, also after a recorded
+            // failure; or a failed file with no failed test.
             const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '' ||
+              file.assertionResults.some((test) => test.status === 'pending') ||
               (file.status === 'failed' && !file.assertionResults.some((test) => test.status === 'failed'))).length;
             const tests = results.testResults.flatMap((file) =>
               file.assertionResults.map((test) => ({ title: test.title, status: test.status })));

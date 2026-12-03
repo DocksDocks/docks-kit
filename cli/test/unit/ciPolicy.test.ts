@@ -83,6 +83,11 @@ function inProbeSandbox(
       join(dir, "crash.test.js"),
       'test("crash", () => process.kill(process.pid, "SIGKILL"));',
     );
+    // A worker that dies after Vitest has recorded a failed test of the same file.
+    writeFileSync(
+      join(dir, "mixed.test.js"),
+      'test("fails", () => { throw Error("x") }); test("waits", () => new Promise((done) => setTimeout(done, 200))); test("dies", () => process.kill(process.pid, "SIGKILL"));',
+    );
     use(
       (filter, reporter) => {
         const run = spawnSync(process.execPath, ["-e", command], {
@@ -220,6 +225,9 @@ describe("on-demand CI", () => {
         status: 1,
         record: { fileErrors: 1, tests: [{ title: "crash", status: "pending" }] },
       });
+      const mixed = probeRecord("mixed.test.js");
+      expect(mixed.status).toBe(1);
+      expect(mixed.record.fileErrors, "worker crash after a failure").toBe(1);
     });
   });
 });

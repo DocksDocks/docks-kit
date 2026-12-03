@@ -1,6 +1,7 @@
 /**
  * Filesystem resources shared by the golden regression suites.
  */
+import type { ChildProcess } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -146,6 +147,23 @@ export function processIsAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Whether `pid` has ended, by operating-system evidence: `kill(pid, 0)` gives
+ * `ESRCH`, or, on Linux, `/proc/<pid>/stat` reads as a zombie (an orphan can
+ * stay one until an init process reaps it). A state that cannot be read
+ * counts as running.
+ */
+export function processEnded(pid: number): boolean {
+  if (!processIsAlive(pid)) return true;
+  if (process.platform !== "linux") return false;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
+  } catch {
+    return false;
+  }
+}
+
 /** The lifeline of a fixture: every process that runs `guard` ends once `path` is gone. */
 export interface FixtureLifeline {
   readonly path: string;
@@ -185,6 +203,120 @@ export async function untilTrue(
     if (performance.now() > deadline) throw new Error(`${what} did not happen by its deadline`);
     await sleep(20);
   }
+}
+
+/** A direct child of a fixture, watched from its spawn. */
+export interface FixtureChild {
+  readonly child: ChildProcess;
+  /** The real stop of the child, kept before a case replaces its `kill`. */
+  readonly stop: () => boolean;
+  /** True once the child closed, or once its start failed: a failed start is final. */
+  readonly ended: () => boolean;
+  /** The error of a start that failed (an `error` with no pid); an error of a started child is not one. */
+  readonly startError: () => Error | undefined;
+}
+
+/**
+ * Watch `child` from its spawn. Call it in the same turn as the spawn, before
+ * any await, so that no `close` or `error` goes by unseen. `stop` is the real
+ * stop of the child; by default its own `kill("SIGKILL")`.
+ */
+export function watchFixtureChild(
+  child: ChildProcess,
+  stop: () => boolean = () => child.kill("SIGKILL"),
+): FixtureChild {
+  let closed = false;
+  let startError: Error | undefined;
+  child.once("close", () => {
+    closed = true;
+  });
+  child.on("error", (error) => {
+    if (child.pid === undefined) startError ??= error;
+  });
+  return {
+    child,
+    stop,
+    ended: () => closed || startError !== undefined,
+    startError: () => startError,
+  };
+}
+
+/** What the teardown of a fixture owns. */
+export interface FixtureTeardown {
+  /** The folder of the fixture; it goes only after every end is confirmed. */
+  readonly folder: string;
+  readonly lifeline?: FixtureLifeline;
+  /** The direct children, each watched from its spawn. */
+  readonly children?: ReadonlyArray<FixtureChild>;
+  /** Pids that the case knows, of processes that are not direct children. */
+  readonly pids?: ReadonlyArray<number>;
+  /** Pid record files, each holding pids that are separated by white space; a missing file holds none. */
+  readonly records?: ReadonlyArray<string>;
+  /** Other ends that the folder waits for, each with the name that a failure reports. */
+  readonly ends?: ReadonlyArray<{ readonly what: string; readonly ended: () => boolean }>;
+  /** The bound of all the waits, in ms. */
+  readonly boundMs?: number;
+}
+
+/** Wait until each end holds or `deadline` passes; give the names of the ends that do not hold. */
+async function unconfirmedEnds(
+  ends: ReadonlyArray<{ readonly what: string; readonly ended: () => boolean }>,
+  deadline: number,
+): Promise<Array<string>> {
+  while (!ends.every((end) => end.ended()) && performance.now() <= deadline) await sleep(20);
+  return ends.filter((end) => !end.ended()).map((end) => end.what);
+}
+
+/**
+ * The one teardown of a fixture, also after a failed case. In order: remove
+ * the lifeline; stop each direct child that has not ended, once, through its
+ * real handle; wait for the `close` of each child (a failed start is final);
+ * read the pid records, where a read error other than `ENOENT` is reported;
+ * wait for each known and recorded pid to end; and only then remove the
+ * folder. When an end stays unconfirmed by the bound, or a record cannot be
+ * read, the folder stays and the teardown throws with each of them named, and
+ * with `caseError` as its cause.
+ */
+export async function endFixture(teardown: FixtureTeardown, caseError?: unknown): Promise<void> {
+  const deadline = performance.now() + (teardown.boundMs ?? 5_000);
+  teardown.lifeline?.release();
+  const children = teardown.children ?? [];
+  for (const watched of children) if (!watched.ended()) watched.stop();
+  const unconfirmed = await unconfirmedEnds(
+    children.map((watched) => ({
+      what: `the close of child ${watched.child.pid}`,
+      ended: watched.ended,
+    })),
+    deadline,
+  );
+  const pids = [...(teardown.pids ?? [])];
+  for (const record of teardown.records ?? []) {
+    let text = "";
+    try {
+      text = readFileSync(record, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") unconfirmed.push(`the record ${record} (${code ?? String(error)})`);
+    }
+    for (const word of text.split(/\s+/)) if (/^\d+$/.test(word)) pids.push(Number(word));
+  }
+  unconfirmed.push(
+    ...(await unconfirmedEnds(
+      [
+        ...pids
+          .filter((pid) => pid > 0)
+          .map((pid) => ({ what: `the end of ${pid}`, ended: () => processEnded(pid) })),
+        ...(teardown.ends ?? []),
+      ],
+      deadline,
+    )),
+  );
+  if (unconfirmed.length > 0) {
+    throw new Error(`unconfirmed: ${unconfirmed.join("; ")}; ${teardown.folder} stays`, {
+      cause: caseError,
+    });
+  }
+  rmSync(teardown.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 export function temporaryDir(prefix: string): string {

@@ -7,8 +7,10 @@
 - `docks-kit tidy --apply`: when the scratch root becomes a regular file after
   the plan, the first apply-time check of the entry fails with `ENOTDIR`, and
   apply keeps the entry with `kept scratch <path>: cannot check <path>: ENOTDIR`;
-  `does not exist` is for a missing entry only. A change after that first read
-  keeps the entry with `cannot check <path>: changed during the check`.
+  `does not exist` is for a missing entry only. A change that the final read
+  of the entry detects (a changed time or inode, or an entry that is gone)
+  keeps it with `cannot check <path>: changed during the check`; an earlier
+  read that fails keeps it with that read's own `cannot check` line.
 
 ## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
 

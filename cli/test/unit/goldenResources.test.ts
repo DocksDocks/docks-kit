@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
 import { delimiter, join } from "node:path";
@@ -63,6 +63,7 @@ vi.mock("node:os", async () => {
 
 import {
   childEnv,
+  endFixture,
   fixtureLifeline,
   cleanupTemporaryDirs,
   removeTemporaryDirs,
@@ -71,6 +72,9 @@ import {
   sweepStaleTemporaryDirs,
   temporaryDir,
   untilTrue,
+  watchFixtureChild,
+  type FixtureChild,
+  type FixtureLifeline,
 } from "../lib/goldenResources";
 
 const NOW_MS = 10 * 60 * 60 * 1000;
@@ -373,13 +377,11 @@ describe("golden temporary resources", () => {
     const deadline = performance.now() + 8_000;
     const remaining = (bound: number): number =>
       Math.max(0, Math.min(bound, deadline - performance.now()));
-    let exited = false;
-    let isClosed = false;
-    let child: ChildProcess | undefined;
+    let lifeline: FixtureLifeline | undefined;
+    let watched: FixtureChild | undefined;
     let caseError: unknown;
-    const closed = Promise.withResolvers<void>();
     try {
-      const lifeline = fixtureLifeline(folder);
+      lifeline = fixtureLifeline(folder);
       const ready = join(folder, "ready");
       // The guard ends the child; the ready file comes after the guard has started its poll,
       // and the long timer stands for work that would outlive the case.
@@ -388,29 +390,24 @@ describe("golden temporary resources", () => {
         `require("node:fs").writeFileSync(${JSON.stringify(ready)}, "")`,
         "setTimeout(() => {}, 30_000)",
       ].join("\n");
-      child = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
-      const ended = Promise.withResolvers<
-        { code: number | null; signal: NodeJS.Signals | null } | Error
-      >();
-      child.once("error", (error) => {
-        ended.resolve(error);
-        isClosed = true;
-        closed.resolve();
-      });
+      const child = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
+      const started = watchFixtureChild(child);
+      watched = started;
+      let exited = false;
+      const ended = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null }>();
       child.once("exit", (exitCode, signal) => {
         exited = true;
         ended.resolve({ code: exitCode, signal });
       });
-      child.once("close", () => {
-        isClosed = true;
-        closed.resolve();
-      });
 
       await untilTrue(
-        () => exited || realFs.existsSync(ready),
+        () => exited || started.ended() || realFs.existsSync(ready),
         deadline,
         "the readiness of the fixture",
       );
+      // A start that failed ends the case with its own error.
+      const startError = started.startError();
+      if (startError !== undefined) throw startError;
       expect(exited, "fixture runs").toBe(false);
       lifeline.release();
       const result = await Promise.race([ended.promise, sleep(remaining(2_000), "late" as const)]);
@@ -418,19 +415,14 @@ describe("golden temporary resources", () => {
     } catch (error) {
       caseError = error;
     }
-    // The teardown runs also after a failed assertion. A signal goes only through the handle,
-    // and only before its exit was observed.
-    if (child === undefined) isClosed = true;
-    else if (!exited) child.kill("SIGKILL");
-    if (!isClosed) await Promise.race([closed.promise, sleep(2_000)]);
-    mocks.writeFileSync.mockReset();
-    // The folder goes only after the close of the fixture process.
-    if (!isClosed) {
-      throw new Error(`the fixture process ${child?.pid} did not close; ${folder} stays`, {
-        cause: caseError,
-      });
+    try {
+      await endFixture(
+        { folder, lifeline, children: watched === undefined ? [] : [watched] },
+        caseError,
+      );
+    } finally {
+      mocks.writeFileSync.mockReset();
     }
-    realFs.rmSync(folder, { recursive: true, force: true });
     if (caseError !== undefined) throw caseError;
   });
 });

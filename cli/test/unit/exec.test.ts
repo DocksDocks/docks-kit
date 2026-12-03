@@ -29,9 +29,12 @@ import {
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
 import {
+  endFixture,
   fixtureLifeline,
-  processIsAlive,
+  processEnded,
   untilTrue,
+  watchFixtureChild,
+  type FixtureChild,
   type FixtureLifeline,
 } from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -56,22 +59,9 @@ const run = (command: string, args: ReadonlyArray<string>, options?: ProcessOpti
     return yield* hostProcess.run(command, args, options);
   }).pipe(Effect.provide(HostProcess.layer));
 
-/**
- * Whether `pid` still runs. Only `ESRCH` proves an end (`processIsAlive`). A
- * killed orphan can stay a zombie until an init process reaps it, so on Linux
- * a zombie counts as ended, but only when its state was read.
- */
+/** Whether `pid` still runs: only operating-system evidence ends it (`processEnded`). */
 function isRunning(pid: number): boolean {
-  if (!processIsAlive(pid)) return false;
-  if (process.platform !== "linux") return true;
-  let stat: string;
-  try {
-    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  } catch {
-    // An unread state proves nothing: the process counts as running until a later read.
-    return true;
-  }
-  return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  return !processEnded(pid);
 }
 
 /** Whether a process of the group `pgid` runs; a zombie counts until a parent reaps it. */
@@ -82,29 +72,6 @@ function groupRuns(pgid: number): boolean {
   } catch (cause) {
     return !(cause instanceof Error && "code" in cause && cause.code === "ESRCH");
   }
-}
-
-/**
- * The teardown of a fixture: remove its lifeline, so each process that runs
- * its guard exits; `SIGKILL` each direct child through its handle while no
- * exit was observed; then wait until no recorded pid runs. A pid of a process
- * that is not a child gets no signal.
- */
-async function endFixture(
-  lifeline: FixtureLifeline,
-  children: ReadonlyArray<childProcess.ChildProcess>,
-  pids: ReadonlyArray<number>,
-  deadline: number,
-): Promise<void> {
-  lifeline.release();
-  for (const child of children) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  }
-  await untilTrue(
-    () => pids.every((pid) => pid <= 0 || !isRunning(pid)),
-    deadline,
-    "the end of the recorded fixture processes",
-  );
 }
 
 /** The pid in `path` once its record is complete (written whole, by rename), else 0. */
@@ -416,7 +383,7 @@ describe("HostProcess time limit", () => {
       ].join(" "),
     ];
     let grandchild = 0;
-    let started: childProcess.ChildProcess | undefined;
+    let watched: FixtureChild | undefined;
     const fixtureBudget = TEST_TIMEOUT_MS - 3000;
     const deadline = performance.now() + fixtureBudget;
     const options = { signal: AbortSignal.timeout(fixtureBudget) };
@@ -433,7 +400,7 @@ describe("HostProcess time limit", () => {
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
       const child = call.value;
-      started = child;
+      watched = watchFixtureChild(child);
       // The teardown (`endFixture`) owns the release and the stop of the child.
       if (!child.stdout || !child.stderr || !child.pid) {
         throw new Error("missing child pipes or PID");
@@ -465,13 +432,12 @@ describe("HostProcess time limit", () => {
       }
     } finally {
       vi.useRealTimers();
-      await endFixture(
+      await endFixture({
+        folder: dir,
         lifeline,
-        started === undefined ? [] : [started],
-        [grandchild],
-        performance.now() + 2_000,
-      );
-      rmSync(dir, { recursive: true, force: true });
+        children: watched === undefined ? [] : [watched],
+        pids: [grandchild],
+      });
     }
   });
 
@@ -538,7 +504,7 @@ describe("HostProcess output budget", () => {
     const record = join(dir, "grandchild");
     // One deadline for the waits of the case; the teardown keeps its own budget.
     const deadline = performance.now() + TEST_TIMEOUT_MS - 5_000;
-    let child: childProcess.ChildProcess | undefined;
+    let watched: FixtureChild | undefined;
     let pending: Promise<unknown> = Promise.resolve();
     try {
       vi.mocked(childProcess.spawn).mockClear();
@@ -553,7 +519,7 @@ describe("HostProcess output budget", () => {
       pending = result;
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
-      child = call.value;
+      watched = watchFixtureChild(call.value);
       await untilTrue(() => recordedPid(record) > 0, deadline, "the record of the holder");
       const grandchild = recordedPid(record);
       expect(grandchild, "holder recorded").toBeGreaterThan(0);
@@ -570,14 +536,13 @@ describe("HostProcess output budget", () => {
       // runs outside the job of the child on Windows, so it still runs here.
       expect(isRunning(grandchild), "holder runs at ENOBUFS").toBe(true);
     } finally {
-      await endFixture(
+      await endFixture({
+        folder: dir,
         lifeline,
-        child === undefined ? [] : [child],
-        [recordedPid(record)],
-        performance.now() + 2_000,
-      );
+        children: watched === undefined ? [] : [watched],
+        records: [record],
+      });
       await Promise.race([pending.catch(() => undefined), sleep(2_000)]);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -586,8 +551,10 @@ describe("HostProcess output budget", () => {
     const lifeline = fixtureLifeline(dir);
     // A record in a missing folder: the launcher throws after it starts the holder.
     const record = join(dir, "missing", "grandchild");
-    let child: childProcess.ChildProcess | undefined;
+    let watched: FixtureChild | undefined;
     let pending: Promise<unknown> = Promise.resolve();
+    let holder = 0;
+    let caseError: unknown;
     try {
       vi.mocked(childProcess.spawn).mockClear();
       pending = Effect.runPromise(
@@ -599,9 +566,8 @@ describe("HostProcess output budget", () => {
       );
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
-      child = call.value;
+      watched = watchFixtureChild(call.value);
       // Only this case reads the pid of the holder, to see its end; the teardown gets no pid.
-      let holder = 0;
       await untilTrue(
         () => {
           holder = recordedPid(join(dir, "holder.pid"));
@@ -616,17 +582,31 @@ describe("HostProcess output budget", () => {
         "readiness",
       );
       await expect(ready).rejects.toThrow("readiness did not happen by its deadline");
-
-      await endFixture(lifeline, [child], [], performance.now() + 5_000);
-      await untilTrue(() => !isRunning(holder), performance.now() + 2_000, "the holder end").catch(
-        () => undefined,
-      );
-      expect(isRunning(holder), "holder gone").toBe(false);
-    } finally {
-      await endFixture(lifeline, child === undefined ? [] : [child], [], performance.now() + 5_000);
-      await Promise.race([pending.catch(() => undefined), sleep(5_000)]);
-      rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      caseError = error;
     }
+    // One teardown, with no pid: only the lifeline ends the holder, and the folder waits for that end.
+    const unrecordedHolder = holder;
+    await endFixture(
+      {
+        folder: dir,
+        lifeline,
+        children: watched === undefined ? [] : [watched],
+        ends:
+          unrecordedHolder > 0
+            ? [
+                {
+                  what: `the end of the unrecorded holder ${unrecordedHolder}`,
+                  ended: () => processEnded(unrecordedHolder),
+                },
+              ]
+            : [],
+      },
+      caseError,
+    );
+    await Promise.race([pending.catch(() => undefined), sleep(2_000)]);
+    if (caseError !== undefined) throw caseError;
+    expect(isRunning(unrecordedHolder), "holder gone").toBe(false);
   });
 
   it("keeps a separate budget for each pipe", async () => {
@@ -686,7 +666,7 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   let dir = "";
   let lifeline: FixtureLifeline;
   /** The launchers of the case, kept from their spawn, before any readiness wait. */
-  const launchers: Array<childProcess.ChildProcess> = [];
+  const launchers: Array<FixtureChild> = [];
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-stop-"));
@@ -694,10 +674,12 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   });
 
   afterEach(async () => {
-    // Records that came late are read here; the folder goes only after every end is confirmed.
-    const pids = [recordedPid(join(dir, "leader")), recordedPid(join(dir, "grandchild"))];
-    await endFixture(lifeline, launchers.splice(0), pids, performance.now() + 2_000);
-    rmSync(dir, { recursive: true, force: true });
+    await endFixture({
+      folder: dir,
+      lifeline,
+      children: launchers.splice(0),
+      records: [join(dir, "leader"), join(dir, "grandchild")],
+    });
   });
 
   /** Start the fixture, wait until both processes run their handlers, and give the pids. */
@@ -711,7 +693,7 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
     );
     const call = vi.mocked(childProcess.spawn).mock.results[0];
     if (call?.type !== "return") throw new Error("test leader did not start");
-    launchers.push(call.value);
+    launchers.push(watchFixtureChild(call.value));
     const pidOf = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
     await vi.waitFor(
       () => {
@@ -809,7 +791,7 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
   let dir = "";
   let lifeline: FixtureLifeline;
   /** The wrappers of the case, kept from their spawn, before any readiness wait. */
-  const wrappers: Array<childProcess.ChildProcess> = [];
+  const wrappers: Array<FixtureChild> = [];
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-shared-"));
@@ -818,13 +800,12 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
 
   afterEach(async () => {
     // The record holds the wrapper pid and the grandchild pid, when it came at all.
-    const text = existsSync(join(dir, "pids")) ? readFileSync(join(dir, "pids"), "utf8") : "";
-    const pids = text
-      .split(" ")
-      .map(Number)
-      .filter((pid) => Number.isSafeInteger(pid));
-    await endFixture(lifeline, wrappers.splice(0), pids, performance.now() + 2_000);
-    rmSync(dir, { recursive: true, force: true });
+    await endFixture({
+      folder: dir,
+      lifeline,
+      children: wrappers.splice(0),
+      records: [join(dir, "pids")],
+    });
   });
 
   it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
@@ -863,7 +844,7 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     );
     const call = vi.mocked(childProcess.spawn).mock.results[0];
     if (call?.type !== "return") throw new Error("test wrapper did not start");
-    wrappers.push(call.value);
+    wrappers.push(watchFixtureChild(call.value));
     await vi.waitFor(() => expect(existsSync(join(dir, "pids"))).toBe(true), {
       timeout: TEST_TIMEOUT_MS / 2,
     });

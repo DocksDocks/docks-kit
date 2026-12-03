@@ -868,9 +868,11 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
  * unknown. At the first read, only ENOENT makes the entry absent: an ENOTDIR
  * there (its root became a file) fails as `cannot check <path>: ENOTDIR`. A
  * directory is read again after the scan of its children: a file created
- * during the scan changes its mtime, so a changed mtime or inode, or an entry
- * that is gone (ENOENT or ENOTDIR at this second read), gives `cannot check
- * <path>: changed during the check`, and the entry stays.
+ * during the scan changes its mtime. A change that this final read detects (a
+ * changed mtime or inode, or an entry that is gone, ENOENT or ENOTDIR) gives
+ * `cannot check <path>: changed during the check`. A read that fails before
+ * it, such as the read of the children, gives its own `cannot check <path>:
+ * <code>`. In both cases the entry stays.
  */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
   const stats = yield* lstatIfPresent(path, ["ENOENT"]);
@@ -1355,8 +1357,9 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
  * `docker` call through the process service; each `process.kill` stop and
  * each scratch removal is one step that an interrupt does not split. After
  * the actions, also after an interrupt or a failure, one mutation region
- * rotates and appends `tidy.log` with the lines so far and prints them,
- * inside the apply lock of the caller.
+ * writes `tidy.log` with the lines so far, then prints them, inside the apply
+ * lock of the caller: it rotates the log only when it is past the size limit,
+ * and it writes no log when there is no line.
  */
 export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,
