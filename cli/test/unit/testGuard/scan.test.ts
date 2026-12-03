@@ -108,6 +108,7 @@ it("refuses each form that guards no defect, at the position of its root name", 
     [{ lines: ["(expect<number>)(1).toBe(1)"] }, found(3, 2, literal)],
     [{ lines: ['test.describe("g", opts, (t) => t.only("a", f))'] }, found(3, 33, focus)],
     [{ lines: ['test("a", opts, ({ expect }) => expect(1).toBe(1))'] }, found(3, 33, literal)],
+    [{ lines: ['test("a", ({ expect }) => expect(1).toBe(1), ...t)'] }, found(3, 27, literal)],
     [
       { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
       found(3, 21, focus),

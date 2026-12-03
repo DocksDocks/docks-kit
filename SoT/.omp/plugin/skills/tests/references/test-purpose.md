@@ -48,17 +48,20 @@ The four forms above need a code change. It reports `modifier option` for an
 options object of a registration that holds a `skip`, `only`, or `todo` key, a
 spread, or a computed key, and `unclear member` for a computed member whose key
 is not one string literal; these two need a manual review: read the object or
-the key, and change the code only when it skips or focuses a test. Each of
-these findings exits 1. A combination that still runs, such as
-`test.skip.skipIf(false)`, is reported too: drop the member. A condition that
-reads the code or the environment gives no finding. The guard reports
-`unsupported test API` for `node:test`, a `require` or a dynamic `import()` of
-a test or assert module, the Jest and Jasmine globals such as `xit` and `fit`,
-and other test frameworks, and exits 2; check those files in review. It also
-exits 2 when an operand is empty, when an operand or a folder on its path is a
-symbolic link (a link inside a named folder is skipped, not refused), when an
-operand names a file before a `/`, when a file cannot be read or parsed, or
-when the whole invocation finds no test file. It does not
+the key, and change the code only when it skips or focuses a test. The
+`modifier option` check reads each object literal argument of any runner chain
+call outside `extend`, `scoped`, `each`, and `for`, fixture overrides
+included, so a valid override such as `test.override({ ["config"]: 2 })` can
+need a review too. Each of these findings exits 1. A combination that still
+runs, such as `test.skip.skipIf(false)`, is reported too: drop the member. A
+condition that reads the code or the environment gives no finding. The guard
+reports `unsupported test API` for `node:test`, a `require` or a dynamic
+`import()` of a test or assert module, the Jest and Jasmine globals such as
+`xit` and `fit`, and other test frameworks, and exits 2; check those files in
+review. It also exits 2 when an operand is empty, when an operand or a folder
+on its path is a symbolic link (a link inside a named folder is skipped, not
+refused), when an operand names a file before a `/`, when a file cannot be
+read or parsed, or when the whole invocation finds no test file. It does not
 follow a runner through another module, a wrapper function, or a runtime
 value. Review checks those, a skip call inside a test body, an options object
 passed through a variable, and the same forms in other languages:

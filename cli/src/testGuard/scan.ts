@@ -946,11 +946,16 @@ class TestScan {
   /**
    * The runner binding of a variable whose initializer is a runner chain: the API that the chain gives, none when
    * the table does not name it. A chain that gives a value, such as a test registration, binds no runner, and so
-   * does a chain whose root name is `hidden`.
+   * does a chain whose root name a level of `hidden` declares.
    */
-  private runnerBinding(init: Node, hidden?: ReadonlySet<string>): Binding | undefined {
+  private runnerBinding(
+    init: Node,
+    hidden?: ReadonlyArray<ReadonlyArray<string>>,
+  ): Binding | undefined {
     const { root, links } = TestScan.chainOf(init);
-    if (root.type === "Identifier" && hidden?.has(root.name)) return undefined;
+    if (root.type === "Identifier" && hidden?.some((names) => names.includes(root.name))) {
+      return undefined;
+    }
     const chain = this.resolve(root, links);
     if (chain?.kind !== "runner") return undefined;
     let state: ChainState = chain.api === undefined ? UNRESOLVED : { kind: "api", api: chain.api };
@@ -968,7 +973,7 @@ class TestScan {
   private bindRunnerConstants(statements: ReadonlyArray<Statement>, varScope: boolean): void {
     for (const statement of statements) {
       if (varScope && statement.type === "BlockStatement") {
-        this.bindNestedVars(statement.body, new Set(blockNames(statement.body)));
+        this.bindNestedVars(statement.body, [blockNames(statement.body)]);
         continue;
       }
       const declaration =
@@ -979,23 +984,28 @@ class TestScan {
 
   /**
    * Bind each `var` of the unconditional nested blocks of a `var` scope. A name that one of those blocks declares
-   * hides the outer binding there, so an initializer that starts at it waits for the walk of its block.
+   * hides the outer binding there, so an initializer that starts at it waits for the walk of its block. `hidden`
+   * holds the names of each enclosing nested block, innermost last; each level pushes its own names.
    */
-  private bindNestedVars(statements: ReadonlyArray<Statement>, hidden: ReadonlySet<string>): void {
+  private bindNestedVars(
+    statements: ReadonlyArray<Statement>,
+    hidden: Array<ReadonlyArray<string>>,
+  ): void {
     for (const statement of statements) {
       if (statement.type === "BlockStatement") {
-        const names = blockNames(statement.body);
-        this.bindNestedVars(
-          statement.body,
-          names.length === 0 ? hidden : new Set([...hidden, ...names]),
-        );
+        hidden.push(blockNames(statement.body));
+        this.bindNestedVars(statement.body, hidden);
+        hidden.pop();
       } else if (statement.type === "VariableDeclaration" && statement.kind === "var") {
         this.bindDeclarators(statement, hidden);
       }
     }
   }
 
-  private bindDeclarators(declaration: VariableDeclaration, hidden?: ReadonlySet<string>): void {
+  private bindDeclarators(
+    declaration: VariableDeclaration,
+    hidden?: ReadonlyArray<ReadonlyArray<string>>,
+  ): void {
     for (const declarator of declaration.declarations) {
       if (declarator.id.type !== "Identifier" || !declarator.init) continue;
       const binding = this.runnerBinding(declarator.init, hidden);
