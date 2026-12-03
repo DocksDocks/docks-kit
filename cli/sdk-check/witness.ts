@@ -6,8 +6,10 @@
  * 2. Each field of a built-in omp event that an adapter reads must keep the type that the adapter
  *    decodes. The event unions of the SDK also hold a custom-tool member whose `toolName` is any
  *    string, so a narrowing by `toolName` in an adapter does not reach these declarations; this
- *    list does. The write result stays out: the SDK declares no `details` for it, so
+ *    list does. The list binds the write result too, by its union member and its tool name; only
+ *    its `details` payload stays out: the SDK declares `details` as `undefined` for it, so
  *    `context-tree-nudge.ts` decodes that payload as unknown data.
+ * 3. `Same` (`typeEquality.ts`) rejects `any` on either side, so a field that turns into `any` fails.
  */
 import type {
   BashToolCallEvent,
@@ -26,17 +28,9 @@ import type {
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
 import verifyGate from "../../SoT/.omp/plugin/extensions/verify-gate.ts";
+import type { Holds, Same } from "./typeEquality.ts";
 
 export const factories: ReadonlyArray<ExtensionFactory> = [hygiene, verifyGate, contextTreeNudge];
-
-/** `true` only when `Actual` and `Expected` are assignable to each other. */
-type Same<Actual, Expected> = [Actual] extends [Expected]
-  ? [Expected] extends [Actual]
-    ? true
-    : false
-  : false;
-/** Compiles only when `Condition` is `true`. */
-type Holds<Condition extends true> = Condition;
 
 type EditDetails = NonNullable<EditToolResultEvent["details"]>;
 type EditFileResult = NonNullable<EditDetails["perFileResults"]>[number];

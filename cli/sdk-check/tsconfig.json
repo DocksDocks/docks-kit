@@ -17,6 +17,7 @@
   },
   "include": [
     "witness.ts",
+    "typeEquality.ts",
     "tool-schemas.ts",
     "approval-cases.ts",
     "approval-check.ts",
