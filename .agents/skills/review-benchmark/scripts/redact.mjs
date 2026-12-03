@@ -16,8 +16,11 @@
 // of the user) to FIXTURE_HOME. A root moves only at whole path components, by the rules of fixture-records.mjs (see
 // PATH_KEYS): a path field, a list item, or a quoted path moves only as the root or under it, and in other text a root
 // also ends at white space, a quote, a bracket, or punctuation. The script reads no file URI: it stops before any
-// redaction when a key or a string of its input records holds `file:/` outside a path field or a complete-path list
-// item (fileUriProblem). capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
+// redaction when a key or a string of its input records holds `file:/`, except a value of PATH_KEYS or a list item
+// that is a complete absolute path (it starts with `/`), and it checks its redacted records the same way before it
+// writes them: a complete path that it puts in backticks, such as a `task` item, fails there (fileUriProblem). The
+// message names the line or the record, the key path, and the marker, and no other text. capture.mjs prints the
+// `--checkout` and `--scratch` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
@@ -267,19 +270,19 @@ async function main(argv) {
       }),
   );
   const keep = lineFilter(values.lines);
-  const records = (await fs.promises.readFile(input, 'utf8'))
+  const lines = (await fs.promises.readFile(input, 'utf8'))
     .split('\n')
     .map((line, index) => ({ line, number: index + 1 }))
-    .filter(({ line, number }) => line.trim() && (keep === null || keep(number)))
-    .map(({ line, number }) => {
-      try {
-        return JSON.parse(line);
-      } catch {
-        return fail(`${input} line ${number} is not JSON`);
-      }
-    });
+    .filter(({ line, number }) => line.trim() && (keep === null || keep(number)));
+  const records = lines.map(({ line, number }) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return fail(`${input} line ${number} is not JSON`);
+    }
+  });
   // Redaction drops most strings, so the file URI check reads the input records, before any redaction.
-  const uri = fileUriProblem(records);
+  const uri = fileUriProblem(records, (index) => `${input} line ${lines[index].number}`);
   if (uri !== undefined) fail(uri);
   if (values['require-reply']) {
     const last = records.findLast((record) => record.type === 'message' && record.message?.role === 'assistant');
@@ -305,6 +308,9 @@ async function main(argv) {
   }
   const root = leftRoot(redacted, roots);
   if (root !== undefined) fail(`the fixture still names ${root}`);
+  // Redaction puts a complete path of a `systemPrompt` or `task` item in backticks, out of the exception of the check.
+  const left = fileUriProblem(redacted, (index) => `redacted record ${index + 1}`);
+  if (left !== undefined) fail(left);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
   await fs.promises.writeFile(output, text);
   console.log(`wrote ${redacted.length} records to ${output}`);
