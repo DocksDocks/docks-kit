@@ -154,11 +154,7 @@ test('the path check names a home folder and a path outside the fixed roots', ()
   ]);
 });
 
-test('the path check reads a quoted file URI and a quoted path with an apostrophe as complete paths', () => {
-  assert.deepEqual(pathRootProblems('{"text":"see \\"file:///fixture-home/checkout\\""}'), []);
-  assert.deepEqual(pathRootProblems('{"text":"see \\"file:///fixture-home/checkout!\\""}'), [
-    'the paths under /fixture-home/checkout!, not the checkout or the scratch root',
-  ]);
+test('the path check reads a quoted path with an apostrophe as a complete path', () => {
   assert.deepEqual(pathRootProblems('{"text":"see \\"/fixture-home/checkout\'old/a\\""}'), [
     "the paths under /fixture-home/checkout'old, not the checkout or the scratch root",
   ]);

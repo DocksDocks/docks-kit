@@ -42,12 +42,14 @@
 // and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
 // script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and copy to it the six
 // raw transcripts that it checked, and no other staged file. `--out` must be a path that does not exist, in a folder
-// that no other user can change (see outputPath): each folder from its parent up to `/` belongs to root or to this
-// user and is not writable by its group or by others, or has the sticky bit. The parent makes `--out` below the real
-// path of that folder, with mode 0700 and no parent folders, and refuses an existing path, also one that another
-// process made during the run, so each entry below `--out` is one that this run made, and no other user can replace
-// `--out` or enter it. Another process of the same user can still change it, as any file of that user (outside the
-// scope of the script).
+// that no other user can change (see outputPath, as untrustedParent of cli/src/engine-native/scratch.ts): from `/`
+// down to the parent of `--out`, each path part is a folder, not a symbolic link, that belongs to root or to this user
+// and is not writable by its group or by others, unless it has the sticky bit and its next part on the path belongs to
+// root or to this user (rename(2) then lets no other user rename that part). The parent makes `--out` with mode 0700
+// and no parent folders, refuses an existing path, also one that another process made during the run, and checks that
+// the new `--out` is a folder of this user, so each entry below `--out` is one that this run made, and no other user
+// can replace `--out` or enter it. Another process of the same user can still change it, as any file of that user
+// (outside the scope of the script).
 // When the copy fails, the parent removes only the entries that it wrote, `--out` included, and names each one that
 // it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
 // `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
@@ -274,38 +276,41 @@ function captureSeams(stage, redacted, outDir, options) {
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
 const STICKY = 0o1000;
+const GROUP_OR_OTHER_WRITE = 0o022;
 
 /**
- * The path of the new folder `--out` `out`, below the real path of its parent. Stops when `out` exists, or when
- * another user can replace an entry on that path (rename(2)): each folder from the parent up to `/` must belong to root
- * or to this user and must not be writable by its group or by others, unless it has the sticky bit.
+ * The absolute path of the new folder `--out` `out`. Stops when `out` exists, or when another user can replace a part
+ * of its path (rename(2)). From `/` down to the parent of `out`, each part, read with lstat (a symbolic link is
+ * refused), must be a folder that belongs to root or to this user and that its group and others cannot write, unless
+ * it has the sticky bit and its next part on the path belongs to root or to this user; `out` itself is made by this
+ * run (publish). The rule of untrustedParent of cli/src/engine-native/scratch.ts.
  */
 function outputPath(out) {
   if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
     fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
   }
-  let parentDir;
-  try {
-    parentDir = fs.realpathSync(path.dirname(out));
-  } catch (error) {
-    fail(`the parent of --out ${out} is not a folder: ${error.message}`);
-  }
   const uid = process.getuid();
-  for (let dir = parentDir; ; dir = path.dirname(dir)) {
-    const entry = fs.statSync(dir);
-    const shared = (entry.mode & 0o022) !== 0 && (entry.mode & STICKY) === 0;
-    if (!entry.isDirectory() || (entry.uid !== 0 && entry.uid !== uid) || shared) {
+  const trusted = (entry) => entry !== undefined && (entry.uid === 0 || entry.uid === uid);
+  const chain = [out];
+  for (let dir = path.dirname(out); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
+  for (let index = 0; index < chain.length - 1; index++) {
+    const entry = fs.lstatSync(chain[index], { throwIfNoEntry: false });
+    const next = index + 2 < chain.length ? fs.lstatSync(chain[index + 1], { throwIfNoEntry: false }) : { uid };
+    const shared = (entry?.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry?.mode & STICKY) === 0 || !trusted(next));
+    if (!entry?.isDirectory() || !trusted(entry) || shared) {
       fail(
-        `another user can change the folder ${dir} of --out ${out}; name an --out path whose folders belong to root ` +
-          'or to you and are not writable by their group or by others, or have the sticky bit',
+        `another user can change the folder ${chain[index]} of --out ${out}, or it is no folder; name an --out path ` +
+          'whose parts are folders, not symbolic links, that belong to root or to you and are not writable by their ' +
+          'group or by others, or have the sticky bit',
       );
     }
-    if (dir === path.dirname(dir)) return path.join(parentDir, path.basename(out));
   }
+  return out;
 }
 
 /**
- * Makes the folder `outDir` with mode 0700, which must not exist, and copies the transcripts `names` of `stage` to it.
+ * Makes the folder `outDir` with mode 0700, which must not exist, checks with lstat that it is a folder of this user,
+ * and copies the transcripts `names` of `stage` to it.
  * It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is already there,
  * so every entry below `outDir` is one that this run made. When a copy fails, it tries to remove each file and folder
  * that it wrote, `outDir` last, counts one that is already gone as removed, and stops with the entries that it could
@@ -317,6 +322,8 @@ function publish(stage, outDir, names) {
   } catch (error) {
     fail(`could not make the folder --out ${outDir}: ${error.message}`);
   }
+  const outEntry = fs.lstatSync(outDir);
+  if (!outEntry.isDirectory() || outEntry.uid !== process.getuid()) fail(`--out ${outDir} is not a folder of this user`);
   const written = [outDir];
   const made = new Set([outDir]);
   try {

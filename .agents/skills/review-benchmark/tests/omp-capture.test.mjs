@@ -160,7 +160,7 @@ test('capture refuses an --out path in a folder that another user can change', a
   const out = path.join(shared, 'out');
   const { code, stdout, stderr } = await runCapture({ ...setup, out });
   assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.ok(stderr.includes(`another user can change the folder ${fs.realpathSync(shared)} of --out`), stderr);
+  assert.ok(stderr.includes(`another user can change the folder ${shared} of --out`), stderr);
   assert.equal(fs.existsSync(out), false);
   assert.equal(fs.existsSync(setup.rootFile), false);
 });
@@ -177,6 +177,20 @@ test('capture publishes to an --out path in a shared folder with the sticky bit'
   assert.deepEqual(entries(out), [...NAMES, 'PinRaise194'].sort());
 });
 
+test('capture refuses an --out path whose folder path holds a symbolic link', async () => {
+  const setup = captureSetup();
+  const real = path.join(path.dirname(setup.out), 'real');
+  fs.mkdirSync(real, { mode: 0o700 });
+  const link = path.join(path.dirname(setup.out), 'link');
+  fs.symlinkSync(real, link);
+  const out = path.join(link, 'out');
+  const { code, stdout, stderr } = await runCapture({ ...setup, out });
+  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.ok(stderr.includes(`another user can change the folder ${link} of --out ${out}, or it is no folder`), stderr);
+  assert.deepEqual(fs.readdirSync(real), []);
+  assert.equal(fs.existsSync(setup.rootFile), false);
+});
+
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
   const dir = scratch();
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
@@ -191,7 +205,7 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   };
 
   const moved = redact('moved', [
-    { ...runtime, cwd: '/work/project', path: '/work/project/a.txt', resolvedPath: 'file:///work/project/f.txt' },
+    { ...runtime, cwd: '/work/project', path: '/work/project/a.txt', resolvedPath: '/work/project/f.txt' },
     { type: 'sibling', path: '/work/project-old/b.txt' },
     { type: 'sibling', path: '/work/project!old/c.txt' },
     { type: 'sibling', path: '/work/project old/d' },
@@ -205,7 +219,7 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   assert.deepEqual([first.cwd, first.path, first.resolvedPath], [
     '/fixture-home/checkout',
     '/fixture-home/checkout/a.txt',
-    'file:///fixture-home/checkout/f.txt',
+    '/fixture-home/checkout/f.txt',
   ]);
   assert.deepEqual(
     [b.path, c.path, d.path, e.path],
@@ -231,12 +245,13 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   }
 });
 
-test('redact.mjs reads quoted paths whole, a quoted file URI as a plain path that score.mjs reads, and list items as paths', () => {
+test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {
   const dir = scratch();
   const input = path.join(dir, 'quoted.jsonl');
   const output = path.join(dir, 'quoted.out.jsonl');
-  const reply = 'see "/work/project\'old/a", "file:///work/project!", "file:///work/project", and "file:///work/project/x".';
-  const skill = 'file:///work/project/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
+  const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
+  const reply = 'see "/work/project\'old/a", "/work/project", and "/work/project/x".';
+  const skill = '/work/project/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
   fs.writeFileSync(
     input,
     jsonl([
@@ -251,11 +266,7 @@ test('redact.mjs reads quoted paths whole, a quoted file URI as a plain path tha
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
   );
-  const result = spawnSync(
-    BUN_RUNTIME,
-    [REDACT, input, output, '--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home', '--keep-reply'],
-    { encoding: 'utf8' },
-  );
+  const result = spawnSync(BUN_RUNTIME, [REDACT, input, output, ...options, '--keep-reply'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const records = readJsonl(output);
   const [, init, task, tasks, search, read, tick, message] = records;
@@ -268,32 +279,22 @@ test('redact.mjs reads quoted paths whole, a quoted file URI as a plain path tha
   // score.mjs would read only `/fixture-home/checkout/a`, so the record check refuses the path.
   assert.equal(tick.task, '`/fixture-home/checkout/a`b`');
   assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
-  assert.equal(
-    message.message.content[0].text,
-    'see "/work/project\'old/a", "file:///work/project!", "/fixture-home/checkout", and "/fixture-home/checkout/x".',
-  );
+  assert.equal(message.message.content[0].text, 'see "/work/project\'old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
 
-  // A percent-encoded file URI (RFC 8089) under a checkout whose name holds a space.
-  const encodedInput = path.join(dir, 'encoded.jsonl');
-  const encodedOutput = path.join(dir, 'encoded.out.jsonl');
-  const encodedSkill = 'file:///work/Team%20Project/SoT/.omp/plugin/skills/code-reviewer/SKILL%2Emd';
-  fs.writeFileSync(
-    encodedInput,
-    jsonl([
-      { type: 'session', runtime: { version: '19.4.1' } },
-      { type: 'session_init', systemPrompt: [`Read "${encodedSkill}" first.`] },
-      { type: 'uri', resolvedPath: 'file:///work/Team%20Project/a%20b.txt' },
-    ]),
-  );
-  const encoded = spawnSync(
-    BUN_RUNTIME,
-    [REDACT, encodedInput, encodedOutput, '--checkout', '/work/Team Project', '--scratch', '/work/scratch', '--home', '/work/home'],
-    { encoding: 'utf8' },
-  );
-  assert.equal(encoded.status, 0, encoded.stderr);
-  const encodedRecords = readJsonl(encodedOutput);
-  assert.deepEqual(transcriptSession(encodedRecords).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
-  assert.equal(encodedRecords[2].resolvedPath, 'file:///fixture-home/checkout/a%20b.txt');
+  // No rule reads a file URI, so a quoted or an unquoted one stops the redaction and fails the record check.
+  for (const [index, id] of ['see "file:///work/project/a".', 'see file:///other/b.'].entries()) {
+    const uriInput = path.join(dir, `uri-${index}.jsonl`);
+    const uriOutput = path.join(dir, `uri-${index}.out.jsonl`);
+    fs.writeFileSync(uriInput, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, { type: 'prose', id }]));
+    const uri = spawnSync(BUN_RUNTIME, [REDACT, uriInput, uriOutput, ...options], { encoding: 'utf8' });
+    assert.equal(uri.status, 2, `${id}: ${uri.stderr}`);
+    assert.match(uri.stderr, /^redact\.mjs: a file URI is not supported in a fixture transcript: file:\/\/\//m);
+    assert.equal(fs.existsSync(uriOutput), false);
+    assert.equal(
+      recordProblems('nested', [{ type: 'prose', id }]).at(-1),
+      `a file URI is not supported in a fixture transcript: ${id.slice(id.indexOf('file:'))}`,
+    );
+  }
 });
 
 /** True when the process `pid` runs `binary` and two of its descriptors name one pipe. */

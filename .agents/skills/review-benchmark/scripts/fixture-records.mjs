@@ -47,54 +47,59 @@ export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
 
 // Where a folder ends in the text of a transcript, the one rule of the root moves and the residual check of redact.mjs
 // and of pathRootProblems. A string is one of three sources:
-// - a complete path: a value of PATH_KEYS or a list item that starts with `/` or `file:///`, or a quoted path
-//   (QUOTED_PATH, also a quoted `file:///` URI) in other text. It names a folder only as the folder or a `<folder>/`
-//   prefix of its path (completePathTarget: a local file URI without `file://` and percent-decoded, RFC 8089)
-//   (completePathFolder);
-// - other text, outside its quoted paths: a folder counts when no path character or `/` comes before it (`file://`
-//   counts as a start) and `/` or PATH_END comes after it (proseFolderPattern);
+// - a complete path: a value of PATH_KEYS or a list item that starts with `/`, or a quoted path (QUOTED_PATH) in other
+//   text. It names a folder only as the folder or a `<folder>/` prefix (completePathFolder);
+// - other text, outside its quoted paths: a folder counts when no path character or `/` comes before it and `/` or
+//   PATH_END comes after it (proseFolderPattern);
 // - a key: other text.
-// mapOtherText is the one scanner that splits other text into its quoted paths and the prose between them.
+// mapOtherText is the one scanner that splits other text into its quoted paths and the prose between them. No rule
+// reads a file URI: a fixture transcript holds none (see fileUriProblem).
 export const PATH_KEYS = new Set(['cwd', 'path', 'resolvedPath', 'value']);
 // The end of a folder in other text: an optional `.`, `!`, or `?`, then white space, a quote, a backtick, a bracket,
 // `,`, `;`, `:`, `=`, a backslash, or the end of the text. A regular expression source, for a lookahead.
 export const PATH_END = String.raw`[.!?]?(?:[\s'"\x60()[\]{}<>,;:=\\]|$)`;
-// A path in backticks or quotes in other text: a `/` or `file:///` path up to the delimiter that opened it, on one
-// line; it can hold a space and the other delimiters. The groups are the delimiter and the path.
-export const QUOTED_PATH = /([`'"])((?:file:\/\/)?\/(?:(?!\1)[^\n])*)\1/g;
+// A path in backticks or quotes in other text: a `/` path up to the delimiter that opened it, on one line; it can hold
+// a space and the other delimiters. The groups are the delimiter and the path.
+export const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
+// The start of a file URI (RFC 8089): the scheme `file:` and a `/`, after no other scheme character.
+const FILE_URI = /(?<![A-Za-z0-9+.-])file:\//i;
+// The length of the part of a string that a file URI problem shows.
+const FILE_URI_SHOWN = 80;
 // A character that continues a file name.
 const PATH_CHAR = String.raw`[\w.~+@-]`;
-const FILE_URI = 'file://';
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const byLength = (folders) => [...folders].sort((a, b) => b.length - a.length);
 
 /** True when the string `text` of a PATH_KEYS value or a list item is a complete path. */
-export const isCompletePath = (text) => text.startsWith('/') || text.startsWith(`${FILE_URI}/`);
-
-/**
- * The path of the complete path `text`: for a local file URI (`file:///...`), the path after `file://`,
- * percent-decoded (RFC 8089); else `text`. A URI with an invalid percent escape stays encoded.
- */
-export function completePathTarget(text) {
-  if (!text.startsWith(`${FILE_URI}/`)) return text;
-  const encoded = text.slice(FILE_URI.length);
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return encoded;
-  }
-}
+export const isCompletePath = (text) => text.startsWith('/');
 
 /** The longest folder of `folders` that the complete path `text` names, or undefined. */
 export function completePathFolder(text, folders) {
-  const target = completePathTarget(text);
-  return byLength(folders).find((folder) => target === folder || target.startsWith(`${folder}/`));
+  return byLength(folders).find((folder) => text === folder || text.startsWith(`${folder}/`));
 }
 
 /** A global pattern that matches each folder of `folders` where it counts in other text, the longest first. */
 export function proseFolderPattern(folders) {
   const alternatives = byLength(folders).map(escapeRegExp).join('|');
-  return new RegExp(`(?:(?<!${PATH_CHAR}|/)|(?<=${FILE_URI}))(?:${alternatives})(?=/|${PATH_END})`, 'g');
+  return new RegExp(`(?<!${PATH_CHAR}|/)(?:${alternatives})(?=/|${PATH_END})`, 'g');
+}
+
+/**
+ * The problem of the first file URI in a key or a string of the records `records`, or undefined. The rules of the
+ * root moves read no file URI, so a fixture transcript must hold none: the problem shows the string from the URI on,
+ * cut at FILE_URI_SHOWN characters.
+ */
+export function fileUriProblem(records) {
+  let problem;
+  for (const record of records) {
+    visitStrings(record, (text) => {
+      const found = problem === undefined ? FILE_URI.exec(text) : null;
+      if (found) {
+        problem = `a file URI is not supported in a fixture transcript: ${text.slice(found.index, found.index + FILE_URI_SHOWN)}`;
+      }
+    });
+  }
+  return problem;
 }
 
 /**
@@ -275,11 +280,12 @@ function backtickPathProblems(entries) {
 /**
  * The records that the transcript records `entries` of the fixture kind `kind` miss, as a list of problems; an empty
  * list when it has each record of its kind. The kinds are `probe-reviewer`, `probe-manager`, `code-reviewer`, `nested`,
- * `failed-request`, and `main-session`. A path that holds a backtick (see backtickPathProblems) is a problem of each
- * kind.
+ * `failed-request`, and `main-session`. A path that holds a backtick (see backtickPathProblems) and a file URI (see
+ * fileUriProblem) are problems of each kind.
  */
 export function recordProblems(kind, entries) {
-  return [...kindProblems(kind, entries), ...backtickPathProblems(entries)];
+  const fileUri = fileUriProblem(entries);
+  return [...kindProblems(kind, entries), ...backtickPathProblems(entries), ...(fileUri ? [fileUri] : [])];
 }
 
 function kindProblems(kind, entries) {
@@ -340,12 +346,12 @@ export function pathRootProblems(text, records = jsonlRecords(text)) {
   const others = new Set();
   const completePath = (target) => {
     if (completePathFolder(target, [FIXTURE_HOME]) === undefined || completePathFolder(target, fixed) !== undefined) return;
-    const rest = completePathTarget(target).slice(FIXTURE_HOME.length);
+    const rest = target.slice(FIXTURE_HOME.length);
     others.add(`${FIXTURE_HOME}${rest === '' ? '' : `/${rest.slice(1).split('/')[0]}`}`);
   };
   // In other text, FIXTURE_HOME and its next component, which ends at `/` or PATH_END.
   const prose = new RegExp(
-    `(?:(?<!${PATH_CHAR}|/)|(?<=${FILE_URI}))${escapeRegExp(FIXTURE_HOME)}(?:/([^/]*?))?(?=/|${PATH_END})`,
+    `(?<!${PATH_CHAR}|/)${escapeRegExp(FIXTURE_HOME)}(?:/([^/]*?))?(?=/|${PATH_END})`,
     'g',
   );
   const otherText = (part) => {

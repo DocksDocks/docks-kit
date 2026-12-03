@@ -15,9 +15,8 @@
 // scratch root `--scratch` of the capture to FIXTURE_SCRATCH, and the home folder `--home` (default: the home folder
 // of the user) to FIXTURE_HOME. A root moves only at whole path components, by the rules of fixture-records.mjs (see
 // PATH_KEYS): a path field, a list item, or a quoted path moves only as the root or under it, and in other text a root
-// also ends at white space, a quote, a bracket, or punctuation. A `file:///` URI names the percent-decoded path
-// (RFC 8089); a quoted one that moves becomes that plain absolute path, which score.mjs reads. capture.mjs prints the
-// `--checkout` and `--scratch` options of its transcripts.
+// also ends at white space, a quote, a bracket, or punctuation. The script reads no file URI: it stops when the fixture
+// holds one (fileUriProblem). capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
@@ -36,7 +35,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   completePathFolder,
-  completePathTarget,
+  fileUriProblem,
   FIXTURE_CHECKOUT,
   FIXTURE_HOME,
   FIXTURE_SCRATCH,
@@ -111,33 +110,24 @@ function lineFilter(spec) {
 }
 
 // The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, and `prose`
-// matches a root where it counts in other text, also in its percent-encoded form (encodeURI) in a file URI, which
-// `proseFixed` maps to the same fixed root. The longest root comes first, so a root inside another moves to its own
-// fixed root.
+// matches a root where it counts in other text. The longest root comes first, so a root inside another moves to its
+// own fixed root.
 function movedRoots(pairs) {
   const fixed = new Map(pairs);
-  const proseFixed = new Map(fixed);
-  for (const [root, target] of fixed) if (!proseFixed.has(encodeURI(root))) proseFixed.set(encodeURI(root), target);
-  return { fixed, proseFixed, prose: proseFolderPattern(proseFixed.keys()) };
+  return { fixed, prose: proseFolderPattern(fixed.keys()) };
 }
 
-// The complete path `text` with the root of `roots` that its path (completePathTarget: a file URI percent-decoded)
-// names moved under its fixed root. A moved file URI stays a URI, percent-encoded again when it was encoded; with
-// `plain`, it becomes a plain absolute path: score.mjs reads a path in text only when it starts with `/`.
-function moveCompletePath(text, roots, plain = false) {
+// The complete path `text` with the root of `roots` that it names moved under its fixed root.
+function moveCompletePath(text, roots) {
   const root = completePathFolder(text, roots.fixed.keys());
-  if (root === undefined) return text;
-  const moved = `${roots.fixed.get(root)}${completePathTarget(text).slice(root.length)}`;
-  if (plain || !text.startsWith('file:///')) return moved;
-  return `file://${text.includes('%') ? encodeURI(moved) : moved}`;
+  return root === undefined ? text : `${roots.fixed.get(root)}${text.slice(root.length)}`;
 }
 
-// The other text `text` with each root that it names moved: each quoted path as a complete path, a quoted `file:///`
-// URI as a plain path, the rest as prose.
+// The other text `text` with each root that it names moved: each quoted path as a complete path, the rest as prose.
 const moveText = (text, roots) =>
   mapOtherText(text, {
-    prose: (part) => part.replace(roots.prose, (root) => roots.proseFixed.get(root)),
-    quoted: (found) => moveCompletePath(found, roots, true),
+    prose: (part) => part.replace(roots.prose, (root) => roots.fixed.get(root)),
+    quoted: (found) => moveCompletePath(found, roots),
   });
 
 // A kept string with each root moved: a complete path when it is the value of a path source (a PATH_KEYS value or a
@@ -149,14 +139,14 @@ const moveString = (text, roots, pathSource) =>
 const mapList = (value, string) =>
   value.map((item) => (typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string) : item));
 
-// The complete path `found` in backticks, moved, as a plain path, when it names a root of `roots`; else undefined.
+// The complete path `found` in backticks and moved, when it names a root of `roots`; else undefined.
 function rootPath(found, roots) {
   if (completePathFolder(found, roots.fixed.keys()) === undefined) return undefined;
-  return `\`${moveCompletePath(found, roots, true)}\``;
+  return `\`${moveCompletePath(found, roots)}\``;
 }
 
-// The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, moved, and as
-// plain paths (see rootPath). A quoted path is whole; a bare path, found only outside the quoted paths, loses its
+// The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, and moved (see
+// rootPath). A quoted path is whole; a bare path, found only outside the quoted paths, loses its
 // trailing sentence punctuation. score.mjs reads a path in backticks as one path, also with a space, and a path at the
 // start of a line as a path of the task; a path that holds a backtick fails the record check of fixture-records.mjs.
 function rootPaths(text, roots) {
@@ -202,7 +192,7 @@ const urlsOf = (text) => (text.match(/https?:\/\/[^\s<>()[\]{}"'`]+/g) ?? []).jo
 
 // A copy of `value` with the redaction rules: `key` is the key of the value in its parent, `roots` are the moved
 // roots (see movedRoots), `context` tells how to treat the text of a message content part, and `listItem` is true for
-// an item of a list, whose string is a complete path when it starts with `/` or `file:///` (see PATH_KEYS).
+// an item of a list, whose string is a complete path when it starts with `/` (see PATH_KEYS).
 function redactValue(value, key, roots, context, listItem = false) {
   if (key === TIER_KEY) return structuredClone(value);
   if (Array.isArray(value)) {
@@ -309,6 +299,8 @@ async function main(argv) {
   if (!redacted.some((record) => typeof record.runtime?.version === 'string')) {
     fail(`${input} gives no record with runtime.version; keep lines that omp 19 wrote`);
   }
+  const uri = fileUriProblem(redacted);
+  if (uri !== undefined) fail(uri);
   const root = leftRoot(redacted, roots);
   if (root !== undefined) fail(`the fixture still names ${root}`);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
