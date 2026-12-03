@@ -103,6 +103,12 @@ import {
 } from "./smokeScan.ts";
 import { writeLauncherScript } from "./smokeLauncher.ts";
 import {
+  SCRATCH_NEW_CALL,
+  SCRATCH_REMOVE_CALL,
+  ScratchToolScript,
+  TIDY_REPORT_CALL,
+} from "./smokeScratchTools.ts";
+import {
   type Deferred,
   expectTalkOffered,
   HANDOVER_PROMPT_TEXT,
@@ -2246,52 +2252,30 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 
   // Hygiene tools: the model calls scratch_new, tidy_report, and scratch_remove through the host, so omp
   // validates each argument against the registered schema and runs the tool with the docks-kit on PATH.
-  // The scratch folder lives in the scratch home. The second turn checks the path that the first call
-  // printed: it must be a new directory whose canonical path is strictly inside the fixture scratch root.
-  // Only such a folder is recorded, so the third turn never sends another path to scratch_remove.
+  // The scratch folder lives in the scratch home. One driver runs every scratch tool session: it passes the
+  // turns of a new `ScratchToolScript` to `session` and returns what the checks read. The checks below read
+  // the canonical target of the folder, which the tool results name.
   const scratchRoot = join(realpathSync(run.isolation.home), ".cache", "docks-kit", "scratch");
-  const scratchBefore = new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []);
-  /** The canonical fixture folder that `printed` names, or the reason that it is not one. */
-  const fixtureFolder = (printed: string | undefined): { folder: string } | { problem: string } => {
-    if (printed === undefined || !isAbsolute(printed))
-      return { problem: `the result ${short(printed ?? "")} is not an absolute path` };
-    let canonical: string;
-    try {
-      canonical = realpathSync(printed);
-      if (!statSync(canonical).isDirectory()) return { problem: `${printed} is not a directory` };
-    } catch {
-      return { problem: `${printed} does not exist after the call` };
-    }
-    if (!canonical.startsWith(`${scratchRoot}${sep}`))
-      return { problem: `${canonical} is not strictly inside ${scratchRoot}` };
-    const entry = canonical.slice(scratchRoot.length + 1).split(sep)[0] ?? "";
-    if (scratchBefore.has(entry))
-      return { problem: `${canonical} was in the scratch root before the call` };
-    return { folder: canonical };
+  const scratchSession = async (name: string) => {
+    const script = new ScratchToolScript(
+      scratchRoot,
+      new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []),
+    );
+    const { messages } = await session(name, { turns: script.turns() });
+    return { created: script.created, messages };
   };
-  let createdFolder: string | undefined;
-  let createdProblem = "the session made no request after the scratch_new call";
-  const tools = await session("hygiene-tools", {
-    turns: [
-      [{ id: "tool-scratch-new", name: "scratch_new", arguments: { label: "smoke" } }],
-      (request) => {
-        const found = fixtureFolder(toolResultText(request, "tool-scratch-new")?.trim());
-        if ("folder" in found) createdFolder = found.folder;
-        createdProblem = "problem" in found ? found.problem : "";
-        return [{ id: "tool-tidy-report", name: "tidy_report", arguments: {} }];
-      },
-      () =>
-        createdFolder === undefined
-          ? []
-          : [{ id: "tool-scratch-remove", name: "scratch_remove", arguments: { paths: [createdFolder] } }],
-    ],
-  });
-  const created = callOutcome(tools.messages, "tool-scratch-new");
+  const tools = await scratchSession("hygiene-tools");
+  const createdFolder = "target" in tools.created ? tools.created.target : undefined;
+  const created = callOutcome(tools.messages, SCRATCH_NEW_CALL);
   if (!created) check("hygiene-tool-scratch-new", "no tool result in the event stream");
   else if (created.isError)
     check("hygiene-tool-scratch-new", `the call failed: ${short(created.text)}`);
-  else check("hygiene-tool-scratch-new", createdFolder === undefined ? createdProblem : null);
-  const report = callOutcome(tools.messages, "tool-tidy-report");
+  else
+    check(
+      "hygiene-tool-scratch-new",
+      "problem" in tools.created ? `${tools.created.problem}: ${short(created.text)}` : null,
+    );
+  const report = callOutcome(tools.messages, TIDY_REPORT_CALL);
   if (!report) check("hygiene-tool-tidy-report", "no tool result in the event stream");
   else if (report.isError)
     check("hygiene-tool-tidy-report", `the call failed: ${short(report.text)}`);
@@ -2302,7 +2286,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         ? null
         : `the report does not name the scratch folder: ${short(report.text)}`,
     );
-  const removed = callOutcome(tools.messages, "tool-scratch-remove");
+  const removed = callOutcome(tools.messages, SCRATCH_REMOVE_CALL);
   if (!removed) check("hygiene-tool-scratch-remove", "no tool result in the event stream");
   else if (removed.isError)
     check("hygiene-tool-scratch-remove", `the call failed: ${short(removed.text)}`);
