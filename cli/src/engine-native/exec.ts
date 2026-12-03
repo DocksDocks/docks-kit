@@ -633,23 +633,28 @@ function windowsPathEntries(path: string): Array<string> {
  * folder (a link or a relative entry), and each hit whose folder has no real
  * path that the host can give, and goes on to the next PATH entry, as
  * CreateProcess would find a file in the current directory first. When the
- * host cannot give the real path of the current directory, it refuses every
- * bare-name hit. It gives "" when no allowed hit exists. A command with a folder part is the choice of
- * the caller. Plain `which` keeps the first hit.
+ * host cannot give the real path of the current directory, it refuses a bare
+ * name before the PATH search. It gives "" when no allowed hit exists. A
+ * command with a folder part is the choice of the caller: an absolute path to
+ * an existing executable file still runs, and a relative path with only
+ * backslash separators (for example `.\tool.exe`) goes through the PATH
+ * search. Plain `which` keeps the first hit.
  */
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
-  const bareName = !command.includes("/") && !command.includes("\\");
-  const current = canonicalFolder(".");
-  // A bare-name hit needs verified folder identities on both sides, and its folder must not
-  // be the current directory; without the real path of the current directory, every
-  // bare-name hit is refused.
-  const accepts = (candidate: string): boolean => {
-    if (!bareName) return true;
-    if (current === undefined) return false;
-    const folder = canonicalFolder(dirname(candidate));
-    return folder !== undefined && folder !== current;
-  };
-  const found = findExecutable(command, suffixes, accepts);
+  let found: string;
+  if (command.includes("/") || command.includes("\\")) {
+    found = findExecutable(command, suffixes, () => true);
+  } else {
+    // A bare-name hit needs verified folder identities on both sides, and its folder must
+    // not be the current directory; without the real path of the current directory, no
+    // PATH entry is searched.
+    const current = canonicalFolder(".");
+    if (current === undefined) return "";
+    found = findExecutable(command, suffixes, (candidate) => {
+      const folder = canonicalFolder(dirname(candidate));
+      return folder !== undefined && folder !== current;
+    });
+  }
   return found === "" ? "" : resolve(found);
 }
 

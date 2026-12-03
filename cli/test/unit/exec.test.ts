@@ -1,5 +1,6 @@
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
+import type * as FsModule from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -31,6 +33,11 @@ import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof childProcess>();
   return { ...original, spawn: vi.fn(original.spawn) };
+});
+// A passthrough spy: a case reads which paths the PATH search checked.
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof FsModule>();
+  return { ...original, statSync: vi.fn(original.statSync) };
 });
 
 const POSIX = process.platform !== "win32";
@@ -232,6 +239,38 @@ describe("HostProcess host resolution", () => {
 
       await Effect.runPromise(run(tool, [], { host: hostOs("windows") }));
       expect(vi.mocked(childProcess.spawn).mock.calls[0]?.[0]).toBe(tool);
+    } finally {
+      lookup.mockRestore();
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a bare name with no PATH search when the real path of the current directory is unknown", async () => {
+    const name = `docks-kit-probe-${crypto.randomUUID()}`;
+    const folder = mkdtempSync(join(tmpdir(), "docks-exec-which-"));
+    const savedPath = process.env["PATH"];
+    const realNative = realpathSync.native;
+    // The host cannot give the real path of the current directory.
+    const lookup = vi.spyOn(realpathSync, "native").mockImplementation(((path: string) => {
+      if (path === ".") throw Object.assign(new Error("realpath failed"), { code: "EIO" });
+      return realNative(path);
+    }) as typeof realpathSync.native);
+    try {
+      writeFileSync(join(folder, `${name}.exe`), "");
+      process.env["PATH"] = folder;
+      vi.mocked(statSync).mockClear();
+
+      const bare = await Effect.runPromise(run(name, [], { host: hostOs("windows") }));
+
+      expect(bare.error?.message).toBe(`command not found on PATH: ${name}`);
+      // The refusal comes before the search: no candidate below the PATH folder is checked.
+      const checked = vi
+        .mocked(statSync)
+        .mock.calls.map(([path]) => String(path))
+        .filter((path) => path.startsWith(folder));
+      expect(checked).toEqual([]);
     } finally {
       lookup.mockRestore();
       if (savedPath === undefined) delete process.env["PATH"];
