@@ -16,7 +16,7 @@ export class CaptureError extends Error {}
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
 const STICKY = 0o1000;
-const GROUP_OR_OTHER_WRITE = 0o022;
+export const GROUP_OR_OTHER_WRITE = 0o022;
 // The tracked fixtures of FIXTURE_KINDS, which a capture replaces.
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'fixtures', 'omp');
 

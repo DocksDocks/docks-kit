@@ -61,9 +61,10 @@
 // as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
 // not `/`, outside `/fixture-home`, not in a moved path of movedPaths, not the same folder), and the scratch base
 // `<home>/.cache/docks-kit/scratch` must pass untrustedFolder up to its deepest existing part (real folders of root
-// or of you that others cannot write, or sticky), the trust rule of `docks-kit scratch remove`, before `docks-kit
-// scratch new` makes a folder. The new scratch root is checked with the checkout and the home folder again before the
-// worker runs; else capture stops, and it removes a scratch root that it made.
+// or of you that others cannot write, or sticky; while the base is not complete, that part not sticky either), the
+// trust rule of `docks-kit scratch remove`, before `docks-kit scratch new` makes a folder. The new scratch root is
+// checked with the checkout and the home folder, and its whole path with untrustedFolder, before the worker runs;
+// else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -104,6 +105,7 @@ import {
   CaptureError,
   createStop,
   finishCapture,
+  GROUP_OR_OTHER_WRITE,
   hasDotPart,
   movedPaths,
   publishCopies,
@@ -168,8 +170,10 @@ function homeFolder() {
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
  * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
  * would not trust, or undefined: untrustedFolder up to and with its deepest existing part (a symbolic link, no folder,
- * an owner other than root or you, or a group or other write without the sticky bit). `docks-kit scratch new` makes
- * each missing part with mode 0700, which no umask widens, and sets the base to 0700.
+ * an owner other than root or you, or a group or other write without the sticky bit). When the base is not complete,
+ * the deepest existing part must also have no group or other write, sticky or not: the sticky bit keeps the entries
+ * that exist, not a free name, so another user could make the next part first. `docks-kit scratch new` makes each
+ * missing part with mode 0700, which no umask widens, and sets the base to 0700.
  */
 function scratchBase(home) {
   const base = path.join(home, '.cache', 'docks-kit', 'scratch');
@@ -188,7 +192,10 @@ function scratchBase(home) {
     if (!entry.isDirectory()) break;
   }
   // The scratch root, a new folder of this run, comes after the deepest existing part.
-  return { base, bad: untrustedFolder(path.join(deepest, SCRATCH_LABEL)) };
+  const bad = untrustedFolder(path.join(deepest, SCRATCH_LABEL));
+  if (bad !== undefined) return { base, bad };
+  const open = deepest !== base && (fs.lstatSync(deepest).mode & GROUP_OR_OTHER_WRITE) !== 0;
+  return { base, bad: open ? deepest : undefined };
 }
 
 /** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
@@ -415,6 +422,12 @@ async function parent(values) {
     try {
       const problem = rootsProblem({ 'the checkout': CHECKOUT, 'the scratch root': root, 'the home folder': home }, moved);
       if (problem !== undefined) fail(`${problem}; ${ROOT_ADVICE}`);
+      // Another user can make a part of the base between the check and `scratch new`: the trust walk of the new root
+      // finds that part before the worker runs.
+      const changeable = untrustedFolder(root);
+      if (changeable !== undefined) {
+        fail(`the scratch root ${root} has the part ${changeable}, which another user can change; remove that part`);
+      }
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
       if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);

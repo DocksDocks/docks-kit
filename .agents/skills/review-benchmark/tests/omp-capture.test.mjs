@@ -324,11 +324,18 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
   const targetStart = state([target]);
   await refused(plain, refusal(fs.realpathSync(plain)));
   assert.deepEqual(state([target]), targetStart);
-  const shared = path.join(parent, 'shared');
-  fs.mkdirSync(path.join(shared, '.cache'), { recursive: true, mode: 0o700 });
-  fs.chmodSync(path.join(shared, '.cache'), 0o775);
-  await refused(shared, refusal(fs.realpathSync(shared)));
-  assert.deepEqual(fs.readdirSync(path.join(shared, '.cache')), []);
+  // The modes 0775 and 1777 (sticky) on a `.cache` with no `docks-kit` in it: the sticky bit keeps the entries that
+  // exist, not a free name, so another user could make `docks-kit` first; capture refuses both.
+  for (const [name, mode] of [
+    ['shared', 0o775],
+    ['sticky', 0o1777],
+  ]) {
+    const home = path.join(parent, name);
+    fs.mkdirSync(path.join(home, '.cache'), { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.join(home, '.cache'), mode);
+    await refused(home, refusal(fs.realpathSync(home)));
+    assert.deepEqual(fs.readdirSync(path.join(home, '.cache')), []);
+  }
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
