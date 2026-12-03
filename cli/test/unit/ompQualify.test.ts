@@ -777,7 +777,12 @@ describe.skipIf(WINDOWS)(
      * its talk registry folder, starts a sleeping process in its own session that ignores SIGTERM, has a HOME
      * outside the folders of the run (so only the run marker finds it), and records its process id, and then hangs.
      */
-    function hangingOmp(records: { homes: string; registries: string; pids: string }): string {
+    function hangingOmp(records: {
+      homes: string;
+      registries: string;
+      pids: string;
+      calls: string;
+    }): string {
       const spawnSleeper = [
         'const sleeper = require("node:child_process").spawn("sh", ["-c", "trap \\"\\" TERM; exec sleep 60"],',
         '  { detached: true, stdio: "ignore", env: { ...process.env, HOME: "/" } });',
@@ -788,6 +793,7 @@ describe.skipIf(WINDOWS)(
         "omp",
         [
           'case "$1" in --version) echo omp/9.9.9; exit 0 ;; esac',
+          `printf '%s\\n' "$*" >> ${shellQuote(records.calls)}`,
           `printf '%s\\n' "$HOME" >> ${shellQuote(records.homes)}`,
           `printf '%s\\n' "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records.registries)}`,
           `SLEEPER_PIDS=${shellQuote(records.pids)} ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}`,
@@ -796,11 +802,15 @@ describe.skipIf(WINDOWS)(
       );
     }
 
-    /** The records of a `hangingOmp` run: the process ids of the sleepers and the folders of the run. */
+    /**
+     * The records of a `hangingOmp` run: the arguments of each call, the process ids of the sleepers, and the folders
+     * of the run.
+     */
     function hangingRecords(name: string): {
       homes: string;
       registries: string;
       pids: string;
+      calls: string;
       sleepers: () => number[];
       folders: () => string[];
     } {
@@ -809,6 +819,7 @@ describe.skipIf(WINDOWS)(
         homes: join(root, `${name}-homes.txt`),
         registries: join(root, `${name}-registries.txt`),
         pids: join(root, `${name}-pids.txt`),
+        calls: join(root, `${name}-calls.txt`),
       };
       return {
         ...records,
@@ -880,7 +891,14 @@ describe.skipIf(WINDOWS)(
         .slice(0, 3)
         .flatMap((mode) => (Array.isArray(mode["leftover"]) ? mode["leftover"] : []));
       expect([...leftover].sort()).toEqual([...records.folders()].sort());
-      expect(records.sleepers()).toHaveLength(3);
+      // Each mode reaches its first omp call, `plugin link`, which hangs. The group SIGTERM at the deadline ends that
+      // call and reaches the driver at the same time; when the driver sees the end of the call before its own signal
+      // handler runs, it starts its next omp call first, and that call leaves one more sleeper with the run marker.
+      // So the number of sleepers is at least one per mode, and each one must be gone.
+      const calls = fileLines(records.calls);
+      expect(calls.filter((call) => call.startsWith("plugin link "))).toHaveLength(3);
+      expect(records.sleepers()).toHaveLength(calls.length);
+      expect(records.sleepers().length).toBeGreaterThanOrEqual(3);
       expect(records.sleepers().filter(processLive)).toEqual([]);
       expect(records.folders()).toHaveLength(6);
       expect(records.folders().filter((folder) => existsSync(folder))).toEqual([]);
