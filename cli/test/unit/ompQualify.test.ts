@@ -34,6 +34,7 @@ import {
   shellQuote,
   writeLauncherScript,
 } from "../../../.agents/skills/verify/scripts/smokeLauncher";
+import { scanRun } from "../../../.agents/skills/verify/scripts/processSweep";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
@@ -217,7 +218,7 @@ function processGone(pid: number): boolean {
  */
 function reapAfterTest(...files: string[]): void {
   onTestFinished(() => {
-    for (const pid of files.flatMap(fileLines).map(Number))
+    for (const pid of files.flatMap(fileLines).map((line) => Number.parseInt(line, 10)))
       try {
         process.kill(-pid, "SIGKILL");
       } catch {
@@ -773,9 +774,10 @@ describe.skipIf(WINDOWS)(
     }
 
     /**
-     * A stub omp for the real V6 driver: `--version` prints `omp/9.9.9`; each other command records its HOME and
-     * its talk registry folder, starts a sleeping process in its own session that ignores SIGTERM, has a HOME
-     * outside the folders of the run (so only the run marker finds it), and records its process id, and then hangs.
+     * A stub omp for the real V6 driver: `--version` prints `omp/9.9.9`; each other command records its run marker
+     * and arguments, its HOME, and its talk registry folder, starts a sleeping process in its own session that ignores
+     * SIGTERM and has a HOME outside the folders of the run (so only the run marker finds it), records the process id
+     * of the sleeper with the arguments of the call once that setup is complete, and then hangs.
      */
     function hangingOmp(records: {
       homes: string;
@@ -786,31 +788,39 @@ describe.skipIf(WINDOWS)(
       const spawnSleeper = [
         'const sleeper = require("node:child_process").spawn("sh", ["-c", "trap \\"\\" TERM; exec sleep 60"],',
         '  { detached: true, stdio: "ignore", env: { ...process.env, HOME: "/" } });',
-        'require("node:fs").appendFileSync(process.env.SLEEPER_PIDS, `${sleeper.pid}\\n`);',
+        'require("node:fs").appendFileSync(process.env.SLEEPER_PIDS, `${sleeper.pid} ${process.env.SLEEPER_CALL}\\n`);',
         "sleeper.unref();",
       ].join(" ");
       return writeExecutable(
         "omp",
         [
           'case "$1" in --version) echo omp/9.9.9; exit 0 ;; esac',
-          `printf '%s\\n' "$*" >> ${shellQuote(records.calls)}`,
+          `printf '%s %s\\n' "$DOCKS_KIT_QUALIFY_RUN" "$*" >> ${shellQuote(records.calls)}`,
           `printf '%s\\n' "$HOME" >> ${shellQuote(records.homes)}`,
           `printf '%s\\n' "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records.registries)}`,
-          `SLEEPER_PIDS=${shellQuote(records.pids)} ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}`,
+          `SLEEPER_PIDS=${shellQuote(records.pids)} SLEEPER_CALL="$*" ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}`,
           "exec sleep 60",
         ].join("\n"),
       );
     }
 
+    /** One line `<first word> <rest>` of a record file, split at the first space. */
+    function splitRecord(line: string): [string, string] {
+      const space = line.indexOf(" ");
+      return space < 0 ? [line, ""] : [line.slice(0, space), line.slice(space + 1)];
+    }
+
     /**
-     * The records of a `hangingOmp` run: the arguments of each call, the process ids of the sleepers, and the folders
-     * of the run.
+     * The records of a `hangingOmp` run: the run marker and the arguments of each call, each completed sleeper setup
+     * (its process id and the arguments of its call), and the folders of the run.
      */
     function hangingRecords(name: string): {
       homes: string;
       registries: string;
       pids: string;
       calls: string;
+      callList: () => Array<{ marker: string; args: string }>;
+      setups: () => Array<{ pid: number; args: string }>;
       sleepers: () => number[];
       folders: () => string[];
     } {
@@ -821,9 +831,20 @@ describe.skipIf(WINDOWS)(
         pids: join(root, `${name}-pids.txt`),
         calls: join(root, `${name}-calls.txt`),
       };
+      const setups = (): Array<{ pid: number; args: string }> =>
+        fileLines(records.pids).map((line) => {
+          const [pid, args] = splitRecord(line);
+          return { pid: Number(pid), args };
+        });
       return {
         ...records,
-        sleepers: () => fileLines(records.pids).map(Number),
+        callList: () =>
+          fileLines(records.calls).map((line) => {
+            const [marker, args] = splitRecord(line);
+            return { marker, args };
+          }),
+        setups,
+        sleepers: () => setups().map((setup) => setup.pid),
         // The HOME of omp is `<scratch folder>/home`.
         folders: () => [
           ...new Set([
@@ -869,7 +890,7 @@ describe.skipIf(WINDOWS)(
       ).toEqual([]);
     });
 
-    it("ends the marked processes of the real V6 driver after its deadline, then removes the folders that it made", () => {
+    it("ends the marked processes of the real V6 driver after its deadline, then removes the folders that it made", async () => {
       const records = hangingRecords("marked");
       reapAfterTest(records.pids);
       removeAfterTest(records.folders);
@@ -891,14 +912,19 @@ describe.skipIf(WINDOWS)(
         .slice(0, 3)
         .flatMap((mode) => (Array.isArray(mode["leftover"]) ? mode["leftover"] : []));
       expect([...leftover].sort()).toEqual([...records.folders()].sort());
-      // Each mode reaches its first omp call, `plugin link`, which hangs. The group SIGTERM at the deadline ends that
-      // call and reaches the driver at the same time; when the driver sees the end of the call before its own signal
-      // handler runs, it starts its next omp call first, and that call leaves one more sleeper with the run marker.
-      // So the number of sleepers is at least one per mode, and each one must be gone.
-      const calls = fileLines(records.calls);
-      expect(calls.filter((call) => call.startsWith("plugin link "))).toHaveLength(3);
-      expect(records.sleepers()).toHaveLength(calls.length);
-      expect(records.sleepers().length).toBeGreaterThanOrEqual(3);
+      // Each mode reaches its first omp call, `plugin link`, which completes its sleeper setup and hangs. The group
+      // SIGTERM at the deadline ends that call and reaches the driver at the same time; when the driver sees the end
+      // of the call before its own signal handler runs, it starts its next omp call first, which the signal can stop
+      // at any point of its setup. So each `plugin link` call has one completed setup, a later call has any number,
+      // and no process with a run marker of a mode may be left.
+      const links = records.callList().filter((call) => call.args.startsWith("plugin link "));
+      expect(links).toHaveLength(3);
+      expect(
+        records.setups().filter((setup) => setup.args.startsWith("plugin link ")),
+      ).toHaveLength(3);
+      const markers = [...new Set(records.callList().map((call) => call.marker))];
+      expect(markers).toHaveLength(3);
+      expect(await scanRun({ markers, folders: [] })).toEqual({ pids: [] });
       expect(records.sleepers().filter(processLive)).toEqual([]);
       expect(records.folders()).toHaveLength(6);
       expect(records.folders().filter((folder) => existsSync(folder))).toEqual([]);
