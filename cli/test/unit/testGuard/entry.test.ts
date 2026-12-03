@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Effect, Layer } from "effect";
@@ -76,11 +76,15 @@ it("guard prints the usage line and exits 2 for each malformed command", () => {
 
 it("guard refuses each unreadable, unparsable, unsupported, or empty input with exit 2", () => {
   const cwd = fixture({ "bad.test.ts": '"open\n', "notes.md": "# Notes\n" }, ["empty"]);
+  // A real link, so the refusal rests on what the file system reports; Windows needs a privilege to create one.
+  const linked = process.platform !== "win32";
+  if (linked) symlinkSync("empty", join(cwd, "ln"));
   const table: ReadonlyArray<readonly [string, string]> = [
     ["empty", "found no test file in empty"],
     ["missing", "cannot read missing: ENOENT"],
     ["bad.test.ts", "cannot parse bad.test.ts at 1:1: Unterminated string constant."],
     ["notes.md", "notes.md is not a JavaScript or TypeScript file"],
+    ...(linked ? ([["ln/", "ln is a symbolic link; name a path without links"]] as const) : []),
   ];
   expect(table.map(([operand]) => guardIn(cwd, ["guard", operand]))).toEqual(
     table.map(([, message]) => ({
@@ -143,12 +147,7 @@ it("the walk keeps each operand as written and refuses an empty, linked, or file
       ),
     );
   const paths = (operands: ReadonlyArray<string>) =>
-    Effect.runPromise(
-      collectTestFiles(operands).pipe(
-        Effect.map((files) => files.map((file) => file.path)),
-        Effect.provide(layer),
-      ),
-    );
+    Effect.runPromise(collectTestFiles(operands).pipe(Effect.provide(layer)));
 
   const link = "l is a symbolic link; name a path without links";
   const notFolder = "a.test.ts is not a folder";
@@ -159,6 +158,7 @@ it("the walk keeps each operand as written and refuses an empty, linked, or file
     ["a.test.ts/", notFolder],
     ["a.test.ts/.", notFolder],
     ["", "an empty operand names no path"],
+    ["bad\nname", "cannot read bad\\u000aname: ENOENT"],
   ];
   expect(await Promise.all(refused.map(([operand]) => refusal(operand)))).toEqual(
     refused.map(([, message]) => message),
@@ -166,8 +166,8 @@ it("the walk keeps each operand as written and refuses an empty, linked, or file
   expect(reads).toEqual([]);
 
   expect(await paths(["t/./a.test.ts"])).toEqual(["t/./a.test.ts"]);
-  expect(reads).toEqual(["t/./a.test.ts"]);
   expect(await paths(["t/"])).toEqual(["t/a.test.ts", "t/c.spec.mjs"]);
+  expect(reads).toEqual(["t"]);
 
   const platforms: ReadonlyArray<readonly [NodeJS.Platform, string]> = [
     ["linux", "t\\a.test.ts"],

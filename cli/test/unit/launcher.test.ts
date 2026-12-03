@@ -73,6 +73,7 @@ if [[ "\${1:-}" == "--version" ]]; then
 elif [[ "\${2:-}" == "--version" ]]; then
   printf '%s\\n' '${CURRENT_VERSION}'
 elif [[ "\${1:-}" == "install" ]]; then
+  if [[ -e fail-install ]]; then exit 7; fi
   printf '%s\\n' "$*" >> bun-install.log
   mkdir -p node_modules/effect
 else
@@ -213,5 +214,15 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\ninstall --frozen-lockfile\n",
     );
+
+    // A failed install keeps the stamp, ends with the install status, and runs no source.
+    writeFileSync(join(fixture.root, "fail-install"), "");
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
+    const failed = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+    expect({
+      status: failed.status,
+      stdout: failed.stdout,
+      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+    }).toEqual({ status: 7, stdout: "", stamp: "lock 2\n" });
   });
 });

@@ -69,6 +69,7 @@ function launcherFixture(options: {
     join(root, "install"),
     [
       'const fs = require("node:fs");',
+      'if (fs.existsSync("fail-install")) process.exit(7);',
       'fs.appendFileSync("bun-install.log", `${["install", ...process.argv.slice(2)].join(" ")}\\n`);',
       'fs.mkdirSync("node_modules/effect", { recursive: true });',
       "",
@@ -209,5 +210,15 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\ninstall --frozen-lockfile\n",
     );
+
+    // A failed install keeps the stamp, ends with the install status, and runs no source.
+    writeFileSync(join(fixture.root, "fail-install"), "");
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
+    const failed = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+    expect({
+      status: failed.status,
+      stdout: failed.stdout.trim(),
+      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+    }).toEqual({ status: 7, stdout: "", stamp: "lock 2\n" });
   });
 });

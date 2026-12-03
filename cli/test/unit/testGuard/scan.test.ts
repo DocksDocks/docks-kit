@@ -77,6 +77,24 @@ it("refuses each form that guards no defect, at the position of its root name", 
     [{ lines: ['import * as v from "vitest";', 'v.test.only("a", f);'] }, found(4, 1, focus)],
     [{ lines: ['const s = `${it.only("a", f)}`;'] }, found(3, 14, focus)],
     [{ lines: ['it.only("a", () => <div />);'], file: "a.tsx" }, found(3, 1, focus)],
+    [{ lines: ['describe("g", (t) => { t.only("a", f); });'] }, found(3, 24, focus)],
+    [{ lines: ['it!.only("a", f)'] }, found(3, 1, focus)],
+    [{ lines: ['(test as typeof test).only("a", f)'] }, found(3, 2, focus)],
+    [{ lines: ['test.each`a ${1}`("a", { skip: true }, f)'] }, found(3, 24, "modifier option")],
+    [{ lines: ['it.for`a`("a", (r, { expect: e }) => { e(1).toBe(1); })'] }, found(3, 40, literal)],
+    [
+      {
+        lines: ["const cases = test.for([1]);", 'cases("a", (r, { expect: e }) => e(1).toBe(1));'],
+      },
+      found(4, 34, literal),
+    ],
+    [
+      { lines: ['describe("g", () => { custom.only("a", f); }); const custom = test.extend({});'] },
+      found(3, 23, focus),
+    ],
+    [{ lines: ['namespace N { var it = f; } it.only("a", f);'] }, found(3, 29, focus)],
+    [{ lines: ['it("a", ({ ["expect"]: e }) => e(1).toBe(1));'] }, found(3, 32, literal)],
+    [{ lines: ["expect({ 1n: true }).toEqual({ 1n: true })"] }, found(3, 1, literal)],
   ];
   expect(scanRows(table.map(([row]) => row))).toEqual(
     table.map(([row, result]) => ({ row: row.lines.join(" / "), result })),
@@ -104,6 +122,11 @@ it("passes each form whose effect depends on the code or the environment", () =>
     { lines: ['obj.it.only("a", f)'] },
     { lines: ['{ const test = { only: f }; test.only("a"); }'] },
     { lines: ['if (f) {} /it.only(n)/.test("x");'] },
+    { lines: ["test.beforeEach(f);", "test.override({ config: 1 });"] },
+    { lines: ['bench.from("baseline", "./baseline.json")'] },
+    { lines: ['test("n", undefined, () => expect(f()).toBe(1))'] },
+    { lines: ["const cases = test.each([1]);", 'cases("a", (c) => c.expect(1).toBe(1));'] },
+    { lines: ['import type { TestContext } from "node:test";'] },
   ];
   expect(scanRows(rows)).toEqual(
     rows.map((row) => ({ row: row.lines.join(" / "), result: { findings: [] } })),
@@ -148,6 +171,8 @@ it("names each unsupported test API", () => {
     ['import { describe } from "@jest/globals";', 1, "@jest/globals"],
     ['xit("a", f);', 1, "global xit"],
     ['import v from "vitest";', 1, "vitest default import"],
+    ['import t = require("node:test");', 1, "require node:test"],
+    ['import { default as v } from "vitest";', 1, "vitest default import"],
   ];
   expect(table.map(([text]) => scanTestSource(text, "a.test.ts"))).toEqual(
     table.map(([, column, api]) => found(1, column, `unsupported test API: ${api}`)),

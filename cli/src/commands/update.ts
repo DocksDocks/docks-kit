@@ -1,6 +1,6 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { kitHome } from "../kitHome";
@@ -258,6 +258,10 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
+        // The launchers' install and stamp: the stamp records the lockfile that the install read, so the next
+        // launch does not install it again. The snapshot is published only when the lockfile did not change.
+        const lockFile = join(home, "bun.lock");
+        const snapshot = existsSync(lockFile) ? readFileSync(lockFile) : undefined;
         // The launcher may run a Bun that is not on PATH, so reuse the running one.
         const res = yield* runChild(process.execPath, ["install", "--frozen-lockfile"], {
           cwd: home,
@@ -268,6 +272,13 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             `dependencies changed but 'bun install --frozen-lockfile' failed - fix the error, then run 'bun install --frozen-lockfile' in ${home} and docks-kit sync`,
             1,
           );
+        }
+        if (
+          snapshot !== undefined &&
+          existsSync(lockFile) &&
+          snapshot.equals(readFileSync(lockFile))
+        ) {
+          writeFileSync(join(home, "node_modules", ".docks-kit-bun.lock"), snapshot);
         }
       }
     } else {

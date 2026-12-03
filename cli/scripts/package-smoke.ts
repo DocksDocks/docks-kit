@@ -460,7 +460,8 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
   }
 }
 
-const PARSER_PACKAGES = ["@babel/parser", "@babel/types"] as const;
+/** An installed package folder of the parser or its types package, at any depth of the consumer install. */
+const PARSER_PACKAGE_DIR = /(?:^|\/)node_modules\/@babel\/(?:parser|types)$/;
 const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";
 const BUNDLE_BANNER_LINES = 5;
 const GUARD_FIXTURE = 'import { it } from "vitest";\nit.only("a", () => {});\n';
@@ -476,11 +477,12 @@ function assertTestGuardRuns(
   consumerDir: string,
   binaryPath: string,
   members: ReadonlyArray<string>,
+  packageDirs: ReadonlyArray<string>,
   packed: boolean,
 ): void {
-  const installed = PARSER_PACKAGES.filter((name) =>
-    existsSync(join(consumerDir, "node_modules", name)),
-  );
+  const installed = packageDirs
+    .map((dir) => displayPath(consumerDir, dir))
+    .filter((dir) => PARSER_PACKAGE_DIR.test(dir));
   if (installed.length > 0) {
     fail(
       `assertion "the consumer install holds no @babel package" failed: observed ${installed.join(", ")}. ` +
@@ -715,7 +717,7 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   assertTarballContents(members);
   assertSdkBoundary(consumerDir, tarball, members, packageDirs);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
-  assertTestGuardRuns(workDir, consumerDir, binaryPath, members, packed);
+  assertTestGuardRuns(workDir, consumerDir, binaryPath, members, packageDirs, packed);
   // Only a map built for the tarball under test can match its bundle: the checkout's map when this run packed, or
   // the release asset that DOCKS_KIT_SMOKE_MAP names.
   const mapPath = packed

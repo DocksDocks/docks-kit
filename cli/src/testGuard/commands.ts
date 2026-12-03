@@ -2,8 +2,10 @@
  * The dispatcher of `docks-kit tests guard <path>...`: it collects the Vitest and Bun test files of each operand,
  * scans each one (`scan.ts`), and prints each finding and a summary. Each operand is used as written, and the walk
  * never follows a symbolic link. A refused input prints one `docks-kit tests guard: <message>` line to stderr, nothing
- * to stdout, and returns 2.
+ * to stdout, and returns 2. Paths and error details are printed with control characters and line separators escaped.
  */
+import { resolve, win32 } from "node:path";
+
 import { Effect, Schema } from "effect";
 
 import { TestFiles, type TestEntryType } from "./files";
@@ -20,24 +22,34 @@ export class TestGuardRefusal extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("TestGuardRefusal", { message: Schema.String }) {}
 
-/** A collected test file: its path as the output names it before `displayPath`, and its text. */
-export interface TestFile {
-  readonly path: string;
-  readonly text: string;
-}
-
 /** A path as the output shows it: on Windows with `/` for each `\`, elsewhere as written. */
 export const displayPath = (path: string, platform: NodeJS.Platform): string =>
   platform === "win32" ? path.replaceAll("\\", "/") : path;
 
-const show = (path: string): string => displayPath(path, process.platform);
+/** A code point that would move the cursor or start a new line: C0 and C1 controls, DEL, and line separators. */
+const isControl = (code: number): boolean =>
+  code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+
+/** Text for one output line: each control character or line separator as `\uXXXX`, other text as it is. */
+export function escapeText(text: string): string {
+  let escaped = "";
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    escaped += isControl(code) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
+  }
+  return escaped;
+}
+
+const show = (path: string): string => escapeText(displayPath(path, process.platform));
+
+const isWindows = (): boolean => process.platform === "win32";
 
 const isSeparator = (character: string | undefined): boolean =>
-  character === "/" || (process.platform === "win32" && character === "\\");
+  character === "/" || (isWindows() && character === "\\");
 
-/** The length of the leading root of a path: `/`, or on Windows a drive and its separators. */
+/** The length of the leading root of a path: `/`, or on Windows a drive (`D:`, `D:\`) or a UNC share root. */
 const rootLength = (path: string): number =>
-  ((process.platform === "win32" ? /^(?:[A-Za-z]:)?[\\/]*/ : /^\/*/).exec(path)?.[0] ?? "").length;
+  isWindows() ? win32.parse(path).root.length : (/^\/*/.exec(path)?.[0] ?? "").length;
 
 /** Each prefix of `path` that ends before a separator after the root: each one must be a folder. */
 function folderPrefixes(path: string): ReadonlyArray<string> {
@@ -60,14 +72,23 @@ function folderBase(path: string): string {
   }
 }
 
+/** A child path; a root or a Windows drive-relative `D:` takes the name with no separator, as the system does. */
 const joinPath = (folder: string, name: string): string =>
-  isSeparator(folder.at(-1)) ? `${folder}${name}` : `${folder}/${name}`;
+  isSeparator(folder.at(-1)) || (isWindows() && /^[A-Za-z]:$/.test(folder))
+    ? `${folder}${name}`
+    : `${folder}/${name}`;
+
+/** Whether the folder that `base` resolves to is a `__tests__` folder or lies in one. */
+const resolvesUnderTests = (base: string): boolean =>
+  resolve(base)
+    .split(isWindows() ? /[\\/]/ : "/")
+    .includes("__tests__");
 
 const refuse = (message: string) => Effect.fail(new TestGuardRefusal({ message }));
 
 const cannotRead =
   (path: string) => (error: { readonly code?: string; readonly message: string }) =>
-    refuse(`cannot read ${show(path)}: ${error.code ?? error.message}`);
+    refuse(`cannot read ${show(path)}: ${escapeText(error.code ?? error.message)}`);
 
 /** The type of `path`, refused when it cannot be read. */
 const entryType = (path: string): Effect.Effect<TestEntryType, TestGuardRefusal, TestFiles> =>
@@ -103,35 +124,43 @@ const checkOperand = Effect.fnUntraced(function* (operand: string) {
   }
 });
 
-/** The test files under `folder` in code-unit order, without `node_modules`, `.git`, links, or other entries. */
+/**
+ * Add the test files under `folder` to `found`, in code-unit order, without `node_modules`, `.git`, links, or other
+ * entries.
+ */
 const walkFolder: (
   folder: string,
   underTests: boolean,
-) => Effect.Effect<ReadonlyArray<string>, TestGuardRefusal, TestFiles> = Effect.fnUntraced(
-  function* (folder: string, underTests: boolean) {
-    const files = yield* TestFiles;
-    const entries = yield* files
-      .readFolder(folder)
-      .pipe(Effect.catchTag("FileError", cannotRead(folder)));
-    const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const found: Array<string> = [];
-    for (const entry of sorted) {
-      if (SKIPPED_FOLDERS.has(entry.name)) continue;
-      const path = joinPath(folder, entry.name);
-      if (entry.type === "folder") {
-        found.push(...(yield* walkFolder(path, underTests || entry.name === "__tests__")));
-      } else if (
-        entry.type === "file" &&
-        (isTestFileName(entry.name) || (underTests && isScriptPath(entry.name)))
-      ) {
-        found.push(path);
-      }
+  found: Array<string>,
+) => Effect.Effect<void, TestGuardRefusal, TestFiles> = Effect.fnUntraced(function* (
+  folder: string,
+  underTests: boolean,
+  found: Array<string>,
+) {
+  const files = yield* TestFiles;
+  const entries = yield* files
+    .readFolder(folder)
+    .pipe(Effect.catchTag("FileError", cannotRead(folder)));
+  const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const entry of sorted) {
+    if (SKIPPED_FOLDERS.has(entry.name)) continue;
+    const path = joinPath(folder, entry.name);
+    if (entry.type === "folder") {
+      yield* walkFolder(path, underTests || entry.name === "__tests__", found);
+    } else if (
+      entry.type === "file" &&
+      (isTestFileName(entry.name) || (underTests && isScriptPath(entry.name)))
+    ) {
+      found.push(path);
     }
-    return found;
-  },
-);
+  }
+});
 
-/** The test files that the operands name, each with its text, in operand and walk order. */
+/**
+ * The test files that the operands name, in operand and walk order. Every operand is checked before any folder is
+ * read. A folder holds a test file by its name, or by its script extension under a `__tests__` folder, which the
+ * resolved folder decides.
+ */
 export const collectTestFiles = Effect.fn("testGuard.collect")(function* (
   operands: ReadonlyArray<string>,
 ) {
@@ -144,41 +173,36 @@ export const collectTestFiles = Effect.fn("testGuard.collect")(function* (
       continue;
     }
     const base = folderBase(operand);
-    const underTests = base
-      .split(process.platform === "win32" ? /[\\/]/ : "/")
-      .includes("__tests__");
-    paths.push(...(yield* walkFolder(base, underTests)));
+    yield* walkFolder(base, resolvesUnderTests(base), paths);
   }
-  const files = yield* TestFiles;
-  const collected: Array<TestFile> = [];
-  for (const path of paths) {
-    const text = yield* files.readFile(path).pipe(Effect.catchTag("FileError", cannotRead(path)));
-    collected.push({ path, text });
-  }
-  return collected;
+  return paths;
 });
 
 /** `guard <path>...`: one line per finding, then the summary; the exit status of the findings. */
 const guard = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
-  const files = yield* collectTestFiles(operands);
-  if (files.length === 0) {
+  const paths = yield* collectTestFiles(operands);
+  if (paths.length === 0) {
     return yield* refuse(`found no test file in ${operands.map(show).join(" ")}`);
   }
+  const files = yield* TestFiles;
   const lines: Array<string> = [];
   let unsupported = false;
-  for (const file of files) {
-    const result = scanTestSource(file.text, file.path);
+  for (const path of paths) {
+    const text = yield* files.readFile(path).pipe(Effect.catchTag("FileError", cannotRead(path)));
+    const result = scanTestSource(text, path);
     if ("unparsable" in result) {
       const { line, column, message } = result.unparsable;
-      return yield* refuse(`cannot parse ${show(file.path)} at ${line}:${column}: ${message}`);
+      return yield* refuse(
+        `cannot parse ${show(path)} at ${line}:${column}: ${escapeText(message)}`,
+      );
     }
     for (const finding of result.findings) {
-      lines.push(`${show(file.path)}:${finding.line}:${finding.column}: ${finding.form}`);
+      lines.push(`${show(path)}:${finding.line}:${finding.column}: ${finding.form}`);
       if (finding.form.startsWith(UNSUPPORTED_FORM)) unsupported = true;
     }
   }
   const findings = lines.length;
-  lines.push(`tests guard: checked ${files.length} test file(s), ${findings} finding(s)`);
+  lines.push(`tests guard: checked ${paths.length} test file(s), ${findings} finding(s)`);
   yield* Effect.sync(() => {
     process.stdout.write(`${lines.join("\n")}\n`);
   });

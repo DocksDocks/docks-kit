@@ -3,6 +3,7 @@
  * spawn `docks-kit skill`.
  */
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 
 import { outputText } from "../agentDocs/entry";
 import { BUN_RUNTIME, cliEntry } from "../cliEntry";
@@ -21,7 +22,8 @@ export function runTestsCli(
   words: ReadonlyArray<string>,
   options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv },
 ): TestsResult {
-  const result = spawnSync(BUN_RUNTIME, [cliEntry(), "tests", ...words], {
+  // An entry that the environment names relative to the checkout must not resolve in the child's folder.
+  const result = spawnSync(BUN_RUNTIME, [resolve(cliEntry()), "tests", ...words], {
     cwd: options.cwd,
     env: options.env,
   });

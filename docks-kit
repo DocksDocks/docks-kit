@@ -84,9 +84,17 @@ fi
 
 # Sentinel is a real dependency dir, not bare node_modules/ — a failed or
 # partial install leaves node_modules/ present and would suppress the repair.
-# The stamp is a copy of bun.lock from the last successful install, so a pull
-# that changes bun.lock installs the new dependencies.
-if [[ ! -d "$REPO_DIR/node_modules/effect" ]] || ! cmp -s "$REPO_DIR/bun.lock" "$REPO_DIR/node_modules/.docks-kit-bun.lock"; then
+# In a checkout, the stamp is a copy of bun.lock from the last successful
+# install, so a pull that changes bun.lock installs the new dependencies. A
+# folder without bun.lock (the npm package) installs only when the sentinel is
+# missing and writes no stamp.
+LOCK_FILE="$REPO_DIR/bun.lock"
+INSTALL_STAMP="$REPO_DIR/node_modules/.docks-kit-bun.lock"
+needs_install() {
+  [[ ! -d "$REPO_DIR/node_modules/effect" ]] && return 0
+  [[ -f "$LOCK_FILE" ]] && ! cmp -s "$LOCK_FILE" "$INSTALL_STAMP"
+}
+if needs_install; then
   BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
   BUN_VERSION="${BUN_VERSION%$'\r'}"
   bun_version_status=0
@@ -96,8 +104,27 @@ if [[ ! -d "$REPO_DIR/node_modules/effect" ]] || ! cmp -s "$REPO_DIR/bun.lock" "
     exit 1
   fi
   echo "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)..." >&2
-  (cd "$REPO_DIR" && "$BUN" install --frozen-lockfile >/dev/null)
-  cp "$REPO_DIR/bun.lock" "$REPO_DIR/node_modules/.docks-kit-bun.lock"
+  # The stamp records the lockfile that the install read: a snapshot taken
+  # before it, published only after a successful install of an unchanged lock.
+  lock_snapshot=""
+  if [[ -f "$LOCK_FILE" ]]; then
+    lock_snapshot="$(mktemp)"
+    cp "$LOCK_FILE" "$lock_snapshot"
+  fi
+  install_status=0
+  (cd "$REPO_DIR" && "$BUN" install --frozen-lockfile >/dev/null) || install_status=$?
+  if [[ "$install_status" -ne 0 ]]; then
+    if [[ -n "$lock_snapshot" ]]; then rm -f "$lock_snapshot"; fi
+    exit "$install_status"
+  fi
+  if [[ -n "$lock_snapshot" ]]; then
+    if ! cmp -s "$lock_snapshot" "$LOCK_FILE"; then
+      rm -f "$lock_snapshot"
+      echo "[docks-kit] bun.lock changed during the install; run docks-kit again to install it." >&2
+      exit 1
+    fi
+    mv "$lock_snapshot" "$INSTALL_STAMP"
+  fi
 fi
 
 exec "$BUN" "$REPO_DIR/cli/src/main.ts" "$@"

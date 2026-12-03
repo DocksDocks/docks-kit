@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-03"
-  content_hash: "2385694a7f31883080d9a61545c8f007e8cda976bb94471ab95319783576e644"
+  content_hash: "8f9db7d4e8ab8b135f0e3875e844c9997c10f7baf93250ef4538c03671610a0e"
 ---
 
 # Tests
@@ -40,7 +40,7 @@ Read [references/test-types.md](references/test-types.md). A user flow needs an 
 ## Run only the affected tests while you iterate
 
 - The changed file or test: `vitest run <file> -t <name>`, `pytest <file>::<name>`, `go test ./<package> -run <Name>`, `cargo test <name>`, `mvn -Dtest=<Class>#<method> test`.
-- The affected tests of a change: `vitest related <files>`, `vitest --changed`, `jest --findRelatedTests <files>`.
+- The affected tests of a change: `vitest related --run <files>`, `vitest run --changed`, `jest --findRelatedTests <files>`.
 
 Run the full suite once at the end, or at the point that the project instructions name.
 
@@ -78,7 +78,7 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed, and fix or remove each form that it names. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Change the code for each `literal-only assertion`, `assertion-count mark`, `unconditional skip`, and `focus mark`. Review each `modifier option` and `unclear member` by hand, and change the code only when it skips or focuses a test. Both kinds of finding exit 1. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
 
 The forms that the guard refuses, and the forms that it leaves to review, are in [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses).
 

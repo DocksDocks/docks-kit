@@ -77,13 +77,16 @@ if ($null -eq $Bun) {
 
 # Sentinel is a real dependency dir, not bare node_modules\ - a failed or
 # partial install leaves node_modules\ present and would suppress the repair.
-# The stamp is a copy of bun.lock from the last successful install, so a pull
-# that changes bun.lock installs the new dependencies.
+# In a checkout, the stamp is a copy of bun.lock from the last successful
+# install, so a pull that changes bun.lock installs the new dependencies. A
+# folder without bun.lock (the npm package) installs only when the sentinel is
+# missing and writes no stamp.
 $LockFile = Join-Path $RepoDir 'bun.lock'
 $InstallStamp = Join-Path $RepoDir 'node_modules\.docks-kit-bun.lock'
-$StampCurrent = (Test-Path -LiteralPath $LockFile -PathType Leaf) -and
-  (Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
-  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash)
+$LockPresent = Test-Path -LiteralPath $LockFile -PathType Leaf
+$StampCurrent = (-not $LockPresent) -or
+  ((Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
+  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash))
 if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or -not $StampCurrent) {
   $DetectedBunVersion = ''
   try {
@@ -112,6 +115,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
     exit 1
   }
   [Console]::Error.WriteLine('[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...')
+  # The stamp records the lockfile that the install read: a snapshot taken
+  # before it, published only after a successful install of an unchanged lock.
+  $LockSnapshot = $null
+  if ($LockPresent) {
+    $LockSnapshot = [IO.File]::ReadAllBytes($LockFile)
+  }
   # Windows PowerShell 5.1 turns redirected native stderr lines into errors,
   # and the 'Stop' preference makes them terminate the script. The exit code
   # decides success, so scope a 'Continue' preference to the native call.
@@ -128,7 +137,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   if ($InstallExit -ne 0) {
     exit $InstallExit
   }
-  Copy-Item -LiteralPath $LockFile -Destination $InstallStamp
+  if ($null -ne $LockSnapshot) {
+    $Sha256 = [Security.Cryptography.SHA256]::Create()
+    $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
+    $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
+    if ($SnapshotHash -ne $CurrentHash) {
+      [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
+      exit 1
+    }
+    [IO.File]::WriteAllBytes($InstallStamp, $LockSnapshot)
+  }
 }
 
 & $Bun (Join-Path $RepoDir 'cli\src\main.ts') @args
