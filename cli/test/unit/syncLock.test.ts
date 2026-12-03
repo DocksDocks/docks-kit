@@ -36,9 +36,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
@@ -92,10 +92,45 @@ const ENV_KEYS = [
   "XDG_DATA_HOME",
 ] as const;
 
+/**
+ * A fiber of a case that did not settle by the teardown deadline. It may
+ * still write in the folders of the case, so `withHome` and
+ * `withSharedFolder` keep their folder and rethrow.
+ */
+class FiberNotJoined extends Error {}
+
+/** End of a released fake: the run goes on with a defect, never with a result. */
+const RELEASED_BY_TEARDOWN = Effect.die(new Error("released by the case teardown"));
+
+/**
+ * The teardown of a case with a waiting fake, also after a failed assertion:
+ * complete `release`, interrupt `fiber`, and await its end within 2 s, then
+ * throw `caseError`. A late fiber throws `FiberNotJoined` with `caseError` as
+ * its cause.
+ */
+async function settleReleased(
+  release: Deferred.Deferred<void>,
+  name: string,
+  fiber: Fiber.Fiber<unknown, unknown>,
+  caseError: unknown,
+): Promise<void> {
+  await Effect.runPromise(Deferred.succeed(release, undefined));
+  const settled = await Effect.runPromise(
+    Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+  );
+  if (Option.isNone(settled)) {
+    throw new FiberNotJoined(`${name} did not settle by the teardown deadline`, {
+      cause: caseError,
+    });
+  }
+  if (caseError !== undefined) throw caseError;
+}
+
 /** Run `body` with a temporary HOME and a small sync lock wait; restore the environment after. */
 async function withHome(body: (home: string) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "sync-lock-"));
   const previous = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
+  let keep = false;
   try {
     for (const key of ENV_KEYS) delete process.env[key];
     // engineHome reads USERPROFILE on win32, so both keys point at the temp home.
@@ -103,12 +138,15 @@ async function withHome(body: (home: string) => Promise<void>): Promise<void> {
     process.env["USERPROFILE"] = home;
     process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"] = WAIT_MS;
     await body(home);
+  } catch (error) {
+    keep = error instanceof FiberNotJoined;
+    throw error;
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    rmSync(home, { recursive: true, force: true });
+    if (!keep) rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -213,10 +251,14 @@ function heldLineFor(lock: string): string {
 /** Run `body` with a folder outside HOME, as a folder of another home; remove it after. */
 async function withSharedFolder(body: (folder: string) => Promise<void>): Promise<void> {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "sync-shared-")));
+  let keep = false;
   try {
     await body(folder);
+  } catch (error) {
+    keep = error instanceof FiberNotJoined;
+    throw error;
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    if (!keep) rmSync(folder, { recursive: true, force: true });
   }
 }
 
@@ -270,12 +312,16 @@ describe("sync under the sync lock", () => {
         },
       };
       // The `omp` child of the plugin pass waits, so the pipeline holds its lease until the
-      // interrupt; every other child answers at once.
+      // interrupt or the release of the case; every other child answers at once.
       const ompStarted = Deferred.makeUnsafe<void>();
+      const release = Deferred.makeUnsafe<void>();
       const waiting = HostProcess.of({
         run: (command) =>
           command === "omp"
-            ? Deferred.succeed(ompStarted, undefined).pipe(Effect.andThen(Effect.never))
+            ? Deferred.succeed(ompStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(RELEASED_BY_TEARDOWN),
+              )
             : Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
       });
       // The dependency fixture of this file: Bun, omp, and git are present on every runner.
@@ -297,31 +343,35 @@ describe("sync under the sync lock", () => {
           Effect.provide(engineLayer(services, Layer.succeed(HostProcess, waiting))),
         ),
       );
-      const bound = Symbol("bound");
+      let caseError: unknown;
       try {
         // The run reaches the omp child, or the case fails at once when the run ends first.
-        const reached = await Promise.race([
-          Effect.runPromise(Deferred.await(ompStarted)).then(() => "omp" as const),
-          Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
-          sleep(3_000, bound),
-        ]);
-        expect(reached).toBe("omp");
+        const reached = await Effect.runPromise(
+          Effect.race(
+            Deferred.await(ompStarted).pipe(Effect.as("omp")),
+            Fiber.await(fiber).pipe(Effect.as("ended")),
+          ).pipe(Effect.timeoutOption("2 seconds")),
+        );
+        expect(Option.getOrUndefined(reached), "fake reached").toBe("omp");
         // The lease drew its progress line, and that write is still pending.
         expect(draws.some((chunk) => chunk.includes("Syncing omp..."))).toBe(true);
         expect(pending.length).toBeGreaterThan(0);
 
-        const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
-        expect(await Promise.race([interrupted, sleep(3_000, bound)])).not.toBe(bound);
+        const interrupted = await Effect.runPromise(
+          Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+        );
+        expect(Option.isSome(interrupted), "interrupt bound").toBe(true);
 
         const exit = await Effect.runPromise(Fiber.await(fiber));
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
         // The run ended while the draw of the lease still waits for its callback.
         expect(pending.length).toBeGreaterThan(0);
-      } finally {
-        draining = true;
-        for (const done of pending.splice(0)) done();
-        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
+      } catch (error) {
+        caseError = error;
       }
+      draining = true;
+      for (const done of pending.splice(0)) done();
+      await settleReleased(release, "the interrupted sync", fiber, caseError);
     });
   });
 
@@ -683,8 +733,9 @@ describe("interrupt of a sync", () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
         process.env["PI_CODING_AGENT_DIR"] = shared;
-        const entered = Promise.withResolvers<void>();
+        const entered = Deferred.makeUnsafe<void>();
         const stopped = Promise.withResolvers<void>();
+        const release = Deferred.makeUnsafe<void>();
         const base = recordingServices([]);
         const services: EngineServices = {
           ...base,
@@ -695,8 +746,9 @@ describe("interrupt of a sync", () => {
             path: (id) =>
               id !== "bun"
                 ? base.deps.path(id)
-                : Effect.sync(() => entered.resolve()).pipe(
-                    Effect.andThen(Effect.never),
+                : Deferred.succeed(entered, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(RELEASED_BY_TEARDOWN),
                     Effect.onInterrupt(() => Effect.promise(() => stopped.promise)),
                   ),
           },
@@ -704,8 +756,15 @@ describe("interrupt of a sync", () => {
         const fiber = Effect.runFork(
           runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
         );
+        let caseError: unknown;
         try {
-          await reachCheckpoint(entered.promise, fiber, "the Bun bootstrap");
+          const reached = await Effect.runPromise(
+            Effect.race(
+              Deferred.await(entered).pipe(Effect.as("bun")),
+              Fiber.await(fiber).pipe(Effect.as("ended")),
+            ).pipe(Effect.timeoutOption("2 seconds")),
+          );
+          expect(Option.getOrUndefined(reached), "fake reached").toBe("bun");
           // The folder locks of the omp agent folder and the omp data root.
           const { agentDir, dataRoot } = await Effect.runPromise(
             ompPaths({ home, env: process.env, platform: process.platform }).pipe(
@@ -716,8 +775,11 @@ describe("interrupt of a sync", () => {
           expect(folderLocks).toHaveLength(2);
 
           let interruptReturned = false;
-          const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+          const interrupted = Effect.runPromise(
+            Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+          ).then((result) => {
             interruptReturned = true;
+            return result;
           });
           for (let turn = 0; turn < 5; turn += 1) await nextTurn();
           expect(interruptReturned).toBe(false);
@@ -725,16 +787,17 @@ describe("interrupt of a sync", () => {
           for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("held");
 
           stopped.resolve();
-          await interrupted;
+          expect(Option.isSome(await interrupted), "interrupt bound").toBe(true);
           expect(probe(home)).toBe("acquired");
           for (const lock of folderLocks) expect(probeLock(lock, false), lock).toBe("acquired");
           // The interrupt ended the run before the first pass after the bootstrap.
           expect(existsSync(join(agentDir, "AGENTS.md"))).toBe(false);
-        } finally {
-          // A failed assertion must not leave the sync holding its locks during cleanup.
-          stopped.resolve();
-          await Effect.runPromise(Fiber.interrupt(fiber));
+        } catch (error) {
+          caseError = error;
         }
+        // A failed assertion must not leave the sync holding its locks during cleanup.
+        stopped.resolve();
+        await settleReleased(release, "the interrupted sync", fiber, caseError);
       });
     });
   });

@@ -52,15 +52,60 @@ const processRun =
 
 /**
  * The child that a test makes wait instead of `processRun`, with the
- * deferred that it completes once it waits and the interrupt flag.
+ * deferred that it completes once it waits, the case-owned release that ends
+ * its wait, and the interrupt flag.
  */
 let waitingChild:
   | {
       readonly command: string;
       readonly started: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
       interrupted: boolean;
     }
   | undefined;
+
+/** The end of a released fake: the run goes on with a defect, never with a result. */
+const RELEASED_BY_TEARDOWN = Effect.die(new Error("released by the case teardown"));
+
+/**
+ * The teardown of a case with a waiting fake, also after a failed assertion:
+ * complete the release of the fake, then interrupt each started fiber and
+ * await its end within 2 s. A late fiber fails the case with `caseError` as
+ * its cause; else `caseError` fails it.
+ */
+async function settleReleased(
+  release: Deferred.Deferred<void>,
+  fibers: ReadonlyArray<readonly [string, Fiber.Fiber<unknown, unknown> | undefined]>,
+  caseError: unknown,
+): Promise<void> {
+  await Effect.runPromise(Deferred.succeed(release, undefined));
+  const late: Array<string> = [];
+  for (const [name, fiber] of fibers) {
+    if (fiber === undefined) continue;
+    const settled = await Effect.runPromise(
+      Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+    );
+    if (Option.isNone(settled)) late.push(name);
+  }
+  if (late.length > 0) {
+    throw new Error(`${late.join(" and ")} did not settle by the teardown deadline`, {
+      cause: caseError,
+    });
+  }
+  if (caseError !== undefined) throw caseError;
+}
+
+/** Whether `fiber` ends within 2 s with an interruption alone; a fiber that waits on gives false. */
+async function interruptedWithin(fiber: Fiber.Fiber<unknown, unknown>): Promise<boolean> {
+  const settled = await Effect.runPromise(
+    Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")),
+  );
+  return (
+    Option.isSome(settled) &&
+    Exit.isFailure(settled.value) &&
+    Cause.hasInterruptsOnly(settled.value.cause)
+  );
+}
 
 /** A process service that records each child in `processRun`. */
 const recordingProcess = Layer.succeed(
@@ -70,7 +115,8 @@ const recordingProcess = Layer.succeed(
       const waiting = waitingChild;
       if (waiting?.command === command) {
         return Deferred.succeed(waiting.started, undefined).pipe(
-          Effect.andThen(Effect.never),
+          Effect.andThen(Deferred.await(waiting.release)),
+          Effect.andThen(RELEASED_BY_TEARDOWN),
           Effect.onInterrupt(() =>
             Effect.sync(() => {
               waiting.interrupted = true;
@@ -94,8 +140,12 @@ interface ProbeState {
   installed: boolean;
   pathBun?: string;
   bunVersion?: string;
-  /** When set, the `bun --version` probe waits until an interrupt. */
-  versionWait?: { readonly started: Deferred.Deferred<void>; interrupted: boolean };
+  /** When set, the `bun --version` probe waits until an interrupt or its release. */
+  versionWait?: {
+    readonly started: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+    interrupted: boolean;
+  };
 }
 
 interface TestRig {
@@ -119,7 +169,8 @@ function executor(state: ProbeState, home: string): ProbeExecutor {
         const wait = state.versionWait;
         if (wait !== undefined) {
           return Deferred.succeed(wait.started, undefined).pipe(
-            Effect.andThen(Effect.never),
+            Effect.andThen(Deferred.await(wait.release)),
+            Effect.andThen(RELEASED_BY_TEARDOWN),
             Effect.onInterrupt(() =>
               Effect.sync(() => {
                 wait.interrupted = true;
@@ -543,34 +594,64 @@ describe("per-run Bun bootstrap", () => {
 
   it("stops a waiting installer on an interrupt, removes the folder, and gives the interruption to every awaiter", async () => {
     const test = rig("linux", { curl: true, installed: false });
-    const child = { command: "bash", started: Deferred.makeUnsafe<void>(), interrupted: false };
+    const child = {
+      command: "bash",
+      started: Deferred.makeUnsafe<void>(),
+      release: Deferred.makeUnsafe<void>(),
+      interrupted: false,
+    };
     waitingChild = child;
 
     const claimer = Effect.runFork(
       bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
     );
-    await Effect.runPromise(Deferred.await(child.started));
-    const awaiter = Effect.runFork(
-      bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
-    );
-    await Effect.runPromise(Fiber.interrupt(claimer));
+    let awaiter: typeof claimer | undefined;
+    let later: typeof claimer | undefined;
+    let caseError: unknown;
+    try {
+      const reached = await Effect.runPromise(
+        Deferred.await(child.started).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(reached), "fake reached").toBe(true);
+      awaiter = Effect.runFork(
+        bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
+      );
+      const interrupted = await Effect.runPromise(
+        Fiber.interrupt(claimer).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(interrupted), "interrupt bound").toBe(true);
 
-    expect(child.interrupted).toBe(true);
-    expect(mocks.rmSync).toHaveBeenCalledTimes(1);
-    for (const fiber of [claimer, awaiter]) {
-      const exit = await Effect.runPromise(Fiber.await(fiber));
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(child.interrupted).toBe(true);
+      expect(mocks.rmSync).toHaveBeenCalledTimes(1);
+      for (const fiber of [claimer, awaiter]) {
+        expect(await interruptedWithin(fiber), "awaiter gets the interruption").toBe(true);
+      }
+      // A later call of the same run gets the same interruption and starts no installer.
+      later = Effect.runFork(
+        bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
+      );
+      expect(await interruptedWithin(later), "later call gets the interruption").toBe(true);
+      expect(processRun).toHaveBeenCalledTimes(1);
+    } catch (error) {
+      caseError = error;
     }
-    // A later call of the same run gets the same interruption and starts no installer.
-    const later = await Effect.runPromise(
-      Effect.exit(bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess))),
+    await settleReleased(
+      child.release,
+      [
+        ["the interrupted bootstrap", claimer],
+        ["the awaiting bootstrap", awaiter],
+        ["the later bootstrap", later],
+      ],
+      caseError,
     );
-    expect(Exit.isFailure(later) && Cause.hasInterruptsOnly(later.cause)).toBe(true);
-    expect(processRun).toHaveBeenCalledTimes(1);
   });
 
   it("stops a waiting bun --version probe on an interrupt and gives the interruption to every awaiter", async () => {
-    const wait = { started: Deferred.makeUnsafe<void>(), interrupted: false };
+    const wait = {
+      started: Deferred.makeUnsafe<void>(),
+      release: Deferred.makeUnsafe<void>(),
+      interrupted: false,
+    };
     const test = rig("linux", { curl: true, installed: false, versionWait: wait });
     processRun.mockImplementation(async (cmd) => {
       if (cmd === "bash") test.state.pathBun = "/usr/local/bin/bun";
@@ -580,18 +661,37 @@ describe("per-run Bun bootstrap", () => {
     const claimer = Effect.runFork(
       bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
     );
-    await Effect.runPromise(Deferred.await(wait.started));
-    const awaiter = Effect.runFork(
-      bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
-    );
-    await Effect.runPromise(Fiber.interrupt(claimer));
+    let awaiter: typeof claimer | undefined;
+    let caseError: unknown;
+    try {
+      const reached = await Effect.runPromise(
+        Deferred.await(wait.started).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(reached), "fake reached").toBe(true);
+      awaiter = Effect.runFork(
+        bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
+      );
+      const interrupted = await Effect.runPromise(
+        Fiber.interrupt(claimer).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(interrupted), "interrupt bound").toBe(true);
 
-    expect(wait.interrupted).toBe(true);
-    expect(mocks.rmSync).toHaveBeenCalledTimes(1);
-    for (const fiber of [claimer, awaiter]) {
-      const exit = await Effect.runPromise(Fiber.await(fiber));
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(wait.interrupted).toBe(true);
+      expect(mocks.rmSync).toHaveBeenCalledTimes(1);
+      for (const fiber of [claimer, awaiter]) {
+        expect(await interruptedWithin(fiber), "awaiter gets the interruption").toBe(true);
+      }
+    } catch (error) {
+      caseError = error;
     }
+    await settleReleased(
+      wait.release,
+      [
+        ["the interrupted bootstrap", claimer],
+        ["the awaiting bootstrap", awaiter],
+      ],
+      caseError,
+    );
   });
 
   it("ends an interrupted waiter while the first bootstrap holds and before its failed cleanup", async () => {

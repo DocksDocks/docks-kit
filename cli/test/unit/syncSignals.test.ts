@@ -638,25 +638,50 @@ async function fileAppears(path: string, deadline: number): Promise<void> {
 }
 
 /**
+ * Wait until the process that the pid record `record` names has exited, by
+ * operating-system evidence: `kill(pid, 0)` gives `ESRCH`. A zombie or a
+ * reused pid reads as alive, so the root then stays. Reading a pid sends no
+ * signal. Fail at `deadline` (`performance.now()` time).
+ */
+async function processEnds(record: string, deadline: number): Promise<void> {
+  await fileAppears(record, deadline);
+  while (!markerReady(record)) {
+    if (performance.now() > deadline) throw new Error(`${record} got no valid pid`);
+    await sleep(20);
+  }
+  const pid = Number(readFileSync(record, "utf8"));
+  while (processIsAlive(pid)) {
+    if (performance.now() > deadline) {
+      throw new Error(`the recorded process ${pid} did not end; the root stays`);
+    }
+    await sleep(20);
+  }
+}
+
+/**
  * True when no stub of `root` can still run: each ticket that stays names a
  * process that has exited, and, while the record folder is a folder, each
- * recorded start has its exit record. Reading a pid sends no signal.
+ * recorded start has its exit record. A ticket that cannot be read counts as
+ * ended only when its exit record proves the release. Reading a pid sends no
+ * signal.
  */
 function stubsGone(root: string): boolean {
   const { tickets, records } = supervisedStubFolders(root);
+  const recordFolder = existsSync(records) && statSync(records).isDirectory();
   for (const name of existsSync(tickets) ? readdirSync(tickets) : []) {
     let text: string;
     try {
       text = readFileSync(join(tickets, name), "utf8");
     } catch {
-      // The stub renamed its ticket to its exit record meanwhile.
-      continue;
+      // The stub renamed its ticket to its exit record meanwhile, or the read failed.
+      if (recordFolder && existsSync(join(records, `${name}${STUB_EXITED_SUFFIX}`))) continue;
+      return false;
     }
     const pid = Number.parseInt(text, 10);
     // A ticket without its pid yet belongs to a stub that is starting.
     if (!(pid > 0) || processIsAlive(pid)) return false;
   }
-  if (!existsSync(records) || !statSync(records).isDirectory()) return true;
+  if (!recordFolder) return true;
   const names = new Set(readdirSync(records));
   return [...names]
     .filter((name) => name.endsWith(STUB_STARTED_SUFFIX))
@@ -668,10 +693,10 @@ function stubsGone(root: string): boolean {
 /**
  * The teardown of a fault case that owns its root. `ended` holds the evidence
  * that each process of the case exited on its own: the supervisor close, and
- * the exit report of the CLI or the end marker of its stand-in, never the
- * supervisor close in their place. Then every stub must be gone
- * (`stubsGone`). Only then does the root go; otherwise it stays and the case
- * fails.
+ * the exit report of the CLI or the exit of its recorded stand-in
+ * (`processEnds`), never the supervisor close in their place. Then every stub
+ * must be gone (`stubsGone`). Only then does the root go; otherwise it stays
+ * and the case fails.
  */
 async function removeOwnedRoot(
   fixture: Fixture,
@@ -1149,6 +1174,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           entry,
           `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(entered)}, "")\n`,
         );
+        const launchedAt = performance.now();
         const run = launch(
           fixture,
           [BUN_RUNTIME, "--no-env-file", "--preload", PRELOAD, entry],
@@ -1166,9 +1192,10 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           );
           // The supervisor ends on its own: no stop request, and no wait for the bound.
           expect(await run.supervisorClosed).toEqual({ code: 1, signal: null });
+          // Its shutdown starts after the launch, so this bounds its exit after the report wait.
+          expect(performance.now() - launchedAt, "supervisor exit bound").toBeLessThan(shutdownMs);
           expect(run.shutdowns).toHaveLength(1);
           expect(run.shutdowns[0]!.confirmed).toBe(false);
-          expect(run.shutdowns[0]!.elapsedMs).toBeLessThan(shutdownMs);
           expect(run.diagnostics).toEqual([
             `the CLI ended without its pid record ${join(run.folder, CLI_PID)}`,
           ]);
@@ -1197,7 +1224,11 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           `import { writeFileSync } from "node:fs"
 import { publishPidRecordOrExit } from ${JSON.stringify(SUPERVISED_RUN)}
 publishPidRecordOrExit("stand-in CLI")
-process.on("exit", () => writeFileSync(${JSON.stringify(standInEnded)}, ""))
+// The end marker comes before the exit; the hold keeps the process alive after it.
+process.on("exit", () => {
+  writeFileSync(${JSON.stringify(standInEnded)}, "")
+  Bun.sleepSync(1_000)
+})
 // A hard lifetime, not a test delay: no stop request and no teardown ends this process.
 setTimeout(() => process.exit(0), ${lifetimeMs})
 `,
@@ -1211,8 +1242,10 @@ setTimeout(() => process.exit(0), ${lifetimeMs})
         void run.supervisorClosed.then(() => {
           supervisorClosed = true;
         });
+        let standInPid = 0;
         try {
           await waitForMarker(run, join(run.folder, CLI_PID), deadline);
+          standInPid = Number(readFileSync(join(run.folder, CLI_PID), "utf8"));
           const stoppedAt = performance.now();
           run.stop();
           while (run.diagnostics.length === 0) {
@@ -1240,8 +1273,10 @@ setTimeout(() => process.exit(0), ${lifetimeMs})
           run.stop();
           await removeOwnedRoot(fixture, [
             run.supervisorClosed,
-            fileAppears(standInEnded, performance.now() + FAULT_TEARDOWN_BOUND_MS),
+            processEnds(join(run.folder, CLI_PID), performance.now() + FAULT_TEARDOWN_BOUND_MS),
           ]);
+          // The root goes only after the recorded stand-in has exited.
+          if (standInPid > 0) expect(processIsAlive(standInPid), "stand-in exit").toBe(false);
         }
       },
       CASE_TIMEOUT_MS,
@@ -1265,6 +1300,21 @@ setTimeout(() => process.exit(0), ${lifetimeMs})
       } finally {
         // No process ever ran in this root.
         fixtures.delete(fixture);
+        rmSync(fixture.root, { recursive: true, force: true });
+      }
+    });
+
+    it("counts an unreadable ticket as a running stub unless its exit record exists", () => {
+      const fixture = makeFixture("none");
+      try {
+        const { tickets, records } = supervisedStubFolders(fixture.root);
+        // A folder in place of the ticket: its read fails, as for a ticket that cannot be read.
+        mkdirSync(join(tickets, "t1"));
+        expect(stubsGone(fixture.root)).toBe(false);
+        writeFileSync(join(records, `t1${STUB_EXITED_SUFFIX}`), "");
+        expect(stubsGone(fixture.root)).toBe(true);
+      } finally {
+        // No process ever ran in this root.
         rmSync(fixture.root, { recursive: true, force: true });
       }
     });
