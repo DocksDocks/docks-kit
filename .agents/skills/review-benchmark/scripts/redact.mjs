@@ -2,7 +2,7 @@
 // redact.mjs turns an omp session transcript into a test fixture of the suite (tests/fixtures/omp/):
 //
 //   bun redact.mjs <in.jsonl> <out.jsonl> [--lines <n>[-<m>][,...]] [--home <dir>] [--checkout <dir>] [--scratch <dir>]
-//     [--keep-reply]
+//     [--keep-reply] [--require-reply] [--stdin-control]
 //
 // The fixture keeps the line order, the `type` and the key set of each record, and each value that score.mjs and
 // omp.mjs read: the record types and field paths of omp.mjs TRANSCRIPT_RECORDS, `runtime.version`, the times, the
@@ -13,27 +13,45 @@
 // context snapshots, cost). Each path under a moved root moves to the fixed root of FIXTURE_HOME with the same structure
 // below it, so the read scope rules still see the same folders: the checkout `--checkout` to FIXTURE_CHECKOUT, the
 // scratch root `--scratch` of the capture to FIXTURE_SCRATCH, and the home folder `--home` (default: the home folder
-// of the user) to FIXTURE_HOME. capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
+// of the user) to FIXTURE_HOME. A root moves only at whole path components, by the rules of fixture-records.mjs (see
+// PATH_KEYS): a path field or a quoted path moves only as the root or under it, and in other text a root also ends at
+// white space, a quote, a bracket, or punctuation. capture.mjs prints the `--checkout` and `--scratch` options of its
+// transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
 // - `--keep-reply` keeps the text of the last assistant message with text: the reply of the agent (see score.mjs
 //   fixerReplies). Use it only when that reply holds no private text.
+// - `--require-reply` stops before any redaction when the last assistant message of the kept lines has no text.
+// - `--stdin-control` reads and writes without blocking the process and stops with exit 2 when stdin ends first: the
+//   caller (capture.mjs) ends stdin to stop the redaction.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
-// SoT/toolchain.json. Read the fixture for leftover secrets, private paths, or message text before you commit it.
+// SoT/toolchain.json. It also stops when a key or a string of the fixture still names a moved root, by the same rules.
+// Read the fixture for leftover secrets, private paths, or message text before you commit it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { FIXTURE_CHECKOUT, FIXTURE_HOME, FIXTURE_SCRATCH } from './fixture-records.mjs';
+import {
+  completePathFolder,
+  FIXTURE_CHECKOUT,
+  FIXTURE_HOME,
+  FIXTURE_SCRATCH,
+  isCompletePath,
+  mapOtherText,
+  PATH_KEYS,
+  proseFolderPattern,
+  QUOTED_PATH,
+  visitStrings,
+} from './fixture-records.mjs';
 
 const REDACTED = 'redacted';
 // Removed wherever they occur: they hold credentials, the raw provider request or response, the context of a
 // request, or the price of a request, and score.mjs reads none of them.
 const DROPPED_KEYS = new Set(['credentialId', 'providerPayload', 'contextSnapshot', 'cost']);
 // The string values of these keys are ids, names, enumerations, times, paths, and URIs that score.mjs reads or that a
-// test can name. They stay, with each root moved (see movePaths).
+// test can name. They stay, with each root moved (see moveString).
 const KEPT_STRING_KEYS = new Set([
   'type',
   'name',
@@ -74,8 +92,7 @@ const TIER_KEY = 'serviceTier';
 // The text of these fields keeps only the paths under a moved root that it names (see rootPaths): score.mjs finds
 // the plugin roots and the agent files in the system prompt, and the case folder in the task.
 const PATH_TEXT_KEYS = new Set(['systemPrompt', 'task']);
-// A path in backticks or quotes, which can hold a space, or a bare path, which ends at white space or a bracket.
-const QUOTED_PATH = /[`'"](\/[^`'"\n]+)[`'"]/g;
+// A bare path in other text, which ends at white space or a bracket; a quoted path is QUOTED_PATH.
 const BARE_PATH = /(?:^|[\s(<[])(\/[^\s`'"()<>[\]]+)/g;
 
 function fail(message) {
@@ -94,47 +111,80 @@ function lineFilter(spec) {
   return (number) => ranges.some(([first, last]) => number >= first && number <= last);
 }
 
-// The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, and `pattern`
-// matches a root as whole path components: not after a path character, and before a `/` or a character that cannot
-// continue a file name. The longest root comes first, so a root inside another moves to its own fixed root.
-const PATH_CHAR = '[\\w.~+@-]';
+// The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, and `prose`
+// matches a root where it counts in other text. The longest root comes first, so a root inside another moves to its
+// own fixed root.
 function movedRoots(pairs) {
   const fixed = new Map(pairs);
-  const alternatives = [...fixed.keys()]
-    .sort((a, b) => b.length - a.length)
-    .map((root) => root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return { fixed, pattern: new RegExp(`(?<!${PATH_CHAR}|/)(?:${alternatives.join('|')})(?!${PATH_CHAR})`, 'g') };
+  return { fixed, prose: proseFolderPattern(fixed.keys()) };
 }
 
-// `text` with each path under a moved root of `roots` (see movedRoots) moved under its fixed root, in one pass.
-const movePaths = (text, roots) => text.replace(roots.pattern, (root) => roots.fixed.get(root));
+// The complete path `text` with the root of `roots` that it names moved under its fixed root, after an optional
+// `file://`.
+function moveCompletePath(text, roots) {
+  const root = completePathFolder(text, roots.fixed.keys());
+  if (root === undefined) return text;
+  const scheme = text.startsWith('file:///') ? 'file://' : '';
+  return `${scheme}${roots.fixed.get(root)}${text.slice(scheme.length + root.length)}`;
+}
 
-// The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, and moved (see
-// movePaths). score.mjs reads a path in backticks as one path, also with a space, and a path at the start of a line
-// as a path of the task.
+// The other text `text` with each root that it names moved: each quoted path as a complete path, the rest as prose.
+const moveText = (text, roots) =>
+  mapOtherText(text, {
+    prose: (part) => part.replace(roots.prose, (root) => roots.fixed.get(root)),
+    quoted: (found) => moveCompletePath(found, roots),
+  });
+
+// A kept string with each root moved: a complete path when it is the value of a path source (a PATH_KEYS value or a
+// list item), else other text.
+const moveString = (text, roots, pathSource) =>
+  pathSource && isCompletePath(text) ? moveCompletePath(text, roots) : moveText(text, roots);
+
+// The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, and moved. A
+// quoted path is whole; a bare path loses its trailing sentence punctuation. score.mjs reads a path in backticks as one
+// path, also with a space, and a path at the start of a line as a path of the task.
 function rootPaths(text, roots) {
-  const paths = [...text.matchAll(QUOTED_PATH), ...text.matchAll(BARE_PATH)]
-    .map(([, found]) => found.replace(/[.,;:!?]+$/, ''))
-    .filter((found) => [...roots.fixed.keys()].some((root) => found === root || found.startsWith(`${root}/`)));
-  return [...new Set(paths)].map((found) => `\`${movePaths(found, roots)}\``).join('\n');
+  const quoted = [...text.matchAll(QUOTED_PATH)].map(([, found]) => found);
+  const bare = [...text.matchAll(BARE_PATH)].map(([, found]) => found.replace(/[.,;:!?]+$/, ''));
+  const paths = [...quoted, ...bare].filter((found) => completePathFolder(found, roots.fixed.keys()) !== undefined);
+  return [...new Set(paths)].map((found) => `\`${moveCompletePath(found, roots)}\``).join('\n');
+}
+
+// The first root of `roots` that a key or a string of the records `records` still names, by the rules of its source,
+// or undefined.
+function leftRoot(records, roots) {
+  const folders = [...roots.fixed.keys()];
+  let left;
+  const complete = (found) => {
+    left ??= completePathFolder(found, folders);
+    return found;
+  };
+  const prose = (part) => {
+    for (const [root] of part.matchAll(roots.prose)) left ??= root;
+    return part;
+  };
+  for (const record of records) {
+    visitStrings(record, (text, isComplete) => (isComplete ? complete(text) : mapOtherText(text, { prose, quoted: complete })));
+  }
+  return left;
 }
 
 // The http and https URLs of `text`, one per line: the web search results that score.mjs reads (resultUrls).
 const urlsOf = (text) => (text.match(/https?:\/\/[^\s<>()[\]{}"'`]+/g) ?? []).join('\n');
 
 // A copy of `value` with the redaction rules: `key` is the key of the value in its parent, `roots` are the moved
-// roots (see movePaths), and `context` tells how to treat the text of a message content part.
+// roots (see movedRoots), and `context` tells how to treat the text of a message content part.
 function redactValue(value, key, roots, context) {
   if (key === TIER_KEY) return structuredClone(value);
   if (Array.isArray(value)) {
-    if (KEPT_STRING_LISTS.has(key)) return value.map((item) => (typeof item === 'string' ? movePaths(item, roots) : item));
+    if (KEPT_STRING_LISTS.has(key)) return value.map((item) => (typeof item === 'string' ? moveString(item, roots, true) : item));
     if (PATH_TEXT_KEYS.has(key)) return value.map((item) => (typeof item === 'string' ? rootPaths(item, roots) : item));
     return value.map((item) => redactValue(item, key, roots, context));
   }
   if (value !== null && typeof value === 'object') return redactObject(value, roots, context);
   if (typeof value !== 'string') return value;
   if (PATH_TEXT_KEYS.has(key)) return rootPaths(value, roots);
-  if (KEPT_STRING_KEYS.has(key)) return movePaths(value, roots);
+  if (KEPT_STRING_KEYS.has(key)) return moveString(value, roots, PATH_KEYS.has(key));
   return REDACTED;
 }
 
@@ -148,14 +198,14 @@ function redactObject(object, roots, context) {
   // request, and a web search result keeps its URLs.
   if (object.type === 'text' && typeof object.text === 'string') {
     if (context.role === 'user') result.text = rootPaths(object.text, roots);
-    else if (context.keepText) result.text = movePaths(object.text, roots);
+    else if (context.keepText) result.text = moveText(object.text, roots);
     else if (context.toolName === 'web_search') result.text = urlsOf(object.text);
   }
   if (object.type === 'thinking' && typeof object.thinking === 'string') result.thinking = '';
   return result;
 }
 
-function main(argv) {
+async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -165,14 +215,22 @@ function main(argv) {
       checkout: { type: 'string' },
       scratch: { type: 'string' },
       'keep-reply': { type: 'boolean' },
+      'require-reply': { type: 'boolean' },
+      'stdin-control': { type: 'boolean' },
     },
   });
   const [input, output] = positionals;
   if (!input || !output || positionals.length > 2) {
     fail(
       'usage: redact.mjs <in.jsonl> <out.jsonl> [--lines <n>[-<m>][,...]] [--home <dir>] [--checkout <dir>] ' +
-        '[--scratch <dir>] [--keep-reply]',
+        '[--scratch <dir>] [--keep-reply] [--require-reply] [--stdin-control]',
     );
+  }
+  const control = values['stdin-control'] === true;
+  if (control) {
+    // The caller stops the redaction by ending stdin, also while a read or a write waits.
+    process.stdin.on('end', () => fail('the control input closed'));
+    process.stdin.resume();
   }
   const roots = movedRoots(
     [
@@ -189,8 +247,7 @@ function main(argv) {
       }),
   );
   const keep = lineFilter(values.lines);
-  const records = fs
-    .readFileSync(input, 'utf8')
+  const records = (await fs.promises.readFile(input, 'utf8'))
     .split('\n')
     .map((line, index) => ({ line, number: index + 1 }))
     .filter(({ line, number }) => line.trim() && (keep === null || keep(number)))
@@ -201,6 +258,13 @@ function main(argv) {
         return fail(`${input} line ${number} is not JSON`);
       }
     });
+  if (values['require-reply']) {
+    const last = records.findLast((record) => record.type === 'message' && record.message?.role === 'assistant');
+    const content = Array.isArray(last?.message.content) ? last.message.content : [];
+    if (!content.some((part) => part?.type === 'text' && typeof part.text === 'string' && part.text !== '')) {
+      fail(`${input} has no text in the last assistant message`);
+    }
+  }
   // The reply of the agent: the last assistant message with a text part.
   const hasText = (record) =>
     record.type === 'message' &&
@@ -216,10 +280,13 @@ function main(argv) {
   if (!redacted.some((record) => typeof record.runtime?.version === 'string')) {
     fail(`${input} gives no record with runtime.version; keep lines that omp 19 wrote`);
   }
+  const root = leftRoot(redacted, roots);
+  if (root !== undefined) fail(`the fixture still names ${root}`);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
-  for (const root of roots.fixed.keys()) if (text.includes(root)) fail(`the fixture still names ${root}`);
-  fs.writeFileSync(output, text);
+  await fs.promises.writeFile(output, text);
   console.log(`wrote ${redacted.length} records to ${output}`);
+  // The stdin listener of --stdin-control keeps the process alive.
+  if (control) process.exit(0);
 }
 
-main(process.argv.slice(2));
+await main(process.argv.slice(2));

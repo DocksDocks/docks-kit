@@ -82,6 +82,10 @@ const FAIL_A = 'capture/fail-a';
 const FAIL_B = 'capture/fail-b';
 const OK = 'capture/ok';
 
+// The problem of a probe reviewer transcript without a successful read of the skill of its plugin root.
+const SKILL_READ_PROBLEM =
+  'no successful read call of /fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
+
 // Each fixture file, relative to FIXTURES.
 const fixtureFiles = () =>
   fs
@@ -143,6 +147,11 @@ test('the path check names a home folder and a path outside the fixed roots', ()
   assert.deepEqual(pathRootProblems('{"cwd":"/fixture-home/.cache/x","path":"/fixture-home/checkout2/y"}'), [
     'the paths under /fixture-home/.cache, /fixture-home/checkout2, not the checkout or the scratch root',
   ]);
+  // A root ends at sentence punctuation in prose, and only there: `:old` continues the folder name of a path.
+  assert.deepEqual(pathRootProblems('{"id":"see /fixture-home/checkout."}'), []);
+  assert.deepEqual(pathRootProblems('{"path":"/fixture-home/checkout:old/a"}'), [
+    'the paths under /fixture-home/checkout:old, not the checkout or the scratch root',
+  ]);
 });
 
 test('each fixture has the records of its kind that capture.mjs checks', () => {
@@ -156,7 +165,10 @@ test('the record check names a missing probe reply, read cut, fallback reply, an
   const without = (file, drop) => records(fixtureText(file)).filter((entry) => !drop(entry));
   const message = (role, matches = () => true) => (entry) =>
     entry.type === 'message' && entry.message.role === role && matches(entry.message);
-  assert.deepEqual(recordProblems('probe', without('ProbeC1LowR1Full.jsonl', message('assistant'))), ['no reply `ready`']);
+  assert.deepEqual(
+    recordProblems(FIXTURE_KINDS['ProbeC1LowR1Manager1.jsonl'], without('ProbeC1LowR1Manager1.jsonl', message('assistant'))),
+    ['no reply `ready`'],
+  );
   assert.deepEqual(
     recordProblems(
       'code-reviewer',
@@ -192,8 +204,8 @@ test('the record check names a missing probe reply, read cut, fallback reply, an
   );
   // The read call of the probe reviewer must name a path under the checkout.
   assert.deepEqual(
-    recordProblems('probe', withoutPath('ProbeC1LowR1Full.jsonl', (target) => target.endsWith('/SKILL.md'))),
-    ['a read call probe-read without a path under /fixture-home/checkout/'],
+    recordProblems(FIXTURE_KINDS['ProbeC1LowR1Full.jsonl'], withoutPath('ProbeC1LowR1Full.jsonl', (target) => target.endsWith('/SKILL.md'))),
+    ['a read call probe-read without a path under /fixture-home/checkout/', SKILL_READ_PROBLEM],
   );
   const failed = recordProblems('failed-request', without('FailProbe.jsonl', message('assistant', (reply) => reply.model === 'ok')));
   assert.equal(
@@ -217,6 +229,43 @@ test('the record check names a missing probe reply, read cut, fallback reply, an
     recordProblems('main-session', session.filter((entry) => entry !== second)),
     ['not two user messages'],
   );
+});
+
+test('the record check names a probe reviewer without its skill read and a byte cut whose call is not a read', () => {
+  const reviewer = 'ProbeC1LowR1Full.jsonl';
+  const manager = 'ProbeC1LowR1Manager1.jsonl';
+  const fixture = (file) => records(fixtureText(file));
+  // The reviewer without its skill read: neither the call nor the result of probe-read.
+  const unread = fixture(reviewer)
+    .filter((entry) => entry.message?.toolCallId !== 'probe-read')
+    .map((entry) =>
+      entry.message?.role === 'assistant'
+        ? { ...entry, message: { ...entry.message, content: entry.message.content.filter((part) => part.id !== 'probe-read') } }
+        : entry,
+    );
+  assert.deepEqual(recordProblems(FIXTURE_KINDS[reviewer], unread), [SKILL_READ_PROBLEM]);
+  // The skill read failed.
+  const failedRead = fixture(reviewer).map((entry) =>
+    entry.message?.toolCallId === 'probe-read' ? { ...entry, message: { ...entry.message, isError: true } } : entry,
+  );
+  assert.deepEqual(recordProblems(FIXTURE_KINDS[reviewer], failedRead), [SKILL_READ_PROBLEM]);
+  // The byte cut answers a call that is not a read.
+  const grepCut = fixture('CodeReviewFixture.jsonl').map((entry) =>
+    entry.message?.role === 'assistant'
+      ? {
+          ...entry,
+          message: {
+            ...entry.message,
+            content: entry.message.content.map((part) => (part.id === 'long-read' ? { ...part, name: 'grep' } : part)),
+          },
+        }
+      : entry,
+  );
+  assert.deepEqual(recordProblems('code-reviewer', grepCut), [
+    'no read call of long.diff with a path under /fixture-home/scratch/',
+  ]);
+  // The manager reads nothing and needs no skill read.
+  assert.deepEqual(recordProblems(FIXTURE_KINDS[manager], fixture(manager)), []);
 });
 
 test('each fixture was written by an omp release that is not below the omp verified pin of SoT/toolchain.json', () => {

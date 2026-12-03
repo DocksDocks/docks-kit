@@ -36,17 +36,24 @@
 // The worker writes the raw transcripts to a stage folder in the scratch root. After each session, it checks the
 // transcripts of the kind with the transcript shape check of score.mjs, and a problem stops the script with exit 1,
 // the kind, the transcript, and the problem. After the worker ends, the parent prints the redact.mjs options as one
-// JSON array on the line `redact: [...]`; then capture-flow.mjs (finishCapture) redacts each staged transcript into the
-// scratch root with redact.mjs and these options, and checks each redacted copy with the record check of its kind and
-// the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the script
-// with exit 1 and the kind. Only when every kind passes does the parent copy the raw transcripts to `--out`; when that
-// copy fails, it removes the entries that it wrote and names each one that it could not remove. `--out` gets only the
-// raw transcripts; redact each with redact.mjs and the `redact:` options before it becomes a
-// fixture. A startup command of omp (the plugin link and the omp calls of `prepare.mjs`) that does not end within
-// STARTUP_TIMEOUT_MS stops the script with the command. A SIGINT or SIGTERM ends the control pipe of the worker (its
-// stdin): the worker then exits, and the end of its PID namespace ends each process that it started. The script
-// removes the scratch root at the end, also after a stop; the removal runs in its own session, and the signal
-// handlers stay until it ends.
+// JSON array on the line `redact: [...]`; then capture-flow.mjs (finishCapture) redacts each staged transcript of
+// FIXTURE_KINDS into the scratch root with redact.mjs and these options (`--keep-reply` for the probe reviewer and
+// manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
+// and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
+// script with exit 1 and the kind. Only when every kind passes does the parent copy the six raw transcripts that it
+// checked to `--out`, and no other staged file; when that copy fails, it removes the entries that it wrote and names
+// each one that it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
+// `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
+// `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
+//
+// A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
+// signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
+// each process that it started. After a stop, the script writes nothing to `--out`. Two limits remain: a startup
+// command that stalls, such as a Git command of `prepare.mjs`, delays the end of the worker until it ends, and the
+// removal of the scratch root can start while a sandbox process still ends. The script removes the scratch root at
+// the end, also after a stop; the removal runs in its own session, and the signal handlers stay until it ends. When
+// the removal fails, the script prints `capture: could not remove <root>: <reason>` and exits 1, or 128 plus the
+// number of the signal after a stop.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -61,6 +68,7 @@ import {
   LONG_FILE,
   MODELS,
   PROBE_REPLY,
+  PROBE_SKILL,
   PROVIDER,
   pathRootProblems,
   recordProblems,
@@ -205,26 +213,46 @@ function checkStaged(stage) {
 }
 
 /**
- * The seams of finishCapture for the staged transcripts of `stage`: `redact` redacts a transcript into the folder
- * `redacted` with redact.mjs and the options `options` (and `--keep-reply` for a probe), `validate` stops with the kind
- * when a redacted copy misses a record of its kind or has a path outside the fixed roots, and `publish` copies the
- * staged files to `outDir`.
+ * The seams of finishCapture for the staged transcripts of `stage`: `redact` starts the redaction of a transcript into
+ * the folder `redacted` with redact.mjs, the options `options`, and the options of its kind; `readCopy` reads a
+ * redacted copy; `validate` stops with the kind when a redacted copy misses a record of its kind or has a path outside
+ * the fixed roots; and `publish` copies the transcripts to `outDir`.
  */
 function captureSeams(stage, redacted, outDir, options) {
+  // The redactor reads its control pipe (stdin) and stops at its end: closeControl ends the pipe, on a stop or when
+  // the redaction runs past STARTUP_TIMEOUT_MS. `done` settles when the redactor has closed.
   const redact = (name) => {
     const kind = FIXTURE_KINDS[name];
     const target = path.join(redacted, name);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const args = [REDACT, path.join(stage, name), target, ...options];
-    if (kind === 'probe') args.push('--keep-reply');
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: STARTUP_TIMEOUT_MS, killSignal: 'SIGKILL' });
-    const done =
-      result.status === 0
-        ? Promise.resolve(0)
-        : Promise.reject(
-            new CaptureError(`${kind}: redact.mjs could not redact ${name}: ${(result.stderr || String(result.error ?? '')).trim()}`),
-          );
-    return { done, closeControl: () => {} };
+    const args = [REDACT, path.join(stage, name), target, ...options, '--stdin-control'];
+    if (kind === 'probe-reviewer' || kind === 'probe-manager') args.push('--keep-reply');
+    if (kind === 'failed-request') args.push('--require-reply');
+    const child = spawn(process.execPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    // A redactor that has already ended closed its end of the pipe; ending the pipe then fails, which changes nothing.
+    child.stdin.on('error', () => {});
+    const closeControl = () => child.stdin.end();
+    let stderr = '';
+    child.stderr.on('data', (part) => {
+      stderr += part.toString('utf8');
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      closeControl();
+    }, STARTUP_TIMEOUT_MS);
+    const { promise: done, resolve, reject } = Promise.withResolvers();
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new CaptureError(`${kind}: redact.mjs did not start for ${name}: ${error.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new CaptureError(`${kind}: redact.mjs did not end within ${STARTUP_TIMEOUT_MS / 1000} s`));
+      else if (code === 0) resolve(0);
+      else reject(new CaptureError(`${kind}: redact.mjs could not redact ${name}: ${stderr.trim()}`));
+    });
+    return { done, closeControl };
   };
   const readCopy = (name) => fs.promises.readFile(path.join(redacted, name), 'utf8');
   const validate = (name, text) => {
@@ -232,22 +260,28 @@ function captureSeams(stage, redacted, outDir, options) {
     const problems = [...recordProblems(kind, jsonlRecords(text)), ...pathRootProblems(text)];
     if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
   };
-  return { redact, readCopy, validate, publish: () => publish(stage, outDir) };
+  return { redact, readCopy, validate, publish: (names) => publish(stage, outDir, names) };
 }
 
 /**
- * Copies the files of `stage` to the empty folder `outDir`. When a copy fails, it tries to remove each file and folder
- * that it wrote, counts one that is already gone as removed, and stops with the entries that it could not remove.
+ * Copies the transcripts `names` of `stage` to the empty folder `outDir`, and makes each parent folder that a name
+ * needs, such as `PinRaise194`. When a copy fails, it tries to remove each file and folder that it wrote, counts one
+ * that is already gone as removed, and stops with the entries that it could not remove.
  */
-function publish(stage, outDir) {
+function publish(stage, outDir, names) {
   const written = [];
   try {
-    // Sorted, so a folder comes before its files.
-    for (const name of fs.readdirSync(stage, { recursive: true }).map(String).sort()) {
+    for (const name of names) {
       const target = path.join(outDir, name);
+      // The missing parent folders of the target, the outermost first.
+      const parents = [];
+      for (let dir = path.dirname(target); dir !== outDir && !fs.existsSync(dir); dir = path.dirname(dir)) parents.unshift(dir);
+      for (const dir of parents) {
+        fs.mkdirSync(dir);
+        written.push(dir);
+      }
       try {
-        if (fs.statSync(path.join(stage, name)).isDirectory()) fs.mkdirSync(target);
-        else fs.copyFileSync(path.join(stage, name), target, fs.constants.COPYFILE_EXCL);
+        fs.copyFileSync(path.join(stage, name), target, fs.constants.COPYFILE_EXCL);
       } catch (error) {
         // A copy that stopped after it made the file leaves a part of the file, which this run wrote.
         if (error.code !== 'EEXIST' && fs.existsSync(target)) written.push(target);
@@ -321,7 +355,10 @@ async function parent(values) {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }
-  return stop.signal === null ? status : 128 + os.constants.signals[stop.signal];
+  const code = stop.signal === null ? status : 128 + os.constants.signals[stop.signal];
+  // A read or a redaction that a stop left pending keeps Bun alive.
+  if (stop.signal !== null) process.exit(code);
+  return code;
 }
 
 // ---------- worker: isolation checks ----------
@@ -523,13 +560,16 @@ function isolatedEnv(folders) {
   return env;
 }
 
-/** Runs omp to its exit, with a timeout. */
+/** Runs omp to its exit. A run past COMMAND_TIMEOUT_MS ends the worker, and with it the PID namespace and omp. */
 function runOmpAsync(omp, args, { cwd, env }) {
   const { promise, resolve } = Promise.withResolvers();
   const child = spawn(omp, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
-  const timer = setTimeout(() => child.kill('SIGKILL'), COMMAND_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    console.error(`capture: ${[omp, ...args].join(' ')} did not end within ${COMMAND_TIMEOUT_MS / 1000} s`);
+    process.exit(1);
+  }, COMMAND_TIMEOUT_MS);
   child.stdout.on('data', (part) => {
     stdout += part.toString('utf8');
   });
@@ -775,7 +815,7 @@ function scriptedReply(model, request, state, folders) {
       return mainAnswer(request, state, turn);
     case MODELS.review:
       // The probe reviewer reads the skill of its plugin root once and replies PROBE_REPLY.
-      return turn === 0 ? read('probe-read', path.join(PLUGIN, 'skills', 'code-reviewer', 'SKILL.md')) : PROBE_REPLY;
+      return turn === 0 ? read('probe-read', path.join(CHECKOUT, PROBE_SKILL)) : PROBE_REPLY;
     case MODELS.manager:
       return PROBE_REPLY;
     case MODELS.reviewer:
