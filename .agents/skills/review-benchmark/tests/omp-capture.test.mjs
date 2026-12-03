@@ -1,8 +1,9 @@
 // scripts/capture.mjs and scripts/redact.mjs without a real omp. The capture cases run capture.mjs with B1, a fake
 // bubblewrap that stages copies of the fixtures of tests/fixtures/omp/ as the worker would, and check what capture
 // publishes to `--out`. The redact.mjs cases check its root moves, its stop on the end of its control input during a
-// blocked read, its new output (mode 0600) and a stop near its write, paths that score.mjs reads, and its stop on a
-// file URI. The file sends no signal; each child is a direct child that the test joins.
+// blocked read, its new output (mode 0600) in a trusted folder, paths that score.mjs reads, and its stop on a file
+// URI. The file sends a signal only to a redactor that does not exit in time; each child is a direct child that the
+// test joins.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -13,7 +14,7 @@ import { onTestFinished, test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { FIXTURE_KINDS, recordProblems } from '../scripts/fixture-records.mjs';
 import { transcriptSession } from '../scripts/score.mjs';
-import { put, REPO_ROOT, SCRIPTS_DIR, scratch } from './helpers.mjs';
+import { put, REPO_ROOT, SCRIPTS_DIR } from './helpers.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'omp');
 const CAPTURE = path.join(SCRIPTS_DIR, 'capture.mjs');
@@ -238,20 +239,25 @@ test('capture refuses an --out path whose folder path holds a symbolic link', as
   assert.ok(looped.stderr.includes(`another user can change the folder ${loop} of --out`), looped.stderr);
 });
 
-test('capture refuses a scratch root that holds white space', async () => {
+test('capture refuses a scratch base with a character that is not portable and makes no folder', async () => {
   const setup = captureSetup();
-  // docks-kit scratch new makes the scratch root below the home folder.
-  const home = path.join(path.dirname(setup.out), 'my home');
-  fs.mkdirSync(home, { mode: 0o700 });
-  const { code, stdout, stderr } = await runCapture(setup, { HOME: home });
-  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.match(stderr, /^capture: the scratch root \S.* holds white space; capture needs a scratch root without it$/m);
-  assert.equal(fs.existsSync(setup.out), false);
-  assert.equal(fs.existsSync(setup.rootFile), false);
+  // docks-kit scratch new makes the scratch root below the home folder: a space, a colon, and a new line.
+  for (const name of ['my home', 'team:lab', 'new\nline']) {
+    const home = path.join(path.dirname(setup.out), name);
+    fs.mkdirSync(home, { mode: 0o700 });
+    const { code, stdout, stderr } = await runCapture(setup, { HOME: home });
+    assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+    const base = JSON.stringify(`${home}/.cache/docks-kit/scratch`);
+    assert.ok(stderr.includes(`capture: the scratch base ${base} holds a character other than a letter`), stderr);
+    assert.equal(fs.existsSync(setup.out), false);
+    assert.equal(fs.existsSync(setup.rootFile), false);
+    // Bun can make its own folder in the home folder; the scratch base stays absent.
+    assert.equal(fs.existsSync(path.join(home, '.cache')), false);
+  }
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
-  const dir = scratch();
+  const dir = trustedScratch();
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
   const runtime = { type: 'session', runtime: { version: '19.4.1' } };
   /** Redacts the records `records` with the options and `extra`, and gives the result and the output records. */
@@ -266,21 +272,25 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   const moved = redact('moved', [
     { ...runtime, cwd: '/work/project', path: '/work/project/a.txt', resolvedPath: '/work/project/f.txt' },
     { type: 'sibling', path: '/work/project-old/b.txt' },
+    { type: 'sibling', path: '/work/project.old/c.txt' },
     { type: 'sibling', '/work/project-old/k': 1 },
     { type: 'prose', id: 'see /work/project.' },
     { type: 'prose', task: 'see `/work/project!` and /work/project/t.' },
+    // A known limit: in prose a folder ends at white space, so a sibling with a space moves in part.
+    { type: 'prose', id: 'see /work/project old/d' },
   ]);
   assert.equal(moved.result.status, 0, moved.result.stderr);
-  const [first, b, key, id, task] = moved.records();
+  const [first, b, c, key, id, task, spaced] = moved.records();
   assert.deepEqual([first.cwd, first.path, first.resolvedPath], [
     '/fixture-home/checkout',
     '/fixture-home/checkout/a.txt',
     '/fixture-home/checkout/f.txt',
   ]);
-  assert.equal(b.path, '/work/project-old/b.txt');
+  assert.deepEqual([b.path, c.path], ['/work/project-old/b.txt', '/work/project.old/c.txt']);
   assert.deepEqual(Object.keys(key), ['type', '/work/project-old/k']);
   assert.equal(id.id, 'see /fixture-home/checkout.');
   assert.equal(task.task, '`/fixture-home/checkout/t`');
+  assert.equal(spaced.id, 'see /fixture-home/checkout old/d');
 
   const reply = redact(
     'reply',
@@ -290,10 +300,10 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   assert.equal(reply.result.status, 0, reply.result.stderr);
   assert.equal(reply.records()[1].message.content[0].text, 'see `/work/project-old` and /fixture-home/checkout.');
 
-  // A root that redaction left anywhere in a key or a string, with the end or a character other than a letter, a
-  // digit, `.`, `_`, or `-` after it, stops it: a key, a second line, the second target of a `glob` or an `ast_grep`
-  // path list (which a complete path move reads as one path), a root after `//`, a path whose name continues with
-  // `!`, a space, or `:`, and a root before a closing quote.
+  // A root that redaction left anywhere in a key or a string stops it, unless a letter, a digit, `_`, or `-`, or a `.`
+  // with one of these, comes after it: a key, a second line, the second target of a `glob` or an `ast_grep` path list
+  // (which a complete path move reads as one path), a root after `//`, a path whose name continues with `!`, a space,
+  // or `:`, a root before a closing quote, and a key that ends a sentence with the root.
   const call = (name, target) => ({
     type: 'message',
     message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: { path: target } }] },
@@ -308,6 +318,7 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     [{ type: 'custom', path: '/work/project old/d' }, '/work/project'],
     [{ type: 'custom', path: '/work/project:old/e' }, '/work/project'],
     [{ type: 'custom', id: 'see "//work/project"' }, '/work/project'],
+    [{ type: 'custom', 'see /work/project.': 1 }, '/work/project'],
   ].entries()) {
     const left = redact(`left-${index}`, [runtime, record]);
     assert.equal(left.result.status, 2, `${index}: ${left.result.stderr}`);
@@ -315,18 +326,24 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     assert.equal(fs.existsSync(left.output), false);
   }
 
-  // A checkout or a scratch root with white space stops the redaction before it reads the input.
-  const spaced = spawnSync(
-    BUN_RUNTIME,
-    [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), '--checkout', '/work/my project'],
-    { encoding: 'utf8' },
-  );
-  assert.equal(spaced.status, 2, spaced.stderr);
-  assert.equal(spaced.stderr, 'redact.mjs: --checkout /work/my project holds white space; name a root without it\n');
+  // A checkout or a scratch root with a character that is not portable stops the redaction before it reads the input:
+  // a space, and a colon, which would end a bare path such as `/work/team:lab/a.txt` at `/work/team`.
+  for (const root of ['/work/my project', '/work/team:lab']) {
+    const refused = spawnSync(
+      BUN_RUNTIME,
+      [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), '--checkout', root],
+      { encoding: 'utf8' },
+    );
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.equal(
+      refused.stderr,
+      `redact.mjs: --checkout ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"\n`,
+    );
+  }
 });
 
 test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {
-  const dir = scratch();
+  const dir = trustedScratch();
   const input = path.join(dir, 'quoted.jsonl');
   const output = path.join(dir, 'quoted.out.jsonl');
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
@@ -449,7 +466,7 @@ function readsPipe(pid, binary) {
 }
 
 test('redact.mjs --stdin-control stops when its stdin ends during a blocked read', async () => {
-  const dir = scratch();
+  const dir = trustedScratch();
   const out = path.join(dir, 'out.jsonl');
   const bun = fs.realpathSync(BUN_RUNTIME);
   // bash execs Bun, so the redactor is the direct child; its input is a pipe that cat fills from stdio entry 3, and an
@@ -490,12 +507,10 @@ test('redact.mjs --stdin-control stops when its stdin ends during a blocked read
   assert.ok(ready, 'the redactor did not open its input pipe');
 });
 
-test('redact.mjs writes only a new output with mode 0600, and a stop leaves it whole or absent', async () => {
-  const dir = scratch();
+test('redact.mjs writes only a new output with mode 0600 in a folder that no other user can change', async () => {
+  const dir = trustedScratch();
   const input = path.join(dir, 'in.jsonl');
-  // Enough records that the write of the output takes some time.
-  const filler = Array.from({ length: 20000 }, (_, index) => ({ type: 'custom', id: `record ${index}` }));
-  fs.writeFileSync(input, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, ...filler]));
+  fs.writeFileSync(input, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, { type: 'custom', id: 'record' }]));
   const out = path.join(dir, 'out.jsonl');
   const first = spawnSync(BUN_RUNTIME, [REDACT, input, out], { encoding: 'utf8' });
   assert.equal(first.status, 0, first.stderr);
@@ -507,30 +522,47 @@ test('redact.mjs writes only a new output with mode 0600, and a stop leaves it w
   assert.equal(again.stderr, `redact.mjs: ${out} exists; name a new output path\n`);
   assert.equal(fs.readFileSync(out, 'utf8'), whole);
 
-  // End the control input once the output appears: the exit status tells whether the output exists, and an output
-  // that exists is whole.
-  const stopped = path.join(dir, 'stopped.jsonl');
-  const child = spawn(BUN_RUNTIME, [REDACT, input, stopped, '--stdin-control'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // A folder that its group and others can write, without the sticky bit: refused before the open.
+  const shared = path.join(dir, 'shared');
+  fs.mkdirSync(shared);
+  fs.chmodSync(shared, 0o777);
+  const sharedOut = path.join(shared, 'out.jsonl');
+  const refused = spawnSync(BUN_RUNTIME, [REDACT, input, sharedOut], { encoding: 'utf8' });
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.equal(
+    refused.stderr,
+    `redact.mjs: another user can change the folder ${shared} of ${sharedOut}, or it is no folder; name an output ` +
+      'path whose folders belong to root or to you and are not writable by their group or by others, or have the ' +
+      'sticky bit\n',
+  );
+  assert.deepEqual(fs.readdirSync(shared), []);
+
+  // The open, the write, and the close are one synchronous block: with its stdin open, a --stdin-control run writes
+  // the whole output and exits 0, and the end of its stdin afterwards changes nothing.
+  const controlled = path.join(dir, 'controlled.jsonl');
+  const child = spawn(BUN_RUNTIME, [REDACT, input, controlled, '--stdin-control'], { stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stdout.resume();
   child.stderr.on('data', (part) => {
     stderr += part.toString('utf8');
   });
-  // The redactor can exit before the end of its stdin reaches it.
+  // The redactor exits before the test ends its stdin.
   child.stdin.on('error', () => {});
   const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
-  const deadline = Date.now() + DEADLINE_MS;
-  while (child.exitCode === null && !fs.existsSync(stopped) && Date.now() < deadline) await sleep(1);
-  child.stdin.end();
-  const timeout = sleep(CLEANUP_MS + DEADLINE_MS).then(() => 'timeout');
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), DEADLINE_MS);
+  });
   const exit = await Promise.race([closed, timeout]);
-  if (exit === 'timeout') child.kill('SIGKILL');
-  assert.notEqual(exit, 'timeout', 'the redactor did not close after its stdin ended');
-  if (exit.code === 2) {
-    assert.match(stderr, /^redact\.mjs: the control input closed$/m);
-    assert.equal(fs.existsSync(stopped), false);
-  } else {
-    assert.deepEqual(exit, { code: 0, signal: null }, stderr);
-    assert.equal(fs.readFileSync(stopped, 'utf8'), whole);
+  clearTimeout(timer);
+  if (exit === 'timeout') {
+    // Join the child before the test fails, so the cleanup of the folder comes after its exit.
+    child.kill('SIGKILL');
+    await closed;
   }
+  child.stdin.end();
+  assert.notEqual(exit, 'timeout', `the redactor did not exit within ${DEADLINE_MS} ms`);
+  assert.deepEqual(exit, { code: 0, signal: null }, stderr);
+  assert.equal(fs.readFileSync(controlled, 'utf8'), whole);
+  assert.equal(fs.statSync(controlled).mode & 0o777, 0o600);
 });

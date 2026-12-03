@@ -45,7 +45,7 @@
 // redacted copies, byte for byte as it checked them (each `checked <name> sha256 <hex>` line gives the digest), and
 // no other staged file; the raw transcripts stay in the scratch root, which the script removes. `--out` must be a path,
 // with no `.` or `..` part, that does not exist, in a folder
-// that no other user can change (see outputPath, as untrustedParent of cli/src/engine-native/scratch.ts): from `/`
+// that no other user can change (see outputPath, with untrustedFolder of capture-flow.mjs): from `/`
 // down to the parent of `--out`, each path part is a folder, not a symbolic link, that belongs to root or to this user
 // and is not writable by its group or by others, unless it has the sticky bit and its next part on the path belongs to
 // root or to this user (rename(2) then lets no other user rename that part). The parent makes `--out` with mode 0700
@@ -57,6 +57,9 @@
 // that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
 // of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
+// The real path of the checkout, the scratch base below the home folder (checked before `docks-kit scratch new` makes
+// a folder in it), and the new scratch root must hold only `/` and the POSIX portable file name characters
+// (PORTABLE_PATH); else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -83,6 +86,8 @@ import {
   MODELS,
   PROBE_REPLY,
   PROBE_SKILL,
+  NOT_PORTABLE,
+  PORTABLE_PATH,
   PROVIDER,
   pathRootProblems,
   recordProblems,
@@ -90,7 +95,7 @@ import {
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
-import { CaptureError, createStop, finishCapture, publishCopies } from './capture-flow.mjs';
+import { CaptureError, createStop, finishCapture, publishCopies, untrustedFolder } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -119,9 +124,9 @@ const FAIL_AGENT = 'capture-fail-probe';
 // The line count of LONG_FILE, a file whose whole range is above the byte limit of a read.
 const LONG_LINES = 1521;
 
-// White space in the checkout or the scratch root: a bare path ends at white space, so redact.mjs would move such a
-// root only in part.
-const SPACE = /\s/;
+// A root that capture names to redact.mjs must be a PORTABLE_PATH; a symbolic link does not help, because capture
+// reads real paths.
+const PORTABLE_ADVICE = 'use a checkout and a home folder whose real paths hold only these characters';
 const fail = (message) => {
   throw new CaptureError(message);
 };
@@ -131,6 +136,19 @@ function usageText() {
 }
 
 // ---------- parent ----------
+
+/**
+ * The folder below which `docks-kit scratch new` makes its folder (scratchRoot of cli/src/engine-native/scratch.ts,
+ * with the home folder of engineHome of cli/src/engine-native/home.ts), and the real path of its longest part that
+ * exists.
+ */
+function scratchBase() {
+  const home = process.env.HOME || os.homedir();
+  const base = `${home}/.cache/docks-kit/scratch`;
+  let existing = base;
+  while (!fs.existsSync(existing)) existing = path.dirname(existing);
+  return [base, fs.realpathSync(existing)];
+}
 
 /** The scratch root that `docks-kit scratch new` made. */
 function scratchNew() {
@@ -285,42 +303,23 @@ function captureSeams(stage, redacted, outDir, options) {
   return { redact, readCopy, validate, publish: (names) => publishCopies(outDir, copies(names)) };
 }
 
-// The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
-const STICKY = 0o1000;
-const GROUP_OR_OTHER_WRITE = 0o022;
-
 /**
  * The absolute path of the new folder `--out` `out`. Stops when another user can replace a part of its path
- * (rename(2)), or when `out` exists. From `/` down to the parent of `out`, each part, read with lstat (a symbolic link
- * is refused), must be a folder that belongs to root or to this user and that its group and others cannot write,
- * unless it has the sticky bit and its next part on the path belongs to root or to this user; `out` itself is made by
- * this run (publishCopies). The parts are read from `/` down, before `out`, so no lookup passes a part that is not yet
- * checked, such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ * (untrustedFolder of capture-flow.mjs), and then when `out` exists; `out` itself is made by this run (publishCopies).
  */
 function outputPath(out) {
-  const uid = process.getuid();
-  const trusted = (entry) => entry !== undefined && (entry.uid === 0 || entry.uid === uid);
-  const chain = [out];
-  for (let dir = path.dirname(out); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
-  for (let index = 0; index < chain.length - 1; index++) {
-    const entry = fs.lstatSync(chain[index], { throwIfNoEntry: false });
-    if (!entry?.isDirectory()) unsafeFolder(chain[index], out);
-    const next = index + 2 < chain.length ? fs.lstatSync(chain[index + 1], { throwIfNoEntry: false }) : { uid };
-    const shared = (entry.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry.mode & STICKY) === 0 || !trusted(next));
-    if (!trusted(entry) || shared) unsafeFolder(chain[index], out);
+  const folder = untrustedFolder(out);
+  if (folder !== undefined) {
+    fail(
+      `another user can change the folder ${folder} of --out ${out}, or it is no folder; name an --out path whose ` +
+        'parts are folders, not symbolic links, that belong to root or to you and are not writable by their group or ' +
+        'by others, or have the sticky bit',
+    );
   }
   if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
     fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
   }
   return out;
-}
-
-function unsafeFolder(folder, out) {
-  fail(
-    `another user can change the folder ${folder} of --out ${out}, or it is no folder; name an --out path whose ` +
-      'parts are folders, not symbolic links, that belong to root or to you and are not writable by their group or ' +
-      'by others, or have the sticky bit',
-  );
 }
 
 async function parent(values) {
@@ -339,7 +338,11 @@ async function parent(values) {
     fail(`--out ${out} has a . or .. part; name the path without them`);
   }
   const outDir = outputPath(path.resolve(out));
-  if (SPACE.test(CHECKOUT)) fail(`the checkout ${CHECKOUT} holds white space; capture needs a checkout path without it`);
+  if (!PORTABLE_PATH.test(CHECKOUT)) fail(`the checkout ${JSON.stringify(CHECKOUT)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
+  // Before docks-kit scratch new makes a folder, so such a base leaves nothing behind.
+  for (const base of scratchBase()) {
+    if (!PORTABLE_PATH.test(base)) fail(`the scratch base ${JSON.stringify(base)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
+  }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
   // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
   // not stop the cleanup.
@@ -358,7 +361,7 @@ async function parent(values) {
   try {
     const root = scratchNew();
     try {
-      if (SPACE.test(root)) fail(`the scratch root ${root} holds white space; capture needs a scratch root without it`);
+      if (!PORTABLE_PATH.test(root)) fail(`the scratch root ${JSON.stringify(root)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
       if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);

@@ -2,12 +2,41 @@
 // validates each redacted copy, and publishes the checked copies, and it decides at each step whether a stop ends the
 // capture first. capture.mjs gives it the processes and the files as seams, so a test runs the sequence with no
 // process, file, or signal. publishCopies writes the checked copies to `--out`; a test gives it a failing write.
+// untrustedFolder is the one trust walk of an output path, for the `--out` of capture.mjs and the output of
+// redact.mjs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 /** A failure of the capture, which capture.mjs prints without a stack trace. */
 export class CaptureError extends Error {}
+
+// The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
+const STICKY = 0o1000;
+const GROUP_OR_OTHER_WRITE = 0o022;
+
+/**
+ * The first folder above the absolute path `target`, from `/` down to its parent, through which another user can
+ * replace a part of the path (rename(2)), or undefined when there is none. Each part, read with lstat (a symbolic link
+ * is refused), must be a folder that belongs to root or to this user and that its group and others cannot write,
+ * unless it has the sticky bit and its next part on the path belongs to root or to this user; `target` itself is made
+ * by the run. The parts are read from `/` down, before `target`, so no lookup passes a part that is not yet checked,
+ * such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ */
+export function untrustedFolder(target) {
+  const uid = process.getuid();
+  const trusted = (entry) => entry !== undefined && (entry.uid === 0 || entry.uid === uid);
+  const chain = [target];
+  for (let dir = path.dirname(target); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
+  for (let index = 0; index < chain.length - 1; index++) {
+    const entry = fs.lstatSync(chain[index], { throwIfNoEntry: false });
+    if (!entry?.isDirectory()) return chain[index];
+    const next = index + 2 < chain.length ? fs.lstatSync(chain[index + 1], { throwIfNoEntry: false }) : { uid };
+    const shared = (entry.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry.mode & STICKY) === 0 || !trusted(next));
+    if (!trusted(entry) || shared) return chain[index];
+  }
+  return undefined;
+}
 
 /**
  * A stop of the capture: `raise(name)` records the signal `name` once and resolves `stopped` with it; `signal` is the

@@ -27,24 +27,28 @@
 // - `--keep-reply` keeps the text of the last assistant message with text: the reply of the agent (see score.mjs
 //   fixerReplies). Use it only when that reply holds no private text.
 // - `--require-reply` stops before any redaction when the last assistant message of the kept lines has no text.
-// - `--stdin-control` reads and writes without blocking the process and stops with exit 2 when stdin ends first: the
-//   caller (capture.mjs) ends stdin to stop the redaction.
+// - `--stdin-control` reads without blocking the process and stops with exit 2 when stdin ends first: the caller
+//   (capture.mjs) ends stdin to stop the redaction.
 //
-// `--checkout` and `--scratch` must hold no white space: a bare path ends at white space, so such a root would move
-// only in part. The output must be a new path: the script creates it (mode 0600) only after the final check, and
-// refuses a path that exists. A stop or a failure before the write ends removes that file and gives exit 2; once
-// the file is complete and closed, the run counts as done and a later stop gives no error.
+// `--checkout` and `--scratch` must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH): a bare
+// path in prose ends at white space or punctuation, so such a root would move only in part. The output must be a new
+// path in a folder that no other user can change (untrustedFolder of capture-flow.mjs, the rule of the capture
+// `--out`). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
+// synchronous block: a stop comes before the open (exit 2, no file) or after the close (exit 0, the whole file). A
+// failed write removes the file and gives exit 2. The output of a fixture is small (at most about 15 KB), so the
+// block is short.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
 // SoT/toolchain.json. It also stops when a key or a string of the fixture, after repeated `/` count as one, still
-// holds a moved root anywhere with the end or a character other than a letter, a digit, `.`, `_`, or `-` after it
-// (anyFolderPattern), such as the second target of a `glob` path `/work/project/a;/work/project/b`; and on a path
-// with a carriage return in a system prompt, a task, or a user message, which score.mjs cannot read. Read the fixture
-// for leftover secrets, private paths, or message text before you commit it.
+// holds a moved root anywhere that does not continue as a sibling name (anyFolderPattern), such as the second target
+// of a `glob` path `/work/project/a;/work/project/b` or `see /work/project.` in a key; and on a path with a carriage
+// return in a system prompt, a task, or a user message, which score.mjs cannot read. Read the fixture for leftover
+// secrets, private paths, or message text before you commit it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseArgs, promisify } from 'node:util';
+import { parseArgs } from 'node:util';
+import { untrustedFolder } from './capture-flow.mjs';
 import {
   anyFolderPattern,
   completePathFolder,
@@ -54,10 +58,12 @@ import {
   FIXTURE_SCRATCH,
   isCompletePath,
   mapOtherText,
+  NOT_PORTABLE,
   PATH_CHAR,
   PATH_END,
   PATH_KEYS,
   PATH_TEXT_KEYS,
+  PORTABLE_PATH,
   proseFolderPattern,
   singleSlashes,
   visitStrings,
@@ -111,7 +117,7 @@ const TIER_KEY = 'serviceTier';
 // quoted paths.
 const BARE_PATH = new RegExp(String.raw`(?<!${PATH_CHAR}|/)(\/(?:(?!${PATH_END})[^\s\x60'"()<>[\]])+)`, 'g');
 // The output once this run created it, and true once its write ended and the file closed: fail removes only a file
-// that this run created and did not complete, and the stop of --stdin-control does nothing after the write.
+// that this run created and did not complete, and the stop of --stdin-control does nothing after the close.
 let owned;
 let committed = false;
 
@@ -265,8 +271,8 @@ async function main(argv) {
   }
   const control = values['stdin-control'] === true;
   if (control) {
-    // The caller stops the redaction by ending stdin, also while a read or a write waits; after the write the stop
-    // does nothing, so the exit status tells whether the output exists.
+    // The caller stops the redaction by ending stdin, also while a read waits; the write of the output is synchronous,
+    // so the stop comes before the open or after the close, and the exit status tells whether the output exists.
     process.stdin.on('end', () => {
       if (!committed) fail('the control input closed');
     });
@@ -283,8 +289,8 @@ async function main(argv) {
         if (!path.isAbsolute(root) || path.normalize(root) !== root || root === '/' || root.endsWith('/')) {
           fail(`${option} ${root} is not a normalized absolute path of a folder below /, without a trailing /`);
         }
-        // A bare path ends at white space, so a root with white space would move only in part.
-        if (option !== '--home' && /\s/.test(root)) fail(`${option} ${root} holds white space; name a root without it`);
+        // A bare path ends at white space or punctuation, so another root would move only in part.
+        if (option !== '--home' && !PORTABLE_PATH.test(root)) fail(`${option} ${JSON.stringify(root)} ${NOT_PORTABLE}`);
         return [root, fixed];
       }),
   );
@@ -331,16 +337,26 @@ async function main(argv) {
   const left = fileUriProblem(redacted, (index) => `redacted record ${index + 1}`);
   if (left !== undefined) fail(left);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  // The output folder: no other user can replace a part of its path, so the file that fail removes is the one that
+  // this run created.
+  const target = path.resolve(output);
+  const folder = untrustedFolder(target);
+  if (folder !== undefined) {
+    fail(
+      `another user can change the folder ${folder} of ${output}, or it is no folder; name an output path whose ` +
+        'folders belong to root or to you and are not writable by their group or by others, or have the sticky bit',
+    );
+  }
+  // One synchronous block from the open to the commit, so a stop of --stdin-control comes before or after it.
   let fd;
   try {
-    // A synchronous open, so no stop comes between the creation and the record of ownership.
-    fd = fs.openSync(output, 'wx', 0o600);
+    fd = fs.openSync(target, 'wx', 0o600);
   } catch (error) {
     fail(error.code === 'EEXIST' ? `${output} exists; name a new output path` : `could not open ${output}: ${error.message}`);
   }
-  owned = output;
+  owned = target;
   try {
-    await promisify(fs.writeFile)(fd, text);
+    fs.writeFileSync(fd, text);
     fs.closeSync(fd);
   } catch (error) {
     fail(`could not write ${output}: ${error.message}`);

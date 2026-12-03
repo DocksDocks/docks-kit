@@ -88,23 +88,33 @@ export function proseFolderPattern(folders) {
 /** The text `text` with each run of `/` as one `/`: Linux reads `//work/project` as `/work/project`. */
 export const singleSlashes = (text) => text.replace(/\/{2,}/g, '/');
 
-// A character that continues a file name in the residual check: a folder followed by one names a sibling.
+// A character that continues a file name: a letter, a digit, `.`, `_`, or `-`.
 const NAME_CHAR = '[A-Za-z0-9._-]';
 // The name characters of the component after a folder, at the start of the rest of a text.
 const NEXT_COMPONENT = new RegExp(`^/(${NAME_CHAR}*)`);
+// What makes a folder name continue as a sibling name in the residual check: a letter, a digit, `_`, or `-`, or a `.`
+// with one of these after it. A `.` alone, as at the end of a sentence, ends the folder.
+const SIBLING_NAME = String.raw`[A-Za-z0-9_-]|\.[A-Za-z0-9_-]`;
 
 /**
- * A global pattern that matches each folder of `folders` anywhere in a text, followed by the end of the text or by a
- * character that is not a letter, a digit, `.`, `_`, or `-`: the one fail-closed residual check of redact.mjs and
- * pathRootProblems, for a text after singleSlashes. It needs no path boundary before the folder and reads no list,
- * so it finds a folder after `;`, after `//`, before a closing quote, and before `:`. A sibling folder such as
- * `/work/project-old` does not match; a file name under the folder that holds such a character, such as `a;b`, is
- * refused too.
+ * A global pattern that matches each folder of `folders` anywhere in a text, unless SIBLING_NAME comes after it: the
+ * one fail-closed residual check of redact.mjs and pathRootProblems, for a text after singleSlashes. It needs no path
+ * boundary before the folder and reads no list, so it finds a folder after `;`, after `//`, before a closing quote,
+ * before `:`, and before a `.` at the end of a sentence. Sibling folders such as `/work/project-old` and
+ * `/work/project.old` do not match; a file name under the folder that holds the folder after such a character, such
+ * as `a;/work/project/b`, is refused too.
  */
 export function anyFolderPattern(folders) {
   const alternatives = byLength(folders).map(escapeRegExp).join('|');
-  return new RegExp(`(?:${alternatives})(?!${NAME_CHAR})`, 'g');
+  return new RegExp(`(?:${alternatives})(?!${SIBLING_NAME})`, 'g');
 }
+
+// A path that holds only `/` and the POSIX portable file name characters. Capture and redact.mjs take only such a
+// checkout and scratch root: a bare path in prose ends at white space or punctuation (PATH_END), so the end of a
+// root with another character is unclear.
+export const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
+// The problem of a root that is not a PORTABLE_PATH, after its name.
+export const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
 
 /**
  * The problem of the first file URI scheme (FILE_URI) in a key or a string of the records `records`, or undefined. A
