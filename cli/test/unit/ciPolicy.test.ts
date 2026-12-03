@@ -39,10 +39,14 @@ function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
 
 /**
  * Run `use` in a sandbox with a `selected` test file and an `unrelated` one
- * that fails; `runProbe` runs the "Run selected tests" step of `probe.yml` there.
+ * that fails; `runProbe` runs the "Run selected tests" step of `probe.yml`
+ * there, with `RUNNER_TEMP` set to a separate folder, as on a runner.
  */
 function inProbeSandbox(
-  use: (runProbe: (filter: string, reporter: string) => SpawnSyncReturns<string>) => void,
+  use: (
+    runProbe: (filter: string, reporter: string) => SpawnSyncReturns<string>,
+    folders: { readonly checkout: string; readonly runnerTemp: string },
+  ) => void,
 ): void {
   const steps = probe.getIn(["jobs", "probe", "steps"], true);
   if (!isSeq(steps)) throw new Error("Missing probe steps");
@@ -54,6 +58,7 @@ function inProbeSandbox(
   const command = target.get("run");
   if (typeof command !== "string") throw new Error("Missing test command");
   const dir = mkdtempSync(join(tmpdir(), "ci-probe-"));
+  const runnerTemp = mkdtempSync(join(tmpdir(), "ci-probe-runner-temp-"));
   try {
     symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
     writeFileSync(join(dir, "package.json"), '{"private":true}');
@@ -69,18 +74,27 @@ function inProbeSandbox(
       join(dir, "unrelated.test.js"),
       'test("must not run", () => { throw Error("wrong selection") });',
     );
-    use((filter, reporter) => {
-      const run = spawnSync(process.execPath, ["-e", command], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, PROBE_TESTS: filter, PROBE_REPORTER: reporter },
-      });
-      if (run.error) throw run.error;
-      return run;
-    });
+    use(
+      (filter, reporter) => {
+        const run = spawnSync(process.execPath, ["-e", command], {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PROBE_TESTS: filter,
+            PROBE_REPORTER: reporter,
+            RUNNER_TEMP: runnerTemp,
+          },
+        });
+        if (run.error) throw run.error;
+        return run;
+      },
+      { checkout: dir, runnerTemp },
+    );
     expect(readFileSync(join(dir, "selected.ran"), "utf8")).toBe("yes");
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(runnerTemp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -170,7 +184,7 @@ describe("on-demand CI", () => {
   it("prints one result record when a probe asks for the json reporter", () => {
     // The record goes to the log: the probe uploads no artifact.
     expect(JSON.stringify(probe.toJSON())).not.toContain("actions/upload-artifact");
-    inProbeSandbox((runProbe) => {
+    inProbeSandbox((runProbe, { checkout: sandbox, runnerTemp }) => {
       const run = runProbe("selected.test.js", "json");
       expect(run.status, run.stdout + run.stderr).toBe(0);
       const records = run.stdout.split("\n").filter((line) => line.startsWith("PROBE-RESULTS {"));
@@ -179,6 +193,9 @@ describe("on-demand CI", () => {
         fileErrors: 0,
         tests: [{ title: "selected", status: "passed" }],
       });
+      // The report stays out of the checkout, whose tree-clean guard counts every new file.
+      expect(existsSync(join(sandbox, "probe-report.json")), "report in the checkout").toBe(false);
+      expect(existsSync(join(runnerTemp, "probe-report.json")), "report in RUNNER_TEMP").toBe(true);
     });
   });
 });

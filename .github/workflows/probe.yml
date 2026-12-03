@@ -3,7 +3,8 @@ name: probe
 # Manual diagnostics only. This workflow cannot satisfy the Full CI check.
 # gh workflow run probe.yml --ref <branch> -f runner=windows-2025 -f tests=cli/test/unit/bun.test.ts
 # -f reporter=json prints one PROBE-RESULTS line in the log: the count of file errors, and the
-# title and status of each test. The report file stays on the runner; nothing is uploaded.
+# title and status of each test. The report file goes to RUNNER_TEMP, outside the checkout, whose
+# tree-clean guard counts every new file; nothing is uploaded.
 on:
   workflow_dispatch:
     inputs:
@@ -69,16 +70,19 @@ jobs:
         run: |
           const { spawnSync } = require('node:child_process');
           const { readFileSync } = require('node:fs');
+          const { join } = require('node:path');
           const json = process.env.PROBE_REPORTER === 'json';
+          const report = join(process.env.RUNNER_TEMP ?? '', 'probe-report.json');
+          if (json && !process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is not set');
           const args = ['x', '--no-install', 'vitest', 'run', process.env.PROBE_TESTS,
             '--reporter', process.env.PROBE_REPORTER];
-          if (json) args.push('--outputFile=probe-report.json');
+          if (json) args.push(`--outputFile=${report}`);
           const run = spawnSync('bun', args, { stdio: 'inherit' });
           if (run.error) throw run.error;
           if (json) {
-            const report = JSON.parse(readFileSync('probe-report.json', 'utf8'));
-            const fileErrors = report.testResults.filter((file) => (file.message ?? '') !== '').length;
-            const tests = report.testResults.flatMap((file) =>
+            const results = JSON.parse(readFileSync(report, 'utf8'));
+            const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '').length;
+            const tests = results.testResults.flatMap((file) =>
               file.assertionResults.map((test) => ({ title: test.title, status: test.status })));
             console.log(['PROBE-RESULTS', JSON.stringify({ fileErrors, tests })].join(' '));
           }
