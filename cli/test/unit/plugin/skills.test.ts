@@ -616,6 +616,7 @@ describe("kit plugin skills: references", () => {
     plant(root, "AGENTS.md", "# Agents\n");
     const planted: ReadonlyArray<readonly [string, string]> = [
       [".agents/skills/demo/SKILL.md", "See AGENTS.md:42.\n"],
+      [".agents/skills/demo/notes/AGENTS.md", "See AGENTS.md:13.\n"],
       [".agents/skills/demo/references/note.md", "See AGENTS.md:7.\n"],
       [".agents/skills/demo/references/table.json", '{"see": "AGENTS.md:8"}\n'],
       [".agents/skills/demo/references/target/deep.md", "See AGENTS.md:11.\n"],
@@ -627,6 +628,7 @@ describe("kit plugin skills: references", () => {
     for (const [path, text] of planted) plant(root, path, text);
     expect(checkDurableAnchors(root)).toEqual([
       ".agents/skills/demo/SKILL.md:1: live line anchor `AGENTS.md:42`",
+      ".agents/skills/demo/notes/AGENTS.md:1: live line anchor `AGENTS.md:13`",
       ".agents/skills/demo/references/note.md:1: live line anchor `AGENTS.md:7`",
       ".agents/skills/demo/references/table.json:1: live line anchor `AGENTS.md:8`",
       ".agents/skills/demo/references/target/deep.md:1: live line anchor `AGENTS.md:11`",
@@ -671,10 +673,11 @@ describe("kit plugin skills: references", () => {
   it("fails an anchor to an extensionless file or with a dot part and passes a folder", () => {
     const root = copyFixture();
     plant(root, "tools/run", "#!/bin/sh\n");
+    plant(root, "4", "A file whose name is a number.\n");
     edit(
       root,
       skillFile("accessibility"),
-      (text) => `${text}\nSee tools/run:4, SoT:3, and tools/run/../gone:5.\n`,
+      (text) => `${text}\nSee tools/run:4:5, SoT:3, and tools/run/../gone:5.\n`,
     );
     const failures = checkDurableAnchors(root);
     expect(failures).toHaveLength(2);

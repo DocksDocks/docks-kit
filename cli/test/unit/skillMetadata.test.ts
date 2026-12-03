@@ -57,8 +57,19 @@ function sourceFileProblems(
       problems.push(
         `${field} ${JSON.stringify(entry)} is not a normalized repository-relative path`,
       );
-    } else if (!exists(entry)) {
-      problems.push(`${field} names ${entry}, which does not exist`);
+    } else {
+      // A lookup can throw, such as ENAMETOOLONG for a 256-byte component; the
+      // finding names the entry, and the later entries are still checked.
+      let found: boolean;
+      try {
+        found = exists(entry);
+      } catch (error) {
+        const reason =
+          error instanceof Error && "code" in error ? String(error.code) : String(error);
+        problems.push(`${field} names ${entry}, which the file system cannot look up (${reason})`);
+        continue;
+      }
+      if (!found) problems.push(`${field} names ${entry}, which does not exist`);
     }
   }
   return problems;
@@ -90,6 +101,8 @@ function sourceFileFindings(repoRoot: string): { findings: Array<string>; checke
 
 const SKILL = "demo/SKILL.md";
 const exists = (path: string): boolean => path === "a.ts" || path === "dir";
+/** One path component of 256 bytes, one byte over the common 255-byte limit. */
+const LONG = "x".repeat(256);
 
 const fixtures: Array<string> = [];
 
@@ -161,13 +174,21 @@ describe("skill source files", () => {
   it("names a project skill whose source file has a line range on disk", () => {
     const root = plantRoot({
       "a.ts": "export {};\n",
-      ".agents/skills/demo/SKILL.md":
-        "---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: '1-2'\n    - \"a\\0.ts\"\n---\n\n# Demo\n",
+      ".agents/skills/demo/SKILL.md": `---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: '1-2'\n    - ${LONG}\n    - "a\\0.ts"\n---\n\n# Demo\n`,
     });
-    expect(sourceFileFindings(root).findings).toEqual([
-      `.agents/skills/demo/SKILL.md: ${MAPPING_FINDING}`,
-      '.agents/skills/demo/SKILL.md: metadata.source_files[1] "a\\u0000.ts" is not a normalized repository-relative path',
-    ]);
+    const { findings } = sourceFileFindings(root);
+    expect(findings).toHaveLength(3);
+    expect(findings[0]).toBe(`.agents/skills/demo/SKILL.md: ${MAPPING_FINDING}`);
+    // The overlong entry gives a finding (a lookup error on a file system with a
+    // 255-byte component limit) instead of ending the check.
+    expect(
+      findings[1]?.startsWith(
+        `.agents/skills/demo/SKILL.md: metadata.source_files[1] names ${LONG}, which `,
+      ),
+    ).toBe(true);
+    expect(findings[2]).toBe(
+      '.agents/skills/demo/SKILL.md: metadata.source_files[2] "a\\u0000.ts" is not a normalized repository-relative path',
+    );
   });
 
   it("names a kit plugin skill whose source file has a line range on disk", () => {

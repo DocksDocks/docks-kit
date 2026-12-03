@@ -10,7 +10,6 @@ Per-finding reproduction is mandatory. Before any finding lands in the `#### Iss
 
 | Check | Rule |
 |---|---|
-| Symbolic links | Run first, before every other check: test each drafted file path and each folder in it with `[ -L ]`. A file with a symbolic link in any component is refused and gets no further check (no content, accuracy, anchor, or fact check) |
 | Frontmatter | valid YAML; `name` (lowercase+hyphens), quoted `description`, `user-invocable`, `metadata.pattern`, `source_files`, `updated` |
 | CSO | starts `Use when…`; ends with a `Not for …` clause; ≥5 project-specific identifiers; ≤1024 chars; no unquoted `: ` or `#` hazards |
 | Existing-skill cap | any ON-DISK skill whose parsed `description` >1024 chars that Phase 2a did NOT flag `rewrite-description` → **hard fail** (the agentskills.io specification caps `description` at 1024 chars, and a loader that validates against the specification rejects the skill) |

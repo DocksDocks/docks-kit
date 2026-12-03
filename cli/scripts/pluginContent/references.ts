@@ -137,28 +137,45 @@ const skillRoots = (root: string): ReadonlyArray<string> => [
 const linkFinding = (root: string, path: string): string =>
   `${shown(root, path)} is a symbolic link; skill folders hold regular files only`;
 
-/** A file below a skill root, with the root whose walk collected it. */
-interface SkillRootFile {
-  readonly skillRoot: string;
-  readonly file: string;
+/** The state of one skill root walk. */
+interface SkillRootWalk {
+  readonly root: string;
+  /** True for the kit plugin skill root, false for the project skill root. */
+  readonly kit: boolean;
+  readonly links: Array<string>;
+  /** The files that the anchor check reads; undefined for the link-only walk. */
+  readonly scan: Array<string> | undefined;
 }
 
 /**
- * Collect each regular file below `dir` into `files`, with no folder
- * exclusion. A symbolic link is a finding in `links` and is not followed.
+ * Walk each entry below `dir`, `level` folders below the skill root, with no
+ * folder exclusion. A symbolic link is a finding and is not followed. When the
+ * walk has a `scan` list, it collects each file in the anchor scope: each
+ * `AGENTS.md`, each file below `<skill>/references/`, each `.md` file of the
+ * kit skill root, and each project `<skill>/SKILL.md`.
  */
 function skillRootFiles(
-  root: string,
-  skillRoot: string,
+  walk: SkillRootWalk,
   dir: string,
-  files: Array<SkillRootFile>,
-  links: Array<string>,
+  level: number,
+  inReferences: boolean,
 ): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
-    if (entry.isSymbolicLink()) links.push(linkFinding(root, full));
-    else if (entry.isDirectory()) skillRootFiles(root, skillRoot, full, files, links);
-    else if (entry.isFile()) files.push({ skillRoot, file: full });
+    if (entry.isSymbolicLink()) {
+      walk.links.push(linkFinding(walk.root, full));
+    } else if (entry.isDirectory()) {
+      const references = inReferences || (level === 1 && entry.name === "references");
+      skillRootFiles(walk, full, level + 1, references);
+    } else if (
+      walk.scan !== undefined &&
+      entry.isFile() &&
+      (entry.name === "AGENTS.md" ||
+        inReferences ||
+        (walk.kit ? entry.name.endsWith(".md") : level === 1 && entry.name === "SKILL.md"))
+    ) {
+      walk.scan.push(full);
+    }
   }
 }
 
@@ -166,14 +183,12 @@ function skillRootFiles(
  * Enter each skill root from `root` one component at a time with `lstat`. A
  * component that is a symbolic link is a finding, and that root is not
  * entered; a missing component ends that root. Below an entered root,
- * `skillRootFiles` collects the files and the link findings.
+ * `skillRootFiles` reports each link and fills `scan` when it is given.
+ * Returns the link findings.
  */
-function walkSkillRoots(root: string): {
-  files: Array<SkillRootFile>;
-  links: Array<string>;
-} {
-  const files: Array<SkillRootFile> = [];
+function walkSkillRoots(root: string, scan?: Array<string>): Array<string> {
   const links: Array<string> = [];
+  const kitSkills = skillsDir(root);
   for (const skillRoot of skillRoots(root)) {
     let path = root;
     let entered = true;
@@ -186,14 +201,16 @@ function walkSkillRoots(root: string): {
         break;
       }
     }
-    if (entered) skillRootFiles(root, skillRoot, skillRoot, files, links);
+    if (entered) {
+      skillRootFiles({ root, kit: skillRoot === kitSkills, links, scan }, skillRoot, 0, false);
+    }
   }
-  return { files, links };
+  return links;
 }
 
 /** The sorted symbolic link findings at, below, or in the path to either skill root. */
 export function skillRootLinks(repoRoot: string): Array<string> {
-  return walkSkillRoots(resolve(repoRoot)).links.sort();
+  return walkSkillRoots(resolve(repoRoot)).sort();
 }
 
 const LINE_NUMBER = /:\d+/g;
@@ -238,23 +255,13 @@ function isFile(target: string): boolean {
 export function checkDurableAnchors(repoRoot: string): Array<string> {
   const root = resolve(repoRoot);
   const plugin = pluginDir(root);
-  const kitSkills = skillsDir(root);
   const roots = skillRoots(root);
-  const { files, links } = walkSkillRoots(root);
+  const inside: Array<string> = [];
+  const links = walkSkillRoots(root, inside);
   const outside = markdownFiles(root, new Set(roots)).filter((file) => {
     if (basename(file) === "AGENTS.md") return true;
     const path = relative(plugin, file);
     return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-  });
-  const inside = files.flatMap(({ skillRoot, file }) => {
-    const parts = relative(skillRoot, file).split(sep);
-    const read =
-      basename(file) === "AGENTS.md" ||
-      (parts.length >= 3 && parts[1] === "references") ||
-      (skillRoot === kitSkills
-        ? file.endsWith(".md")
-        : parts.length === 2 && parts[1] === "SKILL.md");
-    return read ? [file] : [];
   });
   const failures: Array<string> = [];
   for (const file of [...outside, ...inside].sort()) {

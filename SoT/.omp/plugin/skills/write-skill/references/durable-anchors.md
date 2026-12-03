@@ -27,7 +27,9 @@ against the commit it was written at.
 The test: *will anyone read this after the cited code has changed?* Yes → durable.
 A fenced code block that teaches a BAD example is exempt inside a durable doc.
 The exemption does not cover line anchors: a `path:NN` whose path has a `.` or `..` part, or
-names a file, is a live line anchor inside or outside a fence, and both scans flag it.
+names a file, is a live line anchor inside or outside a fence. The anchor scan of the
+Self-check block reads fenced text too, and the repository gate does the same for the files
+it covers.
 
 ## B. One fact, one home
 
