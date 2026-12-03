@@ -74,9 +74,9 @@ job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
 with `gh run rerun --job <databaseId>`, or several jobs with
 `gh run rerun <run-id> --failed`, which re-runs every failed job. A rejected
 request leaves the attempt number unchanged. Wait until a higher attempt
-finishes; when it left a leg out and every failed job of that attempt still
-qualifies, re-run that leg with `--job` and its saved ID; otherwise take the
-draft path.
+finishes; when it left a leg out, re-run that leg with `--job` and its saved
+ID only when a complete job read of that attempt shows that every failed job
+still qualifies.
 A re-run carries forward the result of each job that it does not select from
 the previous attempt, and **Full CI** accepts only `success`. So verify that
 the triggering actor of every attempt has push access. **Re-run all jobs** runs
