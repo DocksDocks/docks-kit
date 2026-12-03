@@ -166,7 +166,9 @@ it("the walk keeps each operand as written and refuses an empty, linked, or file
   expect(reads).toEqual([]);
 
   expect(await paths(["t/./a.test.ts"])).toEqual(["t/./a.test.ts"]);
-  expect(await paths(["t/"])).toEqual(["t/a.test.ts", "t/c.spec.mjs"]);
+  // A walked child path takes the platform separator; the output shows `/` on each platform.
+  const separator = process.platform === "win32" ? "\\" : "/";
+  expect(await paths(["t/"])).toEqual([`t${separator}a.test.ts`, `t${separator}c.spec.mjs`]);
   expect(reads).toEqual(["t"]);
 
   const platforms: ReadonlyArray<readonly [NodeJS.Platform, string]> = [

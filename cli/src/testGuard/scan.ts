@@ -14,6 +14,7 @@ import type {
   OptionalCallExpression,
   OptionalMemberExpression,
   Statement,
+  VariableDeclaration,
 } from "@babel/types";
 
 /** A form that the guard reports; an `unsupported test API` form names the module or the global after the colon. */
@@ -103,6 +104,7 @@ type RunnerApi =
   | "vitest test.for"
   | "vitest suite"
   | "vitest suite table"
+  | "vitest suite collector"
   | "vitest bench"
   | "bun test"
   | "bun test.each"
@@ -119,7 +121,9 @@ type ParameterRole =
   | { readonly kind: "row data" | "none" };
 
 /**
- * Where a registration takes its callback, by the overloads of its runner:
+ * Where a registration takes its callback, by the overloads of its runner. An inline function expression at
+ * argument 2, else at argument 3, is the callback whatever the options argument is (Bun `describe(fn)`: the only
+ * argument). Whether a registration with no spread argument shows a callback reads one position:
  * - `name first` (Vitest): `(name, fn?, timeout?)` or `(name, options, fn?)`: argument 2, or argument 3 when a third
  *   argument follows an object literal or the unbound `undefined` at argument 2.
  * - `bun test`: `(label, fn, options?)` or `(label, options, fn)`, where the options are an object or a timeout:
@@ -132,7 +136,7 @@ type CallbackPlace = "name first" | "bun test" | "bun describe";
  * A call of a runner API: a registration of a test or a suite; a condition, whose literal value can skip; data
  * (fixtures or table rows), which no callback role or options check reads; or another call (a hook, a fixture
  * override, or a saved benchmark), each function argument of which gets the parameter role. `returns` names the
- * runner API that the call gives; a registration gives none.
+ * runner API that the call gives, if any: a Vitest suite gives its collector, a test registration gives none.
  */
 type CallEntry =
   | {
@@ -140,6 +144,7 @@ type CallEntry =
       readonly registers: "test" | "suite";
       readonly callbacks: CallbackPlace;
       readonly parameters: ParameterRole;
+      readonly returns: RunnerApi | undefined;
     }
   | {
       readonly kind: "condition";
@@ -158,9 +163,9 @@ type Registration = Extract<CallEntry, { readonly kind: "registration" }>;
 /** A member of a runner API: a property that is a runner API (a modifier or a nested API), or a method. */
 type MemberEntry = { readonly property: RunnerApi } | { readonly method: CallEntry };
 
-/** A runner API: its own call and its members. */
+/** A runner API: its own call, if it can be called, and its members. */
 interface ApiEntry {
-  readonly call: CallEntry;
+  readonly call?: CallEntry;
   readonly members: Readonly<Record<string, MemberEntry>>;
 }
 
@@ -171,7 +176,8 @@ const registration = (
   registers: "test" | "suite",
   callbacks: CallbackPlace,
   parameters: ParameterRole,
-): Registration => ({ kind: "registration", registers, callbacks, parameters });
+  returns?: RunnerApi,
+): Registration => ({ kind: "registration", registers, callbacks, parameters, returns });
 
 const properties = (api: RunnerApi, names: ReadonlyArray<string>): Record<string, MemberEntry> =>
   Object.fromEntries(names.map((name) => [name, { property: api }]));
@@ -244,7 +250,12 @@ const RUNNER_TABLE: Readonly<Record<RunnerApi, ApiEntry>> = {
     members: {},
   },
   "vitest suite": {
-    call: registration("suite", "name first", { kind: "runner", index: 0, api: "vitest test" }),
+    call: registration(
+      "suite",
+      "name first",
+      { kind: "runner", index: 0, api: "vitest test" },
+      "vitest suite collector",
+    ),
     members: {
       ...properties("vitest suite", ["concurrent", "shuffle", "skip", "only", "todo"]),
       skipIf: condition("vitest suite", "truthy"),
@@ -254,6 +265,8 @@ const RUNNER_TABLE: Readonly<Record<RunnerApi, ApiEntry>> = {
     },
   },
   "vitest suite table": { call: registration("suite", "name first", ROW_DATA), members: {} },
+  // `SuiteCollector`, which a Vitest suite registration returns: its `test` member is a `TestAPI`.
+  "vitest suite collector": { members: { test: { property: "vitest test" } } },
   "vitest bench": {
     call: registration("test", "name first", NO_ROLE),
     members: { from: other(NO_ROLE), compare: other(NO_ROLE) },
@@ -341,6 +354,11 @@ type FunctionNode = Extract<
       | "ClassMethod"
       | "ClassPrivateMethod";
   }
+>;
+
+type FunctionExpressionNode = Extract<
+  Node,
+  { type: "FunctionExpression" | "ArrowFunctionExpression" }
 >;
 
 const isNode = (value: unknown): value is Node =>
@@ -746,13 +764,19 @@ class TestScan {
     return literalOnly ? "literal-only assertion" : undefined;
   }
 
+  /** The entry that a call reads at `state`: the call of a runner API or a method; none when the table names none. */
+  private static callEntry(state: ChainState): CallEntry | undefined {
+    if (state.kind === "api") return RUNNER_TABLE[state.api].call;
+    return state.kind === "method" ? state.call : undefined;
+  }
+
   /** The state of a runner chain after `link`, by the entries of `RUNNER_TABLE`. */
   private static next(state: ChainState, link: Link): ChainState {
     if (state.kind === "unresolved" || state.kind === "value") return state;
     if (link.kind === "call") {
-      const entry = state.kind === "api" ? RUNNER_TABLE[state.api].call : state.call;
-      const returns = entry.kind === "registration" ? undefined : entry.returns;
-      return returns === undefined ? VALUE : { kind: "api", api: returns };
+      const entry = TestScan.callEntry(state);
+      if (entry === undefined) return UNRESOLVED;
+      return entry.returns === undefined ? VALUE : { kind: "api", api: entry.returns };
     }
     if (state.kind === "method" || link.name === undefined) return UNRESOLVED;
     const entry = memberEntry(state.api, link.name);
@@ -764,87 +788,99 @@ class TestScan {
 
   /**
    * The forms of a runner chain at its root, and the modifier options at their objects. Each call reads the entry
-   * of its member path in `RUNNER_TABLE`; a call whose member path the table does not name is an `unclear member`,
-   * binds no callback role, and still has its options objects checked.
+   * of its member path in `RUNNER_TABLE`. A static member that the table does not name ends the reading of the chain
+   * without a finding; the options objects of each later call are still checked.
    */
   private runnerForms(root: Node, api: RunnerApi | undefined, links: ReadonlyArray<Link>): void {
     const forms = new Set<TestGuardForm>();
     const options: Array<ObjectExpression> = [];
     let state: ChainState = api === undefined ? UNRESOLVED : { kind: "api", api };
-    let last: { readonly entry: Registration; readonly args: ChainCall["arguments"] } | undefined;
+    let bodyless = false;
     for (const link of links) {
       if (link.kind === "member") {
         if (link.name === undefined) forms.add("unclear member");
         else if (link.name === "skip" || link.name === "todo") forms.add("unconditional skip");
         else if (link.name === "only") forms.add("focus mark");
       } else {
-        last = undefined;
-        if (state.kind === "unresolved") {
-          forms.add("unclear member");
-          options.push(...TestScan.modifierOptions(link.args));
-        } else if (state.kind !== "value") {
-          const entry = state.kind === "api" ? RUNNER_TABLE[state.api].call : state.call;
-          if (this.runnerCall(entry, link.args, options)) forms.add("unconditional skip");
-          if (entry.kind === "registration") last = { entry, args: link.args };
+        bodyless = false;
+        const entry = TestScan.callEntry(state);
+        // The arguments of `extend`, `scoped`, `each`, and `for` are fixtures and table rows.
+        if (entry?.kind !== "data") {
+          const args = link.args.map((arg) => unwrapType(arg));
+          for (const arg of args) {
+            if (arg.type === "ObjectExpression" && TestScan.holdsModifier(arg)) options.push(arg);
+          }
+          if (entry !== undefined) bodyless = this.runnerCall(entry, args, forms);
         }
       }
       state = TestScan.next(state, link);
     }
-    if (last !== undefined) {
-      const place = this.callbackOf(last.entry.callbacks, last.args);
-      if (place !== undefined && this.showsNoCallback(place.callback)) {
-        forms.add("unconditional skip");
-      }
-    }
+    if (bodyless) forms.add("unconditional skip");
     for (const form of forms) this.report(root, form);
     for (const option of options) this.report(option, "modifier option");
   }
 
   /**
-   * Read one call of a runner API: give its callbacks their parameter role and collect the modifier options of a
-   * registration. True when the call is a condition whose literal value skips.
+   * Read one call of a runner API on its arguments, unwrapped from type-only syntax: give its callbacks their
+   * parameter role, and add the skip of a literal condition. True for a registration that shows no callback.
    */
   private runnerCall(
     entry: CallEntry,
-    args: ChainCall["arguments"],
-    options: Array<ObjectExpression>,
+    args: ReadonlyArray<Node>,
+    forms: Set<TestGuardForm>,
   ): boolean {
     switch (entry.kind) {
       case "condition": {
         const [first] = args;
         const value =
           first === undefined || first.type === "SpreadElement" ? undefined : this.literal(first);
-        if (value === undefined || entry.skipsWhen === undefined) return false;
-        return entry.skipsWhen === "truthy" ? Boolean(value.value) : !value.value;
+        if (value === undefined) return false;
+        if (
+          (entry.skipsWhen === "truthy" && Boolean(value.value)) ||
+          (entry.skipsWhen === "falsy" && !value.value)
+        ) {
+          forms.add("unconditional skip");
+        }
+        return false;
       }
       case "data":
         return false;
-      case "registration": {
-        options.push(...TestScan.modifierOptions(args));
-        const place = this.callbackOf(entry.callbacks, args);
-        if (place?.callback !== undefined) this.setRole(place.callback, entry.parameters);
-        return false;
-      }
       case "other":
-        for (const arg of args) this.setRole(unwrapType(arg), entry.parameters);
+        for (const arg of args) {
+          if (arg.type === "ArrowFunctionExpression" || arg.type === "FunctionExpression") {
+            this.roles.set(arg, entry.parameters);
+          }
+        }
         return false;
+      case "registration": {
+        const spread = args.findIndex((arg) => arg.type === "SpreadElement");
+        const callback = TestScan.inlineCallback(entry.callbacks, args, spread);
+        if (callback !== undefined) this.roles.set(callback, entry.parameters);
+        // A spread argument hides the callback position, so the registration is left to review.
+        return (
+          spread === -1 && this.showsNoCallback(args[this.callbackIndex(entry.callbacks, args)])
+        );
+      }
     }
   }
 
-  private setRole(node: Node, role: ParameterRole): void {
-    if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
-      this.roles.set(node, role);
+  /**
+   * The inline callback of a registration: a function expression at argument 2, else at argument 3 (Bun
+   * `describe(fn)`: the only argument), before any spread argument and whatever the options argument is.
+   */
+  private static inlineCallback(
+    place: CallbackPlace,
+    args: ReadonlyArray<Node>,
+    spread: number,
+  ): FunctionExpressionNode | undefined {
+    const first = place === "bun describe" && args.length === 1 ? 0 : 1;
+    const last = place === "bun describe" ? first : 2;
+    for (let index = first; index <= last; index += 1) {
+      if (spread !== -1 && spread <= index) return undefined;
+      const arg = args[index];
+      if (arg?.type === "ArrowFunctionExpression" || arg?.type === "FunctionExpression") return arg;
     }
-  }
-
-  /** The object literal arguments that hold a modifier key. */
-  private static modifierOptions(args: ChainCall["arguments"]): ReadonlyArray<ObjectExpression> {
-    const objects: Array<ObjectExpression> = [];
-    for (const arg of args) {
-      const inner = unwrapType(arg);
-      if (inner.type === "ObjectExpression" && TestScan.holdsModifier(inner)) objects.push(inner);
-    }
-    return objects;
+    return undefined;
   }
 
   /** An options object that holds a `skip`, `only`, or `todo` key, a spread, or a computed key. */
@@ -864,33 +900,19 @@ class TestScan {
   }
 
   /**
-   * The argument at the callback position of a registration, unwrapped from type-only syntax, by the overloads of
-   * its runner (`CallbackPlace`); undefined as the callback when the call has no argument there. A call with a spread
-   * argument has no known position and is left to review.
+   * The callback position of a registration with no spread argument, for the bodyless check, by the overloads of
+   * its runner (`CallbackPlace`).
    */
-  private callbackOf(
-    place: CallbackPlace,
-    rawArgs: ChainCall["arguments"],
-  ): { readonly callback: Node | undefined } | undefined {
-    if (rawArgs.some((arg) => arg.type === "SpreadElement")) return undefined;
-    const args = rawArgs.map((arg) => unwrapType(arg));
+  private callbackIndex(place: CallbackPlace, args: ReadonlyArray<Node>): number {
     const second = args[1];
-    const third = args.length > 2;
-    let index = 1;
-    if (place === "bun describe" && args.length === 1) index = 0;
-    if (place === "bun test" && third && this.showsNoCallback(second)) index = 2;
-    if (
-      place === "name first" &&
-      third &&
-      second !== undefined &&
-      (second.type === "ObjectExpression" ||
-        (second.type === "Identifier" &&
-          second.name === "undefined" &&
-          this.lookup("undefined") === undefined))
-    ) {
-      index = 2;
-    }
-    return { callback: args[index] };
+    if (place === "bun describe") return args.length === 1 ? 0 : 1;
+    if (second === undefined || args.length < 3) return 1;
+    if (place === "bun test") return this.showsNoCallback(second) ? 2 : 1;
+    const unboundUndefined =
+      second.type === "Identifier" &&
+      second.name === "undefined" &&
+      this.lookup("undefined") === undefined;
+    return second.type === "ObjectExpression" || unboundUndefined ? 2 : 1;
   }
 
   /** The findings of the chain that ends at `node`. */
@@ -923,10 +945,12 @@ class TestScan {
 
   /**
    * The runner binding of a variable whose initializer is a runner chain: the API that the chain gives, none when
-   * the table does not name it. A chain that gives a value, such as a registration, binds no runner.
+   * the table does not name it. A chain that gives a value, such as a test registration, binds no runner, and so
+   * does a chain whose root name is `hidden`.
    */
-  private runnerBinding(init: Node): Binding | undefined {
+  private runnerBinding(init: Node, hidden?: ReadonlySet<string>): Binding | undefined {
     const { root, links } = TestScan.chainOf(init);
+    if (root.type === "Identifier" && hidden?.has(root.name)) return undefined;
     const chain = this.resolve(root, links);
     if (chain?.kind !== "runner") return undefined;
     let state: ChainState = chain.api === undefined ? UNRESOLVED : { kind: "api", api: chain.api };
@@ -939,17 +963,43 @@ class TestScan {
    * Bind each `const`, `let`, or `var` of a statement list whose initializer is a runner chain before any body of
    * the scope is walked: a runner calls a suite factory after the module has loaded. Each lexical scope runs it on
    * its own statements: the program, a block, the cases of a switch, a function body, a namespace, a static block.
+   * A scope that owns `var` names (`varScope`) also binds the `var`s of its unconditional nested blocks.
    */
-  private bindRunnerConstants(statements: ReadonlyArray<Statement>): void {
+  private bindRunnerConstants(statements: ReadonlyArray<Statement>, varScope: boolean): void {
     for (const statement of statements) {
+      if (varScope && statement.type === "BlockStatement") {
+        this.bindNestedVars(statement.body, new Set(blockNames(statement.body)));
+        continue;
+      }
       const declaration =
         statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      if (declaration?.type !== "VariableDeclaration") continue;
-      for (const declarator of declaration.declarations) {
-        if (declarator.id.type !== "Identifier" || !declarator.init) continue;
-        const binding = this.runnerBinding(declarator.init);
-        if (binding !== undefined) this.rebind(declarator.id.name, binding);
+      if (declaration?.type === "VariableDeclaration") this.bindDeclarators(declaration);
+    }
+  }
+
+  /**
+   * Bind each `var` of the unconditional nested blocks of a `var` scope. A name that one of those blocks declares
+   * hides the outer binding there, so an initializer that starts at it waits for the walk of its block.
+   */
+  private bindNestedVars(statements: ReadonlyArray<Statement>, hidden: ReadonlySet<string>): void {
+    for (const statement of statements) {
+      if (statement.type === "BlockStatement") {
+        const names = blockNames(statement.body);
+        this.bindNestedVars(
+          statement.body,
+          names.length === 0 ? hidden : new Set([...hidden, ...names]),
+        );
+      } else if (statement.type === "VariableDeclaration" && statement.kind === "var") {
+        this.bindDeclarators(statement, hidden);
       }
+    }
+  }
+
+  private bindDeclarators(declaration: VariableDeclaration, hidden?: ReadonlySet<string>): void {
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type !== "Identifier" || !declarator.init) continue;
+      const binding = this.runnerBinding(declarator.init, hidden);
+      if (binding !== undefined) this.rebind(declarator.id.name, binding);
     }
   }
 
@@ -1037,7 +1087,7 @@ class TestScan {
       const body = fn.body;
       if (body.type === "BlockStatement") {
         this.declare([...varNames(body), ...blockNames(body.body)]);
-        this.bindRunnerConstants(body.body);
+        this.bindRunnerConstants(body.body, true);
         for (const statement of body.body) this.walk(statement);
       } else {
         this.walk(body);
@@ -1055,7 +1105,7 @@ class TestScan {
         this.inScope([], () => {
           this.imports(node.body);
           this.declare([...blockNames(node.body), ...varNames(node)]);
-          this.bindRunnerConstants(node.body);
+          this.bindRunnerConstants(node.body, true);
           for (const statement of node.body) this.walk(statement);
         });
         return;
@@ -1066,7 +1116,7 @@ class TestScan {
         // A static block and a TypeScript namespace body hold their own `var` names.
         const own = node.type === "BlockStatement" ? names : [...names, ...varNames(node)];
         this.inScope(own, () => {
-          this.bindRunnerConstants(node.body);
+          this.bindRunnerConstants(node.body, node.type !== "BlockStatement");
           for (const statement of node.body) this.walk(statement);
         });
         return;
@@ -1089,7 +1139,7 @@ class TestScan {
         this.walk(node.discriminant);
         const statements = node.cases.flatMap((switchCase) => switchCase.consequent);
         this.inScope(blockNames(statements), () => {
-          this.bindRunnerConstants(statements);
+          this.bindRunnerConstants(statements, false);
           for (const switchCase of node.cases) this.walk(switchCase);
         });
         return;

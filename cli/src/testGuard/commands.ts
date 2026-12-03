@@ -80,11 +80,14 @@ function folderBase(path: string): string {
   }
 }
 
-/** A child path; a root or a Windows drive-relative `D:` takes the name with no separator, as the system does. */
+/**
+ * A child path with the platform separator (`\` on Windows, which a verbatim `\\?\` path needs; the output turns it
+ * into `/`). A root or a Windows drive-relative `D:` takes the name with no separator, as the system does.
+ */
 const joinPath = (folder: string, name: string): string =>
   isSeparator(folder.at(-1)) || (isWindows() && /^[A-Za-z]:$/.test(folder))
     ? `${folder}${name}`
-    : `${folder}/${name}`;
+    : `${folder}${isWindows() ? "\\" : "/"}${name}`;
 
 /** Whether the folder that `base` resolves to is a `__tests__` folder or lies in one. */
 const resolvesUnderTests = (base: string): boolean =>

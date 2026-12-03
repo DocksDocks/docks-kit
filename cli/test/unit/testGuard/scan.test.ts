@@ -106,6 +106,13 @@ it("refuses each form that guards no defect, at the position of its root name", 
     ],
     [{ lines: ['test.describe("g", (t) => t.only("a", f))'] }, found(3, 27, focus)],
     [{ lines: ["(expect<number>)(1).toBe(1)"] }, found(3, 2, literal)],
+    [{ lines: ['test.describe("g", opts, (t) => t.only("a", f))'] }, found(3, 33, focus)],
+    [{ lines: ['test("a", opts, ({ expect }) => expect(1).toBe(1))'] }, found(3, 33, literal)],
+    [
+      { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
+      found(3, 21, focus),
+    ],
+    [{ lines: ['describe("g", f).test.skipIf(true)("a", f)'] }, found(3, 1, skip)],
     [{ lines: ['namespace N { var it = f; } it.only("a", f);'] }, found(3, 29, focus)],
     [{ lines: ['it("a", ({ ["expect"]: e }) => e(1).toBe(1));'] }, found(3, 32, literal)],
     [{ lines: ["expect({ 1n: true }).toEqual({ 1n: true })"] }, found(3, 1, literal)],
@@ -146,6 +153,7 @@ it("passes each form whose effect depends on the code or the environment", () =>
         'bd(() => { bt("a", f); });',
       ],
     },
+    { lines: ["test.toString()"] },
     { lines: ['import type { TestContext } from "node:test";'] },
   ];
   expect(scanRows(rows)).toEqual(
