@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.7: tidy keeps a scratch entry whose check gives ENOTDIR
+
+### Fixed
+
+- `docks-kit tidy --apply`: when the scratch root becomes a regular file after
+  the plan, apply keeps the entry with
+  `kept scratch <path>: cannot check <path>: ENOTDIR`; `does not exist` is for
+  a missing entry only.
+
 ## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
 
 ### Fixed
