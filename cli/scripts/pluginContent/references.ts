@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findSkillFiles, pluginDir, skillsDir } from "../../src/skills/frontmatter.ts";
 
 /**
@@ -137,21 +137,28 @@ const skillRoots = (root: string): ReadonlyArray<string> => [
 const linkFinding = (root: string, path: string): string =>
   `${shown(root, path)} is a symbolic link; skill folders hold regular files only`;
 
+/** A file below a skill root, with the root whose walk collected it. */
+interface SkillRootFile {
+  readonly skillRoot: string;
+  readonly file: string;
+}
+
 /**
  * Collect each regular file below `dir` into `files`, with no folder
  * exclusion. A symbolic link is a finding in `links` and is not followed.
  */
 function skillRootFiles(
   root: string,
+  skillRoot: string,
   dir: string,
-  files: Array<string>,
+  files: Array<SkillRootFile>,
   links: Array<string>,
 ): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isSymbolicLink()) links.push(linkFinding(root, full));
-    else if (entry.isDirectory()) skillRootFiles(root, full, files, links);
-    else if (entry.isFile()) files.push(full);
+    else if (entry.isDirectory()) skillRootFiles(root, skillRoot, full, files, links);
+    else if (entry.isFile()) files.push({ skillRoot, file: full });
   }
 }
 
@@ -161,8 +168,11 @@ function skillRootFiles(
  * entered; a missing component ends that root. Below an entered root,
  * `skillRootFiles` collects the files and the link findings.
  */
-function walkSkillRoots(root: string): { files: Array<string>; links: Array<string> } {
-  const files: Array<string> = [];
+function walkSkillRoots(root: string): {
+  files: Array<SkillRootFile>;
+  links: Array<string>;
+} {
+  const files: Array<SkillRootFile> = [];
   const links: Array<string> = [];
   for (const skillRoot of skillRoots(root)) {
     let path = root;
@@ -176,7 +186,7 @@ function walkSkillRoots(root: string): { files: Array<string>; links: Array<stri
         break;
       }
     }
-    if (entered) skillRootFiles(root, skillRoot, files, links);
+    if (entered) skillRootFiles(root, skillRoot, skillRoot, files, links);
   }
   return { files, links };
 }
@@ -186,7 +196,26 @@ export function skillRootLinks(repoRoot: string): Array<string> {
   return walkSkillRoots(resolve(repoRoot)).links.sort();
 }
 
-const ANCHOR = /[A-Za-z0-9_./-]+:\d+/g;
+const LINE_NUMBER = /:\d+/g;
+const PATH_CHAR = /[A-Za-z0-9_./-]/;
+
+/**
+ * Each `path:line` anchor of `line`, as `/[A-Za-z0-9_./-]+:\d+/g` matches
+ * them, in linear time: find each `:<digits>` once, then scan back over the
+ * path characters before it, down to the end of the previous anchor.
+ */
+function lineAnchors(line: string): Array<string> {
+  const anchors: Array<string> = [];
+  let floor = 0;
+  for (const match of line.matchAll(LINE_NUMBER)) {
+    let start = match.index;
+    while (start > floor && PATH_CHAR.test(line.charAt(start - 1))) start -= 1;
+    if (start === match.index) continue;
+    floor = match.index + match[0].length;
+    anchors.push(line.slice(start, floor));
+  }
+  return anchors;
+}
 
 /** True when `target` names a regular file; any lookup error is no file. */
 function isFile(target: string): boolean {
@@ -212,23 +241,26 @@ export function checkDurableAnchors(repoRoot: string): Array<string> {
   const kitSkills = skillsDir(root);
   const roots = skillRoots(root);
   const { files, links } = walkSkillRoots(root);
-  const outside = markdownFiles(root, new Set(roots)).filter(
-    (file) => basename(file) === "AGENTS.md" || !relative(plugin, file).startsWith(".."),
-  );
-  const inside = files.filter((file) => {
+  const outside = markdownFiles(root, new Set(roots)).filter((file) => {
     if (basename(file) === "AGENTS.md") return true;
-    const skillRoot = roots.find((candidate) => !relative(candidate, file).startsWith(".."));
-    if (skillRoot === undefined) return false;
+    const path = relative(plugin, file);
+    return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  });
+  const inside = files.flatMap(({ skillRoot, file }) => {
     const parts = relative(skillRoot, file).split(sep);
-    if (parts.length >= 3 && parts[1] === "references") return true;
-    if (skillRoot === kitSkills) return file.endsWith(".md");
-    return parts.length === 2 && parts[1] === "SKILL.md";
+    const read =
+      basename(file) === "AGENTS.md" ||
+      (parts.length >= 3 && parts[1] === "references") ||
+      (skillRoot === kitSkills
+        ? file.endsWith(".md")
+        : parts.length === 2 && parts[1] === "SKILL.md");
+    return read ? [file] : [];
   });
   const failures: Array<string> = [];
   for (const file of [...outside, ...inside].sort()) {
     const lines = readFileSync(file, "utf8").split("\n");
     for (const [index, line] of lines.entries()) {
-      for (const hit of line.match(ANCHOR) ?? []) {
+      for (const hit of lineAnchors(line)) {
         const path = hit.slice(0, hit.lastIndexOf(":"));
         const live =
           path.split("/").some((part) => part === "." || part === "..") ||

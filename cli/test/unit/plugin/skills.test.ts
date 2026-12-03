@@ -592,6 +592,10 @@ describe("kit plugin skills: references", () => {
     expect(checkDurableAnchors(root)).toEqual([]);
     edit(root, skillFile("accessibility"), (text) => `${text}\nSee AGENTS.md:42.\n`);
     expectFailure(checkDurableAnchors(root), skillFile("accessibility"), "`AGENTS.md:42`");
+    for (const file of [`${config.pluginDir}/..notes.md`, `${SKILLS}/..notes.md`]) {
+      plant(root, file, "See AGENTS.md:7.\n");
+      expectFailure(checkDurableAnchors(root), file, "`AGENTS.md:7`");
+    }
   });
 
   it("fails an anchor in an AGENTS.md node and skips the folders the guard skips", () => {
@@ -642,7 +646,7 @@ describe("kit plugin skills: references", () => {
       join(root, "outside/secret.md"),
       join(root, `${SKILLS}/accessibility/references/linked.md`),
     );
-    symlinkSync("accessibility", join(root, `${SKILLS}/linked-skill`));
+    symlinkSync(join(root, "outside/agents/skills/demo"), join(root, `${SKILLS}/linked-skill`));
     const links = [
       ".agents is a symbolic link; skill folders hold regular files only",
       `${SKILLS}/accessibility/references/linked.md is a symbolic link; skill folders hold regular files only`,
@@ -670,12 +674,12 @@ describe("kit plugin skills: references", () => {
     edit(
       root,
       skillFile("accessibility"),
-      (text) => `${text}\nSee tools/run:4, SoT:3, and tools/run/../run:5.\n`,
+      (text) => `${text}\nSee tools/run:4, SoT:3, and tools/run/../gone:5.\n`,
     );
     const failures = checkDurableAnchors(root);
     expect(failures).toHaveLength(2);
     expectFailure(failures, skillFile("accessibility"), "`tools/run:4`");
-    expectFailure(failures, skillFile("accessibility"), "`tools/run/../run:5`");
+    expectFailure(failures, skillFile("accessibility"), "`tools/run/../gone:5`");
   });
 });
 

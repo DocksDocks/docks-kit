@@ -26,6 +26,8 @@ against the commit it was written at.
 
 The test: *will anyone read this after the cited code has changed?* Yes → durable.
 A fenced code block that teaches a BAD example is exempt inside a durable doc.
+The exemption does not cover line anchors: a `path:NN` whose path has a `.` or `..` part, or
+names a file, is a live line anchor inside or outside a fence, and both scans flag it.
 
 ## B. One fact, one home
 
@@ -135,7 +137,7 @@ Before shipping a durable doc, run the block below from the repository root with
 a fictional example path without a `.` or `..` part is fine. Time words flag point-in-time phrasing:
 
 ```bash
-f="$1"; d=$(dirname -- "$f"); x="${f%/}"
+f="$1"; x="${f%/}"; case "$f" in */*) d="${f%/*}" ;; *) d=. ;; esac
 while :; do
   if [ -L "$x" ]; then echo "refused: $x is a symbolic link; skill folders hold regular files only"; exit 1; fi
   case "$x" in */*) x="${x%/*}" ;; *) break ;; esac
@@ -149,6 +151,10 @@ LC_ALL=C grep -anoE '[A-Za-z0-9_./-]+:[0-9]+' < "$f" | while IFS=: read -r n p l
 done
 grep -niE '\b(currently|as of|now has|recently)\b' < "$f"   # rewrite each hit (rule C)
 ```
+
+To run the block, save it to a file such as `anchor-check.sh`, load it with
+`block=$(cat anchor-check.sh)`, and pass the doc path as one quoted argument:
+`bash -c "$block" _ 'docs/guide.md'`. The `<doc.md>` above names that argument; it is not shell syntax.
 
 Then read each number, version, and list in the doc: it needs a `verify:` cue, a rule that
 produces it, an owning file it points to, or a check that compares it with disk. Leave

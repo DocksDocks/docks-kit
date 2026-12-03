@@ -27,10 +27,15 @@ function entryKind(entry: unknown): string {
   return `a ${typeof entry}`;
 }
 
-/** True when a path is relative, uses `/` only, and has no empty, `.`, or `..` part. */
+/**
+ * True when a path is relative, uses `/` only, holds no NUL byte, and has no
+ * empty, `.`, or `..` part. A NUL byte makes a file system lookup throw, so
+ * this check runs before the lookup.
+ */
 const isNormalized = (path: string): boolean =>
   !path.startsWith("/") &&
   !path.includes("\\") &&
+  !path.includes("\0") &&
   path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
 /** The problems of one `metadata.source_files` value of `skill`. */
@@ -49,7 +54,9 @@ function sourceFileProblems(
         `${field} must be a path string, not ${entryKind(entry)}; cite the path with no line range`,
       );
     } else if (!isNormalized(entry)) {
-      problems.push(`${field} "${entry}" is not a normalized repository-relative path`);
+      problems.push(
+        `${field} ${JSON.stringify(entry)} is not a normalized repository-relative path`,
+      );
     } else if (!exists(entry)) {
       problems.push(`${field} names ${entry}, which does not exist`);
     }
@@ -155,10 +162,11 @@ describe("skill source files", () => {
     const root = plantRoot({
       "a.ts": "export {};\n",
       ".agents/skills/demo/SKILL.md":
-        "---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: '1-2'\n---\n\n# Demo\n",
+        "---\nname: demo\ndescription: Demo.\nmetadata:\n  source_files:\n    - path: a.ts\n      lines: '1-2'\n    - \"a\\0.ts\"\n---\n\n# Demo\n",
     });
     expect(sourceFileFindings(root).findings).toEqual([
       `.agents/skills/demo/SKILL.md: ${MAPPING_FINDING}`,
+      '.agents/skills/demo/SKILL.md: metadata.source_files[1] "a\\u0000.ts" is not a normalized repository-relative path',
     ]);
   });
 
