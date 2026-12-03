@@ -57,19 +57,21 @@
 // that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
 // of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
-// The real path of the checkout, the scratch base below the home folder (checked before `docks-kit scratch new` makes
-// a folder in it), and the new scratch root must hold only `/` and the POSIX portable file name characters
-// (PORTABLE_PATH); else capture stops, and it removes a scratch root that it made.
+// The real path of the checkout, the home folder (the real path of HOME, which capture gives redact.mjs as `--home`),
+// the scratch base below it (checked before `docks-kit scratch new` makes a folder in it), and the new scratch root
+// must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH); else capture stops, and it removes a
+// scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
-// each process that it started. A stop recorded before the final check leaves no `--out`; a signal after that check
-// does not stop the copy, so an exit with 128 plus a signal number does not prove that there is no `--out`. Two
-// limits remain: a startup command that stalls, such as a Git command of `prepare.mjs`, delays the end of the worker
-// until it ends, and the removal of the scratch root can start while a sandbox process still ends. The script removes
-// the scratch root at the end, also after a stop; the removal runs in its own session, and the signal handlers stay
-// until it ends. When the removal fails, the script prints `capture: could not remove <root>: <reason>` and exits 1,
-// or 128 plus the number of the signal after a stop.
+// each process that it started. Ctrl+C also sends SIGINT to the redaction (one process group), which can end it in
+// its write; capture waits for its exit in each case. A stop recorded before the final check leaves no `--out`; a
+// signal after that check does not stop the copy, so an exit with 128 plus a signal number does not prove that there
+// is no `--out`. Two limits remain: a startup command that stalls, such as a Git command of `prepare.mjs`, delays the
+// end of the worker until it ends, and the removal of the scratch root can start while a sandbox process still ends.
+// The script removes the scratch root at the end, also after a stop; the removal runs in its own session, and the
+// signal handlers stay until it ends. When the removal fails, the script prints
+// `capture: could not remove <root>: <reason>` and exits 1, or 128 plus the number of the signal after a stop.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -138,12 +140,23 @@ function usageText() {
 // ---------- parent ----------
 
 /**
- * The folder below which `docks-kit scratch new` makes its folder (scratchRoot of cli/src/engine-native/scratch.ts,
- * with the home folder of engineHome of cli/src/engine-native/home.ts), and the real path of its longest part that
- * exists.
+ * The home folder of `docks-kit scratch new` (engineHome of cli/src/engine-native/home.ts) as a real path, so a
+ * trailing `/` or a symbolic link goes; capture checks it and gives that same path to redact.mjs as `--home`.
  */
-function scratchBase() {
+function homeFolder() {
   const home = process.env.HOME || os.homedir();
+  try {
+    return fs.realpathSync(home);
+  } catch (error) {
+    return fail(`the home folder ${JSON.stringify(home)} has no real path (${error.code})`);
+  }
+}
+
+/**
+ * The folder below the real home folder `home` in which `docks-kit scratch new` makes its folder (scratchRoot of
+ * cli/src/engine-native/scratch.ts), and the real path of its longest part that exists.
+ */
+function scratchBase(home) {
   const base = `${home}/.cache/docks-kit/scratch`;
   let existing = base;
   while (!fs.existsSync(existing)) existing = path.dirname(existing);
@@ -337,8 +350,10 @@ async function parent(values) {
   if (hasDotPart(out)) fail(`--out ${out} has a . or .. part; name the path without them`);
   const outDir = outputPath(path.resolve(out));
   if (!PORTABLE_PATH.test(CHECKOUT)) fail(`the checkout ${JSON.stringify(CHECKOUT)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
+  const home = homeFolder();
+  if (!PORTABLE_PATH.test(home)) fail(`the home folder ${JSON.stringify(home)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
   // Before docks-kit scratch new makes a folder, so such a base leaves nothing behind.
-  for (const base of scratchBase()) {
+  for (const base of scratchBase(home)) {
     if (!PORTABLE_PATH.test(base)) fail(`the scratch base ${JSON.stringify(base)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
   }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
@@ -365,7 +380,7 @@ async function parent(values) {
       if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);
       if (stop.signal === null && status === 0) {
         // Each element is one argument of redact.mjs.
-        const options = ['--checkout', CHECKOUT, '--scratch', root];
+        const options = ['--checkout', CHECKOUT, '--scratch', root, '--home', home];
         console.log(`redact: ${JSON.stringify(options)}`);
         checkStaged(stage);
         const seams = captureSeams(stage, path.join(root, REDACTED_DIR), outDir, options);

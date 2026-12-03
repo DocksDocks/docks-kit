@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished, test } from 'vitest';
@@ -122,8 +123,10 @@ test('capture publishes only the six checked redacted copies, byte for byte, and
     put(stage, 'extra/x.bin', 'extra\n');
     fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify({ type: 'custom', id: `see ${CHECKOUT}.` })}\n`);
   });
-  const { code, stdout, stderr } = await runCapture(setup);
+  // A home folder with a trailing `/`: capture checks its real path and gives that path to redact.mjs as `--home`.
+  const { code, stdout, stderr } = await runCapture(setup, { HOME: `${os.homedir()}/` });
   assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.ok(stdout.includes(`,"--home",${JSON.stringify(fs.realpathSync(os.homedir()))}]\n`), stdout);
   assert.equal(fs.statSync(setup.out).mode & 0o777, 0o700);
   assert.deepEqual(entries(setup.out), [...NAMES, 'PinRaise194'].sort());
   // Each published file holds the bytes that capture checked, as its `checked <name> sha256 <hex>` line gives them.
@@ -239,21 +242,33 @@ test('capture refuses an --out path whose folder path holds a symbolic link', as
   assert.ok(looped.stderr.includes(`another user can change the folder ${loop} of --out`), looped.stderr);
 });
 
-test('capture refuses a scratch base with a character that is not portable and makes no folder', async () => {
+test('capture refuses a home folder or a scratch base with a character that is not portable and makes no folder', async () => {
   const setup = captureSetup();
-  // docks-kit scratch new makes the scratch root below the home folder: a space, a colon, and a new line.
-  for (const name of ['my home', 'team:lab', 'new\nline']) {
-    const home = path.join(path.dirname(setup.out), name);
-    fs.mkdirSync(home, { mode: 0o700 });
+  const parent = path.dirname(setup.out);
+  /** Runs capture with the home folder `home`, and checks that it stops with `problem` and makes no folder. */
+  const refused = async (home, problem) => {
     const { code, stdout, stderr } = await runCapture(setup, { HOME: home });
     assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-    const base = JSON.stringify(`${home}/.cache/docks-kit/scratch`);
-    assert.ok(stderr.includes(`capture: the scratch base ${base} holds a character other than a letter`), stderr);
+    assert.ok(stderr.includes(`capture: ${problem} holds a character other than a letter`), stderr);
     assert.equal(fs.existsSync(setup.out), false);
     assert.equal(fs.existsSync(setup.rootFile), false);
+  };
+  // docks-kit scratch new makes the scratch root below the home folder: a space, a colon, and a new line.
+  for (const name of ['my home', 'team:lab', 'new\nline']) {
+    const home = path.join(parent, name);
+    fs.mkdirSync(home, { mode: 0o700 });
+    await refused(home, `the home folder ${JSON.stringify(fs.realpathSync(home))}`);
     // Bun can make its own folder in the home folder; the scratch base stays absent.
     assert.equal(fs.existsSync(path.join(home, '.cache')), false);
   }
+  // A portable home folder whose `.cache` is a link to a folder with a space: the real path of the base is checked.
+  const plain = path.join(parent, 'plain');
+  const spaced = path.join(parent, 'my cache');
+  fs.mkdirSync(plain, { mode: 0o700 });
+  fs.mkdirSync(spaced, { mode: 0o700 });
+  fs.symlinkSync(spaced, path.join(plain, '.cache'));
+  await refused(plain, `the scratch base ${JSON.stringify(fs.realpathSync(spaced))}`);
+  assert.deepEqual(fs.readdirSync(spaced), []);
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -570,17 +585,42 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   assert.equal(fs.existsSync(path.join(dir, 'dotted.jsonl')), false);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'real')), []);
 
-  // The walk judges each part before it reads the next: a folder that cannot be searched (mode 0000) gives a
-  // refusal for the part below it, not an EACCES error.
+  // The walk judges each part before it reads the next: a non-sticky folder that its group can write and that has no
+  // search bit (mode 0020) is refused by name, not its child, also for a caller that can search any folder.
+  const unsafe = path.join(dir, 'unsafe');
+  fs.mkdirSync(path.join(unsafe, 'sub'), { recursive: true });
+  fs.chmodSync(unsafe, 0o020);
+  const unsafeOut = path.join(unsafe, 'sub', 'out.jsonl');
+  const nested = spawnSync(BUN_RUNTIME, [REDACT, input, unsafeOut], { encoding: 'utf8' });
+  fs.chmodSync(unsafe, 0o700);
+  assert.equal(nested.status, 2, nested.stderr);
+  assert.equal(
+    nested.stderr,
+    `redact.mjs: another user can change the folder ${unsafe} of ${unsafeOut}, or it is no folder; name an output ` +
+      'path whose folders belong to root or to you and are not writable by their group or by others, or have the ' +
+      'sticky bit\n',
+  );
+  assert.deepEqual(fs.readdirSync(path.join(unsafe, 'sub')), []);
+
+  // A part that cannot be read (below a 0000 folder) is refused by name, not an EACCES error. A caller that can search
+  // a 0000 folder (CAP_DAC_OVERRIDE, such as root in a container) skips this part: the redactor would read the part.
   const locked = path.join(dir, 'locked');
   fs.mkdirSync(path.join(locked, 'sub'), { recursive: true });
   fs.chmodSync(locked, 0o000);
+  let searchable = true;
+  try {
+    fs.statSync(path.join(locked, 'sub'));
+  } catch {
+    searchable = false;
+  }
   const lockedOut = path.join(locked, 'sub', 'out.jsonl');
-  const unreadable = spawnSync(BUN_RUNTIME, [REDACT, input, lockedOut], { encoding: 'utf8' });
+  const unreadable = searchable ? undefined : spawnSync(BUN_RUNTIME, [REDACT, input, lockedOut], { encoding: 'utf8' });
   fs.chmodSync(locked, 0o700);
-  assert.equal(unreadable.status, 2, unreadable.stderr);
-  assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${path.join(locked, 'sub')} of `));
-  assert.deepEqual(fs.readdirSync(path.join(locked, 'sub')), []);
+  if (unreadable !== undefined) {
+    assert.equal(unreadable.status, 2, unreadable.stderr);
+    assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${path.join(locked, 'sub')} of `));
+    assert.deepEqual(fs.readdirSync(path.join(locked, 'sub')), []);
+  }
 
   // An output above 1 MiB stops the script before the open, so the synchronous write has a bound.
   const large = path.join(dir, 'large.jsonl');

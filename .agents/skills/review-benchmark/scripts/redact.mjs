@@ -20,7 +20,7 @@
 // that is a complete absolute path (it starts with `/`), and it checks its redacted records the same way before it
 // writes them: a complete path that it puts in backticks, such as a `task` item, fails there (fileUriProblem). The
 // message names only the input line or the redacted record and the marker `file:/`, and no key or other text.
-// capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
+// capture.mjs prints the `--checkout`, `--scratch`, and `--home` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
@@ -35,8 +35,10 @@
 // The output must be a new path with no `.` or `..` part (hasDotPart) in a folder that no other user can change
 // (untrustedFolder of capture-flow.mjs, the rules of the capture `--out`), and it holds at most MAX_OUTPUT_BYTES
 // (1 MiB). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
-// synchronous block: a stop comes before the open (exit 2, no file) or after the close (exit 0, the whole file). A
-// failed write removes the file and gives exit 2. The bound keeps the block short; the fixtures are 2.6 to 14.8 KB.
+// synchronous block: the end of the control input (`--stdin-control`) comes before the open (exit 2, no file) or after
+// the close (exit 0, the whole file). A signal to the script itself, such as Ctrl+C on a standalone run, can end it
+// during the write and leave a part of the file. A failed write removes the file and gives exit 2. The bound keeps
+// the block short; the fixtures are 2.6 to 14.8 KB.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
 // SoT/toolchain.json. It also stops when a key or a string of the fixture, after repeated `/` count as one, still
