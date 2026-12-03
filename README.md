@@ -63,11 +63,12 @@ requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
 If the head or base changes, or the run fails, convert the PR back to draft
 (`gh pr ready <pr> --undo`). Repeat the update, review and request. A failed or
 timed-out step of the candidate and a failed `request` job always take this
-path. The one exception is a run whose failed jobs all got no runner or lost
-their runner, with no failed step of the candidate; **Full CI**, which checks
-out no code and only reads their failed results, does not count. Those jobs can run
-again on the same run while the head and base match the review. `AGENTS.md`
-(Landing changes) has the full rule.
+path. The one exception is a run whose failed jobs all got no runner, as
+GitHub's job record shows; **Full CI**, which checks out no code and only
+reads their failed results, does not count. Those jobs can run again on the
+same run while the head and base match the review. `AGENTS.md`
+(Landing changes) has the full rule. The eligibility evidence follows
+[Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
 After the run completes, save the attempt number and the `databaseId` of each
 job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
 with `gh run rerun --job <databaseId>`, or several jobs with

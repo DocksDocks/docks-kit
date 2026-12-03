@@ -29,7 +29,7 @@ Measure each continuous integration (CI) job before you change it. Split each jo
 
 ## Commands
 
-These commands need `gh` with read access to the repository. Replace `OWNER/REPO`, `RUN_ID`, and `ci.yml`.
+These commands need `gh` with read access to the repository. The loops also need the standalone `jq` command, which `gh --jq` does not provide. Replace `OWNER/REPO`, `RUN_ID`, and `ci.yml`.
 
 ```bash
 # Per-job queue and run seconds for one run (TSV: job, queue_s, run_s, labels)
@@ -46,25 +46,38 @@ gh api --paginate "repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100" \
 # Last 10 gate runs whose attempt 1 succeeded, timed on attempt 1 (TSV: run_id, job, queue_s, run_s).
 # Select by attempt 1, not by the latest conclusion: a later attempt can be pending or failed, and
 # a re-run carries forward the result and first times of each job that it does not select, so never mix it in.
-# Only a run with a successful, complete read counts; a failed or partial read counts as a read error.
-n=0 errors=0
-for id in $(gh run list -R OWNER/REPO -w ci.yml -e pull_request -L 100 --json databaseId -q '.[].databaseId'); do
-  if ! c=$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion); then errors=$((errors + 1)); continue; fi
-  test "$c" = success || continue
-  if ! pages=$(gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100") ||
-    ! jq -e '([.[].jobs[]] | length) == .[0].total_count' <<<"$pages" >/dev/null; then errors=$((errors + 1)); continue; fi
-  jq -r --arg id "$id" '.[].jobs[] | select(.completed_at != null) | [$id, .name,
-    ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv' <<<"$pages"
-  n=$((n + 1)); test "$n" -lt 10 || break
-done
-echo "sample: $n runs (target 10); failed or partial reads: $errors" >&2
+# A run counts only when its job read is complete and the times of every job convert; any other read is a read error.
+# A failed run list read prints a read failure and no sample.
+if ids=$(gh run list -R OWNER/REPO -w ci.yml -e pull_request -L 100 --json databaseId -q '.[].databaseId'); then
+  n=0 errors=0
+  for id in $ids; do
+    if ! c=$(gh api "repos/OWNER/REPO/actions/runs/$id/attempts/1" --jq .conclusion); then errors=$((errors + 1)); continue; fi
+    test "$c" = success || continue
+    if ! pages=$(gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$id/attempts/1/jobs?per_page=100") ||
+      ! jq -e '([.[].jobs[]] | length) == .[0].total_count' <<<"$pages" >/dev/null ||
+      ! rows=$(jq -er --arg id "$id" '.[].jobs[] | [$id, .name,
+        ((.started_at|fromdate)-(.created_at|fromdate)), ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv' <<<"$pages"); then
+      errors=$((errors + 1)); continue
+    fi
+    printf '%s\n' "$rows"
+    n=$((n + 1)); test "$n" -lt 10 || break
+  done
+  echo "sample: $n runs (target 10); failed or partial reads: $errors" >&2
+else
+  echo "run list: read failed" >&2
+fi
 
-# Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s)
-for id in $(gh run list -R OWNER/REPO -w ci.yml -L 50 --json databaseId -q '.[].databaseId'); do
-  gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100&filter=all" \
-    --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name, .conclusion,
-      ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv"
-done
+# Every attempt of every job in the last 50 runs, with its conclusion (TSV: run_id, job, conclusion, run_s).
+# A failed read prints a read failure for its run, or for the run list.
+if ids=$(gh run list -R OWNER/REPO -w ci.yml -L 50 --json databaseId -q '.[].databaseId'); then
+  for id in $ids; do
+    gh api --paginate "repos/OWNER/REPO/actions/runs/$id/jobs?per_page=100&filter=all" \
+      --jq ".jobs[] | select(.completed_at != null) | [\"$id\", .name, .conclusion,
+        ((.completed_at|fromdate)-(.started_at|fromdate))] | @tsv" || echo "run $id: read failed" >&2
+  done
+else
+  echo "run list: read failed" >&2
+fi
 ```
 
 - `gh run view <run-id> --json jobs` has no job `createdAt` field. It cannot give queue time, so use `gh api`.
