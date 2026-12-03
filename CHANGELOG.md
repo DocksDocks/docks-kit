@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.9: one tests skill, a test-purpose rule, and a test guard
+
+### Added
+
+- `docks-kit tests guard <path>...` parses Vitest and Bun tests and refuses
+  literal-only assertions, assertion-count marks, and unconditional skip and
+  focus marks; it names other test APIs as unsupported.
+- The test-purpose rule (`tests` skill, `references/test-purpose.md`): a test
+  stays only when a plausible defect in the code makes it fail. The global
+  guidance, plan-manager, and code-reviewer cite it.
+
+### Changed
+
+- The `tests` skill replaces `tdd-workflow` and `test-coverage`. Sync removes
+  the two old skill folders.
+- The checkout launchers reinstall dependencies when `bun.lock` changed.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed

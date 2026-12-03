@@ -1,0 +1,67 @@
+# Test-purpose rule
+
+A test stays only when a plausible defect in the code makes it fail.
+Apply this rule when you add, change, keep, or review a test.
+
+## When a test stays
+
+- Name the defect that the test catches: a wrong result, boundary, error, or
+  state change that a consumer sees. When you cannot name one, add no test.
+- The test runs the code and asserts on a value, an error, an exit code,
+  output, or a file state that the code produced.
+- Make the named defect, or read the assertion against it, before you keep the
+  test. A test that still passes with the defect guards nothing.
+
+## Variants share one data provider
+
+Cases of one behavior with other inputs are rows of one table: `it.each`,
+`@pytest.mark.parametrize`, a table-driven Go test, a table loop in Rust, or a
+JUnit `@ParameterizedTest`. Add a row, not a test. Add a test only for a new
+behavior or a new failure path.
+
+## Tests that go
+
+Delete or merge a test of wiring (one module calls or imports another), an
+echo (it asserts a value that the test set), source text, a mock call only, a
+tautology (a literal compared with a literal), and a second test of one path.
+
+## Forms that the guard refuses
+
+`docks-kit tests guard <path>...` parses JavaScript and TypeScript test files
+(`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`, and script files under
+`__tests__`) that use the `vitest` or `bun:test` API, imported or global. It
+reads the code as written and refuses four forms:
+
+- A literal-only assertion, such as `expect(1).toBe(1)`, `assert.ok(true)`, or
+  `expect.assert(true)`.
+- An assertion-count mark: `expect.assertions(n)` or `expect.hasAssertions()`.
+  When the test checks a callback, replace the mark with an assertion on the
+  call or its output, such as the call count of a mock or the value that the
+  callback received. When the assertions run in straight-line code, delete it.
+- An unconditional skip: a `skip` or `todo` member in a test registration, a
+  registration with a name and no function (Vitest marks it todo), or a
+  literal condition that skips (`skipIf(true)`, `runIf(false)`, `if(false)`,
+  `todoIf(true)`).
+- A focus mark: an `only` member in a test registration.
+
+It reports `modifier option` for an options object of a registration that
+holds a `skip`, `only`, or `todo` key, a spread, or a computed key, and
+`unclear member` for a computed member whose key is not one string literal;
+check those by hand. A combination that still runs, such as
+`test.skip.skipIf(false)`, is reported too: drop the member. A condition that
+reads the code or the environment gives no finding. The guard reports
+`unsupported test API` for `node:test`, a `require` or a dynamic `import()` of
+a test or assert module, the Jest and Jasmine globals such as `xit` and `fit`,
+and other test frameworks, and exits 2; check those files in review. It exits
+1 on any other finding, and 2 when a path is empty, holds a link, names a file
+before a `/`, cannot be read or parsed, or holds no test file. It does not
+follow a runner through another module, a wrapper function, or a runtime
+value. Review checks those, a skip call inside a test body, an options object
+passed through a variable, and the same forms in other languages:
+`assert True`, `@pytest.mark.skip` without a condition, `t.Skip()` without a
+condition, `#[ignore]`, `@Disabled`.
+
+## In review
+
+Report a test that breaks this rule with `class: test without a guarded
+defect`. Name the defect that the test misses, or its data provider.

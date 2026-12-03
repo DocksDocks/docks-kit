@@ -15,6 +15,8 @@ import { hostOs } from "../../src/engine-native/os";
 import { childEnv } from "../lib/goldenResources";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
+/** The copy of `bun.lock` that the launcher writes after a successful install. */
+const INSTALL_STAMP = join("node_modules", ".docks-kit-bun.lock");
 const roots: Array<string> = [];
 const WINDOWS_LAUNCHER_APPLIES = hostOs().id === "windows";
 const pwshProbe = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
@@ -44,6 +46,8 @@ function launcherFixture(options: {
   mkdirSync(distDir, { recursive: true });
   mkdirSync(join(root, "cli", "src"), { recursive: true });
   mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+  writeFileSync(join(root, "bun.lock"), "lock 1\n");
+  copyFileSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
   mkdirSync(binDir, { recursive: true });
 
   copyFileSync(join(REPO_DIR, "docks-kit.ps1"), join(root, "docks-kit.ps1"));
@@ -59,6 +63,17 @@ function launcherFixture(options: {
     'console.log(`source:${process.argv.slice(2).join(" ")}`)\n',
   );
   copyFileSync(process.execPath, join(binDir, "bun.exe"));
+  // The fake bun runs `install --frozen-lockfile` as the script `install` in the checkout, so this CommonJS file acts
+  // as the install: it logs its arguments and creates the folder that a real install creates.
+  writeFileSync(
+    join(root, "install"),
+    [
+      'const fs = require("node:fs");',
+      'fs.appendFileSync("bun-install.log", `${["install", ...process.argv.slice(2)].join(" ")}\\n`);',
+      'fs.mkdirSync("node_modules/effect", { recursive: true });',
+      "",
+    ].join("\n"),
+  );
 
   // A leftover binary that an older checkout built in cli/dist: a copy of the
   // test interpreter, stamped as just built, so it is newer than every fixture
@@ -165,4 +180,34 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
       );
     },
   );
+
+  it("refreshes the dependencies with the frozen lock when the install stamp is missing or stale", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    rmSync(join(fixture.root, INSTALL_STAMP));
+    const launch = () => {
+      const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+      return {
+        status: result.status,
+        stdout: result.stdout.trim(),
+        installed: result.stderr.includes("Installing CLI dependencies"),
+        stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+      };
+    };
+    const runs = [launch(), launch()];
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 2\n");
+    runs.push(launch());
+
+    expect(runs).toEqual([
+      { status: 0, stdout: "source:probe", installed: true, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe", installed: false, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe", installed: true, stamp: "lock 2\n" },
+    ]);
+    expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
+      "install --frozen-lockfile\ninstall --frozen-lockfile\n",
+    );
+  });
 });

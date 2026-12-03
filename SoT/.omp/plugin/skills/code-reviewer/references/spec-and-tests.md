@@ -33,6 +33,10 @@ A step that runs after the landing merge, such as a deploy, is not missing from 
 
 Report a test that cannot fail, or a fixture that hides a real defect, as a Bug.
 Report missing coverage, or a test of wiring or source text, as Maintainability.
+Name the class `test without a guarded defect` for a test that cannot fail, a
+test of wiring, an echo, source text, or mocks only, and a case that repeats a
+tested behavior outside its data provider. The test-purpose rule of the `tests`
+skill (`references/test-purpose.md`) defines these tests.
 
 Look for:
 
@@ -53,9 +57,10 @@ Look for:
   of a source file or an assertion that one module imports another.
 - A test that depends on order, time, network, locale, or machine paths, and
   so fails on another machine.
+- A new test that checks a behavior that another test already checks, with
+  other inputs, in place of a row in that test's data provider.
 
 ## With the docks skills installed
 
-When the docks skills are installed, you may load the `test-coverage` skill
-(`skill://test-coverage`) for test patterns. Keep the output format of this
-skill.
+When the docks skills are installed, you may load the `tests` skill
+(`skill://tests`) for test patterns. Keep the output format of this skill.

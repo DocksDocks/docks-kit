@@ -4,8 +4,8 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-11-20"
-  content_hash: "0a803c0da94df850b75382bd498e81697b2c83e8d3ab6d90939d5c7c3b9aceaf"
+  updated: "2026-12-03"
+  content_hash: "a184fcad385a259e9edd7d70f8fb5cfbeabfc189dd59101cbb64d102ff06b4bf"
 ---
 
 # Write a Skill (docks conventions)
@@ -130,7 +130,7 @@ The only valuable negative test is the near-miss: a prompt that shares keywords 
 |---|---|---|
 | "bun audit flags lodash, fix it" | dep-vuln-workflow, not fix-workflow | "Not for fixing the vulnerable code path itself" |
 | "i renamed the source file, update the skill that cites it" | skill-maintenance, not write-skill | "Not for refreshing an existing skill after source changes" |
-| "add tests for the existing parser" | test-coverage, not tdd-workflow | "Not for test-first development" |
+| "the CI test job takes 20 minutes, speed it up" | ci-speed, not tests | "Not for slow CI or test runs" |
 | "review this diff for SQLi" | code-review, not security | "Not for full security audits" |
 
 If a near-miss has no clean route, the new skill's `Not for…` clause (or the sibling's) is missing a case — fix the description, not the prompt. These rows are also the seed for the near-miss half of the trigger check in "Behavioral checks".

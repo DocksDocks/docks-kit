@@ -1,28 +1,30 @@
----
-name: tdd-workflow
-description: Use when the user asks for TDD, test-first, "write the test first then implement", "spec it out with tests", red-green-refactor, or describes a feature as input/output pairs and wants tests to drive the implementation. Also for NEW behavior with no test coverage where tests act as the spec. Not for adding tests to existing code (use test-coverage). Not for migrations/ports ("failing test per route before porting") — characterization of existing behavior belongs in test-coverage, not TDD.
-user-invocable: false
-metadata:
-  pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "2ad89d81b157bd9f3122ef342b8c12f4fd3b28f5527d48c1d049142eb58f663d"
----
+# Test-first
 
-# Test-Driven Development Workflow
+Use this order only when the user asks for test-first work.
 
 <constraint>
 TDD is an ORDERING contract, not a label. Production code MUST NOT be written before a failing test that requires it. Tests MUST NOT be modified during the implementation phase to make them pass — modifying the test changes the spec. If the test is wrong, stop and ask the user; do not silently rewrite it.
 </constraint>
 
+## Contents
+
+- [When to Use](#when-to-use)
+- [The Five Phases](#the-five-phases)
+- [Common Traps](#common-traps)
+- [Phase 1 Example — Test Without Stub](#phase-1-example--test-without-stub)
+- [Phase Transitions — Explicit Reporting](#phase-transitions--explicit-reporting)
+- [When the User Asks for TDD But the Project Has No Test Setup](#when-the-user-asks-for-tdd-but-the-project-has-no-test-setup)
+- [When the Test Framework's Failing Baseline Is Ambiguous](#when-the-test-frameworks-failing-baseline-is-ambiguous)
+- [Why This Ordering Matters](#why-this-ordering-matters)
+- [References](#references)
+
 ## When to Use
 
-- User says "TDD", "test-first", "write the spec as tests", "red-green-refactor", or "describe this with input/output pairs"
-- New feature work where the user can articulate the expected behavior in concrete examples before any code exists
-- Bug fix where the user wants a regression test written first that reproduces the bug, then the fix
+- The user asks for TDD, test-first, red-green-refactor, or tests written before the code, also a regression test first for a bug.
 
 NOT for:
-- Adding tests to code that already works (use the `test-coverage` skill)
-- Structural refactoring itself (use the `refactor` skill); use `test-coverage` first only when existing behavior needs characterization
+- Adding tests to code that already works (use [backfill.md](backfill.md))
+- Structural refactoring itself (use the `refactor` skill); use [backfill.md](backfill.md) first only when existing behavior needs characterization
 - Exploratory spikes / one-shot scripts where the spec genuinely doesn't exist yet
 - Pure debugging where you already have a failing test from CI
 
@@ -33,7 +35,7 @@ These run in order. Each phase has an explicit yield point — do not silently s
 ### Phase 1 — Spec (write tests, no implementation)
 
 1. Confirm with the user the input/output pairs that define the feature. Push back on vague specs ("it should handle errors gracefully") until you have concrete examples.
-2. Write the tests. Use the project's existing test framework (check `package.json` / `Cargo.toml` / `pyproject.toml`).
+2. Write the tests. Use the project's existing test framework (check `package.json` / `Cargo.toml` / `pyproject.toml`). Each test meets the [test-purpose rule](test-purpose.md): name the defect that it catches, and put the input and output pairs of one behavior in one data provider.
 3. **Do not write any production code yet.** If you find yourself adding a function stub "just so the test compiles," stop — the project may already have a stub or the test should test through public API.
 4. Imports in the test file may reference types/functions that don't exist yet. That's expected; it produces the failing baseline.
 
@@ -87,7 +89,7 @@ Phase 2 (failing baseline) is mandatory. A test that passes on first run is brok
 | Skipping Phase 2 ("tests will obviously fail") | Trust the obvious | Always run after Phase 1. The failing-mode shape is the contract that says "feature isn't there yet." |
 | Refactoring during Phase 3 ("while I'm here") | Mix refactor + new behavior | Save refactor for Phase 5. Refactoring is unsafe without all-green tests. |
 | Bundling multiple features into one TDD session | One big spec, one giant impl | One feature per TDD cycle. Commit between cycles. |
-| Spec for a parser or a serializer has only a few examples | Add more hand-picked examples | Add a property test next to the examples: round-trip, idempotency, or equivalence to a naive version. Use the property library that the project has. See `test-coverage`, `references/test-types.md` |
+| Spec for a parser or a serializer has only a few examples | Add more hand-picked examples | Add a property test next to the examples: round-trip, idempotency, or equivalence to a naive version. Use the property library that the project has. See [test-types.md](test-types.md) |
 | The red test fails on some runs and passes on others | Count it as the failing baseline | A flaky test is not a red test. Find the cause (seed, clock, order, shared state, network) before Phase 3. Never add a retry, a sleep, or a skip |
 
 ## Phase 1 Example — Test Without Stub
@@ -155,7 +157,3 @@ Skip Phase 2 and you cannot distinguish "test passes because feature works" from
 - Kent Beck, "Test-Driven Development By Example" — the canonical sequence
 - Cursor agent best-practices (test-first recipe): https://cursor.com/blog/agent-best-practices — blog URLs drift; re-verify the link resolves before citing it
 - Agentic best-practice applied (model-agnostic): linter-loop 3-strike — stop after the third failed attempt on the same test; the diagnosis is more often wrong than the code
-
-## Report a problem with this skill
-
-When this skill gives a wrong, outdated, or unsafe instruction, or a script that it ships fails, report the problem in the public DocksDocks/docks-kit repository. Use the `report-skill-issue` skill of the docks-kit kit plugin for the report. If that skill is not installed, do not file anything: give the user a draft instead. The draft names this skill and the docks-kit version, quotes the instruction, and states what happened and what you expected. Leave out secrets and private names.

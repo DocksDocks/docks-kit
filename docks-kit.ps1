@@ -1,5 +1,5 @@
 # docks-kit.ps1 - Windows checkout launcher. It runs cli\src\main.ts with Bun
-# and installs Bun and node_modules when they are missing.
+# and installs Bun and node_modules when they are missing or bun.lock changed.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -77,7 +77,14 @@ if ($null -eq $Bun) {
 
 # Sentinel is a real dependency dir, not bare node_modules\ - a failed or
 # partial install leaves node_modules\ present and would suppress the repair.
-if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container)) {
+# The stamp is a copy of bun.lock from the last successful install, so a pull
+# that changes bun.lock installs the new dependencies.
+$LockFile = Join-Path $RepoDir 'bun.lock'
+$InstallStamp = Join-Path $RepoDir 'node_modules\.docks-kit-bun.lock'
+$StampCurrent = (Test-Path -LiteralPath $LockFile -PathType Leaf) -and
+  (Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
+  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash)
+if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or -not $StampCurrent) {
   $DetectedBunVersion = ''
   try {
     $BunOutput = & $Bun --version 2>$null
@@ -121,6 +128,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   if ($InstallExit -ne 0) {
     exit $InstallExit
   }
+  Copy-Item -LiteralPath $LockFile -Destination $InstallStamp
 }
 
 & $Bun (Join-Path $RepoDir 'cli\src\main.ts') @args

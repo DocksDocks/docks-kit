@@ -15,6 +15,8 @@ import { hostOs } from "../../src/engine-native/os/index";
 import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
+/** The copy of `bun.lock` that the launcher writes after a successful install. */
+const INSTALL_STAMP = join("node_modules", ".docks-kit-bun.lock");
 const BUN_FLOOR = floorVersion("bun");
 const CURRENT_VERSION = (
   JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as { version: string }
@@ -37,7 +39,11 @@ function launcherFixture(
   const binDir = join(root, "test-bin");
   mkdirSync(join(root, "cli", "dist"), { recursive: true });
   mkdirSync(join(root, "cli", "src"), { recursive: true });
-  if (dependenciesInstalled) mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+  writeFileSync(join(root, "bun.lock"), "lock 1\n");
+  if (dependenciesInstalled) {
+    mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+    cpSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
+  }
   mkdirSync(binDir, { recursive: true });
   cpSync(join(REPO_DIR, "docks-kit"), join(root, "docks-kit"));
   cpSync(join(REPO_DIR, "package.json"), join(root, "package.json"));
@@ -66,6 +72,9 @@ if [[ "\${1:-}" == "--version" ]]; then
   printf '%s\\n' '${bunVersion}'
 elif [[ "\${2:-}" == "--version" ]]; then
   printf '%s\\n' '${CURRENT_VERSION}'
+elif [[ "\${1:-}" == "install" ]]; then
+  printf '%s\\n' "$*" >> bun-install.log
+  mkdir -p node_modules/effect
 else
   shift
   printf 'source:%s\\n' "$*"
@@ -177,6 +186,32 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe(
       `[docks-kit] unsupported host ${system}-${machine}; docks-kit supports Linux on x64 and arm64, macOS on arm64, and Windows on x64 - on Windows run docks-kit.ps1 instead.`,
+    );
+  });
+
+  it("refreshes the dependencies with the frozen lock when the install stamp is missing or stale", () => {
+    const fixture = launcherFixture("docks-kit-linux-x64", null);
+    rmSync(join(fixture.root, INSTALL_STAMP));
+    const launch = () => {
+      const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        installed: result.stderr.includes("Installing CLI dependencies"),
+        stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+      };
+    };
+    const runs = [launch(), launch()];
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 2\n");
+    runs.push(launch());
+
+    expect(runs).toEqual([
+      { status: 0, stdout: "source:probe\n", installed: true, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe\n", installed: false, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe\n", installed: true, stamp: "lock 2\n" },
+    ]);
+    expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
+      "install --frozen-lockfile\ninstall --frozen-lockfile\n",
     );
   });
 });

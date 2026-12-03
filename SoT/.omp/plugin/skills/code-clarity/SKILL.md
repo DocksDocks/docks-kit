@@ -4,8 +4,8 @@ description: "Use when code is hard to understand without narration; improving n
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "9b61822752f733391b875619b22e0592f3a3474a4dd692ddc795e8b14785730d"
+  updated: "2026-12-03"
+  content_hash: "a0c3c85d5dc1554d441b085e4dced1bf7dc86149beabf13b2ed8ad10440d9486"
 ---
 
 # Code Clarity
@@ -189,8 +189,7 @@ shorter files, more abstractions, or a higher raw test count.
 - `code-guardrails`: lint rule setup and one mapped source for constants and values.
 - `type-safety-discipline`: identifier types, external parsing, tagged unions,
   exhaustiveness, and justified classes/newtypes.
-- `test-coverage`: behavior already exists and needs meaningful coverage.
-- `tdd-workflow`: a new behavior contract should be written test-first.
+- `tests`: a behavior needs a test, test-first on request or for code that exists.
 - `solid`: a demonstrated mixed change axis, fat Interface, growing dispatch,
   or concrete dependency needs a structural pattern.
 

@@ -4,8 +4,8 @@ description: "Use when plan-manager dispatches a read-only code-review round for
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "8eba9a84c4524b44ccc14e7c041af0f2fef7bec45a886605eec0a07e88da9bed"
+  updated: "2026-12-03"
+  content_hash: "a64d34a4276385b9f6ec76ed6a3d9403dfc708d5e9725d304e701e37bec872fc"
 ---
 
 # Code Reviewer

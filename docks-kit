@@ -1,6 +1,6 @@
 #!/bin/bash
 # docks-kit - checkout launcher. It runs cli/src/main.ts with Bun and
-# installs Bun and node_modules when they are missing.
+# installs Bun and node_modules when they are missing or bun.lock changed.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -84,7 +84,9 @@ fi
 
 # Sentinel is a real dependency dir, not bare node_modules/ — a failed or
 # partial install leaves node_modules/ present and would suppress the repair.
-if [[ ! -d "$REPO_DIR/node_modules/effect" ]]; then
+# The stamp is a copy of bun.lock from the last successful install, so a pull
+# that changes bun.lock installs the new dependencies.
+if [[ ! -d "$REPO_DIR/node_modules/effect" ]] || ! cmp -s "$REPO_DIR/bun.lock" "$REPO_DIR/node_modules/.docks-kit-bun.lock"; then
   BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
   BUN_VERSION="${BUN_VERSION%$'\r'}"
   bun_version_status=0
@@ -95,6 +97,7 @@ if [[ ! -d "$REPO_DIR/node_modules/effect" ]]; then
   fi
   echo "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)..." >&2
   (cd "$REPO_DIR" && "$BUN" install --frozen-lockfile >/dev/null)
+  cp "$REPO_DIR/bun.lock" "$REPO_DIR/node_modules/.docks-kit-bun.lock"
 fi
 
 exec "$BUN" "$REPO_DIR/cli/src/main.ts" "$@"

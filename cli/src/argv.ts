@@ -8,6 +8,7 @@ import { tidyCommand } from "./commands/tidy";
 import { planCommand } from "./commands/plan";
 import { agentDocsCommand } from "./commands/agentDocs";
 import { skillCommand } from "./commands/skill";
+import { testsCommand } from "./commands/tests";
 import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
 import {
   buildSurfaces,
@@ -36,6 +37,7 @@ export const COMMANDS = [
   planCommand,
   agentDocsCommand,
   skillCommand,
+  testsCommand,
 ] as const;
 
 const SURFACES: ArgvSurfaces = buildSurfaces(rootCommand, COMMANDS, GlobalFlag.BuiltIns);
@@ -50,10 +52,10 @@ const reject = (message: string): ArgvOutcome => ({
 export const subcommandName = (args: ReadonlyArray<string>): string | undefined =>
   scanSubcommandName(args, SURFACES);
 
-// `docks-kit plan`, `docks-kit agent-docs`, and `docks-kit skill` pass every later word to their dispatcher, which
-// parses them as the former scripts did, so a `--` after the command word keeps Effect from reading them as flags or
-// adding its own refusal.
-const RAW_PASSTHROUGH: ReadonlySet<string> = new Set(["plan", "agent-docs", "skill"]);
+// `docks-kit plan`, `docks-kit agent-docs`, `docks-kit skill`, and `docks-kit tests` pass every later word to their
+// dispatcher, which parses them as the former scripts did, so a `--` after the command word keeps Effect from reading
+// them as flags or adding its own refusal.
+const RAW_PASSTHROUGH: ReadonlySet<string> = new Set(["plan", "agent-docs", "skill", "tests"]);
 
 const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyArray<string> => {
   const index = args.findIndex(
