@@ -2341,6 +2341,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       messages,
       removals,
       reportRequests,
+      requests: run.requests.length - from,
       moved,
       removalAfterRepeat,
     };
@@ -2413,7 +2414,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       : recheck.reportRequests < 2
         ? "omp did not send the second-turn request again after the HTTP 503 answer"
         : !recheck.removalAfterRepeat
-          ? "the session ended before the removal turn that follows the failed folder check"
+          ? `the session ended before the removal turn that follows the failed folder check: the fake model got ${recheck.requests} requests in the session, ${recheck.reportRequests} of them in the second turn`
           : recheck.removals.length > 0
             ? `scratch_remove got ${short(JSON.stringify(recheck.removals))} after the repeated request failed the folder check`
             : null,

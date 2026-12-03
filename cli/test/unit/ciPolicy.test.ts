@@ -158,11 +158,30 @@ describe("on-demand CI", () => {
 });
 
 describe("SDK check cache", () => {
-  /** The file arguments of each `hashFiles(...)` call of a cache key, without spaces or quotes. */
+  /**
+   * The file arguments of each `hashFiles(...)` call inside a `${{ }}` expression of a cache key,
+   * without spaces or quotes. Text outside an expression is literal key text and hashes nothing.
+   */
   const hashedFiles = (key: string): string[] =>
-    [...key.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap(([, args = ""]) =>
-      args.split(",").map((arg) => arg.trim().replace(/^(['"])(.*)\1$/, "$2")),
+    [...key.matchAll(/\$\{\{(.*?)\}\}/g)].flatMap(([, expression = ""]) =>
+      [...expression.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap(([, args = ""]) =>
+        args.split(",").map((arg) => arg.trim().replace(/^(['"])(.*)\1$/, "$2")),
+      ),
     );
+
+  /**
+   * The scripts that the `bun run` commands of a package script run: every name after `--parallel`
+   * or `--sequential`, else the first name only (the later words are its arguments).
+   */
+  const bunRunScripts = (script: string): string[] =>
+    script.split(/&&|\|\|?|;/).flatMap((command) => {
+      const [bun, run, ...words] = command.trim().split(/\s+/);
+      if (bun !== "bun" || run !== "run") return [];
+      const names = words.filter((word) => !word.startsWith("-"));
+      return words.some((word) => word === "--parallel" || word === "--sequential")
+        ? names
+        : names.slice(0, 1);
+    });
 
   /**
    * The steps of `job` in `file`, as the text of one field of each step (a missing field gives ""),
@@ -289,6 +308,10 @@ describe("SDK check cache", () => {
     const gates = runs.flatMap((run, index) => (run.trim() === "bun run test:ci" ? [index] : []));
     expect(gates, "test:ci must run in one release step").toHaveLength(1);
     expect(
+      runs.flatMap((run, index) => (/\btest:ci\b/.test(run) ? [index] : [])),
+      "a release step other than the gate runs test:ci",
+    ).toEqual(gates);
+    expect(
       [conditions[restore], conditions[install], conditions[gates[0] ?? -1]],
       "the SDK steps and the test:ci step must not be skipped",
     ).toEqual(["", "", ""]);
@@ -297,7 +320,12 @@ describe("SDK check cache", () => {
       "a release step runs check:sdk outside test:ci",
     ).toEqual([]);
     const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
-    const testCi = String(Object(Object(manifest).scripts)["test:ci"]);
-    expect(testCi, "test:ci must run check:sdk").toMatch(/\bcheck:sdk\b/);
+    const scripts = Object(Object(manifest).scripts);
+    expect(bunRunScripts(String(scripts["test:ci"])), "test:ci must run check:sdk").toContain(
+      "check:sdk",
+    );
+    expect(String(scripts["check:sdk"]), "check:sdk must run the SDK check script").toMatch(
+      /^bun cli\/scripts\/sdk-check\.ts(?:\s|$)/,
+    );
   });
 });
