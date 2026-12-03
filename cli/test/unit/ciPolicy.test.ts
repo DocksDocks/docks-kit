@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -35,6 +35,53 @@ function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
   const run = spawnSync(process.execPath, ["-e", command], { env: { ...process.env, ...env } });
   if (run.error) throw run.error;
   return run.status;
+}
+
+/**
+ * Run `use` in a sandbox with a `selected` test file and an `unrelated` one
+ * that fails; `runProbe` runs the "Run selected tests" step of `probe.yml` there.
+ */
+function inProbeSandbox(
+  use: (runProbe: (filter: string, reporter: string) => SpawnSyncReturns<string>) => void,
+): void {
+  const steps = probe.getIn(["jobs", "probe", "steps"], true);
+  if (!isSeq(steps)) throw new Error("Missing probe steps");
+  const target = steps.items.find(
+    (step) => isMap(step) && step.get("name") === "Run selected tests",
+  );
+  if (!isMap(target)) throw new Error("Missing probe invocation");
+  expect(target.get("shell")).toBe("node {0}");
+  const command = target.get("run");
+  if (typeof command !== "string") throw new Error("Missing test command");
+  const dir = mkdtempSync(join(tmpdir(), "ci-probe-"));
+  try {
+    symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
+    writeFileSync(join(dir, "package.json"), '{"private":true}');
+    writeFileSync(
+      join(dir, "vitest.config.mjs"),
+      'export default {cacheDir:".cache",test:{globals:true}}',
+    );
+    writeFileSync(
+      join(dir, "selected.test.js"),
+      'import {writeFileSync} from "node:fs"; test("selected", () => writeFileSync("selected.ran","yes"));',
+    );
+    writeFileSync(
+      join(dir, "unrelated.test.js"),
+      'test("must not run", () => { throw Error("wrong selection") });',
+    );
+    use((filter, reporter) => {
+      const run = spawnSync(process.execPath, ["-e", command], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, PROBE_TESTS: filter, PROBE_REPORTER: reporter },
+      });
+      if (run.error) throw run.error;
+      return run;
+    });
+    expect(readFileSync(join(dir, "selected.ran"), "utf8")).toBe("yes");
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 describe("on-demand CI", () => {
@@ -111,49 +158,28 @@ describe("on-demand CI", () => {
   });
 
   it("executes only the requested probe file on all runner operating systems", () => {
-    const steps = probe.getIn(["jobs", "probe", "steps"], true);
-    if (!isSeq(steps)) throw new Error("Missing probe steps");
-    const target = steps.items.find(
-      (step) => isMap(step) && step.get("name") === "Run selected tests",
-    );
-    if (!isMap(target)) throw new Error("Missing probe invocation");
-    expect(target.get("shell")).toBe("node {0}");
-    const command = target.get("run");
-    if (typeof command !== "string") throw new Error("Missing test command");
-    const dir = mkdtempSync(join(tmpdir(), "ci-probe-"));
-    try {
-      symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
-      writeFileSync(join(dir, "package.json"), '{"private":true}');
-      writeFileSync(
-        join(dir, "vitest.config.mjs"),
-        'export default {cacheDir:".cache",test:{globals:true}}',
-      );
-      writeFileSync(
-        join(dir, "selected.test.js"),
-        'import {writeFileSync} from "node:fs"; test("selected", () => writeFileSync("selected.ran","yes"));',
-      );
-      writeFileSync(
-        join(dir, "unrelated.test.js"),
-        'test("must not run", () => { throw Error("wrong selection") });',
-      );
-      const runProbe = (filter: string) => {
-        const run = spawnSync(process.execPath, ["-e", command], {
-          cwd: dir,
-          encoding: "utf8",
-          env: { ...process.env, PROBE_TESTS: filter, PROBE_REPORTER: "default" },
-        });
-        if (run.error) throw run.error;
-        return run;
-      };
-      const passed = runProbe("selected.test.js");
+    inProbeSandbox((runProbe) => {
+      const passed = runProbe("selected.test.js", "default");
       expect(passed.status, passed.stdout + passed.stderr).toBe(0);
-      expect(readFileSync(join(dir, "selected.ran"), "utf8")).toBe("yes");
-      const failed = runProbe("unrelated.test.js");
+      const failed = runProbe("unrelated.test.js", "default");
       expect(failed.status).toBe(1);
       expect(failed.stdout + failed.stderr).toContain("wrong selection");
-    } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-    }
+    });
+  });
+
+  it("prints one result record when a probe asks for the json reporter", () => {
+    // The record goes to the log: the probe uploads no artifact.
+    expect(JSON.stringify(probe.toJSON())).not.toContain("actions/upload-artifact");
+    inProbeSandbox((runProbe) => {
+      const run = runProbe("selected.test.js", "json");
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      const records = run.stdout.split("\n").filter((line) => line.startsWith("PROBE-RESULTS {"));
+      expect(records, "one result record").toHaveLength(1);
+      expect(JSON.parse(records[0]!.slice("PROBE-RESULTS ".length))).toEqual({
+        fileErrors: 0,
+        tests: [{ title: "selected", status: "passed" }],
+      });
+    });
   });
 });
 

@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { Cause, Effect, Exit, Fiber } from "effect";
@@ -28,6 +28,7 @@ import {
   type ProcessOptions,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
+import { fixtureLifeline, untilTrue, type FixtureLifeline } from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -79,13 +80,61 @@ function groupRuns(pgid: number): boolean {
   }
 }
 
-function stopFixtureProcess(pid: number): void {
-  if (pid <= 0 || !isRunning(pid)) return;
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch (cause) {
-    if (!(cause instanceof Error && "code" in cause && cause.code === "ESRCH")) throw cause;
+/**
+ * The teardown of a fixture: remove its lifeline, so each process that runs
+ * its guard exits; `SIGKILL` each direct child through its handle while no
+ * exit was observed; then wait until no recorded pid runs. A pid of a process
+ * that is not a child gets no signal.
+ */
+async function endFixture(
+  lifeline: FixtureLifeline,
+  children: ReadonlyArray<childProcess.ChildProcess>,
+  pids: ReadonlyArray<number>,
+  deadline: number,
+): Promise<void> {
+  lifeline.release();
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
+  await untilTrue(
+    () => pids.every((pid) => pid <= 0 || !isRunning(pid)),
+    deadline,
+    "the end of the recorded fixture processes",
+  );
+}
+
+/** The pid in `path` once its record is complete (written whole, by rename), else 0. */
+function recordedPid(path: string): number {
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  return /^\d+$/.test(text) ? Number(text) : 0;
+}
+
+/**
+ * The `-e` code of a launcher that starts a holder of its stdout pipe, records
+ * the holder pid in `record` (whole, by rename), and then writes past the
+ * output budget. The holder starts `detached` (outside the Windows job of the
+ * launcher), runs the guard of `lifeline`, and writes its own pid to
+ * `holder.pid` in the lifeline folder. With `record` in a missing folder, the
+ * launcher throws after it starts the holder.
+ */
+function budgetLauncher(lifeline: FixtureLifeline, record: string): string {
+  const lifetime = TEST_TIMEOUT_MS * 2;
+  const holderPid = join(dirname(lifeline.path), "holder.pid");
+  const holder = [
+    lifeline.guard,
+    `require('node:fs').writeFileSync(${JSON.stringify(holderPid)}, String(process.pid));`,
+    `setTimeout(() => {}, ${lifetime});`,
+  ].join(" ");
+  return [
+    lifeline.guard,
+    "const { spawn } = require('node:child_process');",
+    "const { renameSync, writeFileSync } = require('node:fs');",
+    `const holder = spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] });`,
+    `writeFileSync(${JSON.stringify(`${record}.pending`)}, String(holder.pid));`,
+    `renameSync(${JSON.stringify(`${record}.pending`)}, ${JSON.stringify(record)});`,
+    "process.stdout.write('x'.repeat(1_153_434));",
+    `setTimeout(() => {}, ${lifetime});`,
+  ].join(" ");
 }
 
 /** A PATH holding exactly the named shims, so resolution is the same on every host. */
@@ -347,19 +396,24 @@ describe("HostProcess time limit", () => {
   const neverCloses = ["-e", "setInterval(() => {}, 1000)"];
 
   it("returns both partial streams on timeout and ends the child and its grandchild", async () => {
-    // Both fixture processes also exit on their own if a broken implementation fails to reap them.
+    const dir = mkdtempSync(join(tmpdir(), "docks-exec-tree-"));
+    const lifeline = fixtureLifeline(dir);
+    // Both fixture processes end with the lifeline, also when an implementation fails to reap them.
     const lifetime = TEST_TIMEOUT_MS * 2;
+    const grandchildCode = `${lifeline.guard} setTimeout(() => {}, ${lifetime});`;
     const startsGrandchild = [
       "-e",
       [
+        lifeline.guard,
         "const { spawn } = require('node:child_process');",
-        `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: 'ignore' });`,
+        `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
         "process.stdout.write(String(grandchild.pid) + '\\n'); process.stderr.write('waiting\\n');",
         `setTimeout(() => {}, ${lifetime});`,
       ].join(" "),
     ];
     let grandchild = 0;
-    const fixtureBudget = TEST_TIMEOUT_MS - 1000;
+    let started: childProcess.ChildProcess | undefined;
+    const fixtureBudget = TEST_TIMEOUT_MS - 3000;
     const deadline = performance.now() + fixtureBudget;
     const options = { signal: AbortSignal.timeout(fixtureBudget) };
     vi.mocked(childProcess.spawn).mockClear();
@@ -375,6 +429,7 @@ describe("HostProcess time limit", () => {
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
       const child = call.value;
+      started = child;
       try {
         if (!child.stdout || !child.stderr || !child.pid) {
           throw new Error("missing child pipes or PID");
@@ -409,7 +464,13 @@ describe("HostProcess time limit", () => {
       }
     } finally {
       vi.useRealTimers();
-      stopFixtureProcess(grandchild);
+      await endFixture(
+        lifeline,
+        started === undefined ? [] : [started],
+        [grandchild],
+        performance.now() + 2_000,
+      );
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -470,31 +531,66 @@ describe("HostProcess output budget", () => {
   });
 
   it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
+    expect.assertions(4);
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
-    const lifetime = TEST_TIMEOUT_MS * 2;
-    let grandchild = 0;
-    let child: childProcess.ChildProcess | undefined;
+    const lifeline = fixtureLifeline(dir);
     const record = join(dir, "grandchild");
-    // The pid of the grandchild, once its record is complete: the child writes it whole, by rename.
-    const recorded = (): number => {
-      const text = existsSync(record) ? readFileSync(record, "utf8") : "";
-      return /^\d+$/.test(text) ? Number(text) : 0;
-    };
+    // One deadline for the waits of the case; the teardown keeps its own budget.
+    const deadline = performance.now() + TEST_TIMEOUT_MS - 5_000;
+    let child: childProcess.ChildProcess | undefined;
+    let pending: Promise<unknown> = Promise.resolve();
     try {
-      const code = [
-        "const { spawn } = require('node:child_process');",
-        "const { renameSync, writeFileSync } = require('node:fs');",
-        `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${lifetime})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
-        `writeFileSync(${JSON.stringify(`${record}.pending`)}, String(grandchild.pid));`,
-        `renameSync(${JSON.stringify(`${record}.pending`)}, ${JSON.stringify(record)});`,
-        "process.stdout.write('x'.repeat(1_153_434));",
-        `setTimeout(() => {}, ${lifetime});`,
-      ].join(" ");
-
       vi.mocked(childProcess.spawn).mockClear();
-      // The grandchild keeps the stdout pipe open past the case timeout.
-      const pending = Effect.runPromise(
-        run(process.execPath, ["-e", code], {
+      // The holder keeps the stdout pipe open past the case timeout.
+      const result = Effect.runPromise(
+        run(process.execPath, ["-e", budgetLauncher(lifeline, record)], {
+          stdio: ["ignore", "pipe", "pipe"],
+          group: "shared",
+          maxOutputBytes: 1024 * 1024,
+        }),
+      );
+      pending = result;
+      const call = vi.mocked(childProcess.spawn).mock.results[0];
+      if (call?.type !== "return") throw new Error("test child did not start");
+      child = call.value;
+      await untilTrue(() => recordedPid(record) > 0, deadline, "the record of the holder");
+      const grandchild = recordedPid(record);
+      expect(grandchild, "holder recorded").toBeGreaterThan(0);
+      const bound = Symbol("bound");
+      const outcome = await Promise.race([
+        result,
+        sleep(Math.max(0, deadline - performance.now()), bound),
+      ]);
+      if (outcome === bound) throw new Error("the result waited for the pipe of the grandchild");
+
+      expect(outcome.error).toMatchObject({ code: "ENOBUFS" });
+      expect(outcome.stdout.length).toBe(1024 * 1024);
+      // The stop of a "shared" child reaches the child alone, and the detached holder
+      // runs outside the job of the child on Windows, so it still runs here.
+      expect(isRunning(grandchild), "holder runs at ENOBUFS").toBe(true);
+    } finally {
+      await endFixture(
+        lifeline,
+        child === undefined ? [] : [child],
+        [recordedPid(record)],
+        performance.now() + 2_000,
+      );
+      await Promise.race([pending.catch(() => undefined), sleep(2_000)]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ends an unrecorded descendant when the readiness wait of its fixture fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
+    const lifeline = fixtureLifeline(dir);
+    // A record in a missing folder: the launcher throws after it starts the holder.
+    const record = join(dir, "missing", "grandchild");
+    let child: childProcess.ChildProcess | undefined;
+    let pending: Promise<unknown> = Promise.resolve();
+    try {
+      vi.mocked(childProcess.spawn).mockClear();
+      pending = Effect.runPromise(
+        run(process.execPath, ["-e", budgetLauncher(lifeline, record)], {
           stdio: ["ignore", "pipe", "pipe"],
           group: "shared",
           maxOutputBytes: 1024 * 1024,
@@ -503,27 +599,31 @@ describe("HostProcess output budget", () => {
       const call = vi.mocked(childProcess.spawn).mock.results[0];
       if (call?.type !== "return") throw new Error("test child did not start");
       child = call.value;
-      // The case owns the grandchild, by a complete positive pid, before it waits for the result.
-      await vi.waitFor(() => expect(recorded()).toBeGreaterThan(0), {
-        timeout: TEST_TIMEOUT_MS / 2,
-      });
-      grandchild = recorded();
-      const bound = Symbol("bound");
-      const result = await Promise.race([pending, sleep(TEST_TIMEOUT_MS / 2, bound)]);
-      if (result === bound) throw new Error("the result waited for the pipe of the grandchild");
+      // Only this case reads the pid of the holder, to see its end; the teardown gets no pid.
+      let holder = 0;
+      await untilTrue(
+        () => {
+          holder = recordedPid(join(dir, "holder.pid"));
+          return holder > 0 && isRunning(holder);
+        },
+        performance.now() + 5_000,
+        "the start of the holder",
+      );
+      const ready = untilTrue(
+        () => recordedPid(record) > 0,
+        performance.now() + 1_000,
+        "readiness",
+      );
+      await expect(ready).rejects.toThrow("readiness did not happen by its deadline");
 
-      expect(result.error).toMatchObject({ code: "ENOBUFS" });
-      expect(result.stdout.length).toBe(1024 * 1024);
-      // The stop of a "shared" child reaches the child alone on POSIX. On Windows the
-      // runtime of the child puts the grandchild in a job object of its own that ends
-      // it when the child ends (libuv `uv__job_create`, Bun `global_job`), so only the
-      // bounded result shows there that the run did not wait for the grandchild.
-      if (POSIX) expect(isRunning(grandchild)).toBe(true);
+      await endFixture(lifeline, [child], [], performance.now() + 5_000);
+      await untilTrue(() => !isRunning(holder), performance.now() + 2_000, "the holder end").catch(
+        () => undefined,
+      );
+      expect(isRunning(holder), "holder gone").toBe(false);
     } finally {
-      // The child goes first, so it starts nothing more; a record that came late is read again.
-      if (child?.pid !== undefined) stopFixtureProcess(child.pid);
-      if (grandchild === 0) grandchild = recorded();
-      stopFixtureProcess(grandchild);
+      await endFixture(lifeline, child === undefined ? [] : [child], [], performance.now() + 5_000);
+      await Promise.race([pending.catch(() => undefined), sleep(5_000)]);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -552,12 +652,14 @@ describe("HostProcess output budget", () => {
  */
 const groupFixture = (
   dir: string,
+  guard: string,
   onLeaderTerm: string,
   onGrandchildTerm: string,
   leaderEnd?: string,
 ) => {
   const lifetime = TEST_TIMEOUT_MS * 2;
   const grandchild = [
+    guard,
     "const { writeFileSync } = require('node:fs');",
     `process.on('SIGTERM', () => { ${onGrandchildTerm} });`,
     `writeFileSync(${JSON.stringify(join(dir, "grandchild"))}, String(process.pid));`,
@@ -566,6 +668,7 @@ const groupFixture = (
   return [
     "-e",
     [
+      guard,
       "const { spawn } = require('node:child_process');",
       "const { writeFileSync } = require('node:fs');",
       `spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'] });`,
@@ -580,21 +683,27 @@ const groupFixture = (
 // real timers: a fake clock cannot drive the signal delivery of the kernel.
 describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   let dir = "";
+  let lifeline: FixtureLifeline;
   const pids: Array<number> = [];
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-stop-"));
+    lifeline = fixtureLifeline(dir);
   });
 
-  afterEach(() => {
-    for (const pid of pids.splice(0)) stopFixtureProcess(pid);
-    rmSync(dir, { recursive: true, force: true });
+  afterEach(async () => {
+    try {
+      await endFixture(lifeline, [], pids.splice(0), performance.now() + 2_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   /** Start the fixture, wait until both processes run their handlers, and give the pids. */
   const startGroup = async (onLeaderTerm: string, onGrandchildTerm: string, leaderEnd?: string) => {
+    const fixture = groupFixture(dir, lifeline.guard, onLeaderTerm, onGrandchildTerm, leaderEnd);
     const fiber = Effect.runFork(
-      run(process.execPath, groupFixture(dir, onLeaderTerm, onGrandchildTerm, leaderEnd), {
+      run(process.execPath, fixture, {
         stdio: ["ignore", "pipe", "pipe"],
       }),
     );
@@ -694,22 +803,28 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
 
 describe.skipIf(!POSIX)("HostProcess shared group", () => {
   let dir = "";
+  let lifeline: FixtureLifeline;
   let grandchild = 0;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-shared-"));
+    lifeline = fixtureLifeline(dir);
   });
 
-  afterEach(() => {
-    stopFixtureProcess(grandchild);
-    grandchild = 0;
-    rmSync(dir, { recursive: true, force: true });
+  afterEach(async () => {
+    try {
+      await endFixture(lifeline, [], [grandchild], performance.now() + 2_000);
+    } finally {
+      grandchild = 0;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
     const lifetime = TEST_TIMEOUT_MS * 2;
     const marker = join(dir, "grandchild-term");
     const grandchildCode = [
+      lifeline.guard,
       "const { writeFileSync } = require('node:fs');",
       `process.on('SIGTERM', () => writeFileSync(${JSON.stringify(marker)}, ''));`,
       `setTimeout(() => {}, ${lifetime});`,
@@ -717,6 +832,7 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     const wrapper = [
       "-e",
       [
+        lifeline.guard,
         "const { spawn } = require('node:child_process');",
         "const { writeFileSync } = require('node:fs');",
         `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
