@@ -24,7 +24,7 @@ vi.mock("node:os", async () => {
   return { ...actual, tmpdir: mocks.tmpdir };
 });
 
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { engineFailureDetail } from "../../src/engine";
 import { bunBootstrap, type BunRuntimeState } from "../../src/engine-native/bun";
 import type { Ctx } from "../../src/engine-native";
@@ -592,5 +592,46 @@ describe("per-run Bun bootstrap", () => {
       const exit = await Effect.runPromise(Fiber.await(fiber));
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     }
+  });
+
+  it("ends an interrupted waiter while the first bootstrap holds and before its failed cleanup", async () => {
+    const test = rig("linux", { curl: true, installed: false });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    processRun.mockImplementation(async (cmd) => {
+      if (cmd === "curl") {
+        started.resolve();
+        await release.promise;
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const cleanupError = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    mocks.rmSync.mockImplementationOnce(() => {
+      throw cleanupError;
+    });
+    const claimer = Effect.runFork(
+      bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
+    );
+    try {
+      await started.promise;
+      const waiter = Effect.runFork(
+        bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
+      );
+      Effect.runFork(Fiber.interrupt(waiter));
+      // The waiter waits interruptibly, so it ends with its interruption while the first bootstrap holds.
+      const settled = await Effect.runPromise(
+        Fiber.await(waiter).pipe(Effect.timeoutOption("1 second")),
+      );
+      expect(
+        Option.isSome(settled) &&
+          Exit.isFailure(settled.value) &&
+          Cause.hasInterruptsOnly(settled.value.cause),
+      ).toBe(true);
+      expect(mocks.rmSync).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+    const failed = await Effect.runPromise(Effect.flip(Fiber.join(claimer)));
+    expect(failed._tag).toBe("BunInstallFolderFailed");
   });
 });

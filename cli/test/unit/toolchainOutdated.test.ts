@@ -210,6 +210,74 @@ describe("toolchain outdated", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it("starts every lookup before any settles and expires one deadline during its body read", async () => {
+    const bunUrl = "https://api.github.com/repos/oven-sh/bun/releases/latest";
+    const ompUrl = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
+    // Each lookup gets its deadline from AbortSignal.timeout; the case owns each one.
+    const deadlines: Array<AbortController> = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const deadline = new AbortController();
+      deadlines.push(deadline);
+      return deadline.signal;
+    });
+    const started: Array<string> = [];
+    const bodies: Array<ReturnType<typeof Promise.withResolvers<string>>> = [];
+    const omp = Promise.withResolvers<ReturnType<typeof Promise.withResolvers<string>>>();
+    const bunBodyRead = Promise.withResolvers<void>();
+    let ended = false;
+    const fetchImpl = async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const address = String(url);
+      started.push(address);
+      const body = Promise.withResolvers<string>();
+      body.promise.catch(() => {});
+      bodies.push(body);
+      if (address === ompUrl) omp.resolve(body);
+      init?.signal?.addEventListener("abort", () => body.reject(init.signal?.reason));
+      if (ended) body.reject(new Error("case ended"));
+      // The headers arrive at once; the body read waits for the case or the deadline.
+      return {
+        status: 200,
+        text: () => {
+          if (address === bunUrl) bunBodyRead.resolve();
+          return body.promise;
+        },
+      } as Response;
+    };
+    const stdout: Array<string> = [];
+    const report = runReport(makeCtx(stdout), { refresh: true, fetchImpl });
+    try {
+      await vi.waitFor(() => expect([...started].sort()).toEqual([bunUrl, ompUrl].sort()));
+      await bunBodyRead.promise;
+      expect(deadlines).toHaveLength(2);
+      deadlines[started.indexOf(bunUrl)]!.abort(
+        new DOMException("The operation timed out.", "TimeoutError"),
+      );
+      (await omp.promise).resolve(JSON.stringify({ tag_name: `v${verifiedVersion("omp")}` }));
+      expect(await report).toBe(0);
+    } finally {
+      // A late request gets a rejected body at once, so the report ends before the spy goes.
+      ended = true;
+      for (const deadline of deadlines) deadline.abort();
+      for (const body of bodies) body.reject(new Error("case ended"));
+      await report.catch(() => undefined);
+      timeout.mockRestore();
+    }
+    const output = stdout.join("");
+    expect(output).toMatch(
+      /^bun\s+managed\s+\S+\s+-\s+lookup failed: The operation timed out\.\s+github oven-sh\/bun$/m,
+    );
+    const ompPin = verifiedVersion("omp").replaceAll(".", "\\.");
+    expect(output).toMatch(
+      new RegExp(
+        `^omp\\s+check\\s+${ompPin}\\s+${ompPin}\\s+current\\s+github can1357/oh-my-pi$`,
+        "m",
+      ),
+    );
+  });
+
   describe("spawned CLI", () => {
     it(
       "prints the seeded upstream versions from a fresh cache without a network request",
