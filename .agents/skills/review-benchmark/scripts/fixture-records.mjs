@@ -66,7 +66,7 @@ export const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
 // with `/`): such a value is a plain path and never a URI.
 const FILE_URI = /file:\//i;
 // A character that continues a file name.
-const PATH_CHAR = String.raw`[\w.~+@-]`;
+export const PATH_CHAR = String.raw`[\w.~+@-]`;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const byLength = (folders) => [...folders].sort((a, b) => b.length - a.length);
 
@@ -82,6 +82,21 @@ export function completePathFolder(text, folders) {
 export function proseFolderPattern(folders) {
   const alternatives = byLength(folders).map(escapeRegExp).join('|');
   return new RegExp(`(?<!${PATH_CHAR}|/)(?:${alternatives})(?=/|${PATH_END})`, 'g');
+}
+
+/** The text `text` with each run of `/` as one `/`: Linux reads `//work/project` as `/work/project`. */
+export const singleSlashes = (text) => text.replace(/\/{2,}/g, '/');
+
+/**
+ * A pattern that matches a folder of `folders` anywhere in a text, at its start or after a character that is no path
+ * character and no `/` (such as `;`, `,`, white space, a quote, `=`, or `(`), with `/` or the end of the text after
+ * it: the fail-closed residual check, for a text after singleSlashes. It finds the second target of a string such as
+ * `/fixture-home/checkout/a;/work/project/b`, which the rules of the sources read as one path. A sibling folder such
+ * as `/work/project-old` does not match.
+ */
+export function anyFolderPattern(folders) {
+  const alternatives = byLength(folders).map(escapeRegExp).join('|');
+  return new RegExp(`(?<!${PATH_CHAR}|/)(?:${alternatives})(?=/|$)`);
 }
 
 /**
@@ -270,13 +285,21 @@ function pathTexts(value, texts = []) {
   return texts;
 }
 
-// The problem of a path that holds a backtick in a text of pathTexts: score.mjs reads a path in backticks only up to
-// the next backtick, so it would read another path. A line that starts with a backtick must be one path in backticks.
+// The problems of the paths in backticks of the texts of pathTexts. score.mjs reads a path in backticks only up to the
+// next backtick, so a line that starts with a backtick must be one path in backticks; a line that holds `file:/` shows
+// as `<a line with file:/>`, so this problem shows no text that fileUriProblem keeps out. score.mjs also ends a quoted
+// path at a carriage return, so a line in backticks must hold none; that problem shows no line.
 function backtickPathProblems(entries) {
   const lines = pathTexts(entries)
     .flatMap((text) => text.split('\n'))
-    .filter((line) => line.startsWith('`') && !/^`[^`]*`$/.test(line));
-  return lines.length ? [`a path with a backtick: ${lines.join(', ')}`] : [];
+    .filter((line) => line.startsWith('`'));
+  const split = lines
+    .filter((line) => !/^`[^`]*`$/.test(line))
+    .map((line) => (FILE_URI.test(line) ? '<a line with file:/>' : line));
+  return [
+    ...(split.length ? [`a path with a backtick: ${split.join(', ')}`] : []),
+    ...(lines.some((line) => line.includes('\r')) ? ['a path in backticks with a carriage return'] : []),
+  ];
 }
 
 /**
@@ -338,8 +361,10 @@ export const jsonlRecords = (text) =>
 /**
  * The path problems of the redacted fixture text `text`, a JSONL text, with its parsed records `records`: a home folder
  * that redact.mjs did not move (`/home/` or `/Users/`), and a path under FIXTURE_HOME that is not FIXTURE_CHECKOUT or
- * FIXTURE_SCRATCH or under one of them, where a folder ends by the rule of the source of its string (see PATH_KEYS). A
- * problem names FIXTURE_HOME and the next component. An empty list when it has none.
+ * FIXTURE_SCRATCH or under one of them, where a folder ends by the rule of the source of its string (see PATH_KEYS).
+ * Each whole key and string, after singleSlashes, is also read as other text, so a second target of a path string
+ * such as `/fixture-home/checkout/a;/fixture-home/x/b` counts. A problem names FIXTURE_HOME and the next component. An
+ * empty list when it has none.
  */
 export function pathRootProblems(text, records = jsonlRecords(text)) {
   const problems = [];
@@ -366,6 +391,7 @@ export function pathRootProblems(text, records = jsonlRecords(text)) {
     visitStrings(record, (string, complete) => {
       if (complete) completePath(string);
       else mapOtherText(string, { prose: otherText, quoted: (found) => (completePath(found), found) });
+      otherText(singleSlashes(string));
     });
   }
   if (others.size) problems.push(`the paths under ${[...others].join(', ')}, not the checkout or the scratch root`);

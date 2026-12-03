@@ -518,6 +518,10 @@ describe("verify-gate extension", () => {
       ],
       // grep is an active tool name that the rule does not check.
       ["an excluded tool name", "grep -r todo .", "search"],
+      // Quotes make a reserved word a literal command name, as in bash with GNU `time` on PATH.
+      ["a quoted reserved word", "'time' sleep 1", "sleeper"],
+      // A letter outside the Basic Multilingual Plane is one code point of two UTF-16 code units.
+      ["a letter outside the Basic Multilingual Plane", "./\u{20BB7} --port=1", "dev"],
     ])("passes %s", async (_label, command, name) => {
       const state = tempFolder("service-pass");
       expect(await runGate({ state, mode: "off", command, name, activeTools: SESSION_TOOLS })).toBe(
@@ -560,6 +564,7 @@ describe("verify-gate extension", () => {
       ["a case label", 'case "$M" in serve|read) bun run dev ;; esac', "case"],
       ["a case fall-through", 'case "$M" in a) bun run a ;& read) bun run b ;; esac', "case"],
       ["a group", "{ tidy_report; }", "{"],
+      ["a quoted closing brace", "echo '}'", "}"],
       ["a parameter expansion", "echo ${X:-$(tidy_report)}", "{"],
       ["a backtick substitution", "echo `tidy_report`", "`"],
       ["a numbered redirection", "2>/dev/null tidy_report", "2>"],

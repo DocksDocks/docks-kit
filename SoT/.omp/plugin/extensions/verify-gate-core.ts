@@ -54,14 +54,12 @@ const STDIN_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0']);
 
 // ---------- shell tokenizer ----------
 
-// One simple command of a shell command: its words, the text on its stdin, when it has one, the
-// separator characters between the previous command and this one (`ops`), and the separator
-// character that ends it (`end`, empty at the end of the text).
+// One simple command of a shell command: its words, for each word whether quotes or a backslash
+// made a part of it (`quoted`), and the text on its stdin, when it has one.
 interface ShellCommand {
   readonly words: ReadonlyArray<string>;
+  readonly quoted: ReadonlyArray<boolean>;
   readonly stdin: string | null;
-  readonly ops: string;
-  readonly end: string;
 }
 
 // The stdin of a command whose heredoc body comes after the end of the command line.
@@ -78,29 +76,32 @@ interface PendingHeredoc extends Heredoc {
   readonly target: HeredocTarget;
 }
 
-// Split a shell command into simple commands. Each command is { words, stdin }.
+// Split a shell command into simple commands. Each command is { words, quoted, stdin }.
 // Words keep quotes removed; `$(...)` stays as raw text. `stdin` holds
 // the body of a heredoc or a here-string on that command, when one exists.
 function parseShell(src: string): ShellCommand[] {
-  const commands: Array<{ words: string[]; stdin: string | HeredocTarget | null; ops: string; end: string }> = [];
+  const commands: Array<{ words: string[]; quoted: boolean[]; stdin: string | HeredocTarget | null }> = [];
   let words: string[] = [];
+  let quoted: boolean[] = [];
   let word: string | null = null;
+  let wordQuoted = false;
   let stdin: string | HeredocTarget | null = null;
-  let ops = '';
   const pendingHeredocs: PendingHeredoc[] = [];
   let i = 0;
 
   const pushWord = (): void => {
-    if (word !== null) words.push(word);
+    if (word !== null) {
+      words.push(word);
+      quoted.push(wordQuoted);
+    }
     word = null;
+    wordQuoted = false;
   };
-  const endCommand = (end: string): void => {
+  const endCommand = (): void => {
     pushWord();
-    if (words.length > 0) {
-      commands.push({ words, stdin, ops, end });
-      ops = end;
-    } else ops += end;
+    if (words.length > 0) commands.push({ words, quoted, stdin });
     words = [];
+    quoted = [];
     stdin = null;
   };
   const readHeredocBodies = (): void => {
@@ -122,7 +123,7 @@ function parseShell(src: string): ShellCommand[] {
   while (i < src.length) {
     const c = src[i];
     if (c === '\n') {
-      endCommand('\n');
+      endCommand();
       i += 1;
       if (pendingHeredocs.length > 0) readHeredocBodies();
       continue;
@@ -137,7 +138,7 @@ function parseShell(src: string): ShellCommand[] {
       continue;
     }
     if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
-      endCommand(c);
+      endCommand();
       i += 1;
       continue;
     }
@@ -173,27 +174,30 @@ function parseShell(src: string): ShellCommand[] {
       i = readWord(src, i).next;
       continue;
     }
-    const { value, next } = readWord(src, i);
+    const { value, next, quoted: partQuoted } = readWord(src, i);
     word = (word ?? '') + value;
+    wordQuoted ||= partQuoted;
     i = next;
   }
-  endCommand('');
+  endCommand();
   // Resolve heredoc targets to their text.
-  return commands.map(({ words: commandWords, stdin: commandStdin, ops: before, end }) => ({
+  return commands.map(({ words: commandWords, quoted: commandQuoted, stdin: commandStdin }) => ({
     words: commandWords,
+    quoted: commandQuoted,
     stdin: commandStdin !== null && typeof commandStdin === 'object' ? commandStdin.stdin : commandStdin,
-    ops: before,
-    end,
   }));
 }
 
-// Read one word starting at i. Stops at an unquoted space, operator, or newline.
-function readWord(src: string, start: number): { value: string; next: number } {
+// Read one word starting at i. Stops at an unquoted space, operator, or newline. `quoted` is true
+// when quotes or a backslash made a part of the word.
+function readWord(src: string, start: number): { value: string; next: number; quoted: boolean } {
   let i = start;
   let value = '';
+  let quoted = false;
   while (i < src.length) {
     const c = src[i];
     if (' \t\n;&|()<>'.includes(c)) break;
+    if (c === '\\' || c === "'" || c === '"') quoted = true;
     if (c === '\\') {
       if (src[i + 1] === '\n') {
         i += 2;
@@ -239,7 +243,7 @@ function readWord(src: string, start: number): { value: string; next: number } {
     value += c;
     i += 1;
   }
-  return { value, next: i };
+  return { value, next: i, quoted };
 }
 
 // Return the index just after the `)` that closes a `$(` whose body starts at i.
@@ -351,11 +355,13 @@ const LITERAL_CHAR = /^[\p{L}\p{N}_\-./:,@%+= \t\n;&|]$/u;
 // rule reads, or undefined: a `$`, a backslash, or a backtick anywhere (expansions, ANSI-C quotes,
 // escapes); a `!` in double quotes; outside quotes, a redirection with its operator (such as `>|`),
 // an append assignment (`+=`), and each other character outside LITERAL_CHAR (globs, `!`, `~`,
-// brackets); and a quote that does not close. Text in single quotes is literal.
+// brackets); and a quote that does not close. Text in single quotes is literal. It reads the line
+// by Unicode code points, so a letter outside the Basic Multilingual Plane is one letter.
 function unreadSyntax(command: string): string | undefined {
   let quote: string | null = null;
-  for (let i = 0; i < command.length; i += 1) {
-    const c = command[i];
+  let i = 0;
+  while (i < command.length) {
+    const c = String.fromCodePoint(command.codePointAt(i) ?? 0);
     if (c === '$' || c === '\\' || c === '`') return c;
     if (quote !== null) {
       if (c === quote) quote = null;
@@ -364,6 +370,7 @@ function unreadSyntax(command: string): string | undefined {
     else if (c === '<' || c === '>') return /^[<>]+[|&]?/u.exec(command.slice(i))?.[0];
     else if (c === '+' && command[i + 1] === '=') return '+=';
     else if (!LITERAL_CHAR.test(c)) return c;
+    i += c.length;
   }
   return quote === null ? undefined : 'unclosed quote';
 }
@@ -401,7 +408,7 @@ export function serviceToolCommand(
   // The first syntax that the rule does not read, as the token that the reason names: a line
   // continuation first, which bash removes before it reads the words, then the first raw token of
   // UNMODELED_SYNTAX, then the first syntax outside the literal words (unreadSyntax), then a
-  // reserved word in command position.
+  // reserved word in command position. A quoted word, such as `'time'`, is no reserved word.
   const raw = command.includes('\\\n')
     ? 'line continuation'
     : (UNMODELED_SYNTAX.exec(command)?.[0] ?? unreadSyntax(command));
@@ -409,7 +416,7 @@ export function serviceToolCommand(
   const syntax =
     raw ??
     commands
-      .map(({ words }) => words[commandIndex(words)])
+      .map(({ words, quoted }) => (quoted[commandIndex(words)] ? undefined : words[commandIndex(words)]))
       .find((word) => word !== undefined && RESERVED_WORDS.has(word));
   if (syntax !== undefined) {
     return (

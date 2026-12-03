@@ -394,6 +394,13 @@ syntax, such as an expansion (`$`), a backslash, a backtick, a redirection, a
 glob, a comment, a here-document, the word case, or a reserved word such as if
 in command position. Its reason names the syntax.
 
+Quoted text does not hide some of that syntax. The rule refuses `(`, `)`, a
+backtick, `{`, `}`, `#`, the word case, `<<`, and a digit before `<` or `>`
+also inside quotes, and `$` or a backslash also inside single quotes. So a
+quoted title such as `--title "a (b)"` or a quoted URL with a `#` fragment is
+refused too. Start such a service from a script file, and name the script in
+the bash call.
+
 `cli/sdk-check/approval-cases.ts` holds the approval cases of the kit.
 `bun run check:sdk` checks the approval outcome of each case against the
 pinned omp SDK and fails on an outcome that differs from the recorded one.

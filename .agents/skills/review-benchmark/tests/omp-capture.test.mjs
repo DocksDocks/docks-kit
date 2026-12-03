@@ -57,13 +57,24 @@ const entries = (dir) =>
     .map(String)
     .sort();
 
+// The system temporary folder with its links resolved (`/tmp` on Linux, `/private/tmp` on macOS): root owns it and it
+// has the sticky bit, so capture trusts the path of an `--out` below it, whatever TMPDIR names.
+const TRUSTED_TMP = fs.realpathSync('/tmp');
+
+/** A new folder (mode 0700) below TRUSTED_TMP, which the test removes when it ends. */
+function trustedScratch() {
+  const dir = fs.mkdtempSync(path.join(TRUSTED_TMP, 'review-benchmark-capture-'));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 /**
- * A capture setup: B1, a stage with copies of the fixtures that `change(stage)` can edit, and an `--out` path that
- * does not exist. When the test ends, it removes the scratch root of the capture with `docks-kit scratch remove` when
- * capture left it.
+ * A capture setup below TRUSTED_TMP: B1, a stage with copies of the fixtures that `change(stage)` can edit, and an
+ * `--out` path that does not exist. When the test ends, it removes the scratch root of the capture with
+ * `docks-kit scratch remove` when capture left it.
  */
 function captureSetup(change = () => {}) {
-  const dir = scratch();
+  const dir = trustedScratch();
   const b1 = path.join(dir, 'bwrap');
   fs.writeFileSync(b1, B1, { mode: 0o755 });
   const stage = path.join(dir, 'stage');
@@ -219,6 +230,24 @@ test('capture refuses an --out path whose folder path holds a symbolic link', as
   assert.ok(second.stderr.includes(`--out ${dotted} has a . or .. part`), second.stderr);
   assert.equal(fs.existsSync(setup.out), false);
   assert.deepEqual(fs.readdirSync(real), []);
+  // A link loop on the path: capture reads each part from `/` down before `--out`, so it names the loop.
+  const loop = path.join(path.dirname(setup.out), 'loop');
+  fs.symlinkSync(loop, loop);
+  const looped = await runCapture({ ...setup, out: path.join(loop, 'x', 'out') });
+  assert.equal(looped.code, 1, `capture exited ${looped.code}: ${looped.stdout}${looped.stderr}`);
+  assert.ok(looped.stderr.includes(`another user can change the folder ${loop} of --out`), looped.stderr);
+});
+
+test('capture refuses a scratch root that holds white space', async () => {
+  const setup = captureSetup();
+  // docks-kit scratch new makes the scratch root below the home folder.
+  const home = path.join(path.dirname(setup.out), 'my home');
+  fs.mkdirSync(home, { mode: 0o700 });
+  const { code, stdout, stderr } = await runCapture(setup, { HOME: home });
+  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.match(stderr, /^capture: the scratch root \S.* holds white space; capture needs a scratch root without it$/m);
+  assert.equal(fs.existsSync(setup.out), false);
+  assert.equal(fs.existsSync(setup.rootFile), false);
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -267,12 +296,33 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   assert.equal(reply.result.status, 0, reply.result.stderr);
   assert.equal(reply.records()[1].message.content[0].text, 'see `/work/project!` and /fixture-home/checkout.');
 
-  for (const [index, leftKey] of ['/work/project/k', 'x\n/work/project/k'].entries()) {
-    const left = redact(`left-${index}`, [runtime, { type: 'custom', [leftKey]: 1 }]);
-    assert.equal(left.result.status, 2, `${JSON.stringify(leftKey)}: ${left.result.stderr}`);
-    assert.match(left.result.stderr, /^redact\.mjs: the fixture still names \/work\/project$/m);
+  // A root that redaction left anywhere in a key or a string stops it: a key, a second line, the second target of a
+  // `glob` or an `ast_grep` path list (which a complete path move reads as one path), and a root after `//`.
+  const call = (name, target) => ({
+    type: 'message',
+    message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: { path: target } }] },
+  });
+  for (const [index, [record, root]] of [
+    [{ type: 'custom', '/work/project/k': 1 }, '/work/project'],
+    [{ type: 'custom', 'x\n/work/project/k': 1 }, '/work/project'],
+    [call('glob', '/work/scratch/**/*.md; /work/project/docs/*.md'), '/work/project'],
+    [call('ast_grep', '/work/project/src;/work/scratch/src'), '/work/scratch'],
+    [{ type: 'custom', path: '//work/project/a' }, '/work/project'],
+  ].entries()) {
+    const left = redact(`left-${index}`, [runtime, record]);
+    assert.equal(left.result.status, 2, `${index}: ${left.result.stderr}`);
+    assert.equal(left.result.stderr, `redact.mjs: the fixture still names ${root}\n`);
     assert.equal(fs.existsSync(left.output), false);
   }
+
+  // A checkout or a scratch root with white space stops the redaction before it reads the input.
+  const spaced = spawnSync(
+    BUN_RUNTIME,
+    [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), '--checkout', '/work/my project'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(spaced.status, 2, spaced.stderr);
+  assert.equal(spaced.stderr, 'redact.mjs: --checkout /work/my project holds white space; name a root without it\n');
 });
 
 test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {
@@ -295,13 +345,15 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
       // A path field and a complete-path list item are plain paths, so `file:/` in them, after a space too, is no URI.
       { type: 'plain', path: '/work/project/my file:/a.txt', query: ['/work/project/file:/b.txt'] },
       { type: 'tick', task: 'see "/work/project/a`b"' },
+      // A bare path after `=` starts where a root counts in prose.
+      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'serve with path=/work/project/a' }] } },
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
   );
   const result = spawnSync(BUN_RUNTIME, [REDACT, input, output, ...options, '--keep-reply'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const records = readJsonl(output);
-  const [, init, task, tasks, search, read, plain, tick, message] = records;
+  const [, init, task, tasks, search, read, plain, tick, equals, message] = records;
   assert.deepEqual(init.systemPrompt, ['', '`/fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md`']);
   assert.deepEqual(transcriptSession(records).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
   assert.equal(task.task, '');
@@ -313,7 +365,23 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
   assert.deepEqual(plain, { type: 'plain', path: '/fixture-home/checkout/my file:/a.txt', query: ['/fixture-home/checkout/file:/b.txt'] });
   assert.deepEqual(recordProblems('nested', [plain]), recordProblems('nested', []));
+  assert.equal(equals.message.content[0].text, '`/fixture-home/checkout/a`');
   assert.equal(message.message.content[0].text, 'see "/work/project\'old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
+
+  // score.mjs ends a quoted path at a carriage return: redaction stops before it writes such a path in backticks, and
+  // the record check refuses one. A backtick problem on a line with `file:/` shows no text of that line.
+  const returnInput = path.join(dir, 'return.jsonl');
+  const returnOutput = path.join(dir, 'return.out.jsonl');
+  fs.writeFileSync(returnInput, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, { type: 't', task: ['/work/project/a\rb'] }]));
+  const carriage = spawnSync(BUN_RUNTIME, [REDACT, returnInput, returnOutput, ...options], { encoding: 'utf8' });
+  assert.equal(carriage.status, 2, carriage.stderr);
+  assert.equal(carriage.stderr, 'redact.mjs: a path in a system prompt, a task, or a user message holds a carriage return\n');
+  assert.equal(fs.existsSync(returnOutput), false);
+  assert.equal(recordProblems('nested', [{ type: 't', task: '`/fixture-home/checkout/a\rb`' }]).at(-1), 'a path in backticks with a carriage return');
+  assert.deepEqual(recordProblems('nested', [{ type: 't', task: '`/fixture-home/checkout/a`b` file:///x' }]).slice(-2), [
+    'a path with a backtick: <a line with file:/>',
+    'a file URI is not supported in a fixture transcript: record 1, marker file:/',
+  ]);
 
   // No rule reads a file URI, so `file:/` in any other string stops the redaction before it starts and fails the record
   // check: a quoted or an unquoted URI, one after a comma, one in a user message whose text redaction drops, one in a
@@ -383,6 +451,8 @@ function readsPipe(pid, binary) {
 test('redact.mjs --stdin-control stops when its stdin ends during a blocked read', async () => {
   const dir = scratch();
   const out = path.join(dir, 'out.jsonl');
+  // An older output stays whole: the redactor writes a staged file and renames it only after a complete write.
+  fs.writeFileSync(out, 'older\n');
   const bun = fs.realpathSync(BUN_RUNTIME);
   // bash execs Bun, so the redactor is the direct child; its input is a pipe that cat fills from stdio entry 3, and an
   // open of a pipe never waits for a writer.
@@ -417,6 +487,7 @@ test('redact.mjs --stdin-control stops when its stdin ends during a blocked read
   assert.ok(exitInTime, `the redactor did not exit within ${DEADLINE_MS} ms after its stdin ended`);
   assert.deepEqual(exitAtDeadline, { code: 2, signal: null }, stderr);
   assert.match(stderr, /^redact\.mjs: the control input closed$/m);
-  assert.equal(fs.existsSync(out), false);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'older\n');
+  assert.deepEqual(fs.readdirSync(dir), ['out.jsonl']);
   assert.ok(ready, 'the redactor did not open its input pipe');
 });

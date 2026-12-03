@@ -1,8 +1,13 @@
 // capture-flow.mjs holds the part of capture.mjs that runs after the worker: it redacts each staged transcript,
-// validates each redacted copy, and publishes the transcripts, and it decides at each step whether a stop ends the
+// validates each redacted copy, and publishes the checked copies, and it decides at each step whether a stop ends the
 // capture first. capture.mjs gives it the processes and the files as seams, so a test runs the sequence with no
-// process, file, or signal.
+// process, file, or signal. publishCopies writes the checked copies to `--out`; a test gives it a failing write.
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+
+/** A failure of the capture, which capture.mjs prints without a stack trace. */
+export class CaptureError extends Error {}
 
 /**
  * A stop of the capture: `raise(name)` records the signal `name` once and resolves `stopped` with it; `signal` is the
@@ -30,7 +35,7 @@ export function createStop() {
  * - `redact(name)` starts the redaction of one transcript and gives `{ done, closeControl }`: `done` resolves when the
  *   redaction ends and rejects when it fails, and `closeControl()` ends its control input.
  * - `readCopy(name)` gives the text of the redacted copy, and `validate(name, text)` throws on a problem of it.
- * - `publish(names)` copies the transcripts to the out folder.
+ * - `publish(names)` writes the checked copies to the out folder.
  */
 export async function finishCapture({ names, redact, readCopy, validate, publish, stop }) {
   const stopStatus = () => 128 + os.constants.signals[stop.signal];
@@ -55,4 +60,64 @@ export async function finishCapture({ names, redact, readCopy, validate, publish
   if (stop.signal !== null) return stopStatus();
   publish(names);
   return 0;
+}
+
+/**
+ * Makes the folder `outDir` with mode 0700, which must not exist, checks with lstat that it is a folder of this user,
+ * and writes to it with `writeFile` (fs.writeFileSync) each [name, text] of `copies`: the checked redacted copies,
+ * byte for byte. It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is
+ * already there, so every entry below `outDir` is one that this run made. When a write fails, it tries to remove each
+ * file and folder that it wrote, `outDir` last, counts one that is already gone as removed, and throws a CaptureError
+ * with the entries that it could not remove.
+ */
+export function publishCopies(outDir, copies, writeFile = fs.writeFileSync) {
+  try {
+    fs.mkdirSync(outDir, { mode: 0o700 });
+  } catch (error) {
+    throw new CaptureError(`could not make the folder --out ${outDir}: ${error.message}`);
+  }
+  const outEntry = fs.lstatSync(outDir);
+  if (!outEntry.isDirectory() || outEntry.uid !== process.getuid()) {
+    throw new CaptureError(`--out ${outDir} is not a folder of this user`);
+  }
+  const written = [outDir];
+  const made = new Set([outDir]);
+  try {
+    for (const [name, text] of copies) {
+      const target = path.join(outDir, name);
+      // The parent folders of the target that this run has not made, the outermost first.
+      const parents = [];
+      for (let dir = path.dirname(target); !made.has(dir); dir = path.dirname(dir)) parents.unshift(dir);
+      for (const dir of parents) {
+        fs.mkdirSync(dir, { mode: 0o700 });
+        made.add(dir);
+        written.push(dir);
+      }
+      try {
+        writeFile(target, text, { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        // A write that stopped after it made the file leaves a part of the file, which this run wrote.
+        if (error.code !== 'EEXIST' && fs.existsSync(target)) written.push(target);
+        throw error;
+      }
+      written.push(target);
+    }
+  } catch (error) {
+    const kept = [];
+    for (const target of written.reverse()) {
+      try {
+        const entry = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (entry?.isDirectory()) fs.rmdirSync(target);
+        else if (entry !== undefined) fs.unlinkSync(target);
+      } catch (removeError) {
+        if (removeError.code !== 'ENOENT') kept.push(`${target} (${removeError.message})`);
+      }
+    }
+    throw new CaptureError(
+      `could not write the transcripts to ${outDir}: ${error.message}; ` +
+        (kept.length
+          ? `could not remove ${kept.length} of the ${written.length} entries that this run wrote: ${kept.join(', ')}`
+          : `removed the ${written.length} entries that this run wrote`),
+    );
+  }
 }

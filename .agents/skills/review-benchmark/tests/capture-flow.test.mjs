@@ -1,9 +1,13 @@
 // The redaction, validation, and publication sequence of scripts/capture-flow.mjs (finishCapture), with recording
-// seams in place of the processes and files of capture.mjs: no process, file, or signal.
+// seams in place of the processes and files of capture.mjs: no process, file, or signal. The last test writes with
+// publishCopies to a temporary folder, with one write that fails.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'vitest';
-import { createStop, finishCapture } from '../scripts/capture-flow.mjs';
+import { CaptureError, createStop, finishCapture, publishCopies } from '../scripts/capture-flow.mjs';
 import { FIXTURE_KINDS } from '../scripts/fixture-records.mjs';
+import { scratch } from './helpers.mjs';
 
 const NAMES = Object.keys(FIXTURE_KINDS);
 const LAST = NAMES.at(-1);
@@ -116,4 +120,21 @@ test('without a stop it publishes exactly the six names', async () => {
   assert.deepEqual(calls.validate, NAMES);
   assert.deepEqual(calls.publish, [NAMES]);
   assert.equal(calls.closeControl, 0);
+});
+
+test('a write that fails after the nested folder removes every entry that publishCopies wrote', () => {
+  const outDir = path.join(scratch(), 'out');
+  // The first name after the nested `PinRaise194/` copy.
+  const failing = NAMES[NAMES.findIndex((name) => name.includes('/')) + 1];
+  const writeFile = (target, text, options) => {
+    if (path.basename(target) === failing) throw Object.assign(new Error('injected write failure'), { code: 'EIO' });
+    fs.writeFileSync(target, text, options);
+  };
+  assert.throws(
+    () => publishCopies(outDir, NAMES.map((name) => [name, `${name}\n`]), writeFile),
+    (error) =>
+      error instanceof CaptureError &&
+      error.message === `could not write the transcripts to ${outDir}: injected write failure; removed the 5 entries that this run wrote`,
+  );
+  assert.equal(fs.existsSync(outDir), false);
 });

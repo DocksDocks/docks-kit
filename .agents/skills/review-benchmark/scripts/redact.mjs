@@ -30,14 +30,22 @@
 // - `--stdin-control` reads and writes without blocking the process and stops with exit 2 when stdin ends first: the
 //   caller (capture.mjs) ends stdin to stop the redaction.
 //
+// `--checkout` and `--scratch` must hold no white space: a bare path ends at white space, so such a root would move
+// only in part. The script writes a staged file next to the output and renames it only after a complete write, so a
+// stop or a failure leaves no part of the output and an older output stays whole.
+//
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
-// SoT/toolchain.json. It also stops when a key or a string of the fixture still names a moved root, by the same rules.
-// Read the fixture for leftover secrets, private paths, or message text before you commit it.
+// SoT/toolchain.json. It also stops when a key or a string of the fixture still names a moved root, by the same rules
+// or anywhere in it (anyFolderPattern, after repeated `/` count as one), such as the second target of a `glob` path
+// `/work/project/a;/work/project/b`; and on a path with a carriage return in a system prompt, a task, or a user
+// message, which score.mjs cannot read. Read the fixture for leftover secrets, private paths, or message text before
+// you commit it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  anyFolderPattern,
   completePathFolder,
   fileUriProblem,
   FIXTURE_CHECKOUT,
@@ -45,9 +53,11 @@ import {
   FIXTURE_SCRATCH,
   isCompletePath,
   mapOtherText,
+  PATH_CHAR,
   PATH_KEYS,
   PATH_TEXT_KEYS,
   proseFolderPattern,
+  singleSlashes,
   visitStrings,
 } from './fixture-records.mjs';
 
@@ -94,10 +104,15 @@ const KEPT_STRING_KEYS = new Set([
 const KEPT_STRING_LISTS = new Set(['tools', 'mountedTools', 'spawns', 'displayReadTargets', 'notes']);
 // The service tier of a message, or the requested tiers per tier family of a `service_tier_change`: it stays whole.
 const TIER_KEY = 'serviceTier';
-// A bare path in other text, which ends at white space or a bracket; mapOtherText finds the quoted paths.
-const BARE_PATH = /(?:^|[\s(<[])(\/[^\s`'"()<>[\]]+)/g;
+// A bare path in other text, which starts where a root counts in prose (see proseFolderPattern), also after `=`, and
+// ends at white space or a bracket; mapOtherText finds the quoted paths.
+const BARE_PATH = new RegExp(String.raw`(?<!${PATH_CHAR}|/)(\/[^\s\x60'"()<>[\]]+)`, 'g');
+// The staged output of a run that has not ended: the write goes to it, and a rename gives the output only after a
+// complete write, so a stop never leaves a part of the output (see --stdin-control).
+let staged;
 
 function fail(message) {
+  if (staged !== undefined) fs.rmSync(staged, { force: true });
   console.error(`redact.mjs: ${message}`);
   process.exit(2);
 }
@@ -113,12 +128,12 @@ function lineFilter(spec) {
   return (number) => ranges.some(([first, last]) => number >= first && number <= last);
 }
 
-// The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, and `prose`
-// matches a root where it counts in other text. The longest root comes first, so a root inside another moves to its
-// own fixed root.
+// The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, `prose` matches a
+// root where it counts in other text, and `any` matches a root anywhere (see anyFolderPattern). The longest root comes
+// first, so a root inside another moves to its own fixed root.
 function movedRoots(pairs) {
   const fixed = new Map(pairs);
-  return { fixed, prose: proseFolderPattern(fixed.keys()) };
+  return { fixed, prose: proseFolderPattern(fixed.keys()), any: anyFolderPattern(fixed.keys()) };
 }
 
 // The complete path `text` with the root of `roots` that it names moved under its fixed root.
@@ -143,9 +158,11 @@ const moveString = (text, roots, pathSource) =>
 const mapList = (value, string) =>
   value.map((item) => (typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string) : item));
 
-// The complete path `found` in backticks and moved, when it names a root of `roots`; else undefined.
+// The complete path `found` in backticks and moved, when it names a root of `roots`; else undefined. score.mjs ends a
+// quoted path at a carriage return, so such a path stops the redaction.
 function rootPath(found, roots) {
   if (completePathFolder(found, roots.fixed.keys()) === undefined) return undefined;
+  if (found.includes('\r')) fail('a path in a system prompt, a task, or a user message holds a carriage return');
   return `\`${moveCompletePath(found, roots)}\``;
 }
 
@@ -173,7 +190,7 @@ function rootPaths(text, roots) {
 const pathTextItem = (item, roots) => (isCompletePath(item) ? (rootPath(item, roots) ?? '') : rootPaths(item, roots));
 
 // The first root of `roots` that a key or a string of the records `records` still names, by the rules of its source,
-// or undefined.
+// or anywhere in it after singleSlashes (see anyFolderPattern), or undefined.
 function leftRoot(records, roots) {
   const folders = [...roots.fixed.keys()];
   let left;
@@ -186,7 +203,11 @@ function leftRoot(records, roots) {
     return part;
   };
   for (const record of records) {
-    visitStrings(record, (text, isComplete) => (isComplete ? complete(text) : mapOtherText(text, { prose, quoted: complete })));
+    visitStrings(record, (text, isComplete) => {
+      if (isComplete) complete(text);
+      else mapOtherText(text, { prose, quoted: complete });
+      left ??= roots.any.exec(singleSlashes(text))?.[0];
+    });
   }
   return left;
 }
@@ -251,7 +272,8 @@ async function main(argv) {
   }
   const control = values['stdin-control'] === true;
   if (control) {
-    // The caller stops the redaction by ending stdin, also while a read or a write waits.
+    // The caller stops the redaction by ending stdin, also while a read or a write waits; fail removes the staged
+    // output.
     process.stdin.on('end', () => fail('the control input closed'));
     process.stdin.resume();
   }
@@ -266,6 +288,8 @@ async function main(argv) {
         if (!path.isAbsolute(root) || path.normalize(root) !== root || root === '/' || root.endsWith('/')) {
           fail(`${option} ${root} is not a normalized absolute path of a folder below /, without a trailing /`);
         }
+        // A bare path ends at white space, so a root with white space would move only in part.
+        if (option !== '--home' && /\s/.test(root)) fail(`${option} ${root} holds white space; name a root without it`);
         return [root, fixed];
       }),
   );
@@ -312,7 +336,14 @@ async function main(argv) {
   const left = fileUriProblem(redacted, (index) => `redacted record ${index + 1}`);
   if (left !== undefined) fail(left);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
-  await fs.promises.writeFile(output, text);
+  staged = path.join(path.dirname(output), `.${path.basename(output)}.${process.pid}.part`);
+  try {
+    await fs.promises.writeFile(staged, text, { flag: 'wx' });
+    await fs.promises.rename(staged, output);
+  } catch (error) {
+    fail(`could not write ${output}: ${error.message}`);
+  }
+  staged = undefined;
   console.log(`wrote ${redacted.length} records to ${output}`);
   // The stdin listener of --stdin-control keeps the process alive.
   if (control) process.exit(0);

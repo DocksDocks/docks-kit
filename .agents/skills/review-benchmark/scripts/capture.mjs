@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// capture.mjs writes the raw omp transcripts of the fixture kinds of tests/fixtures/omp/ with a local fake model:
+// capture.mjs runs omp with a local fake model for the fixture kinds of tests/fixtures/omp/, redacts the transcripts,
+// and writes the checked redacted copies to `--out`:
 //
 //   bun capture.mjs --omp <binary> --bwrap <path> --out <dir>
 //
@@ -89,7 +90,7 @@ import {
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
-import { createStop, finishCapture } from './capture-flow.mjs';
+import { CaptureError, createStop, finishCapture, publishCopies } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -105,8 +106,8 @@ const FAILING = new Set([MODELS.failA, MODELS.failB]);
 const COMMAND_TIMEOUT_MS = 180_000;
 // The deadline of each startup command of omp.
 const STARTUP_TIMEOUT_MS = 120_000;
-// The folder of the scratch root that the worker writes the transcripts to before the parent copies them to `--out`,
-// and the folder of their redacted copies.
+// The folder of the scratch root where the worker writes the raw transcripts, and the folder of their redacted copies;
+// only the checked redacted copies reach `--out`.
 const STAGE_DIR = 'out';
 const REDACTED_DIR = 'redacted';
 const REDACT = path.join(path.dirname(SCRIPT), 'redact.mjs');
@@ -118,7 +119,9 @@ const FAIL_AGENT = 'capture-fail-probe';
 // The line count of LONG_FILE, a file whose whole range is above the byte limit of a read.
 const LONG_LINES = 1521;
 
-class CaptureError extends Error {}
+// White space in the checkout or the scratch root: a bare path ends at white space, so redact.mjs would move such a
+// root only in part.
+const SPACE = /\s/;
 const fail = (message) => {
   throw new CaptureError(message);
 };
@@ -279,7 +282,7 @@ function captureSeams(stage, redacted, outDir, options) {
     console.log(`checked ${name} sha256 ${crypto.createHash('sha256').update(text).digest('hex')}`);
   };
   const copies = (names) => names.map((name) => [name, checked.get(name)]);
-  return { redact, readCopy, validate, publish: (names) => publish(outDir, copies(names)) };
+  return { redact, readCopy, validate, publish: (names) => publishCopies(outDir, copies(names)) };
 }
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
@@ -287,91 +290,37 @@ const STICKY = 0o1000;
 const GROUP_OR_OTHER_WRITE = 0o022;
 
 /**
- * The absolute path of the new folder `--out` `out`. Stops when `out` exists, or when another user can replace a part
- * of its path (rename(2)). From `/` down to the parent of `out`, each part, read with lstat (a symbolic link is
- * refused), must be a folder that belongs to root or to this user and that its group and others cannot write, unless
- * it has the sticky bit and its next part on the path belongs to root or to this user; `out` itself is made by this
- * run (publish). The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ * The absolute path of the new folder `--out` `out`. Stops when another user can replace a part of its path
+ * (rename(2)), or when `out` exists. From `/` down to the parent of `out`, each part, read with lstat (a symbolic link
+ * is refused), must be a folder that belongs to root or to this user and that its group and others cannot write,
+ * unless it has the sticky bit and its next part on the path belongs to root or to this user; `out` itself is made by
+ * this run (publishCopies). The parts are read from `/` down, before `out`, so no lookup passes a part that is not yet
+ * checked, such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
  */
 function outputPath(out) {
-  if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
-    fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
-  }
   const uid = process.getuid();
   const trusted = (entry) => entry !== undefined && (entry.uid === 0 || entry.uid === uid);
   const chain = [out];
   for (let dir = path.dirname(out); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
   for (let index = 0; index < chain.length - 1; index++) {
     const entry = fs.lstatSync(chain[index], { throwIfNoEntry: false });
+    if (!entry?.isDirectory()) unsafeFolder(chain[index], out);
     const next = index + 2 < chain.length ? fs.lstatSync(chain[index + 1], { throwIfNoEntry: false }) : { uid };
-    const shared = (entry?.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry?.mode & STICKY) === 0 || !trusted(next));
-    if (!entry?.isDirectory() || !trusted(entry) || shared) {
-      fail(
-        `another user can change the folder ${chain[index]} of --out ${out}, or it is no folder; name an --out path ` +
-          'whose parts are folders, not symbolic links, that belong to root or to you and are not writable by their ' +
-          'group or by others, or have the sticky bit',
-      );
-    }
+    const shared = (entry.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry.mode & STICKY) === 0 || !trusted(next));
+    if (!trusted(entry) || shared) unsafeFolder(chain[index], out);
+  }
+  if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
+    fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
   }
   return out;
 }
 
-/**
- * Makes the folder `outDir` with mode 0700, which must not exist, checks with lstat that it is a folder of this user,
- * and writes to it each [name, text] of `copies`: the checked redacted copies, byte for byte.
- * It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is already there,
- * so every entry below `outDir` is one that this run made. When a write fails, it tries to remove each file and folder
- * that it wrote, `outDir` last, counts one that is already gone as removed, and stops with the entries that it could
- * not remove.
- */
-function publish(outDir, copies) {
-  try {
-    fs.mkdirSync(outDir, { mode: 0o700 });
-  } catch (error) {
-    fail(`could not make the folder --out ${outDir}: ${error.message}`);
-  }
-  const outEntry = fs.lstatSync(outDir);
-  if (!outEntry.isDirectory() || outEntry.uid !== process.getuid()) fail(`--out ${outDir} is not a folder of this user`);
-  const written = [outDir];
-  const made = new Set([outDir]);
-  try {
-    for (const [name, text] of copies) {
-      const target = path.join(outDir, name);
-      // The parent folders of the target that this run has not made, the outermost first.
-      const parents = [];
-      for (let dir = path.dirname(target); !made.has(dir); dir = path.dirname(dir)) parents.unshift(dir);
-      for (const dir of parents) {
-        fs.mkdirSync(dir, { mode: 0o700 });
-        made.add(dir);
-        written.push(dir);
-      }
-      try {
-        fs.writeFileSync(target, text, { flag: 'wx', mode: 0o600 });
-      } catch (error) {
-        // A write that stopped after it made the file leaves a part of the file, which this run wrote.
-        if (error.code !== 'EEXIST' && fs.existsSync(target)) written.push(target);
-        throw error;
-      }
-      written.push(target);
-    }
-  } catch (error) {
-    const kept = [];
-    for (const target of written.reverse()) {
-      try {
-        const entry = fs.lstatSync(target, { throwIfNoEntry: false });
-        if (entry?.isDirectory()) fs.rmdirSync(target);
-        else if (entry !== undefined) fs.unlinkSync(target);
-      } catch (removeError) {
-        if (removeError.code !== 'ENOENT') kept.push(`${target} (${removeError.message})`);
-      }
-    }
-    fail(
-      `could not write the transcripts to ${outDir}: ${error.message}; ` +
-        (kept.length
-          ? `could not remove ${kept.length} of the ${written.length} entries that this run wrote: ${kept.join(', ')}`
-          : `removed the ${written.length} entries that this run wrote`),
-    );
-  }
+function unsafeFolder(folder, out) {
+  fail(
+    `another user can change the folder ${folder} of --out ${out}, or it is no folder; name an --out path whose ` +
+      'parts are folders, not symbolic links, that belong to root or to you and are not writable by their group or ' +
+      'by others, or have the sticky bit',
+  );
 }
 
 async function parent(values) {
@@ -390,12 +339,14 @@ async function parent(values) {
     fail(`--out ${out} has a . or .. part; name the path without them`);
   }
   const outDir = outputPath(path.resolve(out));
-  // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the
-  // number of the signal. The handlers stay until the removal ends, so a later signal does not stop the cleanup.
+  if (SPACE.test(CHECKOUT)) fail(`the checkout ${CHECKOUT} holds white space; capture needs a checkout path without it`);
+  // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
+  // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
+  // not stop the cleanup.
   const stop = createStop();
   const onSignal = (signal) => {
     if (stop.signal !== null) return;
-    console.error(`capture: ${signal}: stopping the worker`);
+    console.error(`capture: ${signal}: stop requested`);
     stop.raise(signal);
   };
   process.on('SIGINT', onSignal);
@@ -407,6 +358,7 @@ async function parent(values) {
   try {
     const root = scratchNew();
     try {
+      if (SPACE.test(root)) fail(`the scratch root ${root} holds white space; capture needs a scratch root without it`);
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
       if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);

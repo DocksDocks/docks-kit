@@ -152,6 +152,10 @@ test('the path check names a home folder and a path outside the fixed roots', ()
   assert.deepEqual(pathRootProblems('{"path":"/fixture-home/checkout:old/a"}'), [
     'the paths under /fixture-home/checkout:old, not the checkout or the scratch root',
   ]);
+  // Each whole string is also read as other text: the second target of a path list, and a root after `//`.
+  assert.deepEqual(pathRootProblems('{"path":"/fixture-home/checkout/a; /fixture-home/x/b","cwd":"//fixture-home/y"}'), [
+    'the paths under /fixture-home/x, /fixture-home/y, not the checkout or the scratch root',
+  ]);
 });
 
 test('the path check reads a quoted path with an apostrophe as a complete path', () => {
@@ -255,6 +259,19 @@ test('the record check names a probe reviewer without its skill read and a byte 
     entry.message?.toolCallId === 'probe-read' ? { ...entry, message: { ...entry.message, isError: true } } : entry,
   );
   assert.deepEqual(recordProblems(FIXTURE_KINDS[reviewer], failedRead), [SKILL_READ_PROBLEM]);
+  // The skill read is a call of another tool, with the same path and the same successful result.
+  const grepRead = fixture(reviewer).map((entry) =>
+    entry.message?.role === 'assistant'
+      ? {
+          ...entry,
+          message: {
+            ...entry.message,
+            content: entry.message.content.map((part) => (part.id === 'probe-read' ? { ...part, name: 'grep' } : part)),
+          },
+        }
+      : entry,
+  );
+  assert.deepEqual(recordProblems(FIXTURE_KINDS[reviewer], grepRead), [SKILL_READ_PROBLEM]);
   // The byte cut answers a call that is not a read.
   const grepCut = fixture('CodeReviewFixture.jsonl').map((entry) =>
     entry.message?.role === 'assistant'
