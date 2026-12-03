@@ -814,16 +814,19 @@ export const worktreeRepository = Effect.fnUntraced(function* (
 
 /**
  * `lstat` with three outcomes: the information; `undefined` when the path is
- * absent (ENOENT or ENOTDIR); or a `cannot check <path>: <code>` failure for
- * any other error. An unknown state never counts as absent, so it never
- * permits an action.
+ * absent (an error code in `absent`, by default ENOENT or ENOTDIR); or a
+ * `cannot check <path>: <code>` failure for any other error. An unknown state
+ * never counts as absent, so it never permits an action.
  */
-const lstatIfPresent = Effect.fnUntraced(function* (path: string) {
+const lstatIfPresent = Effect.fnUntraced(function* (
+  path: string,
+  absent: ReadonlyArray<string> = ["ENOENT", "ENOTDIR"],
+) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.lstat(path).pipe(
     Effect.catchTag("PlatformError", (error) => {
       const code = errorCode(nodeError(error));
-      return code === "ENOENT" || code === "ENOTDIR"
+      return code !== undefined && absent.includes(code)
         ? Effect.undefined
         : Effect.fail(checkFailed(path, error));
     }),
@@ -862,12 +865,14 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
 
 /**
  * Latest mtime of a scratch entry and its immediate children; it fails when
- * unknown. A directory is read again after the scan of its children: a file
- * created during the scan changes its mtime, so a changed mtime or inode, or
- * an entry that is gone, is unknown, and the entry stays.
+ * unknown. Only ENOENT makes the entry itself absent: an ENOTDIR (its root
+ * became a file) fails as `cannot check <path>: ENOTDIR`. A directory is read
+ * again after the scan of its children: a file created during the scan
+ * changes its mtime, so a changed mtime or inode, or an entry that is gone,
+ * is unknown, and the entry stays.
  */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
-  const stats = yield* lstatIfPresent(path);
+  const stats = yield* lstatIfPresent(path, ["ENOENT"]);
   if (stats === undefined) return undefined;
   const entryMtime = yield* mtimeOf(path, stats);
   if (stats.type !== "Directory") return entryMtime;
