@@ -27,7 +27,8 @@ Other install paths include global `bun add -g docks-kit`, the POSIX curl
 installer, and the Windows PowerShell installer. See `./docks-kit docs install`.
 
 Every install requires Bun. An npm-global install needs npm.
-`jq` is optional doctor/test tooling. `curl` is needed only to download Bun's
+`jq` is optional doctor tooling; the unit tests need it on Linux and macOS.
+`curl` is needed only to download Bun's
 upstream installer when Bun is absent: by the POSIX launcher and installer, and
 by sync's Bun bootstrap. The Windows launcher and installer use
 Invoke-WebRequest.
@@ -65,7 +66,8 @@ If the head or base changes, or the run fails, convert the PR back to draft
 timed-out step of the candidate and a failed `request` job always take this
 path. The one exception is a run whose failed jobs all got no runner, as
 GitHub's job record shows; **Full CI**, which checks out no code and only
-reads their failed results, does not count. Those jobs can run again on the
+reads their failed results, does not count when a producer failed in the same
+attempt. Those jobs can run again on the
 same run while the head and base match the review. `AGENTS.md`
 (Landing changes) has the full rule. The eligibility evidence follows
 [Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs).

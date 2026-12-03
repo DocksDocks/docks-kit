@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { tempDir } from "../lib/extensions/harness";
 
@@ -15,6 +15,14 @@ const REFERENCES =
   process.env["CI_SPEED_REFERENCES"] ??
   join(import.meta.dirname, "../../../SoT/.omp/plugin/skills/ci-speed/references");
 const STUB = join(import.meta.dirname, "../lib/ghReplayStub.ts");
+
+beforeAll(() => {
+  if (process.platform === "win32") return;
+  const jq = spawnSync("jq", ["--version"], { encoding: "utf8" });
+  if (jq.error !== undefined || jq.status !== 0) {
+    throw new Error("the ci-speed replay tests need the standalone jq command on PATH");
+  }
+});
 
 type Entry = { readonly pages: ReadonlyArray<unknown> } | { readonly exit: number };
 type Fixture = Readonly<Record<string, Entry>>;
@@ -270,5 +278,14 @@ describe.skipIf(process.platform === "win32")("measure.md run recipes", () => {
     expect(replay(measureRecipe(ALL_ATTEMPTS), failedList).stderr).toContain(
       "run list: read failed",
     );
+    const failedRun = replay(measureRecipe(ALL_ATTEMPTS), {
+      "run list": { pages: [[{ databaseId: 11 }, { databaseId: 12 }]] },
+      "repos/OWNER/REPO/actions/runs/11/jobs?per_page=100&filter=all": { exit: 1 },
+      "repos/OWNER/REPO/actions/runs/12/jobs?per_page=100&filter=all": {
+        pages: [{ jobs: [{ ...timed("lint"), conclusion: "success" }] }],
+      },
+    });
+    expect(failedRun.stderr).toContain("run 11: read failed");
+    expect(failedRun.stdout).toBe("12\tlint\tsuccess\t60\n");
   });
 });
