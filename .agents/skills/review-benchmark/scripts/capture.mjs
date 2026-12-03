@@ -40,8 +40,10 @@
 // FIXTURE_KINDS into the scratch root with redact.mjs and these options (`--keep-reply` for the probe reviewer and
 // manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
 // and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
-// script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and copy to it the six
-// raw transcripts that it checked, and no other staged file. `--out` must be a path that does not exist, in a folder
+// script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and write to it the six
+// redacted copies, byte for byte as it checked them (each `checked <name> sha256 <hex>` line gives the digest), and
+// no other staged file; the raw transcripts stay in the scratch root, which the script removes. `--out` must be a path,
+// with no `.` or `..` part, that does not exist, in a folder
 // that no other user can change (see outputPath, as untrustedParent of cli/src/engine-native/scratch.ts): from `/`
 // down to the parent of `--out`, each path part is a folder, not a symbolic link, that belongs to root or to this user
 // and is not writable by its group or by others, unless it has the sticky bit and its next part on the path belongs to
@@ -50,9 +52,9 @@
 // the new `--out` is a folder of this user, so each entry below `--out` is one that this run made, and no other user
 // can replace `--out` or enter it. Another process of the same user can still change it, as any file of that user
 // (outside the scope of the script).
-// When the copy fails, the parent removes only the entries that it wrote, `--out` included, and names each one that
-// it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
-// `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
+// When the writing fails, the parent removes only the entries that it wrote, `--out` included, and names each one
+// that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
+// of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
@@ -65,6 +67,7 @@
 // until it ends. When the removal fails, the script prints `capture: could not remove <root>: <reason>` and exits 1,
 // or 128 plus the number of the signal after a stop.
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -226,7 +229,7 @@ function checkStaged(stage) {
  * The seams of finishCapture for the staged transcripts of `stage`: `redact` starts the redaction of a transcript into
  * the folder `redacted` with redact.mjs, the options `options`, and the options of its kind; `readCopy` reads a
  * redacted copy; `validate` stops with the kind when a redacted copy misses a record of its kind or has a path outside
- * the fixed roots; and `publish` copies the transcripts to `outDir`.
+ * the fixed roots, and keeps the text of each copy that passes; and `publish` writes those texts to `outDir`.
  */
 function captureSeams(stage, redacted, outDir, options) {
   // The redactor reads its control pipe (stdin) and stops at its end: closeControl ends the pipe, on a stop or when
@@ -265,13 +268,18 @@ function captureSeams(stage, redacted, outDir, options) {
     return { done, closeControl };
   };
   const readCopy = (name) => fs.promises.readFile(path.join(redacted, name), 'utf8');
+  // The text of each redacted copy that passed its checks: publish writes these bytes and no others.
+  const checked = new Map();
   const validate = (name, text) => {
     const kind = FIXTURE_KINDS[name];
     const records = jsonlRecords(text);
     const problems = [...recordProblems(kind, records), ...pathRootProblems(text, records)];
     if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
+    checked.set(name, text);
+    console.log(`checked ${name} sha256 ${crypto.createHash('sha256').update(text).digest('hex')}`);
   };
-  return { redact, readCopy, validate, publish: (names) => publish(stage, outDir, names) };
+  const copies = (names) => names.map((name) => [name, checked.get(name)]);
+  return { redact, readCopy, validate, publish: (names) => publish(outDir, copies(names)) };
 }
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
@@ -310,13 +318,13 @@ function outputPath(out) {
 
 /**
  * Makes the folder `outDir` with mode 0700, which must not exist, checks with lstat that it is a folder of this user,
- * and copies the transcripts `names` of `stage` to it.
+ * and writes to it each [name, text] of `copies`: the checked redacted copies, byte for byte.
  * It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is already there,
- * so every entry below `outDir` is one that this run made. When a copy fails, it tries to remove each file and folder
+ * so every entry below `outDir` is one that this run made. When a write fails, it tries to remove each file and folder
  * that it wrote, `outDir` last, counts one that is already gone as removed, and stops with the entries that it could
  * not remove.
  */
-function publish(stage, outDir, names) {
+function publish(outDir, copies) {
   try {
     fs.mkdirSync(outDir, { mode: 0o700 });
   } catch (error) {
@@ -327,7 +335,7 @@ function publish(stage, outDir, names) {
   const written = [outDir];
   const made = new Set([outDir]);
   try {
-    for (const name of names) {
+    for (const [name, text] of copies) {
       const target = path.join(outDir, name);
       // The parent folders of the target that this run has not made, the outermost first.
       const parents = [];
@@ -338,9 +346,9 @@ function publish(stage, outDir, names) {
         written.push(dir);
       }
       try {
-        fs.copyFileSync(path.join(stage, name), target, fs.constants.COPYFILE_EXCL);
+        fs.writeFileSync(target, text, { flag: 'wx', mode: 0o600 });
       } catch (error) {
-        // A copy that stopped after it made the file leaves a part of the file, which this run wrote.
+        // A write that stopped after it made the file leaves a part of the file, which this run wrote.
         if (error.code !== 'EEXIST' && fs.existsSync(target)) written.push(target);
         throw error;
       }
@@ -376,6 +384,10 @@ async function parent(values) {
     if (!path.isAbsolute(file) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
       fail(`${option} ${file} is not an absolute path of a file`);
     }
+  }
+  // A `.` or `..` part would be gone after path.resolve, before outputPath reads the parts of the path.
+  if (out.split('/').some((part) => part === '.' || part === '..')) {
+    fail(`--out ${out} has a . or .. part; name the path without them`);
   }
   const outDir = outputPath(path.resolve(out));
   // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the

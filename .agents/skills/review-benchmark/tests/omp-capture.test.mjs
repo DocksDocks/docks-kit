@@ -1,10 +1,11 @@
-// scripts/capture.mjs and scripts/redact.mjs without a real omp. Cases 1, 2, 5, and 6 run capture.mjs with B1, a fake
+// scripts/capture.mjs and scripts/redact.mjs without a real omp. The capture cases run capture.mjs with B1, a fake
 // bubblewrap that stages copies of the fixtures of tests/fixtures/omp/ as the worker would, and check what capture
-// publishes to `--out`. Cases 3, 4, and 7 run redact.mjs: its root moves, its stop on the end of its control input
-// during a blocked read, and paths that score.mjs reads. The file sends no signal; each child is a direct child that
-// the test joins.
+// publishes to `--out`. The redact.mjs cases check its root moves, its stop on the end of its control input during a
+// blocked read, paths that score.mjs reads, and its stop on a file URI. The file sends no signal; each child is a
+// direct child that the test joins.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,7 +104,7 @@ function runCapture({ b1, stage, out, rootFile }, env = {}) {
   return promise;
 }
 
-test('capture publishes only the six checked transcripts and no other staged file', async () => {
+test('capture publishes only the six checked redacted copies, byte for byte, and no other staged file', async () => {
   const setup = captureSetup((stage) => {
     put(stage, 'notes.txt', 'notes of the capture\n');
     put(stage, 'extra/x.bin', 'extra\n');
@@ -113,9 +114,27 @@ test('capture publishes only the six checked transcripts and no other staged fil
   assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
   assert.equal(fs.statSync(setup.out).mode & 0o777, 0o700);
   assert.deepEqual(entries(setup.out), [...NAMES, 'PinRaise194'].sort());
+  // Each published file holds the bytes that capture checked, as its `checked <name> sha256 <hex>` line gives them.
+  const digests = new Map([...stdout.matchAll(/^checked (\S+) sha256 ([0-9a-f]{64})$/gm)].map(([, name, hex]) => [name, hex]));
+  assert.deepEqual([...digests.keys()].sort(), [...NAMES].sort());
   for (const name of NAMES) {
-    assert.deepEqual(fs.readFileSync(path.join(setup.out, name)), fs.readFileSync(path.join(setup.stage, name)), name);
+    const published = fs.readFileSync(path.join(setup.out, name));
+    assert.equal(crypto.createHash('sha256').update(published).digest('hex'), digests.get(name), name);
   }
+  const session = fs.readFileSync(path.join(setup.out, 'main-session.jsonl'), 'utf8');
+  assert.ok(session.includes('"id":"see /fixture-home/checkout."'), 'the published copy is the redacted one');
+  assert.equal(session.includes(CHECKOUT), false);
+});
+
+test('capture stops on a file URI in a staged user message and makes no --out', async () => {
+  const setup = captureSetup((stage) => {
+    const message = { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'see file:///work/a' }] } };
+    fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify(message)}\n`);
+  });
+  const { code, stdout, stderr } = await runCapture(setup);
+  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.match(stderr, /main-session: redact\.mjs could not redact main-session\.jsonl: .*a file URI is not supported/);
+  assert.equal(fs.existsSync(setup.out), false);
 });
 
 test('capture stops before redaction when the last fallback reply is empty', async () => {
@@ -189,6 +208,13 @@ test('capture refuses an --out path whose folder path holds a symbolic link', as
   assert.ok(stderr.includes(`another user can change the folder ${link} of --out ${out}, or it is no folder`), stderr);
   assert.deepEqual(fs.readdirSync(real), []);
   assert.equal(fs.existsSync(setup.rootFile), false);
+  // `link/..` names the parent of `real` on Linux; capture refuses the spelling before it resolves the path.
+  const dotted = `${link}/../out`;
+  const second = await runCapture({ ...setup, out: dotted });
+  assert.equal(second.code, 1, `capture exited ${second.code}: ${second.stdout}${second.stderr}`);
+  assert.ok(second.stderr.includes(`--out ${dotted} has a . or .. part`), second.stderr);
+  assert.equal(fs.existsSync(setup.out), false);
+  assert.deepEqual(fs.readdirSync(real), []);
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -262,6 +288,8 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
       { type: 'tasks', task: ['/work/project old/a', '/work/project/b', 'see "/work/project/c"'] },
       { type: 'search', query: ['/work/project old/d', '/work/project/q'] },
       { type: 'read', notes: [['/work/project/n', 'see /work/project.']] },
+      // A folder named `file:` in a plain path starts no URI token.
+      { type: 'plain', path: '/work/project/file:/a.txt' },
       { type: 'tick', task: 'see "/work/project/a`b"' },
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
@@ -269,7 +297,7 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   const result = spawnSync(BUN_RUNTIME, [REDACT, input, output, ...options, '--keep-reply'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const records = readJsonl(output);
-  const [, init, task, tasks, search, read, tick, message] = records;
+  const [, init, task, tasks, search, read, plain, tick, message] = records;
   assert.deepEqual(init.systemPrompt, ['', '`/fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md`']);
   assert.deepEqual(transcriptSession(records).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
   assert.equal(task.task, '');
@@ -279,21 +307,26 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   // score.mjs would read only `/fixture-home/checkout/a`, so the record check refuses the path.
   assert.equal(tick.task, '`/fixture-home/checkout/a`b`');
   assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
+  assert.equal(plain.path, '/fixture-home/checkout/file:/a.txt');
+  assert.deepEqual(recordProblems('nested', [plain]), recordProblems('nested', []));
   assert.equal(message.message.content[0].text, 'see "/work/project\'old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
 
-  // No rule reads a file URI, so a quoted or an unquoted one stops the redaction and fails the record check.
-  for (const [index, id] of ['see "file:///work/project/a".', 'see file:///other/b.'].entries()) {
+  // No rule reads a file URI, so a quoted or an unquoted one, also in a user message whose text redaction drops,
+  // stops the redaction before it starts and fails the record check.
+  const user = (text) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
+  for (const [index, record] of [
+    { type: 'prose', id: 'see "file:///work/project/a".' },
+    { type: 'prose', id: 'see file:///other/b.' },
+    user('read file:///work/project/a'),
+  ].entries()) {
     const uriInput = path.join(dir, `uri-${index}.jsonl`);
     const uriOutput = path.join(dir, `uri-${index}.out.jsonl`);
-    fs.writeFileSync(uriInput, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, { type: 'prose', id }]));
+    fs.writeFileSync(uriInput, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, record]));
     const uri = spawnSync(BUN_RUNTIME, [REDACT, uriInput, uriOutput, ...options], { encoding: 'utf8' });
-    assert.equal(uri.status, 2, `${id}: ${uri.stderr}`);
+    assert.equal(uri.status, 2, `${index}: ${uri.stderr}`);
     assert.match(uri.stderr, /^redact\.mjs: a file URI is not supported in a fixture transcript: file:\/\/\//m);
     assert.equal(fs.existsSync(uriOutput), false);
-    assert.equal(
-      recordProblems('nested', [{ type: 'prose', id }]).at(-1),
-      `a file URI is not supported in a fixture transcript: ${id.slice(id.indexOf('file:'))}`,
-    );
+    assert.match(recordProblems('nested', [record]).at(-1), /^a file URI is not supported in a fixture transcript: file:\/\/\//);
   }
 });
 

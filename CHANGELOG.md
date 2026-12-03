@@ -12,12 +12,11 @@
 - A pin raise records each changed approval decision in
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
 - Review benchmark capture: a stop recorded before the final check writes
-  nothing to `--out`; capture makes `--out` itself (mode 0700) and refuses an
-  existing path, a symbolic link on its path, or a folder that another user
-  can change; an empty last fallback reply stops the capture; only the six
-  checked transcripts go to `--out`; redaction moves a folder only at whole
-  path components and stops on a file URI; the probe reviewer must read its
-  skill.
+  nothing; capture makes `--out` (mode 0700) and refuses a `.` or `..` part,
+  an existing path, a link on its path, or a folder that another user can
+  change; it writes only the six checked redacted copies; an empty last
+  fallback reply stops it; redaction moves a folder only at whole path
+  components and stops on a file URI; the probe reviewer must read its skill.
 
 ## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
 

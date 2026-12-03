@@ -61,8 +61,10 @@ export const PATH_END = String.raw`[.!?]?(?:[\s'"\x60()[\]{}<>,;:=\\]|$)`;
 // A path in backticks or quotes in other text: a `/` path up to the delimiter that opened it, on one line; it can hold
 // a space and the other delimiters. The groups are the delimiter and the path.
 export const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
-// The start of a file URI (RFC 8089): the scheme `file:` and a `/`, after no other scheme character.
-const FILE_URI = /(?<![A-Za-z0-9+.-])file:\//i;
+// A file URI (RFC 8089): the scheme `file:` and a `/` at the start of a token, that is at the start of the string or
+// after white space, a quote, a backtick, `(`, `<`, `[`, or `=`. A `file:` part inside a path, such as
+// `/work/project/file:/a.txt`, starts no token, so that path is a plain path.
+const FILE_URI = /(?<=^|[\s"'`(<[=])file:\//i;
 // The length of the part of a string that a file URI problem shows.
 const FILE_URI_SHOWN = 80;
 // A character that continues a file name.
@@ -85,9 +87,10 @@ export function proseFolderPattern(folders) {
 }
 
 /**
- * The problem of the first file URI in a key or a string of the records `records`, or undefined. The rules of the
- * root moves read no file URI, so a fixture transcript must hold none: the problem shows the string from the URI on,
- * cut at FILE_URI_SHOWN characters.
+ * The problem of the first file URI (FILE_URI) in a key or a string of the records `records`, or undefined. The rules
+ * of the root moves read no file URI, so a fixture transcript must hold none: redact.mjs checks its input records
+ * before any redaction, and the record check checks each fixture. The problem shows the string from the URI on, cut
+ * at FILE_URI_SHOWN characters.
  */
 export function fileUriProblem(records) {
   let problem;

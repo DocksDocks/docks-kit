@@ -15,8 +15,9 @@
 // scratch root `--scratch` of the capture to FIXTURE_SCRATCH, and the home folder `--home` (default: the home folder
 // of the user) to FIXTURE_HOME. A root moves only at whole path components, by the rules of fixture-records.mjs (see
 // PATH_KEYS): a path field, a list item, or a quoted path moves only as the root or under it, and in other text a root
-// also ends at white space, a quote, a bracket, or punctuation. The script reads no file URI: it stops when the fixture
-// holds one (fileUriProblem). capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
+// also ends at white space, a quote, a bracket, or punctuation. The script reads no file URI: it stops before any
+// redaction when a key or a string of its input records holds one (fileUriProblem). capture.mjs prints the
+// `--checkout` and `--scratch` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
@@ -277,6 +278,9 @@ async function main(argv) {
         return fail(`${input} line ${number} is not JSON`);
       }
     });
+  // Redaction drops most strings, so the file URI check reads the input records, before any redaction.
+  const uri = fileUriProblem(records);
+  if (uri !== undefined) fail(uri);
   if (values['require-reply']) {
     const last = records.findLast((record) => record.type === 'message' && record.message?.role === 'assistant');
     const content = Array.isArray(last?.message.content) ? last.message.content : [];
@@ -299,8 +303,6 @@ async function main(argv) {
   if (!redacted.some((record) => typeof record.runtime?.version === 'string')) {
     fail(`${input} gives no record with runtime.version; keep lines that omp 19 wrote`);
   }
-  const uri = fileUriProblem(redacted);
-  if (uri !== undefined) fail(uri);
   const root = leftRoot(redacted, roots);
   if (root !== undefined) fail(`the fixture still names ${root}`);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
