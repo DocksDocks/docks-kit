@@ -259,7 +259,8 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
         // The launchers' install and stamp: the stamp records the lockfile that the install read, so the next
-        // launch does not install it again. The snapshot is published only when the lockfile did not change.
+        // launch does not install it again. A lockfile that changed or went away during the install stops the
+        // update before the sync, as in the launchers: the installed dependencies may not match it.
         const lockFile = join(home, "bun.lock");
         const snapshot = existsSync(lockFile) ? readFileSync(lockFile) : undefined;
         // The launcher may run a Bun that is not on PATH, so reuse the running one.
@@ -273,11 +274,13 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             1,
           );
         }
-        if (
-          snapshot !== undefined &&
-          existsSync(lockFile) &&
-          snapshot.equals(readFileSync(lockFile))
-        ) {
+        if (snapshot !== undefined) {
+          if (!existsSync(lockFile) || !snapshot.equals(readFileSync(lockFile))) {
+            return yield* bail(
+              "bun.lock changed during the install; run docks-kit again to install it.",
+              1,
+            );
+          }
           writeFileSync(join(home, "node_modules", ".docks-kit-bun.lock"), snapshot);
         }
       }

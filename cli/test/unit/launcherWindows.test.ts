@@ -72,6 +72,7 @@ function launcherFixture(options: {
       'if (fs.existsSync("fail-install")) process.exit(7);',
       'fs.appendFileSync("bun-install.log", `${["install", ...process.argv.slice(2)].join(" ")}\\n`);',
       'fs.mkdirSync("node_modules/effect", { recursive: true });',
+      'if (fs.existsSync("rewrite-lock")) fs.copyFileSync("rewrite-lock", "bun.lock");',
       "",
     ].join("\n"),
   );
@@ -220,5 +221,15 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
       stdout: failed.stdout.trim(),
       stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
     }).toEqual({ status: 7, stdout: "", stamp: "lock 2\n" });
+
+    // A successful install that rewrites bun.lock stops before the source and keeps the stamp.
+    rmSync(join(fixture.root, "fail-install"));
+    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 4\n");
+    const changed = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+    expect({
+      status: changed.status,
+      stdout: changed.stdout.trim(),
+      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+    }).toEqual({ status: 1, stdout: "", stamp: "lock 2\n" });
   });
 });

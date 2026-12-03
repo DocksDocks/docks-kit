@@ -92,6 +92,20 @@ it("refuses each form that guards no defect, at the position of its root name", 
       { lines: ['describe("g", () => { custom.only("a", f); }); const custom = test.extend({});'] },
       found(3, 23, focus),
     ],
+    [
+      { lines: ['describe("g", () => { custom.only("a", f); }); let custom = test.extend({});'] },
+      found(3, 23, focus),
+    ],
+    [
+      {
+        lines: [
+          'switch (f) { case 1: describe("g", () => { c.only("a", f); }); const c = test.extend({}); }',
+        ],
+      },
+      found(3, 44, focus),
+    ],
+    [{ lines: ['test.describe("g", (t) => t.only("a", f))'] }, found(3, 27, focus)],
+    [{ lines: ["(expect<number>)(1).toBe(1)"] }, found(3, 2, literal)],
     [{ lines: ['namespace N { var it = f; } it.only("a", f);'] }, found(3, 29, focus)],
     [{ lines: ['it("a", ({ ["expect"]: e }) => e(1).toBe(1));'] }, found(3, 32, literal)],
     [{ lines: ["expect({ 1n: true }).toEqual({ 1n: true })"] }, found(3, 1, literal)],
@@ -126,6 +140,12 @@ it("passes each form whose effect depends on the code or the environment", () =>
     { lines: ['bench.from("baseline", "./baseline.json")'] },
     { lines: ['test("n", undefined, () => expect(f()).toBe(1))'] },
     { lines: ["const cases = test.each([1]);", 'cases("a", (c) => c.expect(1).toBe(1));'] },
+    {
+      lines: [
+        'import { describe as bd, test as bt } from "bun:test";',
+        'bd(() => { bt("a", f); });',
+      ],
+    },
     { lines: ['import type { TestContext } from "node:test";'] },
   ];
   expect(scanRows(rows)).toEqual(
@@ -156,6 +176,15 @@ it("reports a modifier option or an unclear member for review", () => {
     [{ lines: ['test[mode]("a", f)'] }, found(3, 1, unclear)],
     [{ lines: ['test[["only"]]("a", f)'] }, found(3, 1, unclear)],
     [{ lines: ['test[`only`]("a", f)'] }, found(3, 1, unclear)],
+    [
+      { lines: ['test[mode]("a", { only: true }, f)'] },
+      {
+        findings: [
+          { line: 3, column: 1, form: unclear },
+          { line: 3, column: 17, form: option },
+        ],
+      },
+    ],
   ];
   expect(scanRows(table.map(([row]) => row))).toEqual(
     table.map(([row, result]) => ({ row: row.lines.join(" / "), result })),

@@ -86,47 +86,238 @@ const JASMINE_GLOBALS: ReadonlySet<string> = new Set([
   "fit",
   "fdescribe",
 ]);
-/** The chain members whose call arguments are data: fixtures, table rows, or a fixture scope. */
-const DATA_MEMBERS: ReadonlySet<string> = new Set(["extend", "scoped", "each", "for"]);
-/** The chain members whose call argument is a condition; their call returns a runner. */
-const CONDITION_MEMBERS: ReadonlySet<string> = new Set(["skipIf", "runIf", "if", "todoIf"]);
-/** The chain members whose call is still a registration of a test or a suite. */
-const REGISTRATION_MEMBERS: ReadonlySet<string> = new Set([
-  "skip",
-  "only",
-  "todo",
-  "concurrent",
-  "sequential",
-  "shuffle",
-  "fails",
-  "failing",
-  "serial",
-]);
-const SUITE_NAMES: ReadonlySet<string> = new Set(["describe", "suite"]);
 const MODIFIER_KEYS: ReadonlySet<string> = new Set(["skip", "only", "todo"]);
 
-/** A table runner: `each` passes row data to the callback, `for` passes the row and then the test context. */
-type Table = "each" | "for" | undefined;
+/**
+ * A runner API that the guard reads. The APIs and their calls come from the type definitions of Vitest 5.1.2
+ * (`vitest/dist/chunks/config.d.*.d.ts`: `TestAPI`, `ChainableTestContextMap`, `ExtendedAPI`, `Hooks` and the hook
+ * listeners, `TestCollectorCallable`, `TestEachFunction`, `EachFunctionReturn`, `TestForFunction`, `SuiteAPI`,
+ * `ChainableSuiteContextMap`, `SuiteCollectorCallable`, `SuiteForFunction`, `SuiteFactory`, `Bench`) and of Bun 1.4.5
+ * (`bun-types/test.d.ts`: `Test`, `Describe`). Vitest's `createChainable` copies each method of the API onto a
+ * modifier and onto the result of `skipIf` and `runIf`, so these keep the whole API, as in `test.skip.skipIf`.
+ * Vitest 5.1.2 gives `bench` as a fixture of the test context; the guard reads the name as a runner too.
+ */
+type RunnerApi =
+  | "vitest test"
+  | "vitest test.each"
+  | "vitest test.for"
+  | "vitest suite"
+  | "vitest suite table"
+  | "vitest bench"
+  | "bun test"
+  | "bun test.each"
+  | "bun describe"
+  | "bun describe.each";
+
+/**
+ * The role of the parameters of a callback: the test context (its `expect` is an expect binding) or a test runner
+ * at a position, row data of a table, or none.
+ */
+type ParameterRole =
+  | { readonly kind: "context"; readonly index: number }
+  | { readonly kind: "runner"; readonly index: number; readonly api: RunnerApi }
+  | { readonly kind: "row data" | "none" };
+
+/**
+ * Where a registration takes its callback, by the overloads of its runner:
+ * - `name first` (Vitest): `(name, fn?, timeout?)` or `(name, options, fn?)`: argument 2, or argument 3 when a third
+ *   argument follows an object literal or the unbound `undefined` at argument 2.
+ * - `bun test`: `(label, fn, options?)` or `(label, options, fn)`, where the options are an object or a timeout:
+ *   argument 2, or argument 3 when a third argument follows an argument 2 that shows no callback.
+ * - `bun describe`: `(fn)` or `(label, fn)`: the only argument, else argument 2.
+ */
+type CallbackPlace = "name first" | "bun test" | "bun describe";
+
+/**
+ * A call of a runner API: a registration of a test or a suite; a condition, whose literal value can skip; data
+ * (fixtures or table rows), which no callback role or options check reads; or another call (a hook, a fixture
+ * override, or a saved benchmark), each function argument of which gets the parameter role. `returns` names the
+ * runner API that the call gives; a registration gives none.
+ */
+type CallEntry =
+  | {
+      readonly kind: "registration";
+      readonly registers: "test" | "suite";
+      readonly callbacks: CallbackPlace;
+      readonly parameters: ParameterRole;
+    }
+  | {
+      readonly kind: "condition";
+      readonly skipsWhen: "truthy" | "falsy" | undefined;
+      readonly returns: RunnerApi;
+    }
+  | { readonly kind: "data"; readonly returns: RunnerApi }
+  | {
+      readonly kind: "other";
+      readonly parameters: ParameterRole;
+      readonly returns: RunnerApi | undefined;
+    };
+
+type Registration = Extract<CallEntry, { readonly kind: "registration" }>;
+
+/** A member of a runner API: a property that is a runner API (a modifier or a nested API), or a method. */
+type MemberEntry = { readonly property: RunnerApi } | { readonly method: CallEntry };
+
+/** A runner API: its own call and its members. */
+interface ApiEntry {
+  readonly call: CallEntry;
+  readonly members: Readonly<Record<string, MemberEntry>>;
+}
+
+const NO_ROLE: ParameterRole = { kind: "none" };
+const ROW_DATA: ParameterRole = { kind: "row data" };
+
+const registration = (
+  registers: "test" | "suite",
+  callbacks: CallbackPlace,
+  parameters: ParameterRole,
+): Registration => ({ kind: "registration", registers, callbacks, parameters });
+
+const properties = (api: RunnerApi, names: ReadonlyArray<string>): Record<string, MemberEntry> =>
+  Object.fromEntries(names.map((name) => [name, { property: api }]));
+
+const condition = (returns: RunnerApi, skipsWhen: "truthy" | "falsy" | undefined): MemberEntry => ({
+  method: { kind: "condition", skipsWhen, returns },
+});
+
+const data = (returns: RunnerApi): MemberEntry => ({ method: { kind: "data", returns } });
+
+const other = (parameters: ParameterRole, returns?: RunnerApi): MemberEntry => ({
+  method: { kind: "other", parameters, returns },
+});
+
+/** Bun `Test<T>`: each member gives the same API; `each` gives row data to the callback. */
+const bunTest = (self: "bun test" | "bun test.each", parameters: ParameterRole): ApiEntry => ({
+  call: registration("test", "bun test", parameters),
+  members: {
+    ...properties(self, ["only", "skip", "todo", "failing", "concurrent", "serial"]),
+    if: condition(self, "falsy"),
+    skipIf: condition(self, "truthy"),
+    todoIf: condition(self, "truthy"),
+    failingIf: condition(self, undefined),
+    concurrentIf: condition(self, undefined),
+    serialIf: condition(self, undefined),
+    each: data("bun test.each"),
+  },
+});
+
+/** Bun `Describe<T>`: a suite callback takes no runner; `each` gives row data to the callback. */
+const bunDescribe = (
+  self: "bun describe" | "bun describe.each",
+  parameters: ParameterRole,
+): ApiEntry => ({
+  call: registration("suite", "bun describe", parameters),
+  members: {
+    ...properties(self, ["only", "skip", "todo", "concurrent", "serial"]),
+    if: condition(self, "falsy"),
+    skipIf: condition(self, "truthy"),
+    todoIf: condition(self, "truthy"),
+    each: data("bun describe.each"),
+  },
+});
+
+/** Each runner API by its member paths. A member that an API does not list leaves the chain unresolved. */
+const RUNNER_TABLE: Readonly<Record<RunnerApi, ApiEntry>> = {
+  "vitest test": {
+    call: registration("test", "name first", { kind: "context", index: 0 }),
+    members: {
+      ...properties("vitest test", ["concurrent", "skip", "only", "todo", "fails"]),
+      skipIf: condition("vitest test", "truthy"),
+      runIf: condition("vitest test", "falsy"),
+      each: data("vitest test.each"),
+      for: data("vitest test.for"),
+      extend: data("vitest test"),
+      scoped: data("vitest test"),
+      override: other({ kind: "context", index: 0 }, "vitest test"),
+      ...properties("vitest suite", ["describe", "suite"]),
+      beforeEach: other({ kind: "context", index: 0 }),
+      afterEach: other({ kind: "context", index: 0 }),
+      aroundEach: other({ kind: "context", index: 1 }),
+      beforeAll: other(NO_ROLE),
+      afterAll: other(NO_ROLE),
+      aroundAll: other(NO_ROLE),
+    },
+  },
+  "vitest test.each": { call: registration("test", "name first", ROW_DATA), members: {} },
+  "vitest test.for": {
+    call: registration("test", "name first", { kind: "context", index: 1 }),
+    members: {},
+  },
+  "vitest suite": {
+    call: registration("suite", "name first", { kind: "runner", index: 0, api: "vitest test" }),
+    members: {
+      ...properties("vitest suite", ["concurrent", "shuffle", "skip", "only", "todo"]),
+      skipIf: condition("vitest suite", "truthy"),
+      runIf: condition("vitest suite", "falsy"),
+      each: data("vitest suite table"),
+      for: data("vitest suite table"),
+    },
+  },
+  "vitest suite table": { call: registration("suite", "name first", ROW_DATA), members: {} },
+  "vitest bench": {
+    call: registration("test", "name first", NO_ROLE),
+    members: { from: other(NO_ROLE), compare: other(NO_ROLE) },
+  },
+  "bun test": bunTest("bun test", NO_ROLE),
+  "bun test.each": bunTest("bun test.each", ROW_DATA),
+  "bun describe": bunDescribe("bun describe", NO_ROLE),
+  "bun describe.each": bunDescribe("bun describe.each", ROW_DATA),
+};
+
+/** The runner API of each runner name of a test module; the globals are Vitest's. */
+const MODULE_RUNNERS: Readonly<Record<string, Readonly<Record<string, RunnerApi>>>> = {
+  vitest: {
+    it: "vitest test",
+    test: "vitest test",
+    describe: "vitest suite",
+    suite: "vitest suite",
+    bench: "vitest bench",
+  },
+  "bun:test": { it: "bun test", test: "bun test", describe: "bun describe" },
+};
+
+/** The runner API that `name` names in `module`; none for a runner name that the module does not give. */
+function runnerApi(module: string, name: string): RunnerApi | undefined {
+  const runners = MODULE_RUNNERS[module];
+  return runners !== undefined && Object.hasOwn(runners, name) ? runners[name] : undefined;
+}
+
+/** The entry of member `name` of `api`, when the table lists it. */
+function memberEntry(api: RunnerApi, name: string): MemberEntry | undefined {
+  const { members } = RUNNER_TABLE[api];
+  return Object.hasOwn(members, name) ? members[name] : undefined;
+}
+
+/**
+ * Where a runner chain stands after a link: at a runner API, at a method that waits for its call, at a member path
+ * that the table does not name, or at a value that is no runner, such as the result of a registration.
+ */
+type ChainState =
+  | { readonly kind: "api"; readonly api: RunnerApi }
+  | { readonly kind: "method"; readonly call: CallEntry }
+  | { readonly kind: "unresolved" }
+  | { readonly kind: "value" };
+
+const UNRESOLVED: ChainState = { kind: "unresolved" };
+const VALUE: ChainState = { kind: "value" };
 
 /** What a name stands for: a test API binding, or a local that shadows a global. */
 type Binding =
   | { readonly kind: "expect" | "assert" | "context" | "local" }
-  | { readonly kind: "runner"; readonly suite: boolean; readonly table: Table }
+  | { readonly kind: "runner"; readonly api: RunnerApi | undefined }
   | { readonly kind: "namespace"; readonly module: string };
 
-/** The test API that a chain starts at. */
-type ApiKind = "runner" | "expect" | "assert";
-
-/** A resolved chain: its API, the links after the API name, and for a runner its suite and table roles. */
-interface ResolvedChain {
-  readonly kind: ApiKind;
-  readonly links: ReadonlyArray<Link>;
-  readonly suite: boolean;
-  readonly table: Table;
-}
-
-/** The role of a function passed to a chain call: which parameter is the test context or a runner. */
-type CallbackRole = { readonly index: number; readonly binds: "context" | "runner" } | null;
+/**
+ * A resolved chain: its test API, the links after the API name, and for a runner its entry in `RUNNER_TABLE`, none
+ * when the table does not name it.
+ */
+type ResolvedChain =
+  | {
+      readonly kind: "runner";
+      readonly api: RunnerApi | undefined;
+      readonly links: ReadonlyArray<Link>;
+    }
+  | { readonly kind: "expect" | "assert"; readonly links: ReadonlyArray<Link> };
 
 type ChainMember = MemberExpression | OptionalMemberExpression;
 type ChainCall = CallExpression | OptionalCallExpression;
@@ -191,14 +382,15 @@ const isFunctionNode = (node: Node): node is FunctionNode =>
   node.type === "ClassMethod" ||
   node.type === "ClassPrivateMethod";
 
-/** The expression inside type-only syntax: `as`, `satisfies`, a non-null `!`, and `<T>x`. */
+/** The expression inside type-only syntax: `as`, `satisfies`, a non-null `!`, `<T>x`, and `x<T>`. */
 function unwrapType(node: Node): Node {
   let inner = node;
   while (
     inner.type === "TSAsExpression" ||
     inner.type === "TSSatisfiesExpression" ||
     inner.type === "TSNonNullExpression" ||
-    inner.type === "TSTypeAssertion"
+    inner.type === "TSTypeAssertion" ||
+    inner.type === "TSInstantiationExpression"
   ) {
     inner = inner.expression;
   }
@@ -323,8 +515,8 @@ function staticKeyName(key: Node, computed: boolean): string | undefined {
 class TestScan {
   private readonly scopes: Array<Map<string, Binding>> = [];
   private readonly findings: Array<TestGuardFinding> = [];
-  /** The callback role of each function passed to a runner chain call; null for row data. */
-  private readonly roles = new Map<Node, CallbackRole>();
+  /** The parameter role of each function that a runner chain call passes as a callback. */
+  private readonly roles = new Map<Node, ParameterRole>();
 
   result(): ReadonlyArray<TestGuardFinding> {
     return this.findings
@@ -476,52 +668,45 @@ class TestScan {
     }
   }
 
-  /** The test API that a chain starts at, the links after it, and the roles of a runner. */
+  /** The test API that a chain starts at, the links after it, and for a runner its API. */
   private resolve(root: Node, links: ReadonlyArray<Link>): ResolvedChain | undefined {
     if (root.type !== "Identifier") return undefined;
     const first = links[0];
     const firstName = first?.kind === "member" ? first.name : undefined;
-    const named = (
-      name: string,
-      kind: ApiKind | undefined,
-      rest: ReadonlyArray<Link>,
-    ): ResolvedChain | undefined =>
-      kind === undefined
-        ? undefined
-        : { kind, links: rest, suite: SUITE_NAMES.has(name), table: undefined };
     const binding = this.lookup(root.name);
     if (binding === undefined) {
-      const global = TestScan.globalKind(root.name);
-      if (global !== undefined) return named(root.name, global, links);
+      const global = TestScan.apiNamed(root.name, "vitest", links);
+      if (global !== undefined) return global;
       return root.name === "globalThis" && firstName !== undefined
-        ? named(firstName, TestScan.globalKind(firstName), links.slice(1))
+        ? TestScan.apiNamed(firstName, "vitest", links.slice(1))
         : undefined;
     }
     switch (binding.kind) {
       case "runner":
-        return { kind: "runner", links, suite: binding.suite, table: binding.table };
+        return { kind: "runner", api: binding.api, links };
       case "expect":
       case "assert":
-        return { kind: binding.kind, links, suite: false, table: undefined };
+        return { kind: binding.kind, links };
       case "context":
-        return firstName === "expect" ? named(firstName, "expect", links.slice(1)) : undefined;
+        return firstName === "expect" ? { kind: "expect", links: links.slice(1) } : undefined;
       case "namespace":
-        if (firstName === undefined) return undefined;
-        if (RUNNER_NAMES.has(firstName)) return named(firstName, "runner", links.slice(1));
-        if (firstName === "expect") return named(firstName, "expect", links.slice(1));
-        return firstName === "assert" && binding.module === "vitest"
-          ? named(firstName, "assert", links.slice(1))
-          : undefined;
+        return firstName === undefined
+          ? undefined
+          : TestScan.apiNamed(firstName, binding.module, links.slice(1));
       default:
         return undefined;
     }
   }
 
-  /** The Vitest global that `name` names when no binding shadows it. */
-  private static globalKind(name: string): ApiKind | undefined {
-    if (RUNNER_NAMES.has(name)) return "runner";
-    if (name === "expect") return "expect";
-    return name === "assert" ? "assert" : undefined;
+  /** The test API that `name` names in `module`; an unbound name is a Vitest global. */
+  private static apiNamed(
+    name: string,
+    module: string,
+    links: ReadonlyArray<Link>,
+  ): ResolvedChain | undefined {
+    if (RUNNER_NAMES.has(name)) return { kind: "runner", api: runnerApi(module, name), links };
+    if (name === "expect") return { kind: "expect", links };
+    return name === "assert" && module === "vitest" ? { kind: "assert", links } : undefined;
   }
 
   /** A literal-only assertion: an assert call, direct or through one member other than `fail`. */
@@ -561,83 +746,105 @@ class TestScan {
     return literalOnly ? "literal-only assertion" : undefined;
   }
 
-  /** The member name before link `index`, when that link is a member. */
-  private static calleeName(links: ReadonlyArray<Link>, index: number): string | undefined {
-    const previous = links[index - 1];
-    return previous?.kind === "member" ? previous.name : undefined;
+  /** The state of a runner chain after `link`, by the entries of `RUNNER_TABLE`. */
+  private static next(state: ChainState, link: Link): ChainState {
+    if (state.kind === "unresolved" || state.kind === "value") return state;
+    if (link.kind === "call") {
+      const entry = state.kind === "api" ? RUNNER_TABLE[state.api].call : state.call;
+      const returns = entry.kind === "registration" ? undefined : entry.returns;
+      return returns === undefined ? VALUE : { kind: "api", api: returns };
+    }
+    if (state.kind === "method" || link.name === undefined) return UNRESOLVED;
+    const entry = memberEntry(state.api, link.name);
+    if (entry === undefined) return UNRESOLVED;
+    return "property" in entry
+      ? { kind: "api", api: entry.property }
+      : { kind: "method", call: entry.method };
   }
 
   /**
-   * A call that registers a test or a suite: a call of the runner itself, of a registration member such as `only`,
-   * or of the runner that a data or condition call returns. A hook, a fixture override, or another member is not.
+   * The forms of a runner chain at its root, and the modifier options at their objects. Each call reads the entry
+   * of its member path in `RUNNER_TABLE`; a call whose member path the table does not name is an `unclear member`,
+   * binds no callback role, and still has its options objects checked.
    */
-  private static isRegistration(links: ReadonlyArray<Link>, index: number): boolean {
-    const previous = links[index - 1];
-    if (previous === undefined) return true;
-    if (previous.kind === "member") {
-      return previous.name !== undefined && REGISTRATION_MEMBERS.has(previous.name);
-    }
-    const producer = TestScan.calleeName(links, index - 1);
-    return producer === undefined || DATA_MEMBERS.has(producer) || CONDITION_MEMBERS.has(producer);
-  }
-
-  /** The forms of a runner chain at its root, and the modifier options at their objects. */
-  private runnerForms(root: Node, chain: ResolvedChain): void {
-    const { links } = chain;
+  private runnerForms(root: Node, api: RunnerApi | undefined, links: ReadonlyArray<Link>): void {
     const forms = new Set<TestGuardForm>();
-    const memberNames = links.flatMap((link) =>
-      link.kind === "member" && link.name !== undefined ? [link.name] : [],
-    );
-    const table: Table = memberNames.includes("for")
-      ? "for"
-      : memberNames.includes("each")
-        ? "each"
-        : chain.table;
-    const registrationRole: CallbackRole =
-      table === "each"
-        ? null
-        : { index: table === "for" ? 1 : 0, binds: chain.suite ? "runner" : "context" };
     const options: Array<ObjectExpression> = [];
-    let lastRegistration: ChainCall["arguments"] | undefined;
-    links.forEach((link, index) => {
+    let state: ChainState = api === undefined ? UNRESOLVED : { kind: "api", api };
+    let last: { readonly entry: Registration; readonly args: ChainCall["arguments"] } | undefined;
+    for (const link of links) {
       if (link.kind === "member") {
         if (link.name === undefined) forms.add("unclear member");
         else if (link.name === "skip" || link.name === "todo") forms.add("unconditional skip");
         else if (link.name === "only") forms.add("focus mark");
-        return;
-      }
-      const callee = TestScan.calleeName(links, index);
-      const condition = link.args[0];
-      const value =
-        condition === undefined || condition.type === "SpreadElement"
-          ? undefined
-          : this.literal(condition);
-      if (value !== undefined) {
-        if ((callee === "skipIf" || callee === "todoIf") && Boolean(value.value)) {
-          forms.add("unconditional skip");
-        }
-        if ((callee === "runIf" || callee === "if") && !value.value) {
-          forms.add("unconditional skip");
+      } else {
+        last = undefined;
+        if (state.kind === "unresolved") {
+          forms.add("unclear member");
+          options.push(...TestScan.modifierOptions(link.args));
+        } else if (state.kind !== "value") {
+          const entry = state.kind === "api" ? RUNNER_TABLE[state.api].call : state.call;
+          if (this.runnerCall(entry, link.args, options)) forms.add("unconditional skip");
+          if (entry.kind === "registration") last = { entry, args: link.args };
         }
       }
-      const registration = TestScan.isRegistration(links, index);
-      lastRegistration = registration ? link.args : undefined;
-      if (callee !== undefined && DATA_MEMBERS.has(callee)) return;
-      for (const arg of link.args) {
-        const inner = arg.type === "SpreadElement" ? arg : unwrapType(arg);
-        if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression") {
-          this.roles.set(inner, registration ? registrationRole : { index: 0, binds: "context" });
-        }
-        if (registration && inner.type === "ObjectExpression" && TestScan.holdsModifier(inner)) {
-          options.push(inner);
-        }
+      state = TestScan.next(state, link);
+    }
+    if (last !== undefined) {
+      const place = this.callbackOf(last.entry.callbacks, last.args);
+      if (place !== undefined && this.showsNoCallback(place.callback)) {
+        forms.add("unconditional skip");
       }
-    });
-    if (lastRegistration !== undefined && this.bodyless(lastRegistration)) {
-      forms.add("unconditional skip");
     }
     for (const form of forms) this.report(root, form);
     for (const option of options) this.report(option, "modifier option");
+  }
+
+  /**
+   * Read one call of a runner API: give its callbacks their parameter role and collect the modifier options of a
+   * registration. True when the call is a condition whose literal value skips.
+   */
+  private runnerCall(
+    entry: CallEntry,
+    args: ChainCall["arguments"],
+    options: Array<ObjectExpression>,
+  ): boolean {
+    switch (entry.kind) {
+      case "condition": {
+        const [first] = args;
+        const value =
+          first === undefined || first.type === "SpreadElement" ? undefined : this.literal(first);
+        if (value === undefined || entry.skipsWhen === undefined) return false;
+        return entry.skipsWhen === "truthy" ? Boolean(value.value) : !value.value;
+      }
+      case "data":
+        return false;
+      case "registration": {
+        options.push(...TestScan.modifierOptions(args));
+        const place = this.callbackOf(entry.callbacks, args);
+        if (place?.callback !== undefined) this.setRole(place.callback, entry.parameters);
+        return false;
+      }
+      case "other":
+        for (const arg of args) this.setRole(unwrapType(arg), entry.parameters);
+        return false;
+    }
+  }
+
+  private setRole(node: Node, role: ParameterRole): void {
+    if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
+      this.roles.set(node, role);
+    }
+  }
+
+  /** The object literal arguments that hold a modifier key. */
+  private static modifierOptions(args: ChainCall["arguments"]): ReadonlyArray<ObjectExpression> {
+    const objects: Array<ObjectExpression> = [];
+    for (const arg of args) {
+      const inner = unwrapType(arg);
+      if (inner.type === "ObjectExpression" && TestScan.holdsModifier(inner)) objects.push(inner);
+    }
+    return objects;
   }
 
   /** An options object that holds a `skip`, `only`, or `todo` key, a spread, or a computed key. */
@@ -657,21 +864,33 @@ class TestScan {
   }
 
   /**
-   * A registration whose syntax shows no callback, which Vitest marks todo. The callback is argument 2, or argument
-   * 3 when argument 2 is an options object or the unbound `undefined` in its place.
+   * The argument at the callback position of a registration, unwrapped from type-only syntax, by the overloads of
+   * its runner (`CallbackPlace`); undefined as the callback when the call has no argument there. A call with a spread
+   * argument has no known position and is left to review.
    */
-  private bodyless(rawArgs: ChainCall["arguments"]): boolean {
-    if (rawArgs.some((arg) => arg.type === "SpreadElement")) return false;
+  private callbackOf(
+    place: CallbackPlace,
+    rawArgs: ChainCall["arguments"],
+  ): { readonly callback: Node | undefined } | undefined {
+    if (rawArgs.some((arg) => arg.type === "SpreadElement")) return undefined;
     const args = rawArgs.map((arg) => unwrapType(arg));
     const second = args[1];
-    const optionsFirst =
+    const third = args.length > 2;
+    let index = 1;
+    if (place === "bun describe" && args.length === 1) index = 0;
+    if (place === "bun test" && third && this.showsNoCallback(second)) index = 2;
+    if (
+      place === "name first" &&
+      third &&
       second !== undefined &&
-      args.length > 2 &&
       (second.type === "ObjectExpression" ||
         (second.type === "Identifier" &&
           second.name === "undefined" &&
-          this.lookup("undefined") === undefined));
-    return this.showsNoCallback(args[optionsFirst ? 2 : 1]);
+          this.lookup("undefined") === undefined))
+    ) {
+      index = 2;
+    }
+    return { callback: args[index] };
   }
 
   /** The findings of the chain that ends at `node`. */
@@ -690,7 +909,7 @@ class TestScan {
     const api = this.resolve(root, links);
     if (api === undefined) return;
     if (api.kind === "runner") {
-      this.runnerForms(root, api);
+      this.runnerForms(root, api.api, api.links);
       return;
     }
     const form =
@@ -702,29 +921,30 @@ class TestScan {
     if (form !== undefined) this.report(root, form);
   }
 
-  /** The runner binding of a variable whose initializer is a runner chain, with the table role of that chain. */
+  /**
+   * The runner binding of a variable whose initializer is a runner chain: the API that the chain gives, none when
+   * the table does not name it. A chain that gives a value, such as a registration, binds no runner.
+   */
   private runnerBinding(init: Node): Binding | undefined {
     const { root, links } = TestScan.chainOf(init);
-    const api = this.resolve(root, links);
-    if (api?.kind !== "runner") return undefined;
-    const names = api.links.flatMap((link) => (link.kind === "member" ? [link.name] : []));
-    const table: Table = names.includes("for")
-      ? "for"
-      : names.includes("each")
-        ? "each"
-        : api.table;
-    return { kind: "runner", suite: api.suite, table };
+    const chain = this.resolve(root, links);
+    if (chain?.kind !== "runner") return undefined;
+    let state: ChainState = chain.api === undefined ? UNRESOLVED : { kind: "api", api: chain.api };
+    for (const link of chain.links) state = TestScan.next(state, link);
+    if (state.kind === "value") return undefined;
+    return { kind: "runner", api: state.kind === "api" ? state.api : undefined };
   }
 
   /**
-   * Bind each `const` of a statement list whose initializer is a runner chain before any body is walked: a runner
-   * calls a suite factory after the module has loaded.
+   * Bind each `const`, `let`, or `var` of a statement list whose initializer is a runner chain before any body of
+   * the scope is walked: a runner calls a suite factory after the module has loaded. Each lexical scope runs it on
+   * its own statements: the program, a block, the cases of a switch, a function body, a namespace, a static block.
    */
   private bindRunnerConstants(statements: ReadonlyArray<Statement>): void {
     for (const statement of statements) {
       const declaration =
         statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
+      if (declaration?.type !== "VariableDeclaration") continue;
       for (const declarator of declaration.declarations) {
         if (declarator.id.type !== "Identifier" || !declarator.init) continue;
         const binding = this.runnerBinding(declarator.init);
@@ -765,11 +985,7 @@ class TestScan {
         } else if (imported === undefined) {
           this.declare([name], { kind: "namespace", module });
         } else if (RUNNER_NAMES.has(imported)) {
-          this.declare([name], {
-            kind: "runner",
-            suite: SUITE_NAMES.has(imported),
-            table: undefined,
-          });
+          this.declare([name], { kind: "runner", api: runnerApi(module, imported) });
         } else if (imported === "expect") {
           this.declare([name], { kind: "expect" });
         } else if (imported === "assert" && module === "vitest") {
@@ -784,8 +1000,9 @@ class TestScan {
   /** The bindings of the parameters of a function, with the role that a runner chain call gives it. */
   private parameters(fn: FunctionNode): void {
     const role = this.roles.get(fn);
+    const bound = role?.kind === "context" || role?.kind === "runner" ? role : undefined;
     fn.params.forEach((param, index) => {
-      if (role === undefined || role === null || index !== role.index) {
+      if (bound === undefined || index !== bound.index) {
         this.declare(patternNames(param));
         return;
       }
@@ -793,14 +1010,12 @@ class TestScan {
       if (pattern.type === "Identifier") {
         this.declare(
           [pattern.name],
-          role.binds === "runner"
-            ? { kind: "runner", suite: false, table: undefined }
-            : { kind: "context" },
+          bound.kind === "runner" ? { kind: "runner", api: bound.api } : { kind: "context" },
         );
         return;
       }
       this.declare(patternNames(pattern));
-      if (pattern.type !== "ObjectPattern" || role.binds !== "context") return;
+      if (pattern.type !== "ObjectPattern" || bound.kind !== "context") return;
       for (const property of pattern.properties) {
         if (property.type === "RestElement") continue;
         if (staticKeyName(property.key, property.computed) !== "expect") continue;
@@ -870,12 +1085,15 @@ class TestScan {
       case "CatchClause":
         this.inScope(patternNames(node.param), () => this.walkChildren(node));
         return;
-      case "SwitchStatement":
+      case "SwitchStatement": {
         this.walk(node.discriminant);
-        this.inScope(blockNames(node.cases.flatMap((switchCase) => switchCase.consequent)), () => {
+        const statements = node.cases.flatMap((switchCase) => switchCase.consequent);
+        this.inScope(blockNames(statements), () => {
+          this.bindRunnerConstants(statements);
           for (const switchCase of node.cases) this.walk(switchCase);
         });
         return;
+      }
       case "ClassExpression":
         this.inScope(node.id ? [node.id.name] : [], () => this.walkChildren(node));
         return;
@@ -909,6 +1127,7 @@ class TestScan {
       case "TSAsExpression":
       case "TSSatisfiesExpression":
       case "TSTypeAssertion":
+      case "TSInstantiationExpression":
         // TypeScript erases the wrapper, so the expression inside keeps its place in a chain.
         this.walk(node.expression, chainLink);
         return;

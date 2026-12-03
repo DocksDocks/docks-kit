@@ -18,7 +18,15 @@ import {
   type ProcessResult,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -492,6 +500,9 @@ describe("checkout dependency reinstall", () => {
     "reinstalls in the checkout before the chained sync when the pull changes %s",
     async (file) => {
       const home = scratchRoot("deps");
+      // The lockfile that the install reads, and the folder that a real install creates.
+      writeFileSync(join(home, "bun.lock"), "lock 1\n");
+      mkdirSync(join(home, "node_modules"));
       vi.spyOn(console, "log").mockImplementation(() => undefined);
       const calls: Array<RecordedCwdSpawn> = [];
       await Effect.runPromise(
@@ -507,6 +518,10 @@ describe("checkout dependency reinstall", () => {
           cwd: undefined,
         },
       ]);
+      // The install left the lockfile as it read it, so the launchers' stamp records it.
+      expect(readFileSync(join(home, "node_modules", ".docks-kit-bun.lock"), "utf8")).toBe(
+        "lock 1\n",
+      );
     },
   );
 
@@ -528,7 +543,7 @@ describe("checkout dependency reinstall", () => {
     });
   });
 
-  it("fails without a chained sync when the reinstall fails", async () => {
+  it("fails without a chained sync when the reinstall fails or the lockfile changes during it", async () => {
     const home = scratchRoot("depsfail");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const errors: Array<string> = [];
@@ -557,6 +572,34 @@ describe("checkout dependency reinstall", () => {
       { command: process.execPath, args: ["install", "--frozen-lockfile"], cwd: home },
     ]);
     expect(calls.some((call) => call.args.at(-1) === "sync")).toBe(false);
+
+    // A successful install during which bun.lock changes refuses before the sync and writes no stamp.
+    errors.splice(0);
+    writeFileSync(join(home, "bun.lock"), "lock 1\n");
+    mkdirSync(join(home, "node_modules"));
+    const changedCalls: Array<RecordedCwdSpawn> = [];
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, false).pipe(
+          Effect.provide(
+            cwdRecordingProcess(
+              changedCalls,
+              movedCheckoutStdout(["bun.lock"]),
+              (command, args) => {
+                if (isInstall({ command, args })) writeFileSync(join(home, "bun.lock"), "lock 2\n");
+                return 0;
+              },
+            ),
+          ),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+    expect(errors).toEqual([
+      "bun.lock changed during the install; run docks-kit again to install it.",
+    ]);
+    expect(changedCalls.filter(isInstall)).toHaveLength(1);
+    expect(changedCalls.some((call) => call.args.at(-1) === "sync")).toBe(false);
+    expect(existsSync(join(home, "node_modules", ".docks-kit-bun.lock"))).toBe(false);
   });
 });
 

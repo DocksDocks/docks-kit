@@ -47,9 +47,17 @@ const isWindows = (): boolean => process.platform === "win32";
 const isSeparator = (character: string | undefined): boolean =>
   character === "/" || (isWindows() && character === "\\");
 
-/** The length of the leading root of a path: `/`, or on Windows a drive (`D:`, `D:\`) or a UNC share root. */
-const rootLength = (path: string): number =>
-  isWindows() ? win32.parse(path).root.length : (/^\/*/.exec(path)?.[0] ?? "").length;
+/** A namespaced UNC share root, `\\?\UNC\server\share\`: `win32.parse` ends its root after `UNC\`. */
+const NAMESPACED_UNC_ROOT = /^[\\/]{2}[?.][\\/]UNC[\\/][^\\/]+[\\/][^\\/]+(?:[\\/]|$)/i;
+
+/**
+ * The length of the leading root of a path: `/`, or on Windows a drive (`D:`, `D:\`), a UNC share root, or a
+ * namespaced UNC share root.
+ */
+const rootLength = (path: string): number => {
+  if (!isWindows()) return (/^\/*/.exec(path)?.[0] ?? "").length;
+  return NAMESPACED_UNC_ROOT.exec(path)?.[0].length ?? win32.parse(path).root.length;
+};
 
 /** Each prefix of `path` that ends before a separator after the root: each one must be a folder. */
 function folderPrefixes(path: string): ReadonlyArray<string> {

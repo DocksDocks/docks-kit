@@ -138,10 +138,20 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
     exit $InstallExit
   }
   if ($null -ne $LockSnapshot) {
-    $Sha256 = [Security.Cryptography.SHA256]::Create()
-    $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
-    $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
-    if ($SnapshotHash -ne $CurrentHash) {
+    # The snapshot is in memory, so no temporary file stays after an exit; a
+    # lockfile that went away during the install counts as changed.
+    $LockUnchanged = $false
+    if (Test-Path -LiteralPath $LockFile -PathType Leaf) {
+      $Sha256 = [Security.Cryptography.SHA256]::Create()
+      try {
+        $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
+        $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
+        $LockUnchanged = $SnapshotHash -eq $CurrentHash
+      } finally {
+        $Sha256.Dispose()
+      }
+    }
+    if (-not $LockUnchanged) {
       [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
       exit 1
     }

@@ -316,6 +316,20 @@ export interface InstalledPackage {
   readonly name: unknown;
 }
 
+/** Each installed package folder of the consumer with the `name` of its installed manifest. */
+function installedPackages(
+  consumerDir: string,
+  packageDirs: ReadonlyArray<string>,
+): ReadonlyArray<InstalledPackage> {
+  return packageDirs.map((dir) => ({
+    path: displayPath(consumerDir, dir),
+    // A folder without a manifest, such as an empty scope folder, names no package.
+    name: existsSync(join(dir, "package.json"))
+      ? readManifest(join(dir, "package.json"), `installed ${dir} package.json`).name
+      : undefined,
+  }));
+}
+
 /** What the package smoke observes of the omp SDK boundary. */
 export interface SdkBoundary {
   /** The parsed `package/package.json` of the tarball. */
@@ -386,6 +400,7 @@ function assertSdkBoundary(
   tarball: string,
   members: ReadonlyArray<string>,
   packageDirs: ReadonlyArray<string>,
+  packages: ReadonlyArray<InstalledPackage>,
 ): void {
   const manifest = spawnSync("tar", ["-xzOf", tarball, "package/package.json"], {
     encoding: "utf8",
@@ -396,13 +411,7 @@ function assertSdkBoundary(
     packedManifest: JSON.parse(manifest.stdout),
     tarballMembers: members,
     consumerSdkScopes: consumerSdkScopeFolders(consumerDir, packageDirs),
-    consumerPackages: packageDirs.map((dir) => ({
-      path: displayPath(consumerDir, dir),
-      // A folder without a manifest, such as an empty scope folder, names no package.
-      name: existsSync(join(dir, "package.json"))
-        ? readManifest(join(dir, "package.json"), `installed ${dir} package.json`).name
-        : undefined,
-    })),
+    consumerPackages: packages,
   });
   if (findings.length > 0) {
     fail(
@@ -462,6 +471,8 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
 
 /** An installed package folder of the parser or its types package, at any depth of the consumer install. */
 const PARSER_PACKAGE_DIR = /(?:^|\/)node_modules\/@babel\/(?:parser|types)$/;
+/** The manifest names of those packages, which an npm alias installs under another folder name. */
+const PARSER_PACKAGE_NAMES: ReadonlySet<unknown> = new Set(["@babel/parser", "@babel/types"]);
 const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";
 const BUNDLE_BANNER_LINES = 5;
 const GUARD_FIXTURE = 'import { it } from "vitest";\nit.only("a", () => {});\n';
@@ -477,12 +488,12 @@ function assertTestGuardRuns(
   consumerDir: string,
   binaryPath: string,
   members: ReadonlyArray<string>,
-  packageDirs: ReadonlyArray<string>,
+  packages: ReadonlyArray<InstalledPackage>,
   packed: boolean,
 ): void {
-  const installed = packageDirs
-    .map((dir) => displayPath(consumerDir, dir))
-    .filter((dir) => PARSER_PACKAGE_DIR.test(dir));
+  const installed = packages
+    .filter(({ path, name }) => PARSER_PACKAGE_DIR.test(path) || PARSER_PACKAGE_NAMES.has(name))
+    .map(({ path, name }) => (PARSER_PACKAGE_DIR.test(path) ? path : `${String(name)} at ${path}`));
   if (installed.length > 0) {
     fail(
       `assertion "the consumer install holds no @babel package" failed: observed ${installed.join(", ")}. ` +
@@ -715,9 +726,10 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   assertNoNestedDuplicates(consumerDir, pins, packageDirs);
   const binaryPath = assertBinTarget(consumerDir);
   assertTarballContents(members);
-  assertSdkBoundary(consumerDir, tarball, members, packageDirs);
+  const packages = installedPackages(consumerDir, packageDirs);
+  assertSdkBoundary(consumerDir, tarball, members, packageDirs, packages);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
-  assertTestGuardRuns(workDir, consumerDir, binaryPath, members, packageDirs, packed);
+  assertTestGuardRuns(workDir, consumerDir, binaryPath, members, packages, packed);
   // Only a map built for the tarball under test can match its bundle: the checkout's map when this run packed, or
   // the release asset that DOCKS_KIT_SMOKE_MAP names.
   const mapPath = packed

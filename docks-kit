@@ -106,7 +106,16 @@ if needs_install; then
   echo "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)..." >&2
   # The stamp records the lockfile that the install read: a snapshot taken
   # before it, published only after a successful install of an unchanged lock.
+  # The EXIT trap removes the snapshot on each other exit: a failed command,
+  # a refusal, or an interrupt, which the signal traps turn into an exit.
   lock_snapshot=""
+  remove_lock_snapshot() {
+    if [[ -n "$lock_snapshot" ]]; then rm -f "$lock_snapshot"; fi
+  }
+  trap remove_lock_snapshot EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   if [[ -f "$LOCK_FILE" ]]; then
     lock_snapshot="$(mktemp)"
     cp "$LOCK_FILE" "$lock_snapshot"
@@ -114,17 +123,17 @@ if needs_install; then
   install_status=0
   (cd "$REPO_DIR" && "$BUN" install --frozen-lockfile >/dev/null) || install_status=$?
   if [[ "$install_status" -ne 0 ]]; then
-    if [[ -n "$lock_snapshot" ]]; then rm -f "$lock_snapshot"; fi
     exit "$install_status"
   fi
   if [[ -n "$lock_snapshot" ]]; then
     if ! cmp -s "$lock_snapshot" "$LOCK_FILE"; then
-      rm -f "$lock_snapshot"
       echo "[docks-kit] bun.lock changed during the install; run docks-kit again to install it." >&2
       exit 1
     fi
     mv "$lock_snapshot" "$INSTALL_STAMP"
+    lock_snapshot=""
   fi
+  trap - EXIT HUP INT TERM
 fi
 
 exec "$BUN" "$REPO_DIR/cli/src/main.ts" "$@"

@@ -76,6 +76,7 @@ elif [[ "\${1:-}" == "install" ]]; then
   if [[ -e fail-install ]]; then exit 7; fi
   printf '%s\\n' "$*" >> bun-install.log
   mkdir -p node_modules/effect
+  if [[ -e rewrite-lock ]]; then cp rewrite-lock bun.lock; fi
 else
   shift
   printf 'source:%s\\n' "$*"
@@ -224,5 +225,15 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
       stdout: failed.stdout,
       stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
     }).toEqual({ status: 7, stdout: "", stamp: "lock 2\n" });
+
+    // A successful install that rewrites bun.lock stops before the source and keeps the stamp.
+    rmSync(join(fixture.root, "fail-install"));
+    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 4\n");
+    const changed = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+    expect({
+      status: changed.status,
+      stdout: changed.stdout,
+      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+    }).toEqual({ status: 1, stdout: "", stamp: "lock 2\n" });
   });
 });
