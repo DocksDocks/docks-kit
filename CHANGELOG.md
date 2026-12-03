@@ -8,9 +8,9 @@
   words. A line with other shell syntax, such as an expansion, a backslash, a
   backtick, a redirection, a glob, a comment, a here-document, `case`, or a
   reserved word such as `if` in command position, is refused with a reason that
-  names it. Before, a tool command in such syntax could pass the rule. A
-  parenthesis, a brace, `#`, and `$` count also inside quotes, so start a line
-  such as `--title "a (b)"` from a script file.
+  names it. Before, a tool command in such syntax could pass the rule. An
+  opening parenthesis, a brace, `#`, and `$` count also inside quotes, so start
+  a line such as `--title "a (b)"` from a script file.
 - A pin raise records each changed approval decision in
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
 - Review benchmark capture: a stop recorded before the final check writes
@@ -18,8 +18,9 @@
   an existing path, a link on its path, or a folder that another user can
   change; it writes only the six checked redacted copies; an empty last
   fallback reply or a root with white space stops it; redaction moves a
-  folder only at whole path components and stops on a file URI or a root left
-  in a string; the probe reviewer must read its skill.
+  folder only at whole path components, stops on a file URI or a root left
+  anywhere in a string, and writes only a new output (mode 0600); the probe
+  reviewer must read its skill.
 
 ## 2026-12-03 - docks-kit 0.33.7: tidy keeps a scratch entry whose check gives ENOTDIR
 

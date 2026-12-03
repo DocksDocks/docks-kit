@@ -152,9 +152,16 @@ test('the path check names a home folder and a path outside the fixed roots', ()
   assert.deepEqual(pathRootProblems('{"path":"/fixture-home/checkout:old/a"}'), [
     'the paths under /fixture-home/checkout:old, not the checkout or the scratch root',
   ]);
-  // Each whole string is also read as other text: the second target of a path list, and a root after `//`.
-  assert.deepEqual(pathRootProblems('{"path":"/fixture-home/checkout/a; /fixture-home/x/b","cwd":"//fixture-home/y"}'), [
-    'the paths under /fixture-home/x, /fixture-home/y, not the checkout or the scratch root',
+  // Each string counts after repeated `/` count as one, and the residual rule reads each whole string with no
+  // boundary before FIXTURE_HOME: the second target of a path list, a root after `//`, and a root inside a path.
+  const residual = {
+    path: '/fixture-home/checkout/a; /fixture-home/x/b',
+    cwd: '//fixture-home/y',
+    value: '//fixture-home/checkout:old/a',
+    id: '/srv/fixture-home/z',
+  };
+  assert.deepEqual(pathRootProblems(JSON.stringify(residual)), [
+    'the paths under /fixture-home/x, /fixture-home/y, /fixture-home/checkout:old, /fixture-home/z, not the checkout or the scratch root',
   ]);
 });
 

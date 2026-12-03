@@ -45,8 +45,9 @@ export const FIXTURE_HOME = '/fixture-home';
 export const FIXTURE_CHECKOUT = `${FIXTURE_HOME}/checkout`;
 export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
 
-// Where a folder ends in the text of a transcript, the one rule of the root moves and the residual check of redact.mjs
-// and of pathRootProblems. A string is one of three sources:
+// Where a folder ends in the text of a transcript, the one rule of the root moves of redact.mjs and of the source
+// checks of pathRootProblems; the residual check reads each whole string (see anyFolderPattern). A string is one of
+// three sources:
 // - a complete path: a value of PATH_KEYS or a list item that starts with `/`, or a quoted path (QUOTED_PATH) in other
 //   text. It names a folder only as the folder or a `<folder>/` prefix (completePathFolder);
 // - other text, outside its quoted paths: a folder counts when no path character or `/` comes before it and `/` or
@@ -87,16 +88,22 @@ export function proseFolderPattern(folders) {
 /** The text `text` with each run of `/` as one `/`: Linux reads `//work/project` as `/work/project`. */
 export const singleSlashes = (text) => text.replace(/\/{2,}/g, '/');
 
+// A character that continues a file name in the residual check: a folder followed by one names a sibling.
+const NAME_CHAR = '[A-Za-z0-9._-]';
+// The name characters of the component after a folder, at the start of the rest of a text.
+const NEXT_COMPONENT = new RegExp(`^/(${NAME_CHAR}*)`);
+
 /**
- * A pattern that matches a folder of `folders` anywhere in a text, at its start or after a character that is no path
- * character and no `/` (such as `;`, `,`, white space, a quote, `=`, or `(`), with `/` or the end of the text after
- * it: the fail-closed residual check, for a text after singleSlashes. It finds the second target of a string such as
- * `/fixture-home/checkout/a;/work/project/b`, which the rules of the sources read as one path. A sibling folder such
- * as `/work/project-old` does not match.
+ * A global pattern that matches each folder of `folders` anywhere in a text, followed by the end of the text or by a
+ * character that is not a letter, a digit, `.`, `_`, or `-`: the one fail-closed residual check of redact.mjs and
+ * pathRootProblems, for a text after singleSlashes. It needs no path boundary before the folder and reads no list,
+ * so it finds a folder after `;`, after `//`, before a closing quote, and before `:`. A sibling folder such as
+ * `/work/project-old` does not match; a file name under the folder that holds such a character, such as `a;b`, is
+ * refused too.
  */
 export function anyFolderPattern(folders) {
   const alternatives = byLength(folders).map(escapeRegExp).join('|');
-  return new RegExp(`(?<!${PATH_CHAR}|/)(?:${alternatives})(?=/|$)`);
+  return new RegExp(`(?:${alternatives})(?!${NAME_CHAR})`, 'g');
 }
 
 /**
@@ -361,15 +368,16 @@ export const jsonlRecords = (text) =>
 /**
  * The path problems of the redacted fixture text `text`, a JSONL text, with its parsed records `records`: a home folder
  * that redact.mjs did not move (`/home/` or `/Users/`), and a path under FIXTURE_HOME that is not FIXTURE_CHECKOUT or
- * FIXTURE_SCRATCH or under one of them, where a folder ends by the rule of the source of its string (see PATH_KEYS).
- * Each whole key and string, after singleSlashes, is also read as other text, so a second target of a path string
- * such as `/fixture-home/checkout/a;/fixture-home/x/b` counts. A problem names FIXTURE_HOME and the next component. An
- * empty list when it has none.
+ * FIXTURE_SCRATCH or under one of them. Each key and string, after singleSlashes, is read by the rule of its source
+ * (see PATH_KEYS) and by the residual rule (see anyFolderPattern): FIXTURE_HOME anywhere, where the next component,
+ * its name characters without a trailing `.`, is not `checkout` or `scratch`. A problem names FIXTURE_HOME and the
+ * next component. An empty list when it has none.
  */
 export function pathRootProblems(text, records = jsonlRecords(text)) {
   const problems = [];
   if (/\/home\/|\/Users\//.test(text)) problems.push('a home folder that redact.mjs did not move');
   const fixed = [FIXTURE_CHECKOUT, FIXTURE_SCRATCH];
+  const fixedNames = fixed.map((folder) => folder.slice(FIXTURE_HOME.length + 1));
   const others = new Set();
   const completePath = (target) => {
     if (completePathFolder(target, [FIXTURE_HOME]) === undefined || completePathFolder(target, fixed) !== undefined) return;
@@ -387,11 +395,19 @@ export function pathRootProblems(text, records = jsonlRecords(text)) {
     }
     return part;
   };
+  const home = anyFolderPattern([FIXTURE_HOME]);
+  const residual = (string) => {
+    for (const { index } of string.matchAll(home)) {
+      const component = NEXT_COMPONENT.exec(string.slice(index + FIXTURE_HOME.length))?.[1].replace(/\.+$/, '');
+      if (!fixedNames.includes(component)) others.add(component === undefined ? FIXTURE_HOME : `${FIXTURE_HOME}/${component}`);
+    }
+  };
   for (const record of records) {
-    visitStrings(record, (string, complete) => {
+    visitStrings(record, (original, complete) => {
+      const string = singleSlashes(original);
       if (complete) completePath(string);
       else mapOtherText(string, { prose: otherText, quoted: (found) => (completePath(found), found) });
-      otherText(singleSlashes(string));
+      residual(string);
     });
   }
   if (others.size) problems.push(`the paths under ${[...others].join(', ')}, not the checkout or the scratch root`);

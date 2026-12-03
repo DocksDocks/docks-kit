@@ -31,19 +31,20 @@
 //   caller (capture.mjs) ends stdin to stop the redaction.
 //
 // `--checkout` and `--scratch` must hold no white space: a bare path ends at white space, so such a root would move
-// only in part. The script writes a staged file next to the output and renames it only after a complete write, so a
-// stop or a failure leaves no part of the output and an older output stays whole.
+// only in part. The output must be a new path: the script creates it (mode 0600) only after the final check, and
+// refuses a path that exists. A stop or a failure before the write ends removes that file and gives exit 2; once
+// the file is complete and closed, the run counts as done and a later stop gives no error.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
-// SoT/toolchain.json. It also stops when a key or a string of the fixture still names a moved root, by the same rules
-// or anywhere in it (anyFolderPattern, after repeated `/` count as one), such as the second target of a `glob` path
-// `/work/project/a;/work/project/b`; and on a path with a carriage return in a system prompt, a task, or a user
-// message, which score.mjs cannot read. Read the fixture for leftover secrets, private paths, or message text before
-// you commit it.
+// SoT/toolchain.json. It also stops when a key or a string of the fixture, after repeated `/` count as one, still
+// holds a moved root anywhere with the end or a character other than a letter, a digit, `.`, `_`, or `-` after it
+// (anyFolderPattern), such as the second target of a `glob` path `/work/project/a;/work/project/b`; and on a path
+// with a carriage return in a system prompt, a task, or a user message, which score.mjs cannot read. Read the fixture
+// for leftover secrets, private paths, or message text before you commit it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import {
   anyFolderPattern,
   completePathFolder,
@@ -54,6 +55,7 @@ import {
   isCompletePath,
   mapOtherText,
   PATH_CHAR,
+  PATH_END,
   PATH_KEYS,
   PATH_TEXT_KEYS,
   proseFolderPattern,
@@ -105,14 +107,16 @@ const KEPT_STRING_LISTS = new Set(['tools', 'mountedTools', 'spawns', 'displayRe
 // The service tier of a message, or the requested tiers per tier family of a `service_tier_change`: it stays whole.
 const TIER_KEY = 'serviceTier';
 // A bare path in other text, which starts where a root counts in prose (see proseFolderPattern), also after `=`, and
-// ends at white space or a bracket; mapOtherText finds the quoted paths.
-const BARE_PATH = new RegExp(String.raw`(?<!${PATH_CHAR}|/)(\/[^\s\x60'"()<>[\]]+)`, 'g');
-// The staged output of a run that has not ended: the write goes to it, and a rename gives the output only after a
-// complete write, so a stop never leaves a part of the output (see --stdin-control).
-let staged;
+// ends before white space, a bracket, or PATH_END, so `;next` after a path is no part of it; mapOtherText finds the
+// quoted paths.
+const BARE_PATH = new RegExp(String.raw`(?<!${PATH_CHAR}|/)(\/(?:(?!${PATH_END})[^\s\x60'"()<>[\]])+)`, 'g');
+// The output once this run created it, and true once its write ended and the file closed: fail removes only a file
+// that this run created and did not complete, and the stop of --stdin-control does nothing after the write.
+let owned;
+let committed = false;
 
 function fail(message) {
-  if (staged !== undefined) fs.rmSync(staged, { force: true });
+  if (owned !== undefined && !committed) fs.rmSync(owned, { force: true });
   console.error(`redact.mjs: ${message}`);
   process.exit(2);
 }
@@ -129,8 +133,8 @@ function lineFilter(spec) {
 }
 
 // The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, `prose` matches a
-// root where it counts in other text, and `any` matches a root anywhere (see anyFolderPattern). The longest root comes
-// first, so a root inside another moves to its own fixed root.
+// root where it counts in other text, and `any` matches a root anywhere (the residual check, see anyFolderPattern).
+// The longest root comes first, so a root inside another moves to its own fixed root.
 function movedRoots(pairs) {
   const fixed = new Map(pairs);
   return { fixed, prose: proseFolderPattern(fixed.keys()), any: anyFolderPattern(fixed.keys()) };
@@ -189,24 +193,13 @@ function rootPaths(text, roots) {
 // `""`; other text gives its root paths (see rootPaths).
 const pathTextItem = (item, roots) => (isCompletePath(item) ? (rootPath(item, roots) ?? '') : rootPaths(item, roots));
 
-// The first root of `roots` that a key or a string of the records `records` still names, by the rules of its source,
-// or anywhere in it after singleSlashes (see anyFolderPattern), or undefined.
+// The first root of `roots` that a key or a string of the records `records` still holds after singleSlashes, by the
+// residual check (see anyFolderPattern), or undefined.
 function leftRoot(records, roots) {
-  const folders = [...roots.fixed.keys()];
   let left;
-  const complete = (found) => {
-    left ??= completePathFolder(found, folders);
-    return found;
-  };
-  const prose = (part) => {
-    for (const [root] of part.matchAll(roots.prose)) left ??= root;
-    return part;
-  };
   for (const record of records) {
-    visitStrings(record, (text, isComplete) => {
-      if (isComplete) complete(text);
-      else mapOtherText(text, { prose, quoted: complete });
-      left ??= roots.any.exec(singleSlashes(text))?.[0];
+    visitStrings(record, (text) => {
+      left ??= singleSlashes(text).match(roots.any)?.[0];
     });
   }
   return left;
@@ -272,9 +265,11 @@ async function main(argv) {
   }
   const control = values['stdin-control'] === true;
   if (control) {
-    // The caller stops the redaction by ending stdin, also while a read or a write waits; fail removes the staged
-    // output.
-    process.stdin.on('end', () => fail('the control input closed'));
+    // The caller stops the redaction by ending stdin, also while a read or a write waits; after the write the stop
+    // does nothing, so the exit status tells whether the output exists.
+    process.stdin.on('end', () => {
+      if (!committed) fail('the control input closed');
+    });
     process.stdin.resume();
   }
   const roots = movedRoots(
@@ -336,14 +331,21 @@ async function main(argv) {
   const left = fileUriProblem(redacted, (index) => `redacted record ${index + 1}`);
   if (left !== undefined) fail(left);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
-  staged = path.join(path.dirname(output), `.${path.basename(output)}.${process.pid}.part`);
+  let fd;
   try {
-    await fs.promises.writeFile(staged, text, { flag: 'wx' });
-    await fs.promises.rename(staged, output);
+    // A synchronous open, so no stop comes between the creation and the record of ownership.
+    fd = fs.openSync(output, 'wx', 0o600);
+  } catch (error) {
+    fail(error.code === 'EEXIST' ? `${output} exists; name a new output path` : `could not open ${output}: ${error.message}`);
+  }
+  owned = output;
+  try {
+    await promisify(fs.writeFile)(fd, text);
+    fs.closeSync(fd);
   } catch (error) {
     fail(`could not write ${output}: ${error.message}`);
   }
-  staged = undefined;
+  committed = true;
   console.log(`wrote ${redacted.length} records to ${output}`);
   // The stdin listener of --stdin-control keeps the process alive.
   if (control) process.exit(0);

@@ -1,8 +1,8 @@
 // scripts/capture.mjs and scripts/redact.mjs without a real omp. The capture cases run capture.mjs with B1, a fake
 // bubblewrap that stages copies of the fixtures of tests/fixtures/omp/ as the worker would, and check what capture
 // publishes to `--out`. The redact.mjs cases check its root moves, its stop on the end of its control input during a
-// blocked read, paths that score.mjs reads, and its stop on a file URI. The file sends no signal; each child is a
-// direct child that the test joins.
+// blocked read, its new output (mode 0600) and a stop near its write, paths that score.mjs reads, and its stop on a
+// file URI. The file sends no signal; each child is a direct child that the test joins.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -266,38 +266,34 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   const moved = redact('moved', [
     { ...runtime, cwd: '/work/project', path: '/work/project/a.txt', resolvedPath: '/work/project/f.txt' },
     { type: 'sibling', path: '/work/project-old/b.txt' },
-    { type: 'sibling', path: '/work/project!old/c.txt' },
-    { type: 'sibling', path: '/work/project old/d' },
-    { type: 'sibling', path: '/work/project:old/e' },
     { type: 'sibling', '/work/project-old/k': 1 },
     { type: 'prose', id: 'see /work/project.' },
     { type: 'prose', task: 'see `/work/project!` and /work/project/t.' },
   ]);
   assert.equal(moved.result.status, 0, moved.result.stderr);
-  const [first, b, c, d, e, key, id, task] = moved.records();
+  const [first, b, key, id, task] = moved.records();
   assert.deepEqual([first.cwd, first.path, first.resolvedPath], [
     '/fixture-home/checkout',
     '/fixture-home/checkout/a.txt',
     '/fixture-home/checkout/f.txt',
   ]);
-  assert.deepEqual(
-    [b.path, c.path, d.path, e.path],
-    ['/work/project-old/b.txt', '/work/project!old/c.txt', '/work/project old/d', '/work/project:old/e'],
-  );
+  assert.equal(b.path, '/work/project-old/b.txt');
   assert.deepEqual(Object.keys(key), ['type', '/work/project-old/k']);
   assert.equal(id.id, 'see /fixture-home/checkout.');
   assert.equal(task.task, '`/fixture-home/checkout/t`');
 
   const reply = redact(
     'reply',
-    [runtime, { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'see `/work/project!` and /work/project.' }] } }],
+    [runtime, { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'see `/work/project-old` and /work/project.' }] } }],
     ['--keep-reply'],
   );
   assert.equal(reply.result.status, 0, reply.result.stderr);
-  assert.equal(reply.records()[1].message.content[0].text, 'see `/work/project!` and /fixture-home/checkout.');
+  assert.equal(reply.records()[1].message.content[0].text, 'see `/work/project-old` and /fixture-home/checkout.');
 
-  // A root that redaction left anywhere in a key or a string stops it: a key, a second line, the second target of a
-  // `glob` or an `ast_grep` path list (which a complete path move reads as one path), and a root after `//`.
+  // A root that redaction left anywhere in a key or a string, with the end or a character other than a letter, a
+  // digit, `.`, `_`, or `-` after it, stops it: a key, a second line, the second target of a `glob` or an `ast_grep`
+  // path list (which a complete path move reads as one path), a root after `//`, a path whose name continues with
+  // `!`, a space, or `:`, and a root before a closing quote.
   const call = (name, target) => ({
     type: 'message',
     message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: { path: target } }] },
@@ -308,6 +304,10 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     [call('glob', '/work/scratch/**/*.md; /work/project/docs/*.md'), '/work/project'],
     [call('ast_grep', '/work/project/src;/work/scratch/src'), '/work/scratch'],
     [{ type: 'custom', path: '//work/project/a' }, '/work/project'],
+    [{ type: 'custom', path: '/work/project!old/c.txt' }, '/work/project'],
+    [{ type: 'custom', path: '/work/project old/d' }, '/work/project'],
+    [{ type: 'custom', path: '/work/project:old/e' }, '/work/project'],
+    [{ type: 'custom', id: 'see "//work/project"' }, '/work/project'],
   ].entries()) {
     const left = redact(`left-${index}`, [runtime, record]);
     assert.equal(left.result.status, 2, `${index}: ${left.result.stderr}`);
@@ -330,7 +330,7 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   const input = path.join(dir, 'quoted.jsonl');
   const output = path.join(dir, 'quoted.out.jsonl');
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
-  const reply = 'see "/work/project\'old/a", "/work/project", and "/work/project/x".';
+  const reply = 'see "/work/project-old/a", "/work/project", and "/work/project/x".';
   const skill = '/work/project/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
   fs.writeFileSync(
     input,
@@ -340,13 +340,13 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
       // One quoted path outside the checkout whose name holds a space and a checkout path.
       { type: 'prose', task: 'see `/other /work/project/a`' },
       { type: 'tasks', task: ['/work/project old/a', '/work/project/b', 'see "/work/project/c"'] },
-      { type: 'search', query: ['/work/project old/d', '/work/project/q'] },
+      { type: 'search', query: ['/work/project-old/d', '/work/project/q'] },
       { type: 'read', notes: [['/work/project/n', 'see /work/project.']] },
       // A path field and a complete-path list item are plain paths, so `file:/` in them, after a space too, is no URI.
       { type: 'plain', path: '/work/project/my file:/a.txt', query: ['/work/project/file:/b.txt'] },
       { type: 'tick', task: 'see "/work/project/a`b"' },
-      // A bare path after `=` starts where a root counts in prose.
-      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'serve with path=/work/project/a' }] } },
+      // A bare path after `=` starts where a root counts in prose, and it ends at PATH_END, such as `;`.
+      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'serve with path=/work/project/a or path=/work/project;next' }] } },
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
   );
@@ -358,15 +358,15 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   assert.deepEqual(transcriptSession(records).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
   assert.equal(task.task, '');
   assert.deepEqual(tasks.task, ['', '`/fixture-home/checkout/b`', '`/fixture-home/checkout/c`']);
-  assert.deepEqual(search.query, ['/work/project old/d', '/fixture-home/checkout/q']);
+  assert.deepEqual(search.query, ['/work/project-old/d', '/fixture-home/checkout/q']);
   assert.deepEqual(read.notes, [['/fixture-home/checkout/n', 'see /fixture-home/checkout.']]);
   // score.mjs would read only `/fixture-home/checkout/a`, so the record check refuses the path.
   assert.equal(tick.task, '`/fixture-home/checkout/a`b`');
   assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
   assert.deepEqual(plain, { type: 'plain', path: '/fixture-home/checkout/my file:/a.txt', query: ['/fixture-home/checkout/file:/b.txt'] });
   assert.deepEqual(recordProblems('nested', [plain]), recordProblems('nested', []));
-  assert.equal(equals.message.content[0].text, '`/fixture-home/checkout/a`');
-  assert.equal(message.message.content[0].text, 'see "/work/project\'old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
+  assert.equal(equals.message.content[0].text, '`/fixture-home/checkout/a`\n`/fixture-home/checkout`');
+  assert.equal(message.message.content[0].text, 'see "/work/project-old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
 
   // score.mjs ends a quoted path at a carriage return: redaction stops before it writes such a path in backticks, and
   // the record check refuses one. A backtick problem on a line with `file:/` shows no text of that line.
@@ -451,8 +451,6 @@ function readsPipe(pid, binary) {
 test('redact.mjs --stdin-control stops when its stdin ends during a blocked read', async () => {
   const dir = scratch();
   const out = path.join(dir, 'out.jsonl');
-  // An older output stays whole: the redactor writes a staged file and renames it only after a complete write.
-  fs.writeFileSync(out, 'older\n');
   const bun = fs.realpathSync(BUN_RUNTIME);
   // bash execs Bun, so the redactor is the direct child; its input is a pipe that cat fills from stdio entry 3, and an
   // open of a pipe never waits for a writer.
@@ -487,7 +485,52 @@ test('redact.mjs --stdin-control stops when its stdin ends during a blocked read
   assert.ok(exitInTime, `the redactor did not exit within ${DEADLINE_MS} ms after its stdin ended`);
   assert.deepEqual(exitAtDeadline, { code: 2, signal: null }, stderr);
   assert.match(stderr, /^redact\.mjs: the control input closed$/m);
-  assert.equal(fs.readFileSync(out, 'utf8'), 'older\n');
-  assert.deepEqual(fs.readdirSync(dir), ['out.jsonl']);
+  // The redactor creates its output only after the final check, so the stop leaves no file.
+  assert.deepEqual(fs.readdirSync(dir), []);
   assert.ok(ready, 'the redactor did not open its input pipe');
+});
+
+test('redact.mjs writes only a new output with mode 0600, and a stop leaves it whole or absent', async () => {
+  const dir = scratch();
+  const input = path.join(dir, 'in.jsonl');
+  // Enough records that the write of the output takes some time.
+  const filler = Array.from({ length: 20000 }, (_, index) => ({ type: 'custom', id: `record ${index}` }));
+  fs.writeFileSync(input, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, ...filler]));
+  const out = path.join(dir, 'out.jsonl');
+  const first = spawnSync(BUN_RUNTIME, [REDACT, input, out], { encoding: 'utf8' });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+  const whole = fs.readFileSync(out, 'utf8');
+  // An output that exists stays as it is.
+  const again = spawnSync(BUN_RUNTIME, [REDACT, input, out], { encoding: 'utf8' });
+  assert.equal(again.status, 2, again.stderr);
+  assert.equal(again.stderr, `redact.mjs: ${out} exists; name a new output path\n`);
+  assert.equal(fs.readFileSync(out, 'utf8'), whole);
+
+  // End the control input once the output appears: the exit status tells whether the output exists, and an output
+  // that exists is whole.
+  const stopped = path.join(dir, 'stopped.jsonl');
+  const child = spawn(BUN_RUNTIME, [REDACT, input, stopped, '--stdin-control'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stdout.resume();
+  child.stderr.on('data', (part) => {
+    stderr += part.toString('utf8');
+  });
+  // The redactor can exit before the end of its stdin reaches it.
+  child.stdin.on('error', () => {});
+  const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
+  const deadline = Date.now() + DEADLINE_MS;
+  while (child.exitCode === null && !fs.existsSync(stopped) && Date.now() < deadline) await sleep(1);
+  child.stdin.end();
+  const timeout = sleep(CLEANUP_MS + DEADLINE_MS).then(() => 'timeout');
+  const exit = await Promise.race([closed, timeout]);
+  if (exit === 'timeout') child.kill('SIGKILL');
+  assert.notEqual(exit, 'timeout', 'the redactor did not close after its stdin ended');
+  if (exit.code === 2) {
+    assert.match(stderr, /^redact\.mjs: the control input closed$/m);
+    assert.equal(fs.existsSync(stopped), false);
+  } else {
+    assert.deepEqual(exit, { code: 0, signal: null }, stderr);
+    assert.equal(fs.readFileSync(stopped, 'utf8'), whole);
+  }
 });
