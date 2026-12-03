@@ -65,9 +65,6 @@ export const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
 // inside a word or a quoted path, except in a PATH_KEYS value or a list item that is a complete absolute path (it starts
 // with `/`): such a value is a plain path and never a URI.
 const FILE_URI = /file:\//i;
-// A key that a key path of a problem shows as it is; it shows any other key as `<key>`, so a problem shows no text of
-// the transcript.
-const SHOWN_KEY = /^[A-Za-z_$][\w$-]{0,39}$/;
 // A character that continues a file name.
 const PATH_CHAR = String.raw`[\w.~+@-]`;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -93,22 +90,18 @@ export function proseFolderPattern(folders) {
  * string into tokens. The rules of the root moves read no file URI, so a fixture transcript must hold none: redact.mjs
  * checks its input records before any redaction and its redacted records before it writes them, and the record check
  * checks each fixture. A quoted or a prose path that holds `file:/` fails too, a known limit; so does a complete path
- * that redaction puts in backticks. The problem names the record (`where(index)`, by default `record <n>` from 1), the
- * key path of the string, and the matched marker, and no other text of the transcript.
+ * that redaction puts in backticks. The problem names only the record (`where(index)`, by default `record <n>` from 1)
+ * and the marker `file:/`: no key, no key path, and no other text of the transcript.
  */
 export function fileUriProblem(records, where = (index) => `record ${index + 1}`) {
-  for (const [index, record] of records.entries()) {
-    let problem;
-    visitStrings(record, (text, complete, keyPath, isKey) => {
-      const found = problem === undefined && !complete ? FILE_URI.exec(text) : null;
-      if (found) {
-        const at = `${keyPath || '(the record)'}${isKey ? ' (a key)' : ''}`;
-        problem = `a file URI is not supported in a fixture transcript: ${where(index)}, ${at}, marker ${found[0]}`;
-      }
+  const index = records.findIndex((record) => {
+    let found = false;
+    visitStrings(record, (text, complete) => {
+      if (!found && !complete && FILE_URI.test(text)) found = true;
     });
-    if (problem !== undefined) return problem;
-  }
-  return undefined;
+    return found;
+  });
+  return index === -1 ? undefined : `a file URI is not supported in a fixture transcript: ${where(index)}, marker file:/`;
 }
 
 /**
@@ -127,20 +120,16 @@ export function mapOtherText(text, { prose, quoted }) {
 }
 
 /**
- * Calls `visit(text, complete, keyPath, isKey)` for each key and string value of the parsed record `value`: `complete`
- * is true for a complete path, `keyPath` names the place of the string in the record (such as `message.content[0].text`,
- * a key that SHOWN_KEY does not match as `<key>`), and `isKey` is true for a key. `pathSource` is true for a value of
- * PATH_KEYS or a list item; `keyPath` is the key path of `value`.
+ * Calls `visit(text, complete)` for each key and string value of the parsed record `value`: `complete` is true for a
+ * complete path. `pathSource` is true for a value of PATH_KEYS or a list item.
  */
-export function visitStrings(value, visit, pathSource = false, keyPath = '') {
-  if (typeof value === 'string') visit(value, pathSource && isCompletePath(value), keyPath, false);
-  else if (Array.isArray(value)) {
-    for (const [index, item] of value.entries()) visitStrings(item, visit, true, `${keyPath}[${index}]`);
-  } else if (value !== null && typeof value === 'object') {
+export function visitStrings(value, visit, pathSource = false) {
+  if (typeof value === 'string') visit(value, pathSource && isCompletePath(value));
+  else if (Array.isArray(value)) for (const item of value) visitStrings(item, visit, true);
+  else if (value !== null && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
-      const itemPath = `${keyPath && `${keyPath}.`}${SHOWN_KEY.test(key) ? key : '<key>'}`;
-      visit(key, false, itemPath, true);
-      visitStrings(item, visit, PATH_KEYS.has(key), itemPath);
+      visit(key, false);
+      visitStrings(item, visit, PATH_KEYS.has(key));
     }
   }
 }

@@ -19,8 +19,8 @@
 // redaction when a key or a string of its input records holds `file:/`, except a value of PATH_KEYS or a list item
 // that is a complete absolute path (it starts with `/`), and it checks its redacted records the same way before it
 // writes them: a complete path that it puts in backticks, such as a `task` item, fails there (fileUriProblem). The
-// message names the line or the record, the key path, and the marker, and no other text. capture.mjs prints the
-// `--checkout` and `--scratch` options of its transcripts.
+// message names only the input line or the redacted record and the marker `file:/`, and no key or other text.
+// capture.mjs prints the `--checkout` and `--scratch` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.

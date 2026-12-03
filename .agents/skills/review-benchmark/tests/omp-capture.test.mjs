@@ -317,18 +317,19 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
 
   // No rule reads a file URI, so `file:/` in any other string stops the redaction before it starts and fails the record
   // check: a quoted or an unquoted URI, one after a comma, one in a user message whose text redaction drops, one in a
-  // key, one in a payload that redaction drops, and, as a known limit, a quoted path in prose that holds `file:/`. The
-  // problem names the line or the record, the key path, and the marker, and no other text.
+  // key, one under a private key, one in a payload that redaction drops, and, as a known limit, a quoted path in prose
+  // that holds `file:/`. The problem names only the line or the record and the marker: no key and no other text.
   const user = (text) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
   const secret = 'token-7Q2x';
-  for (const [index, [record, at]] of [
-    [{ type: 'prose', id: 'see "file:///work/project/a".' }, 'id, marker file:/'],
-    [{ type: 'prose', id: 'see file:///other/b.' }, 'id, marker file:/'],
-    [{ type: 'prose', id: 'sources=report.txt,file:///work/project/a' }, 'id, marker file:/'],
-    [user('read FILE:///work/project/a'), 'message.content[0].text, marker FILE:/'],
-    [{ type: 'prose', task: 'see "/work/project/my file:/a.txt"' }, 'task, marker file:/'],
-    [{ type: 'raw', providerPayload: { body: `${secret} file:/x` } }, 'providerPayload.body, marker file:/'],
-    [{ type: 'map', files: { [`file:///${secret}`]: 1 } }, 'files.<key> (a key), marker file:/'],
+  for (const [index, record] of [
+    { type: 'prose', id: 'see "file:///work/project/a".' },
+    { type: 'prose', id: 'see file:///other/b.' },
+    { type: 'prose', id: 'sources=report.txt,file:///work/project/a' },
+    user('read FILE:///work/project/a'),
+    { type: 'prose', task: 'see "/work/project/my file:/a.txt"' },
+    { type: 'raw', providerPayload: { body: `${secret} file:/x` } },
+    { type: 'map', files: { [`file:///${secret}`]: 1 } },
+    { type: 'map', aliceSmithBankNotes: 'see file:/x' },
   ].entries()) {
     const uriInput = path.join(dir, `uri-${index}.jsonl`);
     const uriOutput = path.join(dir, `uri-${index}.out.jsonl`);
@@ -336,9 +337,9 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
     const uri = spawnSync(BUN_RUNTIME, [REDACT, uriInput, uriOutput, ...options], { encoding: 'utf8' });
     const problem = 'a file URI is not supported in a fixture transcript:';
     assert.equal(uri.status, 2, `${index}: ${uri.stderr}`);
-    assert.equal(uri.stderr, `redact.mjs: ${problem} ${uriInput} line 2, ${at}\n`);
+    assert.equal(uri.stderr, `redact.mjs: ${problem} ${uriInput} line 2, marker file:/\n`);
     assert.equal(fs.existsSync(uriOutput), false);
-    assert.equal(recordProblems('nested', [record]).at(-1), `${problem} record 1, ${at}`);
+    assert.equal(recordProblems('nested', [record]).at(-1), `${problem} record 1, marker file:/`);
   }
 
   // A complete `task` item passes the input check, but redaction puts its moved path in backticks, which the check of
@@ -352,7 +353,7 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   assert.equal(converted.status, 2, converted.stderr);
   assert.equal(
     converted.stderr,
-    'redact.mjs: a file URI is not supported in a fixture transcript: redacted record 2, task[0], marker file:/\n',
+    'redact.mjs: a file URI is not supported in a fixture transcript: redacted record 2, marker file:/\n',
   );
   assert.equal(fs.existsSync(itemOutput), false);
 });
