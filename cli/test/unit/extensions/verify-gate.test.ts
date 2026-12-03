@@ -510,6 +510,12 @@ describe("verify-gate extension", () => {
       ["the tool command with a blank name", "tidy_report", "  "],
       ["bash -c", "bash -c 'sleep 1'", "sleeper"],
       ["a shell command", "bun run dev", "dev"],
+      // Literal words, NAME=value words, quotes, and simple command separators are read.
+      [
+        "a line of literal simple commands",
+        "PORT=3000 bun run dev --host=0.0.0.0 && echo 'ready: 100%' | cat; echo \"up\" &",
+        "dev",
+      ],
       // grep is an active tool name that the rule does not check.
       ["an excluded tool name", "grep -r todo .", "search"],
     ])("passes %s", async (_label, command, name) => {
@@ -566,11 +572,42 @@ describe("verify-gate extension", () => {
       ["a negation", "! tidy_report", "!"],
       ["a time", "time tidy_report", "time"],
       ["a for", "for x in a; do tidy_report; done", "for"],
+      // Syntax outside the literal words that the rule reads hides the command word of bash.
+      ["an append assignment", "X+=1 tidy_report", "+="],
+      ["a clobber redirection", ">| out tidy_report", ">|"],
+      ["a leading redirection", "> out tidy_report", ">"],
+      ["an input redirection", "< in tidy_report", "<"],
+      ["a variable", "T=tidy_report; $T", "$"],
+      ["an ANSI-C quote", "$'tidy_report'", "$"],
+      ["an escaped word", "tidy\\_report", "\\"],
+      ["a glob", "tidy_repor?", "?"],
+      ["a bracket glob", "[t]idy_report", "["],
+      ["a tilde", "~/bin/run", "~"],
+      ["a history mark in double quotes", 'echo "a!b"', "!"],
+      ["an unclosed quote", "echo 'x", "unclosed quote"],
     ])("refuses unmodeled shell syntax: %s", async (_label, command, token) => {
       const state = tempFolder("service-syntax");
       expect(
         await runGate({ state, mode: "off", command, name: "dev", activeTools: SESSION_TOOLS }),
       ).toStrictEqual({ block: true, reason: syntaxReason(token) });
+    });
+
+    // A comment is the only unmodeled syntax of this line, and the check applies only to a named call.
+    it.each([
+      ["a non-blank name", "dev", { block: true, reason: syntaxReason("#") }],
+      ["a blank name", "  ", undefined],
+      ["no name", undefined, undefined],
+    ])("reads a comment as unmodeled syntax only with %s", async (_label, name, expected) => {
+      const state = tempFolder("service-comment");
+      expect(
+        await runGate({
+          state,
+          mode: "off",
+          command: "bun run dev # serve",
+          name,
+          activeTools: SESSION_TOOLS,
+        }),
+      ).toStrictEqual(expected);
     });
   });
 

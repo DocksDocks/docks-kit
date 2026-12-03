@@ -339,9 +339,34 @@ const RESERVED_WORDS: ReadonlySet<string> = new Set([
   '[[',
   ']]',
 ]);
-// The raw syntax that the rule does not model: a parenthesis (subshells, arrays, `$(`), a
-// backtick, a brace, a comment, the word `case`, a here-document, and a numbered redirection.
+// The raw syntax that the rule does not model, which the reason names by its own token: a
+// parenthesis (subshells, arrays, `$(`), a backtick, a brace, a comment, the word `case`, a
+// here-document, and a numbered redirection.
 const UNMODELED_SYNTAX = /[(`{}#]|(?<!\w)case(?!\w)|<<|\d[<>]/u;
+// The characters of a named line outside quotes that the rule reads as literal words and simple
+// command separators: letters, digits, `_ - . / : , @ % + =`, a space, a tab, a newline, and `; & |`.
+const LITERAL_CHAR = /^[\p{L}\p{N}_\-./:,@%+= \t\n;&|]$/u;
+
+// The first syntax of the named line `command` outside the literal words and separators that the
+// rule reads, or undefined: a `$`, a backslash, or a backtick anywhere (expansions, ANSI-C quotes,
+// escapes); a `!` in double quotes; outside quotes, a redirection with its operator (such as `>|`),
+// an append assignment (`+=`), and each other character outside LITERAL_CHAR (globs, `!`, `~`,
+// brackets); and a quote that does not close. Text in single quotes is literal.
+function unreadSyntax(command: string): string | undefined {
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    if (c === '$' || c === '\\' || c === '`') return c;
+    if (quote !== null) {
+      if (c === quote) quote = null;
+      else if (quote === '"' && c === '!') return c;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '<' || c === '>') return /^[<>]+[|&]?/u.exec(command.slice(i))?.[0];
+    else if (c === '+' && command[i + 1] === '=') return '+=';
+    else if (!LITERAL_CHAR.test(c)) return c;
+  }
+  return quote === null ? undefined : 'unclosed quote';
+}
 
 // The index of the command name in the words of a simple command: the first word after the
 // leading `NAME=value` words.
@@ -362,20 +387,24 @@ function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: Readonly
 }
 
 // Check a bash call before it runs, in each mode: refuse it when `name` is a non-blank string and
-// its line holds shell syntax that the rule does not model, or a command word of `command` is a
+// its line holds shell syntax that the rule does not read, or a command word of `command` is a
 // checked tool name: an active tool of `activeTools()` that is not in NOT_COMMANDS, or a name of
-// EXTRA_COMMANDS. `activeTools` runs only for a named call. Returns the reason, or null to allow
-// the call.
+// EXTRA_COMMANDS. The rule reads only simple commands of literal words, so it can tell the command
+// word of each. `activeTools` runs only for a named call. Returns the reason, or null to allow the
+// call.
 export function serviceToolCommand(
   command: string,
   name: unknown,
   activeTools: () => ReadonlyArray<string>,
 ): string | null {
   if (typeof name !== 'string' || name.trim() === '') return null;
-  // The first syntax that the rule does not model, as the token that the reason names: a line
+  // The first syntax that the rule does not read, as the token that the reason names: a line
   // continuation first, which bash removes before it reads the words, then the first raw token of
-  // UNMODELED_SYNTAX, then a reserved word in command position.
-  const raw = command.includes('\\\n') ? 'line continuation' : UNMODELED_SYNTAX.exec(command)?.[0];
+  // UNMODELED_SYNTAX, then the first syntax outside the literal words (unreadSyntax), then a
+  // reserved word in command position.
+  const raw = command.includes('\\\n')
+    ? 'line continuation'
+    : (UNMODELED_SYNTAX.exec(command)?.[0] ?? unreadSyntax(command));
   const commands = raw === undefined ? parseShell(command) : [];
   const syntax =
     raw ??

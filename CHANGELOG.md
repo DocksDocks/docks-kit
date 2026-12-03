@@ -4,11 +4,11 @@
 
 ### Fixed
 
-- `verify-gate`: a named bash call whose line holds a line continuation,
-  a parenthesis, a brace, a backtick, a comment, a here-document, a numbered
-  redirection, `case`, or a reserved word such as `if` in command position is
-  refused with a reason that names it. Before, a tool command in such syntax
-  could pass the rule.
+- `verify-gate`: a named bash call is read only as simple commands of literal
+  words. A line with other shell syntax, such as an expansion, a backslash, a
+  backtick, a redirection, a glob, a comment, a here-document, `case`, or a
+  reserved word such as `if` in command position, is refused with a reason that
+  names it. Before, a tool command in such syntax could pass the rule.
 - A pin raise records each changed approval decision in
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
 - Review benchmark capture: a signal during redaction or validation writes
