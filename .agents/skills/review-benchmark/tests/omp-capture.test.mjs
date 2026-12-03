@@ -326,18 +326,35 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     assert.equal(fs.existsSync(left.output), false);
   }
 
-  // A checkout or a scratch root with a character that is not portable stops the redaction before it reads the input:
-  // a space, and a colon, which would end a bare path such as `/work/team:lab/a.txt` at `/work/team`.
-  for (const root of ['/work/my project', '/work/team:lab']) {
+  // Root first: in task text a configured root is found before its suffix is cut, so a root that ends with `.` keeps
+  // it, at the end of the text or before a space.
+  const dottedInput = path.join(dir, 'dotted-root.jsonl');
+  const dottedOutput = path.join(dir, 'dotted-root.out.jsonl');
+  fs.writeFileSync(dottedInput, jsonl([runtime, { type: 'tasks', task: ['Read /work/project. next', 'Inspect /work/project.'] }]));
+  const dottedRoot = spawnSync(
+    BUN_RUNTIME,
+    [REDACT, dottedInput, dottedOutput, '--checkout', '/work/project.', '--scratch', '/work/scratch', '--home', '/work/home'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(dottedRoot.status, 0, dottedRoot.stderr);
+  assert.deepEqual(readJsonl(dottedOutput)[1].task, ['`/fixture-home/checkout`', '`/fixture-home/checkout`']);
+
+  // A root with a character that is not portable stops the redaction before it reads the input: a space, and a colon,
+  // which would end a bare path such as `/work/team:lab/a.txt` at `/work/team`; `--home` too.
+  for (const [option, root] of [
+    ['--checkout', '/work/my project'],
+    ['--checkout', '/work/team:lab'],
+    ['--home', '/work/team:lab'],
+  ]) {
     const refused = spawnSync(
       BUN_RUNTIME,
-      [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), '--checkout', root],
+      [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), option, root],
       { encoding: 'utf8' },
     );
     assert.equal(refused.status, 2, refused.stderr);
     assert.equal(
       refused.stderr,
-      `redact.mjs: --checkout ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"\n`,
+      `redact.mjs: ${option} ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"\n`,
     );
   }
 });
@@ -498,6 +515,11 @@ test('redact.mjs --stdin-control stops when its stdin ends during a blocked read
   // On every path, end the input (EOF) and join the child before any assertion.
   child.stdio[3].end();
   const joined = (await Promise.race([closed.then(() => 'closed'), timeout(CLEANUP_MS)])) === 'closed';
+  if (!joined) {
+    // Join the child before the test fails, so the cleanup of the folder comes after its exit.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
   assert.ok(joined, `the redactor did not close within ${CLEANUP_MS} ms after its input ended`);
   assert.ok(exitInTime, `the redactor did not exit within ${DEADLINE_MS} ms after its stdin ended`);
   assert.deepEqual(exitAtDeadline, { code: 2, signal: null }, stderr);
@@ -536,6 +558,39 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
       'sticky bit\n',
   );
   assert.deepEqual(fs.readdirSync(shared), []);
+
+  // A `.` or `..` part stops the output before path.resolve drops it: a missing folder and a link.
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'));
+  for (const spelled of [`${dir}/missing/../dotted.jsonl`, `${dir}/link/../dotted.jsonl`]) {
+    const dotted = spawnSync(BUN_RUNTIME, [REDACT, input, spelled], { encoding: 'utf8' });
+    assert.equal(dotted.status, 2, dotted.stderr);
+    assert.equal(dotted.stderr, `redact.mjs: ${spelled} has a . or .. part; name the path without them\n`);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'dotted.jsonl')), false);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'real')), []);
+
+  // The walk judges each part before it reads the next: a folder that cannot be searched (mode 0000) gives a
+  // refusal for the part below it, not an EACCES error.
+  const locked = path.join(dir, 'locked');
+  fs.mkdirSync(path.join(locked, 'sub'), { recursive: true });
+  fs.chmodSync(locked, 0o000);
+  const lockedOut = path.join(locked, 'sub', 'out.jsonl');
+  const unreadable = spawnSync(BUN_RUNTIME, [REDACT, input, lockedOut], { encoding: 'utf8' });
+  fs.chmodSync(locked, 0o700);
+  assert.equal(unreadable.status, 2, unreadable.stderr);
+  assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${path.join(locked, 'sub')} of `));
+  assert.deepEqual(fs.readdirSync(path.join(locked, 'sub')), []);
+
+  // An output above 1 MiB stops the script before the open, so the synchronous write has a bound.
+  const large = path.join(dir, 'large.jsonl');
+  const records = Array.from({ length: 30000 }, (_, index) => ({ type: 'custom', id: `record ${index} ${'x'.repeat(32)}` }));
+  fs.writeFileSync(large, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, ...records]));
+  const largeOut = path.join(dir, 'large.out.jsonl');
+  const bounded = spawnSync(BUN_RUNTIME, [REDACT, large, largeOut], { encoding: 'utf8' });
+  assert.equal(bounded.status, 2, bounded.stderr);
+  assert.match(bounded.stderr, /^redact\.mjs: the output would hold \d+ bytes, more than 1048576; keep fewer lines with --lines\n$/);
+  assert.equal(fs.existsSync(largeOut), false);
 
   // The open, the write, and the close are one synchronous block: with its stdin open, a --stdin-control run writes
   // the whole output and exits 0, and the end of its stdin afterwards changes nothing.

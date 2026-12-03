@@ -13,13 +13,13 @@
   a line such as `--title "a (b)"` from a script file.
 - A pin raise records each changed approval decision in
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
-- Review benchmark capture: a stop before the final check writes nothing;
-  `--out` is a new 0700 folder on a path that no other user can change, with
-  only the six checked redacted copies; an empty fallback reply, or a checkout
-  or scratch path with a character other than `/`, a letter, a digit, `.`,
-  `_`, or `-`, stops it; redaction stops on a file URI or a root left in a
-  string and writes only a new 0600 output; the probe reviewer must read its
-  skill.
+- Review benchmark capture: a stop recorded before the final check writes
+  nothing; `--out` is a new 0700 folder on a path that no other user can
+  change, with only the six checked redacted copies; an empty fallback reply,
+  or a checkout, scratch, or home path with a character other than `/`, a
+  letter, a digit, `.`, `_`, or `-`, stops it; redaction stops on a file URI or
+  a root left in a string and writes only a new 0600 output of at most 1 MiB;
+  the probe reviewer must read its skill.
 
 ## 2026-12-03 - docks-kit 0.33.7: tidy keeps a scratch entry whose check gives ENOTDIR
 

@@ -30,13 +30,13 @@
 // - `--stdin-control` reads without blocking the process and stops with exit 2 when stdin ends first: the caller
 //   (capture.mjs) ends stdin to stop the redaction.
 //
-// `--checkout` and `--scratch` must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH): a bare
-// path in prose ends at white space or punctuation, so such a root would move only in part. The output must be a new
-// path in a folder that no other user can change (untrustedFolder of capture-flow.mjs, the rule of the capture
-// `--out`). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
+// `--checkout`, `--scratch`, and `--home` must hold only `/` and the POSIX portable file name characters
+// (PORTABLE_PATH): a bare path in prose ends at white space or punctuation, so such a root would move only in part.
+// The output must be a new path with no `.` or `..` part (hasDotPart) in a folder that no other user can change
+// (untrustedFolder of capture-flow.mjs, the rules of the capture `--out`), and it holds at most MAX_OUTPUT_BYTES
+// (1 MiB). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
 // synchronous block: a stop comes before the open (exit 2, no file) or after the close (exit 0, the whole file). A
-// failed write removes the file and gives exit 2. The output of a fixture is small (at most about 15 KB), so the
-// block is short.
+// failed write removes the file and gives exit 2. The bound keeps the block short; the fixtures are 2.6 to 14.8 KB.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
 // SoT/toolchain.json. It also stops when a key or a string of the fixture, after repeated `/` count as one, still
@@ -48,7 +48,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { untrustedFolder } from './capture-flow.mjs';
+import { hasDotPart, untrustedFolder } from './capture-flow.mjs';
 import {
   anyFolderPattern,
   completePathFolder,
@@ -59,7 +59,6 @@ import {
   isCompletePath,
   mapOtherText,
   NOT_PORTABLE,
-  PATH_CHAR,
   PATH_END,
   PATH_KEYS,
   PATH_TEXT_KEYS,
@@ -112,10 +111,11 @@ const KEPT_STRING_KEYS = new Set([
 const KEPT_STRING_LISTS = new Set(['tools', 'mountedTools', 'spawns', 'displayReadTargets', 'notes']);
 // The service tier of a message, or the requested tiers per tier family of a `service_tier_change`: it stays whole.
 const TIER_KEY = 'serviceTier';
-// A bare path in other text, which starts where a root counts in prose (see proseFolderPattern), also after `=`, and
-// ends before white space, a bracket, or PATH_END, so `;next` after a path is no part of it; mapOtherText finds the
-// quoted paths.
-const BARE_PATH = new RegExp(String.raw`(?<!${PATH_CHAR}|/)(\/(?:(?!${PATH_END})[^\s\x60'"()<>[\]])+)`, 'g');
+// The rest of a bare path after its root, from the sticky position: `/` and the characters up to white space, a
+// quote, a bracket, or PATH_END, so `;next` after a path is no part of it.
+const PATH_REST = new RegExp(String.raw`\/(?:(?!${PATH_END})[^\s\x60'"()<>[\]])*`, 'y');
+// The largest output that the synchronous write takes: a larger fixture stops the script before the open.
+const MAX_OUTPUT_BYTES = 1024 * 1024;
 // The output once this run created it, and true once its write ended and the file closed: fail removes only a file
 // that this run created and did not complete, and the stop of --stdin-control does nothing after the close.
 let owned;
@@ -177,9 +177,11 @@ function rootPath(found, roots) {
 }
 
 // The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, and moved (see
-// rootPath). A quoted path is whole; a bare path, found only outside the quoted paths, loses its
-// trailing sentence punctuation. score.mjs reads a path in backticks as one path, also with a space, and a path at the
-// start of a line as a path of the task; a path that holds a backtick fails the record check of fixture-records.mjs.
+// rootPath). A quoted path is whole. Outside the quoted paths the root comes first: each root where it counts in prose
+// (roots.prose, the longest root first, so a root that ends with `.` keeps it), and then the rest of its path
+// (PATH_REST) without trailing sentence punctuation. score.mjs reads a path in backticks as one path, also with a
+// space, and a path at the start of a line as a path of the task; a path that holds a backtick fails the record check
+// of fixture-records.mjs.
 function rootPaths(text, roots) {
   const quoted = [];
   // The text with each quoted path blanked out, so that no bare path starts inside one.
@@ -190,7 +192,10 @@ function rootPaths(text, roots) {
       return ' '.repeat(found.length);
     },
   });
-  const bare = [...prose.matchAll(BARE_PATH)].map(([, found]) => found.replace(/[.,;:!?]+$/, ''));
+  const bare = [...prose.matchAll(roots.prose)].map((match) => {
+    PATH_REST.lastIndex = match.index + match[0].length;
+    return `${match[0]}${(PATH_REST.exec(prose)?.[0] ?? '').replace(/[.,;:!?]+$/, '')}`;
+  });
   const paths = [...quoted, ...bare].map((found) => rootPath(found, roots)).filter((found) => found !== undefined);
   return [...new Set(paths)].join('\n');
 }
@@ -290,7 +295,7 @@ async function main(argv) {
           fail(`${option} ${root} is not a normalized absolute path of a folder below /, without a trailing /`);
         }
         // A bare path ends at white space or punctuation, so another root would move only in part.
-        if (option !== '--home' && !PORTABLE_PATH.test(root)) fail(`${option} ${JSON.stringify(root)} ${NOT_PORTABLE}`);
+        if (!PORTABLE_PATH.test(root)) fail(`${option} ${JSON.stringify(root)} ${NOT_PORTABLE}`);
         return [root, fixed];
       }),
   );
@@ -337,6 +342,12 @@ async function main(argv) {
   const left = fileUriProblem(redacted, (index) => `redacted record ${index + 1}`);
   if (left !== undefined) fail(left);
   const text = `${redacted.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  const size = Buffer.byteLength(text);
+  if (size > MAX_OUTPUT_BYTES) {
+    fail(`the output would hold ${size} bytes, more than ${MAX_OUTPUT_BYTES}; keep fewer lines with --lines`);
+  }
+  // path.resolve drops a `.` or `..` part before untrustedFolder reads the parts, so such a path stops first.
+  if (hasDotPart(output)) fail(`${output} has a . or .. part; name the path without them`);
   // The output folder: no other user can replace a part of its path, so the file that fail removes is the one that
   // this run created.
   const target = path.resolve(output);

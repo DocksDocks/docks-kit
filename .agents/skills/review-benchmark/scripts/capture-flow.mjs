@@ -15,12 +15,25 @@ export class CaptureError extends Error {}
 const STICKY = 0o1000;
 const GROUP_OR_OTHER_WRITE = 0o022;
 
+/** True when the path `target`, as given, has a `.` or `..` part: path.resolve would drop it before untrustedFolder. */
+export const hasDotPart = (target) => target.split('/').some((part) => part === '.' || part === '..');
+
+/** The lstat entry of `target`, or undefined when it does not exist or cannot be read (such as EACCES). */
+function entryOf(target) {
+  try {
+    return fs.lstatSync(target, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The first folder above the absolute path `target`, from `/` down to its parent, through which another user can
- * replace a part of the path (rename(2)), or undefined when there is none. Each part, read with lstat (a symbolic link
- * is refused), must be a folder that belongs to root or to this user and that its group and others cannot write,
- * unless it has the sticky bit and its next part on the path belongs to root or to this user; `target` itself is made
- * by the run. The parts are read from `/` down, before `target`, so no lookup passes a part that is not yet checked,
+ * replace a part of the path (rename(2)), or that cannot be read; undefined when there is none. Each part, read with
+ * lstat (a symbolic link is refused), must be a folder that belongs to root or to this user and that its group and
+ * others cannot write, unless it has the sticky bit and its next part on the path belongs to root or to this user;
+ * `target` itself is made by the run. Each part is judged on its own entry first; the next part is read only for the
+ * sticky bit. The parts are read from `/` down, before `target`, so no lookup passes a part that is not yet checked,
  * such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
  */
 export function untrustedFolder(target) {
@@ -29,11 +42,12 @@ export function untrustedFolder(target) {
   const chain = [target];
   for (let dir = path.dirname(target); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
   for (let index = 0; index < chain.length - 1; index++) {
-    const entry = fs.lstatSync(chain[index], { throwIfNoEntry: false });
-    if (!entry?.isDirectory()) return chain[index];
-    const next = index + 2 < chain.length ? fs.lstatSync(chain[index + 1], { throwIfNoEntry: false }) : { uid };
-    const shared = (entry.mode & GROUP_OR_OTHER_WRITE) !== 0 && ((entry.mode & STICKY) === 0 || !trusted(next));
-    if (!trusted(entry) || shared) return chain[index];
+    const entry = entryOf(chain[index]);
+    if (!entry?.isDirectory() || !trusted(entry)) return chain[index];
+    if ((entry.mode & GROUP_OR_OTHER_WRITE) === 0) continue;
+    if ((entry.mode & STICKY) === 0) return chain[index];
+    const next = index + 2 < chain.length ? entryOf(chain[index + 1]) : { uid };
+    if (!trusted(next)) return chain[index];
   }
   return undefined;
 }

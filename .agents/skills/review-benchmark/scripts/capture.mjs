@@ -95,7 +95,7 @@ import {
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
-import { CaptureError, createStop, finishCapture, publishCopies, untrustedFolder } from './capture-flow.mjs';
+import { CaptureError, createStop, finishCapture, hasDotPart, publishCopies, untrustedFolder } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -334,9 +334,7 @@ async function parent(values) {
     }
   }
   // A `.` or `..` part would be gone after path.resolve, before outputPath reads the parts of the path.
-  if (out.split('/').some((part) => part === '.' || part === '..')) {
-    fail(`--out ${out} has a . or .. part; name the path without them`);
-  }
+  if (hasDotPart(out)) fail(`--out ${out} has a . or .. part; name the path without them`);
   const outDir = outputPath(path.resolve(out));
   if (!PORTABLE_PATH.test(CHECKOUT)) fail(`the checkout ${JSON.stringify(CHECKOUT)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
   // Before docks-kit scratch new makes a folder, so such a base leaves nothing behind.
