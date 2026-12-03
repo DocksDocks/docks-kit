@@ -126,15 +126,19 @@ test('capture publishes only the six checked redacted copies, byte for byte, and
   assert.equal(session.includes(CHECKOUT), false);
 });
 
-test('capture stops on a file URI in a staged user message and makes no --out', async () => {
-  const setup = captureSetup((stage) => {
-    const message = { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'see file:///work/a' }] } };
-    fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify(message)}\n`);
-  });
-  const { code, stdout, stderr } = await runCapture(setup);
-  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.match(stderr, /main-session: redact\.mjs could not redact main-session\.jsonl: .*a file URI is not supported/);
-  assert.equal(fs.existsSync(setup.out), false);
+test('capture stops on a file URI in a staged user message or id and makes no --out', async () => {
+  const user = { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'see file:///work/a' }] } };
+  // A custom id that the redaction keeps whole and that names no root: only the file URI check can stop it.
+  const custom = { type: 'custom', id: 'sources=report.txt,file:///work/project/a' };
+  for (const record of [user, custom]) {
+    const setup = captureSetup((stage) => {
+      fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify(record)}\n`);
+    });
+    const { code, stdout, stderr } = await runCapture(setup);
+    assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+    assert.match(stderr, /main-session: redact\.mjs could not redact main-session\.jsonl: .*a file URI is not supported/);
+    assert.equal(fs.existsSync(setup.out), false);
+  }
 });
 
 test('capture stops before redaction when the last fallback reply is empty', async () => {
@@ -288,8 +292,8 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
       { type: 'tasks', task: ['/work/project old/a', '/work/project/b', 'see "/work/project/c"'] },
       { type: 'search', query: ['/work/project old/d', '/work/project/q'] },
       { type: 'read', notes: [['/work/project/n', 'see /work/project.']] },
-      // A folder named `file:` in a plain path starts no URI token.
-      { type: 'plain', path: '/work/project/file:/a.txt' },
+      // A path field and a complete-path list item are plain paths, so `file:/` in them, after a space too, is no URI.
+      { type: 'plain', path: '/work/project/my file:/a.txt', query: ['/work/project/file:/b.txt'] },
       { type: 'tick', task: 'see "/work/project/a`b"' },
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
@@ -307,26 +311,30 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   // score.mjs would read only `/fixture-home/checkout/a`, so the record check refuses the path.
   assert.equal(tick.task, '`/fixture-home/checkout/a`b`');
   assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
-  assert.equal(plain.path, '/fixture-home/checkout/file:/a.txt');
+  assert.deepEqual(plain, { type: 'plain', path: '/fixture-home/checkout/my file:/a.txt', query: ['/fixture-home/checkout/file:/b.txt'] });
   assert.deepEqual(recordProblems('nested', [plain]), recordProblems('nested', []));
   assert.equal(message.message.content[0].text, 'see "/work/project\'old/a", "/fixture-home/checkout", and "/fixture-home/checkout/x".');
 
-  // No rule reads a file URI, so a quoted or an unquoted one, also in a user message whose text redaction drops,
-  // stops the redaction before it starts and fails the record check.
+  // No rule reads a file URI, so `file:/` in any other string stops the redaction before it starts and fails the record
+  // check: a quoted or an unquoted URI, one after a comma, one in a user message whose text redaction drops, and, as a
+  // known limit, a quoted path in prose that holds `file:/`.
   const user = (text) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
-  for (const [index, record] of [
-    { type: 'prose', id: 'see "file:///work/project/a".' },
-    { type: 'prose', id: 'see file:///other/b.' },
-    user('read file:///work/project/a'),
+  for (const [index, [record, shown]] of [
+    [{ type: 'prose', id: 'see "file:///work/project/a".' }, 'file:///work/project/a".'],
+    [{ type: 'prose', id: 'see file:///other/b.' }, 'file:///other/b.'],
+    [{ type: 'prose', id: 'sources=report.txt,file:///work/project/a' }, 'file:///work/project/a'],
+    [user('read FILE:///work/project/a'), 'FILE:///work/project/a'],
+    [{ type: 'prose', task: 'see "/work/project/my file:/a.txt"' }, 'file:/a.txt"'],
   ].entries()) {
     const uriInput = path.join(dir, `uri-${index}.jsonl`);
     const uriOutput = path.join(dir, `uri-${index}.out.jsonl`);
     fs.writeFileSync(uriInput, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, record]));
     const uri = spawnSync(BUN_RUNTIME, [REDACT, uriInput, uriOutput, ...options], { encoding: 'utf8' });
+    const problem = `a file URI is not supported in a fixture transcript: ${shown}`;
     assert.equal(uri.status, 2, `${index}: ${uri.stderr}`);
-    assert.match(uri.stderr, /^redact\.mjs: a file URI is not supported in a fixture transcript: file:\/\/\//m);
+    assert.equal(uri.stderr, `redact.mjs: ${problem}\n`);
     assert.equal(fs.existsSync(uriOutput), false);
-    assert.match(recordProblems('nested', [record]).at(-1), /^a file URI is not supported in a fixture transcript: file:\/\/\//);
+    assert.equal(recordProblems('nested', [record]).at(-1), problem);
   }
 });
 
