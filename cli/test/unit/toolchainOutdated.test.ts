@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -213,9 +214,14 @@ describe("toolchain outdated", () => {
   it("starts every lookup before any settles and expires one deadline during its body read", async () => {
     const bunUrl = "https://api.github.com/repos/oven-sh/bun/releases/latest";
     const ompUrl = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
-    // Each lookup gets its deadline from AbortSignal.timeout; the case owns each one.
+    // Each lookup of the report gets its deadline from AbortSignal.timeout; the
+    // case owns each one. The fake applies only in the async context of the
+    // report, and every other call gets the native deadline.
+    const inReport = new AsyncLocalStorage<true>();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
     const deadlines: Array<AbortController> = [];
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      if (inReport.getStore() !== true) return nativeTimeout(ms);
       const deadline = new AbortController();
       deadlines.push(deadline);
       return deadline.signal;
@@ -248,11 +254,15 @@ describe("toolchain outdated", () => {
     };
     const stdout: Array<string> = [];
     // The case owns the report: the teardown cancels it and awaits its exit.
-    const report = Effect.runFork(
-      outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
-        Effect.provide(BunServices.layer),
+    const report = inReport.run(true, () =>
+      Effect.runFork(
+        outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
+          Effect.provide(BunServices.layer),
+        ),
       ),
     );
+    // The spy goes when the report exits, also when that is after the case.
+    report.addObserver(() => timeout.mockRestore());
     let caseError: unknown;
     try {
       // Each wait is bounded, so a failure reaches the teardown.
@@ -271,8 +281,7 @@ describe("toolchain outdated", () => {
       caseError = error;
     }
     // The teardown runs also after a failed assertion. A late request gets a
-    // rejected body at once. The spy goes only after the report exited, so a
-    // report that does not settle never gets a real deadline after the case.
+    // rejected body at once.
     ended = true;
     for (const deadline of deadlines) deadline.abort();
     for (const body of bodies) body.reject(new Error("case ended"));
@@ -282,7 +291,6 @@ describe("toolchain outdated", () => {
     if (Option.isNone(settled)) {
       throw new Error("the report did not exit by the teardown deadline", { cause: caseError });
     }
-    timeout.mockRestore();
     if (caseError !== undefined) throw caseError;
     const output = stdout.join("");
     expect(output).toMatch(

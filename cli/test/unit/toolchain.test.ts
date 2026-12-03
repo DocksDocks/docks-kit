@@ -363,8 +363,9 @@ describe.runIf(POSIX_INSTALLER_HOST)("public toolchain ensure installer folder",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
-      // The watchdog observes the child before the test touches a stream: a failed
-      // spawn has no pipes and emits `error`, which rejects this wait.
+      // The watchdog observes the child before the test touches a stream. A failed
+      // spawn may leave the pipes absent or set them up; either way its `error`
+      // rejects this wait, and `?.` skips a pipe that is absent.
       const wait = awaitProcessGroup(child, { deadlineMs: CHILD_DEADLINE_MS });
       let stderr = "";
       child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));

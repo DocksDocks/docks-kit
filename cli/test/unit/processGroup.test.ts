@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
@@ -84,9 +85,11 @@ async function startChild(deadline: number) {
     );
   };
   try {
-    // A failed spawn leaves no stdout pipe: its `error` rejects `closed`, so the
-    // case gets the spawn error, not a missing-stream error.
-    if (child.stdout === null) {
+    // A failed spawn emits `error`, which rejects `closed`, with or without its
+    // pipes: on EMFILE or ENFILE Node leaves `stdout` unset, on ENOENT it sets
+    // it up. Without a pipe the case awaits that error, not a missing-stream error.
+    const stdout: Readable | null | undefined = child.stdout;
+    if (stdout === null || stdout === undefined) {
       await bounded(closed, "the spawn error of the fixture child", deadline);
       throw new Error("the fixture child has no stdout pipe");
     }
@@ -94,7 +97,7 @@ async function startChild(deadline: number) {
       throw new Error("the fixture child ended before its readiness line");
     });
     await bounded(
-      Promise.race([once(child.stdout, "data"), ended]),
+      Promise.race([once(stdout, "data"), ended]),
       "the readiness line of the fixture child",
       deadline,
     );
