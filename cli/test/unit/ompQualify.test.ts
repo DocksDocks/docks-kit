@@ -18,13 +18,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
@@ -33,6 +34,7 @@ import {
   shellQuote,
   writeLauncherScript,
 } from "../../../.agents/skills/verify/scripts/smokeLauncher";
+import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
 import { CASES, shellCalls } from "../lib/ompTriggerCases";
@@ -61,13 +63,24 @@ const home = join(root, "home");
 // `docks-kit scratch remove` trusts the scratch root only when no other user can change a folder above it.
 mkdirSync(home, { mode: 0o700 });
 /**
- * The temporary root of each command (TMPDIR), where the qualifier and the V6 driver make the talk registry folders.
- * `docks-kit scratch remove` refuses a temporary root that holds HOME, so it cannot be the system one, which holds
- * `root`.
+ * The temporary root of each command (TMPDIR), where the qualifier and the V6 driver make the talk registry folders:
+ * a short private folder beside `root`, not above HOME. `docks-kit scratch remove` refuses a temporary root that
+ * holds HOME, and a long root, such as the macOS default `/var/folders/.../T`, leaves no room in `sun_path` (104
+ * bytes with the null byte on macOS) for a talk socket path.
  */
-const temporary = join(root, "tmp");
-mkdirSync(temporary, { mode: 0o700 });
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const temporary = WINDOWS ? join(root, "tmp") : mkdtempSync("/tmp/oq-");
+if (WINDOWS) mkdirSync(temporary, { mode: 0o700 });
+/** The longest talk socket path in a registry folder of `temporary`, which must fit macOS's 103 bytes. */
+const longestFixtureSocket = join(realpathSync(temporary), "dkt-XXXXXX", socketFileName(4_194_304));
+
+/** Fails a smoke fixture at once when `temporary` is too long for the talk socket paths of its registry folders. */
+function expectShortTemporaryRoot(): void {
+  expect(Buffer.byteLength(longestFixtureSocket)).toBeLessThanOrEqual(103);
+}
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+  rmSync(temporary, { recursive: true, force: true });
+});
 
 let stubCount = 0;
 
@@ -724,6 +737,7 @@ describe.skipIf(WINDOWS)(
       times: { deadline: string; grace?: string },
       driver?: readonly string[],
     ): string {
+      expectShortTemporaryRoot();
       let qualifier = readFileSync(SCRIPT, "utf8");
       for (const [constant, value] of [
         ["SMOKE_TIMEOUT_MS", times.deadline],
@@ -790,6 +804,7 @@ describe.skipIf(WINDOWS)(
       sleepers: () => number[];
       folders: () => string[];
     } {
+      expectShortTemporaryRoot();
       const records = {
         homes: join(root, `${name}-homes.txt`),
         registries: join(root, `${name}-registries.txt`),
@@ -1026,6 +1041,28 @@ describe.skipIf(WINDOWS)(
       expect(records.sleepers().filter(processLive)).toEqual([]);
       expect(records.folders()).toHaveLength(2);
       expect(records.folders().filter((folder) => existsSync(folder))).toEqual([]);
+    });
+
+    it("refuses --scratch and --registry that name one folder through a linked parent", () => {
+      const folder = mkdtempSync(join(root, "supplied-one-"));
+      const alias = join(root, "supplied-alias");
+      symlinkSync(root, alias);
+      const result = spawnSync(
+        BUN_RUNTIME,
+        [
+          join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
+          "--repo",
+          REPO_DIR,
+          "--scratch",
+          folder,
+          "--registry",
+          join(alias, basename(folder)),
+        ],
+        { cwd: REPO_DIR, encoding: "utf8", env: { ...process.env, HOME: home, TMPDIR: temporary } },
+      );
+      expect(result.status).toBe(2);
+      expect(result.stdout).toContain("--scratch and --registry name one folder");
+      expect(existsSync(folder)).toBe(true);
     });
 
     it("refuses supplied folders that are not empty private folders", () => {

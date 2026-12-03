@@ -89,10 +89,12 @@ a usage error. Each check runs omp in a disposable home in a scratch folder
 that the checkout launcher `./docks-kit` creates and removes when the check
 ends, also after a setup error. For each smoke mode, the gate makes the
 scratch folder of the V6 driver with the checkout launcher and its private
-registry folder in the system temporary root (a deeper folder can make a
-talk socket path too long for `sun_path`; a registry folder whose longest
-socket path does not fit makes the mode `invalid` before the driver starts)
-and passes both to it. Each program that the gate
+registry folder in a short root from which `docks-kit scratch remove`
+removes for the current HOME: the temporary root, `/tmp`, or `/var/tmp`
+first, the kit scratch root last. It takes the first such root in which the
+longest talk socket path fits in `sun_path`; when none fits, the mode is
+`invalid` before any folder is made. It passes both folders to the driver.
+Each program that the gate
 starts runs in its own process group, with a run marker in its environment
 that each descendant inherits: one marker for each home and for each smoke
 mode. At its deadline, the group gets SIGTERM, a grace time, then SIGKILL,

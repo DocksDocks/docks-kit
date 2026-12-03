@@ -291,7 +291,12 @@ function suppliedFolderProblem(path: string): string {
 
 if (provided !== undefined) {
   const problems = [provided.scratch, provided.registry].map(suppliedFolderProblem).filter(Boolean);
-  if (provided.scratch === provided.registry) problems.push("--scratch and --registry name one folder");
+  if (problems.length === 0) {
+    // Two paths can name one folder through a link above it, so the device and inode decide.
+    const [scratchStat, registryStat] = [statSync(provided.scratch), statSync(provided.registry)];
+    if (scratchStat.dev === registryStat.dev && scratchStat.ino === registryStat.ino)
+      problems.push("--scratch and --registry name one folder");
+  }
   if (problems.length > 0) {
     console.log(`FAIL the supplied folders cannot be used: ${problems.join("; ")}`);
     process.exit(2);
@@ -861,7 +866,8 @@ function checkLine(name: string, problem: string): string {
  * system temporary root. The cleanup removes it. A wrong mode adds a failure.
  */
 function privateRegistry(failures: string[]): string {
-  const registry = provided?.registry ?? mkdtempSync(join(tmpdir(), TALK_DIR_PREFIX));
+  // An absolute temporary root, so the registry path does not depend on the working folder.
+  const registry = provided?.registry ?? mkdtempSync(join(resolve(tmpdir()), TALK_DIR_PREFIX));
   talkDir = registry;
   const mode = statSync(registry).mode & PERMISSION_BITS;
   if (mode !== PRIVATE_FOLDER_MODE)
@@ -4538,8 +4544,10 @@ try {
 } catch (error) {
   console.log(`FAIL ${error instanceof Error ? error.message : String(error)}`);
 } finally {
-  // A signal handler that already runs ends the process itself after its own cleanup.
+  // A signal handler that already runs ends the process itself after the shared cleanup, with its own exit status;
+  // a signal can also come while this cleanup runs, so the check follows it too.
   if (stopped !== undefined) await stopped;
   if (!(await reportCleanup())) exitCode = 1;
+  if (stopped !== undefined) await stopped;
 }
 process.exit(exitCode);

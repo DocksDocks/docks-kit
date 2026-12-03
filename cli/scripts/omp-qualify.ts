@@ -52,9 +52,13 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 import { parse } from "yaml";
 
+import { engineHome } from "../src/engine-native/home.ts";
 import { isObject, type Json, parseJson } from "../src/engine-native/jq.ts";
+import { allowedRemovalRoots, scratchRoot } from "../src/engine-native/scratch.ts";
 import type { JsonObject } from "../src/engine-native/sharedTypes";
 import { approvalResult, SDK } from "./sdk-check.ts";
 import { CASES, shellCalls } from "../test/lib/ompTriggerCases.ts";
@@ -406,22 +410,66 @@ function provisionFolder(label: string): { folder?: string; failure?: Failure } 
   };
 }
 
+/** The registry roots, once read (`registryRoots`). */
+let registryRootList: Promise<readonly string[]> | undefined;
+
 /**
- * Makes the private talk registry folder of a smoke mode (mode 0700) in the system temporary root, as the V6 driver
- * does when it runs alone: a folder below the scratch root can make the socket path too long for `sun_path`. The
- * folder goes into `shutdown.folders` at once, and `./docks-kit scratch remove` accepts it there. A folder whose
- * longest socket path (`socketFileName` of the largest process id) does not fit is a problem.
+ * The roots where a registry folder may lie: the roots from which `./docks-kit scratch remove` removes for this HOME
+ * (`allowedRemovalRoots` of the launcher, as real absolute paths, without a root that holds HOME or that another
+ * user can change). The temporary root (`TMPDIR`), `/tmp`, and `/var/tmp` come first, in that order, as the V6
+ * driver alone uses the temporary root; the kit scratch root comes last, as it is the deepest.
  */
-function provisionRegistry(): { folder?: string; failure?: string } {
+function registryRoots(): Promise<readonly string[]> {
+  const home = engineHome();
+  const scratch = scratchRoot(home);
+  registryRootList ??= Effect.runPromise(
+    allowedRemovalRoots({ home, scratch, tmp: tmpdir(), platform: process.platform }).pipe(
+      Effect.provide(BunServices.layer),
+    ),
+  ).then((roots) => {
+    const scratchReal = existsSync(scratch) ? realpathSync(scratch) : scratch;
+    return [
+      ...roots.filter((root) => root !== scratchReal),
+      ...roots.filter((root) => root === scratchReal),
+    ];
+  });
+  return registryRootList;
+}
+
+/**
+ * Makes the private talk registry folder of a smoke mode (mode 0700) as `<root>/dkt-XXXXXX`, as the V6 driver does
+ * in the temporary root when it runs alone. The root is the first registry root (`registryRoots`) in which the
+ * longest socket path (`socketFileName` of the largest process id) fits in `sun_path`; a deeper folder, such as one
+ * below the kit scratch root, can make the socket path too long. When no root fits, no folder is made and the mode
+ * is invalid. The folder goes into `shutdown.folders` at once.
+ */
+async function provisionRegistry(): Promise<{ folder?: string; failure?: string }> {
+  let roots: readonly string[];
+  try {
+    roots = await registryRoots();
+  } catch (error) {
+    return { failure: `the removal roots of the launcher could not be read: ${errorCode(error)}` };
+  }
+  const root = roots.find(
+    (candidate) =>
+      sunPathFault(
+        join(candidate, `${REGISTRY_PREFIX}XXXXXX`, socketFileName(LARGEST_PID)),
+        process.platform,
+      ) === undefined,
+  );
+  if (root === undefined)
+    return {
+      failure:
+        "no root from which ./docks-kit scratch remove removes leaves room in sun_path for a talk socket path",
+    };
   let folder: string;
   try {
-    folder = mkdtempSync(join(tmpdir(), REGISTRY_PREFIX));
+    folder = mkdtempSync(join(root, REGISTRY_PREFIX));
   } catch (error) {
     return { failure: `the registry folder could not be made: ${errorCode(error)}` };
   }
   shutdown.folders.add(folder);
-  const fault = sunPathFault(join(folder, socketFileName(LARGEST_PID)), process.platform);
-  return fault === undefined ? { folder } : { folder, failure: fault };
+  return { folder };
 }
 
 /** One disposable home: omp runs with HOME, its config root, state, and temporary folders in a scratch folder. */
@@ -1128,7 +1176,7 @@ interface SmokeMode {
  */
 async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode> {
   const scratchFolder = provisionFolder("omp-smoke");
-  const registry = provisionRegistry();
+  const registry = await provisionRegistry();
   const folders = [scratchFolder.folder, registry.folder].filter((folder) => folder !== undefined);
   const provision = scratchFolder.failure ?? registry.failure;
   const marker = `${runId}-smoke-${mode}`;
