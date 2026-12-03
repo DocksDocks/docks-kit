@@ -9,8 +9,8 @@
  *
  * Each expectation was recorded from the SDK and reviewed: each `DENIED` command keeps the yolo
  * policy `deny`, each `ALLOWED` command `allow`, and each case with its own rule set keeps the
- * outcome that the former root test asserted. When a pin raise changes a case, review the new
- * decision, record it here, and name it in the CHANGELOG entry of the raise.
+ * outcome that the former root test asserted.
+ * When a pin raise changes a case, review the new decision and record it here.
  */
 
 export type Policy = "allow" | "prompt" | "deny";

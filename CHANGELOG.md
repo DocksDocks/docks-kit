@@ -66,10 +66,10 @@
   runs the release binary against a local fake model in an isolated state,
   with no network and the checkout read-only, so a capture needs no model
   credential.
-- The `verify-gate` extension refuses a bash call with a `name` when a
-  command word of the call matches its tool-command rule: an active tool name
-  of the session other than a few excluded names, or one of a few names that
-  it checks also when the session does not list them. It does so in each gate
+- The `verify-gate` extension refuses a bash call with a non-blank `name` when
+  a command word of the call matches its tool-command rule: an active tool name
+  of the session other than a few excluded names, or one of a few names that it
+  checks also when the session does not list them. It does so in each gate
   mode, and its reason says to run tool commands without `name`.
 
 ### Fixed

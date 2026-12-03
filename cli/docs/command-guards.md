@@ -382,11 +382,15 @@ The kit also denies bulk removal through `find -delete`, `find -exec rm`, and
 "inside the temporary directory". `docks-kit scratch remove` checks the path
 in code instead.
 
-The kit plugin's `verify-gate` extension refuses a bash call with a `name`
-when a command word of the call matches its tool-command rule: an active tool
-name of the session other than a few excluded names, or one of a few names
+The kit plugin's `verify-gate` extension refuses a bash call with a non-blank
+`name` when a command word of the call matches its tool-command rule: an active
+tool name of the session other than a few excluded names, or one of a few names
 that it checks also when the session does not list them. It does so in each
-gate mode, and its reason says to run tool commands without `name`.
+gate mode, and its reason says to run tool commands without `name`. It also
+refuses a named call whose line holds shell syntax that it does not model: a
+line continuation, a parenthesis, a brace, a backtick, a comment, a
+here-document, a numbered redirection, the word case, or a reserved word such
+as if in command position. Its reason names the syntax.
 
 `cli/sdk-check/approval-cases.ts` holds the approval cases of the kit.
 `bun run check:sdk` checks the approval outcome of each case against the
