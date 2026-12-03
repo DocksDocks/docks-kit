@@ -29,7 +29,7 @@ Measure each continuous integration (CI) job before you change it. Split each jo
 
 ## Commands
 
-These commands need `gh` with read access to the repository. The loops also need the standalone `jq` command, which `gh --jq` does not provide. Replace `OWNER/REPO`, `RUN_ID`, and `ci.yml`.
+These commands need `gh` with read access to the repository. The loops also need the standalone `jq` command only in the timing sample (the last 10 gate runs), which pipes saved pages through it; every other command uses `gh --jq`, which needs no standalone `jq`. Replace `OWNER/REPO`, `RUN_ID`, and `ci.yml`.
 
 ```bash
 # Per-job queue and run seconds for one run (TSV: job, queue_s, run_s, labels)

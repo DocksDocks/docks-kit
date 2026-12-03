@@ -134,11 +134,14 @@ describe.skipIf(process.platform === "win32")("Verify a gate result, steps 3b an
     const { stdout } = verifier(2, {
       pages: [
         page(3, [job(101, "request", "success"), job(102, "lint", "failure")]),
-        page(3, [job(103, "portable", "success")]),
+        page(3, [job(103, "portable", "failure")]),
       ],
     });
     expect(stdout).toContain("attempt 1: 3 jobs read");
-    expect(rows(stdout, "1\t102\tlint\tfailure\tGitHub Actions 5\t2")).toHaveLength(1);
+    expect(rows(stdout, "1\t").map((row) => row.split("\t").slice(1, 6).join("\t"))).toEqual([
+      "102\tlint\tfailure\tGitHub Actions 5\t2",
+      "103\tportable\tfailure\tGitHub Actions 5\t2",
+    ]);
   });
 
   it("reports a partial job read as unverified", () => {
@@ -146,7 +149,7 @@ describe.skipIf(process.platform === "win32")("Verify a gate result, steps 3b an
       pages: [page(3, [job(101, "request", "success"), job(102, "lint", "failure")])],
     });
     expect(stdout).toContain("attempt 1: unverified (2 of 3 jobs)");
-    expect(stdout).not.toContain("attempt 1: 2 jobs read");
+    expect(stdout).not.toMatch(/^attempt 1: \d+ jobs read$/m);
   });
 
   it("reports a failed job read as unverified", () => {
@@ -170,21 +173,31 @@ describe.skipIf(process.platform === "win32")("Verify a gate result, steps 3b an
   });
 
   it("classifies a job as eligible only when GitHub assigned no runner", () => {
+    // Each variant changes one field of the observed no-runner record.
+    const variants: ReadonlyArray<readonly [number, object]> = [
+      [303, { runner_id: null }],
+      [304, { runner_name: "GitHub Actions 7" }],
+      [305, { runner_group_id: 3 }],
+      [306, { runner_group_name: "GitHub Actions" }],
+      [307, { steps: STARTED.slice(0, 1) }],
+    ];
     const { stdout } = verifier(1, {
       pages: [
-        page(4, [
+        page(8, [
           job(301, "macos", "cancelled", NO_RUNNER),
           job(302, "linux", "failure", RUNNER),
-          { id: 303, name: "windows", conclusion: "failure", steps: [] },
-          job(304, "lint", "cancelled", { ...NO_RUNNER, steps: STARTED.slice(0, 1) }),
+          ...variants.map(([id, change]) =>
+            job(id, "lint", "failure", { ...NO_RUNNER, ...change }),
+          ),
+          { id: 308, name: "windows", conclusion: "failure", steps: [] },
         ]),
       ],
     });
     const classOf = (id: number) => rows(stdout, `1\t${id}\t`)[0]?.split("\t").at(-1);
     expect(classOf(301)).toBe("no-runner");
     expect(classOf(302)).toBe("got-runner");
-    expect(classOf(303)).toBe("unverified");
-    expect(classOf(304)).toBe("unverified");
+    for (const id of [303, 304, 305, 306, 307, 308])
+      expect(classOf(id), `job ${id}`).toBe("unverified");
   });
 
   it("reports a job read without --paginate as a failed read", () => {
