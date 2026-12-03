@@ -44,6 +44,14 @@ export const FIXTURE_KINDS = {
 export const FIXTURE_HOME = '/fixture-home';
 export const FIXTURE_CHECKOUT = `${FIXTURE_HOME}/checkout`;
 export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
+// The project folder of a capture below its scratch root; the code reviewer reads its files.
+export const PROJECT_DIR = 'project';
+// The moved paths that each scripted capture writes in a required call (capture.mjs): the read of PROBE_SKILL by the
+// probe reviewer and the reads of the code reviewer. rootsProblem refuses a root that the residual check finds in one.
+export const SCRIPTED_PATHS = [
+  `${FIXTURE_CHECKOUT}/${PROBE_SKILL}`,
+  ...[WIDE_FILE, LONG_FILE, END_FILE].map((file) => `${FIXTURE_SCRATCH}/${PROJECT_DIR}/${file}`),
+];
 
 // Where a folder ends in the text of a transcript, the one rule of the root moves of redact.mjs and of the source
 // checks of pathRootProblems; the residual check reads each whole string (see anyFolderPattern). A string is one of
@@ -116,17 +124,14 @@ export const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
 // The problem of a root that is not a PORTABLE_PATH, after its name.
 export const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
 
-// The moved prefixes that each redacted fixture holds: a root that the residual check (anyFolderPattern) finds in one
-// of them would stop the redaction on its own moved paths.
-const MOVED_PREFIXES = [`${FIXTURE_CHECKOUT}/`, `${FIXTURE_SCRATCH}/`];
-
 /**
  * The problem of the first root of `roots` (a name, such as `--checkout`, to a path; an undefined path is left out)
  * that redact.mjs cannot move, or undefined. Each root must be a normalized absolute path below `/` without a trailing
  * `/`, a PORTABLE_PATH, outside FIXTURE_HOME (the moved paths are there), and not found by the residual check in a
- * moved prefix (MOVED_PREFIXES, such as the root `/checkout`); no two roots may be the same folder, because each root
- * moves to its own fixed root. redact.mjs checks its options with it; capture checks its roots and the real path that
- * the scratch base will have before it makes the scratch root, and its roots again with that root.
+ * path of SCRIPTED_PATHS (such as the root `/checkout`, `/SoT`, or `/long.diff`); no two roots may be the same folder,
+ * because each root moves to its own fixed root. redact.mjs checks its options with it; capture checks its roots
+ * before it makes the scratch root, and again with that root before the worker runs. A root in another moved path
+ * still stops the final check of redact.mjs (fail closed).
  */
 export function rootsProblem(roots) {
   const named = Object.entries(roots).filter(([, root]) => root !== undefined);
@@ -139,9 +144,9 @@ export function rootsProblem(roots) {
     if (root === FIXTURE_HOME || root.startsWith(`${FIXTURE_HOME}/`)) {
       return `${name} ${root} is in ${FIXTURE_HOME}, the folder of the moved paths`;
     }
-    const prefix = MOVED_PREFIXES.find((moved) => anyFolderPattern([root]).test(moved));
-    if (prefix !== undefined) {
-      return `${name} ${root} is in the moved path ${prefix}, so the final check would stop on it; name another folder`;
+    const scripted = SCRIPTED_PATHS.find((moved) => anyFolderPattern([root]).test(moved));
+    if (scripted !== undefined) {
+      return `${name} ${root} is in the moved path ${scripted} of each capture, so the final check would stop on it; name another folder`;
     }
   }
   for (const [index, [name, root]] of named.entries()) {

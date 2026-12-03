@@ -261,8 +261,20 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
     assert.equal(fs.existsSync(setup.out), false);
     assert.equal(fs.existsSync(setup.rootFile), false);
   };
-  /** The sorted entries of each folder of `folders`, or null for one that does not exist. */
-  const state = (folders) => folders.map((folder) => (fs.existsSync(folder) ? fs.readdirSync(folder).sort() : null));
+  /**
+   * The sorted entries of each folder of `folders`; for one that the runner cannot list, its inode and modification
+   * time; null for one that does not exist.
+   */
+  const state = (folders) =>
+    folders.map((folder) => {
+      const entry = fs.lstatSync(folder, { throwIfNoEntry: false });
+      if (entry === undefined) return null;
+      try {
+        return fs.readdirSync(folder).sort();
+      } catch {
+        return { ino: entry.ino, mtimeMs: entry.mtimeMs };
+      }
+    });
   // docks-kit scratch new makes the scratch root below the home folder: a space, a colon, and a new line.
   for (const name of ['my home', 'team:lab', 'new\nline']) {
     const home = path.join(parent, name);
@@ -286,16 +298,20 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
     bunCache,
   );
   assert.deepEqual(state(watched), start);
-  // A portable home folder whose `.cache` is a link to a folder with a space: the real path that the scratch base
-  // will have is checked, and nothing is made in that folder.
+  // A portable home folder whose `.cache` is a symbolic link: the real scratch base would not be the base below the
+  // home folder, so capture refuses it, and nothing is made in the target of the link.
   const plain = path.join(parent, 'plain');
-  const spaced = path.join(parent, 'my cache');
+  const target = path.join(parent, 'cache-target');
   fs.mkdirSync(plain, { mode: 0o700 });
-  fs.mkdirSync(spaced, { mode: 0o700 });
-  fs.symlinkSync(spaced, path.join(plain, '.cache'));
-  const spacedStart = state([spaced]);
-  await refused(plain, `the scratch base ${JSON.stringify(`${fs.realpathSync(spaced)}/docks-kit/scratch`)} holds a`);
-  assert.deepEqual(state([spaced]), spacedStart);
+  fs.mkdirSync(target, { mode: 0o700 });
+  fs.symlinkSync(target, path.join(plain, '.cache'));
+  const targetStart = state([target]);
+  const realPlain = fs.realpathSync(plain);
+  await refused(
+    plain,
+    `the scratch base ${realPlain}/.cache/docks-kit/scratch has the part ${realPlain}/.cache, which is a symbolic link or no folder`,
+  );
+  assert.deepEqual(state([target]), targetStart);
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -387,20 +403,18 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   // fixed root).
   const portable = (option, root) =>
     `${option} ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"`;
+  const scripted = (option, root, movedPath) =>
+    `${option} ${root} is in the moved path ${movedPath} of each capture, so the final check would stop on it; name another folder`;
+  const SKILL_PATH = '/fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
   for (const [args, problem] of [
     [['--checkout', '/work/my project', ...HOME_OPTION], portable('--checkout', '/work/my project')],
     [['--checkout', '/work/team:lab', ...HOME_OPTION], portable('--checkout', '/work/team:lab')],
     [['--home', '/work/team:lab'], portable('--home', '/work/team:lab')],
     [['--home', '/'], '--home / is not a normalized absolute path of a folder below /, without a trailing /'],
     [['--home', '/fixture-home/a'], '--home /fixture-home/a is in /fixture-home, the folder of the moved paths'],
-    [
-      ['--checkout', '/checkout', ...HOME_OPTION],
-      '--checkout /checkout is in the moved path /fixture-home/checkout/, so the final check would stop on it; name another folder',
-    ],
-    [
-      ['--scratch', '/scratch', ...HOME_OPTION],
-      '--scratch /scratch is in the moved path /fixture-home/scratch/, so the final check would stop on it; name another folder',
-    ],
+    [['--checkout', '/checkout', ...HOME_OPTION], scripted('--checkout', '/checkout', SKILL_PATH)],
+    [['--scratch', '/scratch', ...HOME_OPTION], scripted('--scratch', '/scratch', '/fixture-home/scratch/project/wide.txt')],
+    [['--checkout', '/long.diff', ...HOME_OPTION], scripted('--checkout', '/long.diff', '/fixture-home/scratch/project/long.diff')],
     [
       ['--checkout', '/work/a', '--home', '/work/a'],
       '--checkout and --home are the same folder /work/a; name different folders',
@@ -418,20 +432,14 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     assert.equal(refused.status, 2, refused.stderr);
     assert.equal(refused.stderr, `redact.mjs: ${problem}\n`);
   }
-  // The same rule for capture: an empty root, and the real path that a scratch base would have.
+  // The same rule for capture: an empty root, and roots in the moved paths of each capture.
   assert.equal(
     rootsProblem({ 'the home folder': '' }),
     'the home folder  is not a normalized absolute path of a folder below /, without a trailing /',
   );
-  assert.equal(
-    rootsProblem({ 'the scratch base': '/fixture-home/a/.cache/docks-kit/scratch' }),
-    'the scratch base /fixture-home/a/.cache/docks-kit/scratch is in /fixture-home, the folder of the moved paths',
-  );
-  assert.equal(
-    rootsProblem({ 'the checkout': '/checkout' }),
-    'the checkout /checkout is in the moved path /fixture-home/checkout/, so the final check would stop on it; name another folder',
-  );
-  assert.equal(rootsProblem({ 'the checkout': '/work/checkout', 'the scratch base': '/work/s/docks-kit/scratch' }), undefined);
+  assert.equal(rootsProblem({ 'the checkout': '/SoT' }), scripted('the checkout', '/SoT', SKILL_PATH));
+  assert.equal(rootsProblem({ 'the checkout': '/checkout' }), scripted('the checkout', '/checkout', SKILL_PATH));
+  assert.equal(rootsProblem({ 'the checkout': '/work/checkout', 'the scratch root': '/work/s/scratch-a' }), undefined);
 });
 
 test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {
