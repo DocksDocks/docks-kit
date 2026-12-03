@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -149,6 +149,29 @@ describe("public sync of a fresh home", () => {
       // commands. The kit ships no `enabledProviders`, so none may appear.
       expect(valueAt(config, "enabledProviders")).toBeUndefined();
       expect(`${run.stdout}${run.stderr}`).not.toMatch(/opencode/i);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "removes a seeded retired plugin upgrade log in a writing sync and exits 0",
+    () => {
+      const nativeHost = { nativeHost: true } as const;
+      const home = temporaryDir("omp-upgrade-log-home-");
+      cpSync(join(FIXTURES_DIR, "home-fresh"), home, { recursive: true });
+      const upgradeLog = join(home, ".cache", "docks-kit", "omp-plugin-upgrades");
+      mkdirSync(upgradeLog, { recursive: true });
+      writeFileSync(join(upgradeLog, "1000-aa.json"), "{}\n");
+
+      const run = runPublicCli(["sync"], "home-fresh", makeStubDir({}, nativeHost), {
+        ...nativeHost,
+        reuseHome: home,
+      });
+
+      expect(run.exitCode, run.stderr).toBe(0);
+      expect(existsSync(upgradeLog)).toBe(false);
+      expect(existsSync(join(home, ".cache", "docks-kit"))).toBe(true);
+      expect(`${run.stdout}${run.stderr}`).not.toContain("upgrade log not removed");
     },
     SPAWN_TIMEOUT_MS,
   );
