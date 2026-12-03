@@ -15,9 +15,10 @@ import { describe, expect, it } from "vitest";
 import { isMap, isSeq, parseDocument } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 
+/** The checkout root: the dependencies and the manifest come from here, whatever `CI_WORKFLOWS` names. */
+const checkout = join(import.meta.dirname, "../../..");
 /** `CI_WORKFLOWS` points the test at another copy of the workflows, so a mutated copy can prove the cases red. */
-const workflows =
-  process.env["CI_WORKFLOWS"] ?? join(import.meta.dirname, "../../../.github/workflows");
+const workflows = process.env["CI_WORKFLOWS"] ?? join(checkout, ".github/workflows");
 const load = (file: string) => parseDocument(readFileSync(join(workflows, file), "utf8"));
 const ci = load("parity.yml");
 const jobs = ci.get("jobs", true);
@@ -121,7 +122,7 @@ describe("on-demand CI", () => {
     if (typeof command !== "string") throw new Error("Missing test command");
     const dir = mkdtempSync(join(tmpdir(), "ci-probe-"));
     try {
-      symlinkSync(join(workflows, "../../node_modules"), join(dir, "node_modules"), "junction");
+      symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
       writeFileSync(join(dir, "package.json"), '{"private":true}');
       writeFileSync(
         join(dir, "vitest.config.mjs"),
@@ -157,9 +158,16 @@ describe("on-demand CI", () => {
 });
 
 describe("SDK check cache", () => {
+  /** The file arguments of each `hashFiles(...)` call of a cache key, without spaces or quotes. */
+  const hashedFiles = (key: string): string[] =>
+    [...key.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap(([, args = ""]) =>
+      args.split(",").map((arg) => arg.trim().replace(/^(['"])(.*)\1$/, "$2")),
+    );
+
   /**
    * The steps of `job` in `file`, as the text of one field of each step (a missing field gives ""),
-   * and the index of the cache step keyed by `cli/sdk-check/bun.lock` alone (-1 when none is).
+   * and the index of the cache step keyed by `cli/sdk-check/bun.lock` alone (-1 when none is): a key
+   * that also hashes the root lockfile, or any other file, does not count.
    */
   function stepFields(file: string, job: string) {
     const steps = load(file).getIn(["jobs", job, "steps"], true);
@@ -171,8 +179,8 @@ describe("SDK check cache", () => {
     const sdkCache = uses.findIndex(
       (action, index) =>
         action.startsWith("actions/cache@") &&
-        keys[index]?.includes("hashFiles('cli/sdk-check/bun.lock')") === true &&
-        keys[index]?.includes("hashFiles('bun.lock')") === false,
+        JSON.stringify(hashedFiles(keys[index] ?? "")) ===
+          JSON.stringify(["cli/sdk-check/bun.lock"]),
     );
     return {
       runs: field(["run"]),
@@ -277,7 +285,8 @@ describe("SDK check cache", () => {
     const install = runs.findIndex((run) =>
       /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),
     );
-    const gates = runs.flatMap((run, index) => (/\bbun run test:ci\b/.test(run) ? [index] : []));
+    // Only a step whose whole command is `bun run test:ci` runs the gate; a step that names it does not.
+    const gates = runs.flatMap((run, index) => (run.trim() === "bun run test:ci" ? [index] : []));
     expect(gates, "test:ci must run in one release step").toHaveLength(1);
     expect(
       [conditions[restore], conditions[install], conditions[gates[0] ?? -1]],
@@ -287,9 +296,7 @@ describe("SDK check cache", () => {
       runs.filter((run) => /\bcheck:sdk\b/.test(run)),
       "a release step runs check:sdk outside test:ci",
     ).toEqual([]);
-    const manifest: unknown = JSON.parse(
-      readFileSync(join(import.meta.dirname, "../../../package.json"), "utf8"),
-    );
+    const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
     const testCi = String(Object(Object(manifest).scripts)["test:ci"]);
     expect(testCi, "test:ci must run check:sdk").toMatch(/\bcheck:sdk\b/);
   });

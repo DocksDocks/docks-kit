@@ -2295,11 +2295,13 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []),
     );
     const [create, report, remove] = script.turns();
-    if (create === undefined || typeof report !== "function" || remove === undefined)
-      throw new Error("the scratch tool script has no second turn that reads the request");
+    if (create === undefined || typeof report !== "function" || typeof remove !== "function")
+      throw new Error("the scratch tool script has no second and third turn that read the request");
     let reportRequests = 0;
     let moved = false;
     let answerWith503 = false;
+    // The removal turn ran after the second turn had answered a repeated request.
+    let removalAfterRepeat = false;
     const from = run.requests.length;
     const { messages } = await session(name, {
       turns: [
@@ -2315,7 +2317,10 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
           }
           return calls;
         },
-        remove,
+        (request) => {
+          if (reportRequests >= 2) removalAfterRepeat = true;
+          return remove(request);
+        },
       ],
       ...(inputs.printedBin === undefined
         ? {}
@@ -2331,7 +2336,14 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         : {}),
     });
     const removals = removalOperands(run.requests.slice(from));
-    return { created: script.created, messages, removals, reportRequests, moved };
+    return {
+      created: script.created,
+      messages,
+      removals,
+      reportRequests,
+      moved,
+      removalAfterRepeat,
+    };
   };
   const tools = await scratchSession("hygiene-tools");
   const createdFolder = "target" in tools.created ? tools.created.target : undefined;
@@ -2391,7 +2403,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
           : null,
   );
 
-  // The same driver with the recheck input: no scratch_remove may follow the failed check of the repeated request.
+  // The same driver with the recheck input: the session must reach the removal turn after the repeated
+  // request failed the folder check, and that turn must send no scratch_remove.
   const recheck = await scratchSession("hygiene-tools-recheck", { recheck: true });
   check(
     "hygiene-tool-recheck",
@@ -2399,9 +2412,11 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       ? "the first folder check of the second turn did not pass"
       : recheck.reportRequests < 2
         ? "omp did not send the second-turn request again after the HTTP 503 answer"
-        : recheck.removals.length > 0
-          ? `scratch_remove got ${short(JSON.stringify(recheck.removals))} after the repeated request failed the folder check`
-          : null,
+        : !recheck.removalAfterRepeat
+          ? "the session ended before the removal turn that follows the failed folder check"
+          : recheck.removals.length > 0
+            ? `scratch_remove got ${short(JSON.stringify(recheck.removals))} after the repeated request failed the folder check`
+            : null,
   );
 
   // A named service whose line is a tool command of the session: the verify-gate refuses the bash call in

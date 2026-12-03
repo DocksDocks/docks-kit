@@ -1,8 +1,8 @@
 /**
- * The type equality helpers of the witness. `any` is assignable both ways to every type, so an SDK
- * field that turned into `any` would pass a plain assignability check; `Same` rejects `any` on either
- * side first. `HelperChecks` holds the helpers to that rule, so the SDK type check fails when they
- * lose it. The file imports nothing.
+ * The type equality helpers of the witness. A plain two-way assignability check accepts `any`
+ * against an ordinary field type such as `string`, so an SDK field that turned into `any` would
+ * pass it; `Same` rejects `any` on either side first. `HelperChecks` holds the helpers to that rule,
+ * so the SDK type check fails when they lose it. The file imports nothing.
  */
 
 /** `true` only when `T` is `any`: only `any` makes `1 & T` accept `0`. */
