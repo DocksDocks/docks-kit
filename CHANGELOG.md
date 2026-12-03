@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
+
+### Fixed
+
+- `verify-gate`: a named bash call is read only as simple commands of literal
+  words. A line with other shell syntax, such as an expansion, a backslash, a
+  backtick, a redirection, a glob, a comment, a here-document, `case`, or a
+  reserved word such as `if` in command position, is refused with a reason that
+  names it. Before, a tool command in such syntax could pass the rule. An
+  opening parenthesis, a brace, `#`, and `$` count also inside quotes, so start
+  a line such as `--title "a (b)"` from a script file.
+- A pin raise records each changed approval decision in
+  `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
+- Review benchmark capture: a stop recorded before the final check writes
+  nothing; `--out` is a new 0700 folder on a path that no other user can
+  change, with only the six checked redacted copies; an empty fallback reply,
+  or a checkout, scratch, or home path with a character other than `/`, a
+  letter, a digit, `.`, `_`, or `-`, stops it; redaction stops on a file URI or
+  a root left in a string and writes only a new 0600 output of at most 1 MiB;
+  the probe reviewer must read its skill.
+
 ## 2026-12-03 - docks-kit 0.33.7: tidy keeps a scratch entry whose check gives ENOTDIR
 
 ### Fixed
@@ -78,10 +99,10 @@
   runs the release binary against a local fake model in an isolated state,
   with no network and the checkout read-only, so a capture needs no model
   credential.
-- The `verify-gate` extension refuses a bash call with a `name` when a
-  command word of the call matches its tool-command rule: an active tool name
-  of the session other than a few excluded names, or one of a few names that
-  it checks also when the session does not list them. It does so in each gate
+- The `verify-gate` extension refuses a bash call with a non-blank `name` when
+  a command word of the call matches its tool-command rule: an active tool name
+  of the session other than a few excluded names, or one of a few names that it
+  checks also when the session does not list them. It does so in each gate
   mode, and its reason says to run tool commands without `name`.
 
 ### Fixed

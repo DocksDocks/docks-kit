@@ -3,7 +3,8 @@
 // commit was verified. Format: `Verified: <command>[; <command>]` or `Verified: none - <reason>`.
 // It also refuses a bash call with a non-blank `name` when a command word matches its tool-command
 // rule (`serviceToolCommand`): an active tool name of the session other than the excluded names,
-// or one of the separately listed names. It does so in each mode.
+// or one of the separately listed names. It does so in each mode. The rule models no compound
+// shell syntax, so it first refuses a named line that holds syntax that it does not read.
 //
 // Mode comes from DOCKS_VERIFY_GATE:
 //   off      check no commit and write nothing.
@@ -53,14 +54,12 @@ const STDIN_NAMES = new Set(['-', '/dev/stdin', '/dev/fd/0']);
 
 // ---------- shell tokenizer ----------
 
-// One simple command of a shell command: its words, the text on its stdin, when it has one, the
-// separator characters between the previous command and this one (`ops`), and the separator
-// character that ends it (`end`, empty at the end of the text).
+// One simple command of a shell command: its words, for each word whether quotes or a backslash
+// made a part of it (`quoted`), and the text on its stdin, when it has one.
 interface ShellCommand {
   readonly words: ReadonlyArray<string>;
+  readonly quoted: ReadonlyArray<boolean>;
   readonly stdin: string | null;
-  readonly ops: string;
-  readonly end: string;
 }
 
 // The stdin of a command whose heredoc body comes after the end of the command line.
@@ -77,29 +76,32 @@ interface PendingHeredoc extends Heredoc {
   readonly target: HeredocTarget;
 }
 
-// Split a shell command into simple commands. Each command is { words, stdin }.
+// Split a shell command into simple commands. Each command is { words, quoted, stdin }.
 // Words keep quotes removed; `$(...)` stays as raw text. `stdin` holds
 // the body of a heredoc or a here-string on that command, when one exists.
 function parseShell(src: string): ShellCommand[] {
-  const commands: Array<{ words: string[]; stdin: string | HeredocTarget | null; ops: string; end: string }> = [];
+  const commands: Array<{ words: string[]; quoted: boolean[]; stdin: string | HeredocTarget | null }> = [];
   let words: string[] = [];
+  let quoted: boolean[] = [];
   let word: string | null = null;
+  let wordQuoted = false;
   let stdin: string | HeredocTarget | null = null;
-  let ops = '';
   const pendingHeredocs: PendingHeredoc[] = [];
   let i = 0;
 
   const pushWord = (): void => {
-    if (word !== null) words.push(word);
+    if (word !== null) {
+      words.push(word);
+      quoted.push(wordQuoted);
+    }
     word = null;
+    wordQuoted = false;
   };
-  const endCommand = (end: string): void => {
+  const endCommand = (): void => {
     pushWord();
-    if (words.length > 0) {
-      commands.push({ words, stdin, ops, end });
-      ops = end;
-    } else ops += end;
+    if (words.length > 0) commands.push({ words, quoted, stdin });
     words = [];
+    quoted = [];
     stdin = null;
   };
   const readHeredocBodies = (): void => {
@@ -121,7 +123,7 @@ function parseShell(src: string): ShellCommand[] {
   while (i < src.length) {
     const c = src[i];
     if (c === '\n') {
-      endCommand('\n');
+      endCommand();
       i += 1;
       if (pendingHeredocs.length > 0) readHeredocBodies();
       continue;
@@ -136,7 +138,7 @@ function parseShell(src: string): ShellCommand[] {
       continue;
     }
     if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
-      endCommand(c);
+      endCommand();
       i += 1;
       continue;
     }
@@ -172,27 +174,30 @@ function parseShell(src: string): ShellCommand[] {
       i = readWord(src, i).next;
       continue;
     }
-    const { value, next } = readWord(src, i);
+    const { value, next, quoted: partQuoted } = readWord(src, i);
     word = (word ?? '') + value;
+    wordQuoted ||= partQuoted;
     i = next;
   }
-  endCommand('');
+  endCommand();
   // Resolve heredoc targets to their text.
-  return commands.map(({ words: commandWords, stdin: commandStdin, ops: before, end }) => ({
+  return commands.map(({ words: commandWords, quoted: commandQuoted, stdin: commandStdin }) => ({
     words: commandWords,
+    quoted: commandQuoted,
     stdin: commandStdin !== null && typeof commandStdin === 'object' ? commandStdin.stdin : commandStdin,
-    ops: before,
-    end,
   }));
 }
 
-// Read one word starting at i. Stops at an unquoted space, operator, or newline.
-function readWord(src: string, start: number): { value: string; next: number } {
+// Read one word starting at i. Stops at an unquoted space, operator, or newline. `quoted` is true
+// when quotes or a backslash made a part of the word.
+function readWord(src: string, start: number): { value: string; next: number; quoted: boolean } {
   let i = start;
   let value = '';
+  let quoted = false;
   while (i < src.length) {
     const c = src[i];
     if (' \t\n;&|()<>'.includes(c)) break;
+    if (c === '\\' || c === "'" || c === '"') quoted = true;
     if (c === '\\') {
       if (src[i + 1] === '\n') {
         i += 2;
@@ -238,7 +243,7 @@ function readWord(src: string, start: number): { value: string; next: number } {
     value += c;
     i += 1;
   }
-  return { value, next: i };
+  return { value, next: i, quoted };
 }
 
 // Return the index just after the `)` that closes a `$(` whose body starts at i.
@@ -313,6 +318,62 @@ const NOT_COMMANDS: ReadonlySet<string> = new Set(['bash', 'todo', 'yield', 'ask
 // Tool names that the rule checks also when the session does not list them as active.
 const EXTRA_COMMANDS: ReadonlyArray<string> = ['resolve', 'reject', 'propose', 'report_issue'];
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+// The reserved words of bash(1) (RESERVED WORDS), which start a compound command in command position.
+const RESERVED_WORDS: ReadonlySet<string> = new Set([
+  '!',
+  'case',
+  'coproc',
+  'do',
+  'done',
+  'elif',
+  'else',
+  'esac',
+  'fi',
+  'for',
+  'function',
+  'if',
+  'in',
+  'select',
+  'then',
+  'time',
+  'until',
+  'while',
+  '{',
+  '}',
+  '[[',
+  ']]',
+]);
+// The raw syntax that the rule does not model, which the reason names by its own token: a
+// parenthesis (subshells, arrays, `$(`), a backtick, a brace, a comment, the word `case`, a
+// here-document, and a numbered redirection.
+const UNMODELED_SYNTAX = /[(`{}#]|(?<!\w)case(?!\w)|<<|\d[<>]/u;
+// The characters of a named line outside quotes that the rule reads as literal words and simple
+// command separators: letters, digits, `_ - . / : , @ % + =`, a space, a tab, a newline, and `; & |`.
+const LITERAL_CHAR = /^[\p{L}\p{N}_\-./:,@%+= \t\n;&|]$/u;
+
+// The first syntax of the named line `command` outside the literal words and separators that the
+// rule reads, or undefined: a `$`, a backslash, or a backtick anywhere (expansions, ANSI-C quotes,
+// escapes); a `!` in double quotes; outside quotes, a redirection with its operator (such as `>|`),
+// an append assignment (`+=`), and each other character outside LITERAL_CHAR (globs, `!`, `~`,
+// brackets); and a quote that does not close. Text in single quotes is literal. It reads the line
+// by Unicode code points, so a letter outside the Basic Multilingual Plane is one letter.
+function unreadSyntax(command: string): string | undefined {
+  let quote: string | null = null;
+  let i = 0;
+  while (i < command.length) {
+    const c = String.fromCodePoint(command.codePointAt(i) ?? 0);
+    if (c === '$' || c === '\\' || c === '`') return c;
+    if (quote !== null) {
+      if (c === quote) quote = null;
+      else if (quote === '"' && c === '!') return c;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '<' || c === '>') return /^[<>]+[|&]?/u.exec(command.slice(i))?.[0];
+    else if (c === '+' && command[i + 1] === '=') return '+=';
+    else if (!LITERAL_CHAR.test(c)) return c;
+    i += c.length;
+  }
+  return quote === null ? undefined : 'unclosed quote';
+}
 
 // The index of the command name in the words of a simple command: the first word after the
 // leading `NAME=value` words.
@@ -323,40 +384,9 @@ function commandIndex(words: ReadonlyArray<string>): number {
 }
 
 // The first command name of `commands` that `names` holds: the command name of each simple
-// command, without the patterns of a `case` branch (from `in` or `;;` to the `)` that ends the
-// pattern list) and without the values of an array assignment (`NAME=(...)`), which the parser
-// splits at `|`, `(`, and `)`. Gives undefined when no command name matches.
+// command. Gives undefined when no command name matches.
 function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: ReadonlySet<string>): string | undefined {
-  let inCase = false;
-  let pattern = false;
-  let arrayValues = false;
-  let previous: ShellCommand | undefined;
-  for (const command of commands) {
-    const { words } = command;
-    const afterAssignment =
-      previous !== undefined && previous.end === '(' && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/u.test(previous.words.at(-1) ?? '');
-    previous = command;
-    if (afterAssignment) arrayValues = true;
-    if (arrayValues) {
-      if (command.end === ')') arrayValues = false;
-      continue;
-    }
-    if (inCase && words[0] === 'esac') {
-      inCase = false;
-      pattern = false;
-      continue;
-    }
-    if (inCase && command.ops.includes(';;')) pattern = true;
-    if (pattern) {
-      if (command.end === ')') pattern = false;
-      continue;
-    }
-    if (words[0] === 'case') {
-      inCase = true;
-      // The words after `in` start the first pattern list, which ends at its `)`.
-      pattern = words.includes('in') && command.end !== ')';
-      continue;
-    }
+  for (const { words } of commands) {
     const head = words[commandIndex(words)];
     if (head !== undefined && names.has(head)) return head;
   }
@@ -364,17 +394,38 @@ function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: Readonly
 }
 
 // Check a bash call before it runs, in each mode: refuse it when `name` is a non-blank string and
-// a command word of `command` is a checked tool name: an active tool of `activeTools()` that is
-// not in NOT_COMMANDS, or a name of EXTRA_COMMANDS. `activeTools` runs only for a named call.
-// Returns the reason, or null to allow the call.
+// its line holds shell syntax that the rule does not read, or a command word of `command` is a
+// checked tool name: an active tool of `activeTools()` that is not in NOT_COMMANDS, or a name of
+// EXTRA_COMMANDS. The rule reads only simple commands of literal words, so it can tell the command
+// word of each. `activeTools` runs only for a named call. Returns the reason, or null to allow the
+// call.
 export function serviceToolCommand(
   command: string,
   name: unknown,
   activeTools: () => ReadonlyArray<string>,
 ): string | null {
   if (typeof name !== 'string' || name.trim() === '') return null;
+  // The first syntax that the rule does not read, as the token that the reason names: a line
+  // continuation first, which bash removes before it reads the words, then the first raw token of
+  // UNMODELED_SYNTAX, then the first syntax outside the literal words (unreadSyntax), then a
+  // reserved word in command position. A quoted word, such as `'time'`, is no reserved word.
+  const raw = command.includes('\\\n')
+    ? 'line continuation'
+    : (UNMODELED_SYNTAX.exec(command)?.[0] ?? unreadSyntax(command));
+  const commands = raw === undefined ? parseShell(command) : [];
+  const syntax =
+    raw ??
+    commands
+      .map(({ words, quoted }) => (quoted[commandIndex(words)] ? undefined : words[commandIndex(words)]))
+      .find((word) => word !== undefined && RESERVED_WORDS.has(word));
+  if (syntax !== undefined) {
+    return (
+      `verify-gate: a named service line holds unmodeled shell syntax (\`${syntax}\`). ` +
+      'Run tool commands without `name`, and start the service from a plain command line or a script file.'
+    );
+  }
   const names = new Set([...activeTools().filter((tool) => !NOT_COMMANDS.has(tool)), ...EXTRA_COMMANDS]);
-  const head = firstToolCommand(parseShell(command), names);
+  const head = firstToolCommand(commands, names);
   if (head === undefined) return null;
   return (
     `verify-gate: a named service cannot run the tool command \`${head}\`. ` +

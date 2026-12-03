@@ -510,16 +510,18 @@ describe("verify-gate extension", () => {
       ["the tool command with a blank name", "tidy_report", "  "],
       ["bash -c", "bash -c 'sleep 1'", "sleeper"],
       ["a shell command", "bun run dev", "dev"],
-      // A case label and an array value are data, not command words.
-      ["a case label", 'case "$MODE" in serve|read) bun run dev ;; esac', "labels"],
+      // Literal words, NAME=value words, quotes, and simple command separators are read.
       [
-        "a case label after the first branch",
-        'case "$M" in a) bun run a ;; read|b) bun run b ;; esac',
-        "labels",
+        "a line of literal simple commands",
+        "PORT=3000 bun run dev --host=0.0.0.0 && echo 'ready: 100%' | cat; echo \"up\" &",
+        "dev",
       ],
-      ["an array value", "modes=(read write); bun run dev", "array"],
       // grep is an active tool name that the rule does not check.
       ["an excluded tool name", "grep -r todo .", "search"],
+      // Quotes make a reserved word a literal command name, as in bash with GNU `time` on PATH.
+      ["a quoted reserved word", "'time' sleep 1", "sleeper"],
+      // A letter outside the Basic Multilingual Plane is one code point of two UTF-16 code units.
+      ["a letter outside the Basic Multilingual Plane", "./\u{20BB7} --port=1", "dev"],
     ])("passes %s", async (_label, command, name) => {
       const state = tempFolder("service-pass");
       expect(await runGate({ state, mode: "off", command, name, activeTools: SESSION_TOOLS })).toBe(
@@ -545,16 +547,72 @@ describe("verify-gate extension", () => {
       });
     });
 
-    it("refuses a tool command after a case branch and after an array assignment", async () => {
-      const state = tempFolder("service-after-data");
-      const call = { state, mode: "off", name: "dev", activeTools: SESSION_TOOLS };
+    // A named line with shell syntax that the rule does not model is refused before any word check,
+    // whether or not that syntax runs a tool command.
+    const syntaxReason = (token: string): string =>
+      `verify-gate: a named service line holds unmodeled shell syntax (\`${token}\`). ` +
+      "Run tool commands without `name`, and start the service from a plain command line or a script file.";
+
+    it.each([
+      ["an empty array", "modes=(); tidy_report", "("],
+      ["an array closed on a new line", "modes=(read\n); tidy_report", "("],
+      ["an array value", "modes=(read write); bun run dev", "("],
+      ["a subshell with a case", '(case "$M" in read) bun run b ;; esac); tidy_report', "("],
+      ["a commented array value", "items=(<(printf x # c\n) read); tidy_report", "("],
+      ["a command substitution", "echo $(tidy_report)", "("],
+      ["an empty case", 'case "$M" in esac; tidy_report', "case"],
+      ["a case label", 'case "$M" in serve|read) bun run dev ;; esac', "case"],
+      ["a case fall-through", 'case "$M" in a) bun run a ;& read) bun run b ;; esac', "case"],
+      ["a group", "{ tidy_report; }", "{"],
+      ["a quoted closing brace", "echo '}'", "}"],
+      ["a parameter expansion", "echo ${X:-$(tidy_report)}", "{"],
+      ["a backtick substitution", "echo `tidy_report`", "`"],
+      ["a numbered redirection", "2>/dev/null tidy_report", "2>"],
+      ["a here-document", "cat <<EOF\nx\nEOF\ntidy_report", "<<"],
+      ["a continued redirection", "2\\\n>/dev/null tidy_report", "line continuation"],
+      ["a continued word", "tidy_rep\\\nort", "line continuation"],
+      ["a continued here-document end", "cat <<EOF\nx\nEO\\\nF\ntidy_report", "line continuation"],
+      ["an if", "if tidy_report; then :; fi", "if"],
+      ["a while", "while tidy_report; do :; done", "while"],
+      ["a negation", "! tidy_report", "!"],
+      ["a time", "time tidy_report", "time"],
+      ["a for", "for x in a; do tidy_report; done", "for"],
+      // Syntax outside the literal words that the rule reads hides the command word of bash.
+      ["an append assignment", "X+=1 tidy_report", "+="],
+      ["a clobber redirection", ">| out tidy_report", ">|"],
+      ["a leading redirection", "> out tidy_report", ">"],
+      ["an input redirection", "< in tidy_report", "<"],
+      ["a variable", "T=tidy_report; $T", "$"],
+      ["an ANSI-C quote", "$'tidy_report'", "$"],
+      ["an escaped word", "tidy\\_report", "\\"],
+      ["a glob", "tidy_repor?", "?"],
+      ["a bracket glob", "[t]idy_report", "["],
+      ["a tilde", "~/bin/run", "~"],
+      ["a history mark in double quotes", 'echo "a!b"', "!"],
+      ["an unclosed quote", "echo 'x", "unclosed quote"],
+    ])("refuses unmodeled shell syntax: %s", async (_label, command, token) => {
+      const state = tempFolder("service-syntax");
       expect(
-        await runGate({ ...call, command: 'case "$M" in serve) tidy_report ;; esac' }),
-      ).toStrictEqual({ block: true, reason: SERVICE_REASON });
-      expect(await runGate({ ...call, command: "modes=(read write); tidy_report" })).toStrictEqual({
-        block: true,
-        reason: SERVICE_REASON,
-      });
+        await runGate({ state, mode: "off", command, name: "dev", activeTools: SESSION_TOOLS }),
+      ).toStrictEqual({ block: true, reason: syntaxReason(token) });
+    });
+
+    // A comment is the only unmodeled syntax of this line, and the check applies only to a named call.
+    it.each([
+      ["a non-blank name", "dev", { block: true, reason: syntaxReason("#") }],
+      ["a blank name", "  ", undefined],
+      ["no name", undefined, undefined],
+    ])("reads a comment as unmodeled syntax only with %s", async (_label, name, expected) => {
+      const state = tempFolder("service-comment");
+      expect(
+        await runGate({
+          state,
+          mode: "off",
+          command: "bun run dev # serve",
+          name,
+          activeTools: SESSION_TOOLS,
+        }),
+      ).toStrictEqual(expected);
     });
   });
 

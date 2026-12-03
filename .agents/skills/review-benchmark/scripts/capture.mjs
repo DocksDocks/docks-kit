@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// capture.mjs writes the raw omp transcripts of the fixture kinds of tests/fixtures/omp/ with a local fake model:
+// capture.mjs runs omp with a local fake model for the fixture kinds of tests/fixtures/omp/, redacts the transcripts,
+// and writes the checked redacted copies to `--out`:
 //
 //   bun capture.mjs --omp <binary> --bwrap <path> --out <dir>
 //
@@ -36,17 +37,47 @@
 // The worker writes the raw transcripts to a stage folder in the scratch root. After each session, it checks the
 // transcripts of the kind with the transcript shape check of score.mjs, and a problem stops the script with exit 1,
 // the kind, the transcript, and the problem. After the worker ends, the parent prints the redact.mjs options as one
-// JSON array on the line `redact: [...]`, redacts each staged transcript into the scratch root with redact.mjs and
-// these options, and checks each redacted copy with the record check of its kind and the path check of
-// fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the script with exit 1 and
-// the kind. Only when every kind passes does the parent copy the raw transcripts to `--out`; when that copy fails, it
-// removes the entries that it wrote and names each one that it could not remove. `--out` gets only the raw
-// transcripts; redact each with redact.mjs and the `redact:` options before it becomes a
-// fixture. A startup command of omp (the plugin link and the omp calls of `prepare.mjs`) that does not end within
-// STARTUP_TIMEOUT_MS stops the script with the command. A SIGINT or SIGTERM stops the worker and each process that it
-// started. The script removes the scratch root at the end, also after a stop; the removal runs in its own session,
-// and the signal handlers stay until it ends.
+// JSON array on the line `redact: [...]`; then capture-flow.mjs (finishCapture) redacts each staged transcript of
+// FIXTURE_KINDS into the scratch root with redact.mjs and these options (`--keep-reply` for the probe reviewer and
+// manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
+// and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
+// script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and write to it the six
+// redacted copies, byte for byte as it checked them (each `checked <name> sha256 <hex>` line gives the digest), and
+// no other staged file; the raw transcripts stay in the scratch root, which the script removes. `--out` must be a path,
+// with no `.` or `..` part, that does not exist, in a folder
+// that no other user can change (see outputPath, with untrustedFolder of capture-flow.mjs): from `/`
+// down to the parent of `--out`, each path part is a folder, not a symbolic link, that belongs to root or to this user
+// and is not writable by its group or by others, unless it has the sticky bit and its next part on the path belongs to
+// root or to this user (rename(2) then lets no other user rename that part). The parent makes `--out` with mode 0700
+// and no parent folders, refuses an existing path, also one that another process made during the run, and checks that
+// the new `--out` is a folder of this user, so each entry below `--out` is one that this run made, and no other user
+// can replace `--out` or enter it. Another process of the same user can still change it, as any file of that user
+// (outside the scope of the script).
+// When the writing fails, the parent removes only the entries that it wrote, `--out` included, and names each one
+// that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
+// of omp (the plugin link and the omp calls of
+// `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
+// The real path of the checkout and the home folder (the real path of HOME, which capture gives both scratch commands
+// as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
+// not `/`, outside `/fixture-home`, not in a moved path of movedPaths, not the same folder), and the scratch base
+// `<home>/.cache/docks-kit/scratch` must pass untrustedFolder up to its deepest existing part (real folders of root
+// or of you that others cannot write, or sticky; while the base is not complete, that part not sticky either), the
+// trust rule of `docks-kit scratch remove`, before `docks-kit scratch new` makes a folder. The new scratch root is
+// checked with the checkout and the home folder, and its whole path with untrustedFolder, before the worker runs;
+// else capture stops, and it removes a scratch root that it made.
+//
+// A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
+// signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
+// each process that it started. Ctrl+C also sends SIGINT to the redaction (one process group), which can end it in
+// its write; capture waits for its exit in each case. A stop recorded before the final check leaves no `--out`; a
+// signal after that check does not stop the copy, so an exit with 128 plus a signal number does not prove that there
+// is no `--out`. Two limits remain: a startup command that stalls, such as a Git command of `prepare.mjs`, delays the
+// end of the worker until it ends, and the removal of the scratch root can start while a sandbox process still ends.
+// The script removes the scratch root at the end, also after a stop; the removal runs in its own session, and the
+// signal handlers stay until it ends. When the removal fails, the script prints
+// `capture: could not remove <root>: <reason>` and exits 1, or 128 plus the number of the signal after a stop.
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -60,13 +91,27 @@ import {
   LONG_FILE,
   MODELS,
   PROBE_REPLY,
+  PROBE_SKILL,
+  PROJECT_DIR,
   PROVIDER,
   pathRootProblems,
   recordProblems,
+  rootsProblem,
   selector,
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
+import {
+  CaptureError,
+  createStop,
+  finishCapture,
+  GROUP_OR_OTHER_WRITE,
+  hasDotPart,
+  movedPaths,
+  publishCopies,
+  STICKY,
+  untrustedFolder,
+} from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -80,11 +125,10 @@ const CONFIG_DIR_NAME = '.omp-capture';
 const EFFORTS = ['low', 'medium', 'high'];
 const FAILING = new Set([MODELS.failA, MODELS.failB]);
 const COMMAND_TIMEOUT_MS = 180_000;
-// The deadline of each startup command of omp, and the time that a stopped worker group gets before SIGKILL.
+// The deadline of each startup command of omp.
 const STARTUP_TIMEOUT_MS = 120_000;
-const STOP_GRACE_MS = 5_000;
-// The folder of the scratch root that the worker writes the transcripts to before the parent copies them to `--out`,
-// and the folder of their redacted copies.
+// The folder of the scratch root where the worker writes the raw transcripts, and the folder of their redacted copies;
+// only the checked redacted copies reach `--out`.
 const STAGE_DIR = 'out';
 const REDACTED_DIR = 'redacted';
 const REDACT = path.join(path.dirname(SCRIPT), 'redact.mjs');
@@ -96,7 +140,9 @@ const FAIL_AGENT = 'capture-fail-probe';
 // The line count of LONG_FILE, a file whose whole range is above the byte limit of a read.
 const LONG_LINES = 1521;
 
-class CaptureError extends Error {}
+// The roots that capture names to redact.mjs must pass rootsProblem, the rule of redact.mjs; a symbolic link does not
+// help, because capture reads real paths.
+const ROOT_ADVICE = 'use a checkout and a home folder at real paths that pass this rule';
 const fail = (message) => {
   throw new CaptureError(message);
 };
@@ -107,9 +153,64 @@ function usageText() {
 
 // ---------- parent ----------
 
-/** The scratch root that `docks-kit scratch new` made. */
-function scratchNew() {
-  const result = spawnSync(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'new', SCRATCH_LABEL], { encoding: 'utf8' });
+/**
+ * The home folder of `docks-kit scratch new` (engineHome of cli/src/engine-native/home.ts) as a real path, so a
+ * trailing `/` or a symbolic link goes; capture checks it, gives it to both scratch commands as HOME, and gives it to
+ * redact.mjs as `--home`.
+ */
+function homeFolder() {
+  const home = process.env.HOME || os.homedir();
+  try {
+    return fs.realpathSync(home);
+  } catch (error) {
+    return fail(`the home folder ${JSON.stringify(home)} has no real path (${error.code})`);
+  }
+}
+
+/**
+ * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
+ * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
+ * would not trust, or undefined. One walk from `/` down to the deepest existing part judges each part by its own lstat
+ * before any lookup below it, by the rule of untrustedFolder: a symbolic link, no folder, an owner other than root or
+ * you, or a group or other write without the sticky bit. A sticky part with a group or other write also needs its next
+ * part to exist and to belong to root or to you: the sticky bit keeps the entries that exist, not a free name, so
+ * another user could make a missing next part first. Only the base itself may be such a part, as its next part is the
+ * new scratch root of this run. `docks-kit scratch new` makes each missing part with mode 0700, which no umask widens,
+ * and sets the base to 0700.
+ */
+function scratchBase(home) {
+  const base = path.join(home, '.cache', 'docks-kit', 'scratch');
+  const uid = process.getuid();
+  const trusted = (entry) => entry.uid === 0 || entry.uid === uid;
+  const chain = [base];
+  for (let dir = path.dirname(base); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
+  // The last part read when it is sticky with a group or other write: its next part decides.
+  let sticky;
+  for (const part of chain) {
+    let entry;
+    try {
+      entry = fs.lstatSync(part, { throwIfNoEntry: false });
+    } catch {
+      return { base, bad: part };
+    }
+    if (entry === undefined) return { base, bad: sticky };
+    if (sticky !== undefined && !trusted(entry)) return { base, bad: sticky };
+    if (!entry.isDirectory() || !trusted(entry)) return { base, bad: part };
+    sticky = undefined;
+    if ((entry.mode & GROUP_OR_OTHER_WRITE) !== 0) {
+      if ((entry.mode & STICKY) === 0) return { base, bad: part };
+      sticky = part;
+    }
+  }
+  return { base, bad: undefined };
+}
+
+/** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
+function scratchNew(home) {
+  const result = spawnSync(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'new', SCRATCH_LABEL], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home },
+  });
   const made = result.stdout?.trim().split('\n').pop();
   if (result.status !== 0 || !made || !fs.existsSync(made)) {
     fail(`docks-kit scratch new ${SCRATCH_LABEL} failed: ${result.stderr || String(result.error ?? '')}`);
@@ -118,12 +219,14 @@ function scratchNew() {
 }
 
 /**
- * Removes the scratch root `root` with `docks-kit scratch remove` and gives true when it was removed. The command runs
- * in its own session, so an interrupt of the terminal does not stop the removal.
+ * Removes the scratch root `root` with `docks-kit scratch remove`, with the checked home folder `home` as HOME, and
+ * gives true when it was removed. The command runs in its own session, so an interrupt of the terminal does not stop
+ * the removal.
  */
-function scratchRemove(root) {
+function scratchRemove(root, home) {
   const { promise, resolve } = Promise.withResolvers();
   const child = spawn(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'remove', root], {
+    env: { ...process.env, HOME: home },
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
   });
@@ -146,21 +249,12 @@ function scratchRemove(root) {
   return promise;
 }
 
-/** Sends `signal` to the process group `pid`; a group that has ended gets nothing. */
-function signalGroup(pid, signal) {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
-  }
-}
-
 /**
- * Runs the worker under bubblewrap in its own process group and PID namespace and returns its exit status. `stops`
- * gets a function that stops the group: SIGTERM, then SIGKILL after STOP_GRACE_MS. When the worker ends, its remaining
- * processes get SIGKILL. The end of the namespace also ends each process that left the group, such as a daemon of omp.
+ * Runs the worker under bubblewrap in its own PID namespace and returns its exit status. The stdin of bubblewrap is
+ * the control pipe of the worker: a stop of `stop` ends it, and the worker exits at its end. The end of the namespace
+ * then ends each process that the worker started, also one in its own session, such as a daemon of omp.
  */
-function runWorker({ bwrap, omp, out, root }, stops) {
+function runWorker({ bwrap, omp, out, root }, stop) {
   const parentNet = fs.readlinkSync('/proc/self/ns/net');
   const argv = [
     '--die-with-parent',
@@ -187,33 +281,20 @@ function runWorker({ bwrap, omp, out, root }, stops) {
     parentNet,
   ];
   const { promise, resolve } = Promise.withResolvers();
-  // Its own process group, so a stop reaches the worker and each process that it started. A process group that is
-  // not in the foreground cannot read the terminal, so the worker gets no stdin.
-  const child = spawn(bwrap, argv, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+  const child = spawn(bwrap, argv, { stdio: ['pipe', 'inherit', 'inherit'] });
+  // A worker that has already ended closed its end of the pipe; ending the pipe then fails, which changes nothing.
+  child.stdin.on('error', () => {});
   child.on('error', (error) => {
     console.error(`capture: ${bwrap} did not start: ${error.message}`);
     resolve(1);
   });
-  if (child.pid !== undefined) {
-    const { pid } = child;
-    stops.push(() => {
-      signalGroup(pid, 'SIGTERM');
-      setTimeout(() => signalGroup(pid, 'SIGKILL'), STOP_GRACE_MS).unref();
-    });
-    child.on('close', (code) => {
-      signalGroup(pid, 'SIGKILL');
-      resolve(code ?? 1);
-    });
-  }
+  child.on('close', (code) => resolve(code ?? 1));
+  stop.stopped.then(() => child.stdin.end());
   return promise;
 }
 
-/**
- * Redacts each staged transcript of `stage` into the folder `redacted` with redact.mjs and the options `options`
- * (and `--keep-reply` for a probe), and stops with the kind when a redaction fails, or a redacted copy misses a record
- * of its kind or has a path outside the fixed roots.
- */
-function checkRedacted(stage, redacted, options) {
+/** Stops when the staged transcripts of `stage` are not the transcripts of FIXTURE_KINDS. */
+function checkStaged(stage) {
   const staged = fs
     .readdirSync(stage, { recursive: true })
     .map(String)
@@ -223,59 +304,82 @@ function checkRedacted(stage, redacted, options) {
   if (staged.join('\n') !== expected.join('\n')) {
     fail(`the staged transcripts are ${staged.join(', ')}, not ${expected.join(', ')}`);
   }
-  for (const [name, kind] of Object.entries(FIXTURE_KINDS)) {
-    const target = path.join(redacted, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const args = [REDACT, path.join(stage, name), target, ...options];
-    if (kind === 'probe') args.push('--keep-reply');
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: STARTUP_TIMEOUT_MS, killSignal: 'SIGKILL' });
-    if (result.status !== 0) {
-      fail(`${kind}: redact.mjs could not redact ${name}: ${(result.stderr || String(result.error ?? '')).trim()}`);
-    }
-    const text = fs.readFileSync(target, 'utf8');
-    const problems = [...recordProblems(kind, jsonlRecords(text)), ...pathRootProblems(text)];
-    if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
-  }
 }
 
 /**
- * Copies the files of `stage` to the empty folder `outDir`. When a copy fails, it tries to remove each file and folder
- * that it wrote, counts one that is already gone as removed, and stops with the entries that it could not remove.
+ * The seams of finishCapture for the staged transcripts of `stage`: `redact` starts the redaction of a transcript into
+ * the folder `redacted` with redact.mjs, the options `options`, and the options of its kind; `readCopy` reads a
+ * redacted copy; `validate` stops with the kind when a redacted copy misses a record of its kind or has a path outside
+ * the fixed roots, and keeps the text of each copy that passes; and `publish` writes those texts to `outDir`.
  */
-function publish(stage, outDir) {
-  const written = [];
-  try {
-    // Sorted, so a folder comes before its files.
-    for (const name of fs.readdirSync(stage, { recursive: true }).map(String).sort()) {
-      const target = path.join(outDir, name);
-      try {
-        if (fs.statSync(path.join(stage, name)).isDirectory()) fs.mkdirSync(target);
-        else fs.copyFileSync(path.join(stage, name), target, fs.constants.COPYFILE_EXCL);
-      } catch (error) {
-        // A copy that stopped after it made the file leaves a part of the file, which this run wrote.
-        if (error.code !== 'EEXIST' && fs.existsSync(target)) written.push(target);
-        throw error;
-      }
-      written.push(target);
-    }
-  } catch (error) {
-    const kept = [];
-    for (const target of written.reverse()) {
-      try {
-        const entry = fs.lstatSync(target, { throwIfNoEntry: false });
-        if (entry?.isDirectory()) fs.rmdirSync(target);
-        else if (entry !== undefined) fs.unlinkSync(target);
-      } catch (removeError) {
-        if (removeError.code !== 'ENOENT') kept.push(`${target} (${removeError.message})`);
-      }
-    }
+function captureSeams(stage, redacted, outDir, options) {
+  // The redactor reads its control pipe (stdin) and stops at its end: closeControl ends the pipe, on a stop or when
+  // the redaction runs past STARTUP_TIMEOUT_MS. `done` settles when the redactor has closed.
+  const redact = (name) => {
+    const kind = FIXTURE_KINDS[name];
+    const target = path.join(redacted, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const args = [REDACT, path.join(stage, name), target, ...options, '--stdin-control'];
+    if (kind === 'probe-reviewer' || kind === 'probe-manager') args.push('--keep-reply');
+    if (kind === 'failed-request') args.push('--require-reply');
+    const child = spawn(process.execPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    // A redactor that has already ended closed its end of the pipe; ending the pipe then fails, which changes nothing.
+    child.stdin.on('error', () => {});
+    const closeControl = () => child.stdin.end();
+    let stderr = '';
+    child.stderr.on('data', (part) => {
+      stderr += part.toString('utf8');
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      closeControl();
+    }, STARTUP_TIMEOUT_MS);
+    const { promise: done, resolve, reject } = Promise.withResolvers();
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new CaptureError(`${kind}: redact.mjs did not start for ${name}: ${error.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new CaptureError(`${kind}: redact.mjs did not end within ${STARTUP_TIMEOUT_MS / 1000} s`));
+      else if (code === 0) resolve(0);
+      else reject(new CaptureError(`${kind}: redact.mjs could not redact ${name}: ${stderr.trim()}`));
+    });
+    return { done, closeControl };
+  };
+  const readCopy = (name) => fs.promises.readFile(path.join(redacted, name), 'utf8');
+  // The text of each redacted copy that passed its checks: publish writes these bytes and no others.
+  const checked = new Map();
+  const validate = (name, text) => {
+    const kind = FIXTURE_KINDS[name];
+    const records = jsonlRecords(text);
+    const problems = [...recordProblems(kind, records), ...pathRootProblems(text, records)];
+    if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
+    checked.set(name, text);
+    console.log(`checked ${name} sha256 ${crypto.createHash('sha256').update(text).digest('hex')}`);
+  };
+  const copies = (names) => names.map((name) => [name, checked.get(name)]);
+  return { redact, readCopy, validate, publish: (names) => publishCopies(outDir, copies(names)) };
+}
+
+/**
+ * The absolute path of the new folder `--out` `out`. Stops when another user can replace a part of its path
+ * (untrustedFolder of capture-flow.mjs), and then when `out` exists; `out` itself is made by this run (publishCopies).
+ */
+function outputPath(out) {
+  const folder = untrustedFolder(out);
+  if (folder !== undefined) {
     fail(
-      `could not write the transcripts to ${outDir}: ${error.message}; ` +
-        (kept.length
-          ? `could not remove ${kept.length} of the ${written.length} entries that this run wrote: ${kept.join(', ')}`
-          : `removed the ${written.length} entries that this run wrote`),
+      `another user can change the folder ${folder} of --out ${out}, or it is no folder; name an --out path whose ` +
+        'parts are folders, not symbolic links, that belong to root or to you and are not writable by their group or ' +
+        'by others, or have the sticky bit',
     );
   }
+  if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
+    fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
+  }
+  return out;
 }
 
 async function parent(values) {
@@ -289,43 +393,75 @@ async function parent(values) {
       fail(`${option} ${file} is not an absolute path of a file`);
     }
   }
-  const outDir = path.resolve(out);
-  if (!fs.statSync(outDir, { throwIfNoEntry: false })?.isDirectory()) fail(`--out ${outDir} is not a folder`);
-  if (fs.readdirSync(outDir).length > 0) fail(`--out ${outDir} is not empty`);
-  // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the
-  // number of the signal. The handlers stay until the removal ends, so a later signal does not stop the cleanup.
-  const stops = [];
-  let stopSignal = null;
+  // A `.` or `..` part would be gone after path.resolve, before outputPath reads the parts of the path.
+  if (hasDotPart(out)) fail(`--out ${out} has a . or .. part; name the path without them`);
+  const outDir = outputPath(path.resolve(out));
+  const home = homeFolder();
+  // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind.
+  const moved = await movedPaths();
+  const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home }, moved);
+  if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
+  const { base, bad } = scratchBase(home);
+  if (bad !== undefined) {
+    fail(
+      `the scratch base ${base} has the part ${bad}, which is a symbolic link, no folder, or a folder that another ` +
+        'user can change, so docks-kit scratch remove would refuse its root; make it a folder of root or of you ' +
+        'that only its owner can write',
+    );
+  }
+  // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
+  // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
+  // not stop the cleanup.
+  const stop = createStop();
   const onSignal = (signal) => {
-    if (stopSignal !== null) return;
-    stopSignal = signal;
-    console.error(`capture: ${signal}: stopping the worker`);
-    for (const stop of stops) stop();
+    if (stop.signal !== null) return;
+    console.error(`capture: ${signal}: stop requested`);
+    stop.raise(signal);
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   let status = 1;
+  // A failure after the scratch root exists waits for its removal, so that a stop during the removal still decides the
+  // status.
+  let failure;
   try {
-    const root = scratchNew();
+    const root = scratchNew(home);
     try {
+      const problem = rootsProblem({ 'the checkout': CHECKOUT, 'the scratch root': root, 'the home folder': home }, moved);
+      if (problem !== undefined) fail(`${problem}; ${ROOT_ADVICE}`);
+      // Another user can make a part of the base between the check and `scratch new`: the trust walk of the new root
+      // finds that part before the worker runs.
+      const changeable = untrustedFolder(root);
+      if (changeable !== undefined) {
+        fail(`the scratch root ${root} has the part ${changeable}, which another user can change; remove that part`);
+      }
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
-      if (stopSignal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stops);
-      if (stopSignal === null && status === 0) {
+      if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);
+      if (stop.signal === null && status === 0) {
         // Each element is one argument of redact.mjs.
-        const options = ['--checkout', CHECKOUT, '--scratch', root];
+        const options = ['--checkout', CHECKOUT, '--scratch', root, '--home', home];
         console.log(`redact: ${JSON.stringify(options)}`);
-        checkRedacted(stage, path.join(root, REDACTED_DIR), options);
-        publish(stage, outDir);
+        checkStaged(stage);
+        const seams = captureSeams(stage, path.join(root, REDACTED_DIR), outDir, options);
+        status = await finishCapture({ names: Object.keys(FIXTURE_KINDS), stop, ...seams });
       }
+    } catch (error) {
+      failure = error;
     } finally {
-      if (!(await scratchRemove(root))) status = 1;
+      if (!(await scratchRemove(root, home))) status = 1;
     }
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }
-  return stopSignal === null ? status : 128 + os.constants.signals[stopSignal];
+  if (stop.signal !== null) {
+    if (failure !== undefined) console.error(failure instanceof CaptureError ? `capture: ${failure.message}` : failure);
+    // A read or a redaction that a stop left pending keeps Bun alive.
+    process.exit(128 + os.constants.signals[stop.signal]);
+  }
+  if (failure !== undefined) throw failure;
+  return status;
 }
 
 // ---------- worker: isolation checks ----------
@@ -527,13 +663,16 @@ function isolatedEnv(folders) {
   return env;
 }
 
-/** Runs omp to its exit, with a timeout. */
+/** Runs omp to its exit. A run past COMMAND_TIMEOUT_MS ends the worker, and with it the PID namespace and omp. */
 function runOmpAsync(omp, args, { cwd, env }) {
   const { promise, resolve } = Promise.withResolvers();
   const child = spawn(omp, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
-  const timer = setTimeout(() => child.kill('SIGKILL'), COMMAND_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    console.error(`capture: ${[omp, ...args].join(' ')} did not end within ${COMMAND_TIMEOUT_MS / 1000} s`);
+    process.exit(1);
+  }, COMMAND_TIMEOUT_MS);
   child.stdout.on('data', (part) => {
     stdout += part.toString('utf8');
   });
@@ -581,6 +720,12 @@ async function worker(values) {
   const omp = values.omp;
   const out = values.out;
   const root = values.root;
+  // The parent stops the capture by ending the control pipe, the stdin of the worker.
+  process.stdin.on('end', () => {
+    console.error('capture: the control pipe of the worker closed: stopping');
+    process.exit(1);
+  });
+  process.stdin.resume();
   checkNetwork(values['parent-net']);
   checkReadOnlyCheckout();
 
@@ -590,7 +735,7 @@ async function worker(values) {
     stateHome: path.join(root, 'state'),
     tmpDir: path.join(root, 'tmp'),
     talk: path.join(root, 'talk'),
-    project: path.join(root, 'project'),
+    project: path.join(root, PROJECT_DIR),
     baseline: path.join(root, 'baseline-plugin'),
     probe: path.join(root, 'probe-ws'),
   };
@@ -773,7 +918,7 @@ function scriptedReply(model, request, state, folders) {
       return mainAnswer(request, state, turn);
     case MODELS.review:
       // The probe reviewer reads the skill of its plugin root once and replies PROBE_REPLY.
-      return turn === 0 ? read('probe-read', path.join(PLUGIN, 'skills', 'code-reviewer', 'SKILL.md')) : PROBE_REPLY;
+      return turn === 0 ? read('probe-read', path.join(CHECKOUT, PROBE_SKILL)) : PROBE_REPLY;
     case MODELS.manager:
       return PROBE_REPLY;
     case MODELS.reviewer:
@@ -912,3 +1057,5 @@ try {
   console.error(`capture: ${error.message}`);
   process.exitCode = 1;
 }
+// The worker reads its control pipe until the pipe ends, so it exits here.
+if (process.argv.includes('--worker')) process.exit();

@@ -382,11 +382,24 @@ The kit also denies bulk removal through `find -delete`, `find -exec rm`, and
 "inside the temporary directory". `docks-kit scratch remove` checks the path
 in code instead.
 
-The kit plugin's `verify-gate` extension refuses a bash call with a `name`
-when a command word of the call matches its tool-command rule: an active tool
-name of the session other than a few excluded names, or one of a few names
+The kit plugin's `verify-gate` extension refuses a bash call with a non-blank
+`name` when a command word of the call matches its tool-command rule: an active
+tool name of the session other than a few excluded names, or one of a few names
 that it checks also when the session does not list them. It does so in each
-gate mode, and its reason says to run tool commands without `name`.
+gate mode, and its reason says to run tool commands without `name`. It reads a
+named line only as simple commands of literal words: letters, digits, the
+characters `_-./:,@%+=`, quoted text, `NAME=value` words, and the separators
+`;`, `&`, and `|`. It refuses a named call whose line holds any other shell
+syntax, such as an expansion (`$`), a backslash, a backtick, a redirection, a
+glob, a comment, a here-document, the word case, or a reserved word such as if
+in command position. Its reason names the syntax.
+
+Quoted text does not hide some of that syntax. The rule refuses an opening
+parenthesis, a backtick, `{`, `}`, `#`, the word case, `<<`, and a digit
+before `<` or `>` also inside quotes, and `$` or a backslash also inside single
+quotes. So a quoted title such as `--title "a (b)"` or a quoted URL with a `#`
+fragment is refused too. Start such a service from a script file, and name the
+script in the bash call.
 
 `cli/sdk-check/approval-cases.ts` holds the approval cases of the kit.
 `bun run check:sdk` checks the approval outcome of each case against the
