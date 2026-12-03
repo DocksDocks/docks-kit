@@ -363,10 +363,13 @@ describe.runIf(POSIX_INSTALLER_HOST)("public toolchain ensure installer folder",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      // The watchdog observes the child before the test touches a stream: a failed
+      // spawn has no pipes and emits `error`, which rejects this wait.
+      const wait = awaitProcessGroup(child, { deadlineMs: CHILD_DEADLINE_MS });
       let stderr = "";
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-      child.stdout.resume();
-      const { code, expired } = await awaitProcessGroup(child, { deadlineMs: CHILD_DEADLINE_MS });
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+      child.stdout?.resume();
+      const { code, expired } = await wait;
 
       expect(expired, `the child did not exit within ${CHILD_DEADLINE_MS} ms`).toBe(false);
       // The stubs install no Bun, so the bootstrap ends with install-failed and exit 1.

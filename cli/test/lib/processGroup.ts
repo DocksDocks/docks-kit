@@ -30,7 +30,9 @@ function signalGroup(pid: number, signal: NodeJS.Signals, kill: Kill): boolean {
  * 3 s interrupt escalation of `exec.ts`, SIGKILL. SIGKILL confirms only the
  * exit of the child itself. Each signal goes only while the child has not
  * exited, and an `ESRCH` ends the watchdog with no later signal. Any other
- * failed signal rejects this wait, so the error reaches the awaited test.
+ * failed signal rejects this wait, so the error reaches the awaited test. The
+ * call observes the child before it returns, so a caller starts it before it
+ * touches a stream: a failed spawn has no pipes and its `error` rejects the wait.
  */
 export async function awaitProcessGroup(
   child: ChildProcess,

@@ -53,7 +53,8 @@ async function bounded<T>(promise: Promise<T>, what: string, deadline: number): 
 /**
  * Start a detached Bun child that ignores SIGTERM, exits 0 on SIGUSR2, and
  * exits 1 after `FIXTURE_LIFETIME_MS`, and wait by `deadline` until it printed
- * that its handlers are set. A failed spawn or an early exit ends the wait.
+ * that its handlers are set. A failed spawn or an early exit ends the wait
+ * with its error.
  * `stop` is its teardown: SIGKILL to its own group while it runs, then its
  * close within `CLOSE_BUDGET_MS`.
  */
@@ -83,6 +84,12 @@ async function startChild(deadline: number) {
     );
   };
   try {
+    // A failed spawn leaves no stdout pipe: its `error` rejects `closed`, so the
+    // case gets the spawn error, not a missing-stream error.
+    if (child.stdout === null) {
+      await bounded(closed, "the spawn error of the fixture child", deadline);
+      throw new Error("the fixture child has no stdout pipe");
+    }
     const ended = closed.then(() => {
       throw new Error("the fixture child ended before its readiness line");
     });

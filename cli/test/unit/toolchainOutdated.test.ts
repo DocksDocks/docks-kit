@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Exit, Fiber, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
@@ -247,13 +247,15 @@ describe("toolchain outdated", () => {
       } as Response;
     };
     const stdout: Array<string> = [];
-    // The report is observed from the start; each wait below is bounded, so a failure reaches `finally`.
-    let reported: { readonly code?: number; readonly error?: unknown } | undefined;
-    void runReport(makeCtx(stdout), { refresh: true, fetchImpl }).then(
-      (code) => (reported = { code }),
-      (error: unknown) => (reported = { error }),
+    // The case owns the report: the teardown cancels it and awaits its exit.
+    const report = Effect.runFork(
+      outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
+        Effect.provide(BunServices.layer),
+      ),
     );
+    let caseError: unknown;
     try {
+      // Each wait is bounded, so a failure reaches the teardown.
       await vi.waitFor(() => expect([...started].sort()).toEqual([bunUrl, ompUrl].sort()));
       await vi.waitFor(() => expect(bunBodyStarted).toBe(true));
       expect(deadlines).toHaveLength(2);
@@ -261,15 +263,27 @@ describe("toolchain outdated", () => {
         new DOMException("The operation timed out.", "TimeoutError"),
       );
       (await omp.promise).resolve(JSON.stringify({ tag_name: `v${verifiedVersion("omp")}` }));
-      await vi.waitFor(() => expect(reported).toEqual({ code: 0 }));
-    } finally {
-      // A late request gets a rejected body at once, so the report ends before the spy goes.
-      ended = true;
-      for (const deadline of deadlines) deadline.abort();
-      for (const body of bodies) body.reject(new Error("case ended"));
-      await vi.waitFor(() => expect(reported).toBeDefined()).catch(() => undefined);
-      timeout.mockRestore();
+      const exit = await Effect.runPromise(
+        Fiber.await(report).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(exit) && Exit.isSuccess(exit.value) && exit.value.value).toBe(0);
+    } catch (error) {
+      caseError = error;
     }
+    // The teardown runs also after a failed assertion. A late request gets a
+    // rejected body at once. The spy goes only after the report exited, so a
+    // report that does not settle never gets a real deadline after the case.
+    ended = true;
+    for (const deadline of deadlines) deadline.abort();
+    for (const body of bodies) body.reject(new Error("case ended"));
+    const settled = await Effect.runPromise(
+      Fiber.interrupt(report).pipe(Effect.timeoutOption("2 seconds")),
+    );
+    if (Option.isNone(settled)) {
+      throw new Error("the report did not exit by the teardown deadline", { cause: caseError });
+    }
+    timeout.mockRestore();
+    if (caseError !== undefined) throw caseError;
     const output = stdout.join("");
     expect(output).toMatch(
       /^bun\s+managed\s+\S+\s+-\s+lookup failed: The operation timed out\.\s+github oven-sh\/bun$/m,
