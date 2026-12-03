@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished, test } from 'vitest';
@@ -84,14 +83,17 @@ function captureSetup(change = () => {}) {
   change(stage);
   const out = path.join(dir, 'out');
   const rootFile = path.join(dir, 'root');
+  // A case that runs capture with its own home folder sets `home`, so the removal finds the root below it.
+  const setup = { b1, stage, out, rootFile, home: undefined };
   onTestFinished(() => {
     if (!fs.existsSync(rootFile)) return;
     const root = fs.readFileSync(rootFile, 'utf8').trim();
     if (!fs.existsSync(root)) return;
-    const removal = spawnSync(DOCKS_KIT, ['scratch', 'remove', root], { encoding: 'utf8' });
+    const env = setup.home === undefined ? process.env : { ...process.env, HOME: setup.home };
+    const removal = spawnSync(DOCKS_KIT, ['scratch', 'remove', root], { encoding: 'utf8', env });
     assert.equal(removal.status, 0, `docks-kit scratch remove ${root}: ${removal.stderr}`);
   });
-  return { b1, stage, out, rootFile };
+  return setup;
 }
 
 /**
@@ -123,10 +125,13 @@ test('capture publishes only the six checked redacted copies, byte for byte, and
     put(stage, 'extra/x.bin', 'extra\n');
     fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify({ type: 'custom', id: `see ${CHECKOUT}.` })}\n`);
   });
-  // A home folder with a trailing `/`: capture checks its real path and gives that path to redact.mjs as `--home`.
-  const { code, stdout, stderr } = await runCapture(setup, { HOME: `${os.homedir()}/` });
+  // A portable home folder of the test with a trailing `/`: capture checks its real path, makes the scratch root below
+  // it, and gives that path to redact.mjs as `--home`.
+  setup.home = path.join(path.dirname(setup.out), 'home');
+  fs.mkdirSync(setup.home, { mode: 0o700 });
+  const { code, stdout, stderr } = await runCapture(setup, { HOME: `${setup.home}/` });
   assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.ok(stdout.includes(`,"--home",${JSON.stringify(fs.realpathSync(os.homedir()))}]\n`), stdout);
+  assert.ok(stdout.includes(`,"--home",${JSON.stringify(fs.realpathSync(setup.home))}]\n`), stdout);
   assert.equal(fs.statSync(setup.out).mode & 0o777, 0o700);
   assert.deepEqual(entries(setup.out), [...NAMES, 'PinRaise194'].sort());
   // Each published file holds the bytes that capture checked, as its `checked <name> sha256 <hex>` line gives them.
@@ -242,14 +247,17 @@ test('capture refuses an --out path whose folder path holds a symbolic link', as
   assert.ok(looped.stderr.includes(`another user can change the folder ${loop} of --out`), looped.stderr);
 });
 
-test('capture refuses a home folder or a scratch base with a character that is not portable and makes no folder', async () => {
+test('capture refuses a home folder or a scratch base that the root rule refuses and makes no folder', async () => {
   const setup = captureSetup();
   const parent = path.dirname(setup.out);
-  /** Runs capture with the home folder `home`, and checks that it stops with `problem` and makes no folder. */
-  const refused = async (home, problem) => {
-    const { code, stdout, stderr } = await runCapture(setup, { HOME: home });
+  /**
+   * Runs capture with the home folder `home` and the extra environment `env`, and checks that it stops with `problem`
+   * and makes no folder.
+   */
+  const refused = async (home, problem, env = {}) => {
+    const { code, stdout, stderr } = await runCapture(setup, { ...env, HOME: home });
     assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-    assert.ok(stderr.includes(`capture: ${problem} holds a character other than a letter`), stderr);
+    assert.ok(stderr.includes(`capture: ${problem}`), stderr);
     assert.equal(fs.existsSync(setup.out), false);
     assert.equal(fs.existsSync(setup.rootFile), false);
   };
@@ -257,10 +265,23 @@ test('capture refuses a home folder or a scratch base with a character that is n
   for (const name of ['my home', 'team:lab', 'new\nline']) {
     const home = path.join(parent, name);
     fs.mkdirSync(home, { mode: 0o700 });
-    await refused(home, `the home folder ${JSON.stringify(fs.realpathSync(home))}`);
+    await refused(home, `the home folder ${JSON.stringify(fs.realpathSync(home))} holds a character other than a letter`);
     // Bun can make its own folder in the home folder; the scratch base stays absent.
     assert.equal(fs.existsSync(path.join(home, '.cache')), false);
   }
+  // `/` and the checkout: redact.mjs would refuse them as `--home`, so capture refuses them before the scratch root.
+  // Bun keeps its caches below the home folder, so these runs move its install cache to a folder of the test and turn
+  // off its transpiler cache.
+  const bunCache = { BUN_INSTALL_CACHE_DIR: path.join(parent, 'bun-cache'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+  await refused('/', 'the home folder / is not a normalized absolute path of a folder below /, without a trailing /', bunCache);
+  const checkoutCache = fs.existsSync(path.join(CHECKOUT, '.cache', 'docks-kit'));
+  await refused(
+    CHECKOUT,
+    `the checkout and the home folder are the same folder ${CHECKOUT}; name different folders`,
+    bunCache,
+  );
+  assert.equal(fs.existsSync(path.join(CHECKOUT, '.cache', 'docks-kit')), checkoutCache);
+  assert.equal(fs.existsSync(path.join(CHECKOUT, '.bun')), false);
   // A portable home folder whose `.cache` is a link to a folder with a space: the real path of the base is checked.
   const plain = path.join(parent, 'plain');
   const spaced = path.join(parent, 'my cache');
@@ -354,23 +375,34 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   assert.equal(dottedRoot.status, 0, dottedRoot.stderr);
   assert.deepEqual(readJsonl(dottedOutput)[1].task, ['`/fixture-home/checkout`', '`/fixture-home/checkout`']);
 
-  // A root with a character that is not portable stops the redaction before it reads the input: a space, and a colon,
-  // which would end a bare path such as `/work/team:lab/a.txt` at `/work/team`; `--home` too.
-  for (const [option, root] of [
-    ['--checkout', '/work/my project'],
-    ['--checkout', '/work/team:lab'],
-    ['--home', '/work/team:lab'],
+  // The root rule (rootsProblem, which capture also checks) stops the redaction before it reads the input. A root with
+  // a character that is not portable: a space, and a colon, which would end a bare path such as `/work/team:lab/a.txt`
+  // at `/work/team`; `--home` too. `/`, a root in /fixture-home, and two roots that are the same folder (no choice of
+  // fixed root).
+  const portable = (option, root) =>
+    `${option} ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"`;
+  for (const [args, problem] of [
+    [['--checkout', '/work/my project'], portable('--checkout', '/work/my project')],
+    [['--checkout', '/work/team:lab'], portable('--checkout', '/work/team:lab')],
+    [['--home', '/work/team:lab'], portable('--home', '/work/team:lab')],
+    [['--home', '/'], '--home / is not a normalized absolute path of a folder below /, without a trailing /'],
+    [['--home', '/fixture-home/a'], '--home /fixture-home/a is in /fixture-home, the folder of the moved paths'],
+    [
+      ['--checkout', '/work/a', '--home', '/work/a'],
+      '--checkout and --home are the same folder /work/a; name different folders',
+    ],
+    [
+      ['--checkout', '/work/a', '--scratch', '/work/a', '--home', '/work/h'],
+      '--checkout and --scratch are the same folder /work/a; name different folders',
+    ],
   ]) {
     const refused = spawnSync(
       BUN_RUNTIME,
-      [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), option, root],
+      [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), ...args],
       { encoding: 'utf8' },
     );
     assert.equal(refused.status, 2, refused.stderr);
-    assert.equal(
-      refused.stderr,
-      `redact.mjs: ${option} ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"\n`,
-    );
+    assert.equal(refused.stderr, `redact.mjs: ${problem}\n`);
   }
 });
 

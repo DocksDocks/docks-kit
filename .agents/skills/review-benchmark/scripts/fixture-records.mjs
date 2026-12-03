@@ -110,11 +110,37 @@ export function anyFolderPattern(folders) {
 }
 
 // A path that holds only `/` and the POSIX portable file name characters. Capture and redact.mjs take only such a
-// checkout and scratch root: a bare path in prose ends at white space or punctuation (PATH_END), so the end of a
-// root with another character is unclear.
+// checkout, scratch root, and home folder: a bare path in prose ends at white space or punctuation (PATH_END), so the
+// end of a root with another character is unclear.
 export const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
 // The problem of a root that is not a PORTABLE_PATH, after its name.
 export const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
+
+/**
+ * The problem of the first root of `roots` (a name, such as `--checkout`, to a path; an undefined path is left out)
+ * that redact.mjs cannot move, or undefined. Each root must be a normalized absolute path below `/` without a trailing
+ * `/`, a PORTABLE_PATH, and outside FIXTURE_HOME (the moved paths are there); no two roots may be the same folder,
+ * because each root moves to its own fixed root. redact.mjs checks its options with it, and capture checks its roots
+ * before it makes the scratch root and again with that root.
+ */
+export function rootsProblem(roots) {
+  const named = Object.entries(roots).filter(([, root]) => root !== undefined);
+  for (const [name, root] of named) {
+    const parts = root.split('/');
+    if (parts[0] !== '' || parts.slice(1).some((part) => part === '' || part === '.' || part === '..')) {
+      return `${name} ${root} is not a normalized absolute path of a folder below /, without a trailing /`;
+    }
+    if (!PORTABLE_PATH.test(root)) return `${name} ${JSON.stringify(root)} ${NOT_PORTABLE}`;
+    if (root === FIXTURE_HOME || root.startsWith(`${FIXTURE_HOME}/`)) {
+      return `${name} ${root} is in ${FIXTURE_HOME}, the folder of the moved paths`;
+    }
+  }
+  for (const [index, [name, root]] of named.entries()) {
+    const same = named.slice(index + 1).find(([, other]) => other === root);
+    if (same !== undefined) return `${name} and ${same[0]} are the same folder ${root}; name different folders`;
+  }
+  return undefined;
+}
 
 /**
  * The problem of the first file URI scheme (FILE_URI) in a key or a string of the records `records`, or undefined. A

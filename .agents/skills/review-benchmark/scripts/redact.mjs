@@ -30,8 +30,10 @@
 // - `--stdin-control` reads without blocking the process and stops with exit 2 when stdin ends first: the caller
 //   (capture.mjs) ends stdin to stop the redaction.
 //
-// `--checkout`, `--scratch`, and `--home` must hold only `/` and the POSIX portable file name characters
-// (PORTABLE_PATH): a bare path in prose ends at white space or punctuation, so such a root would move only in part.
+// `--checkout`, `--scratch`, and `--home` must pass rootsProblem of fixture-records.mjs, the rule that capture also
+// checks: each a normalized absolute path below `/` that holds only `/` and the POSIX portable file name characters
+// (PORTABLE_PATH; a bare path in prose ends at white space or punctuation, so such a root would move only in part),
+// outside `/fixture-home`, and no two the same folder (each root has one fixed root).
 // The output must be a new path with no `.` or `..` part (hasDotPart) in a folder that no other user can change
 // (untrustedFolder of capture-flow.mjs, the rules of the capture `--out`), and it holds at most MAX_OUTPUT_BYTES
 // (1 MiB). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
@@ -60,12 +62,11 @@ import {
   FIXTURE_SCRATCH,
   isCompletePath,
   mapOtherText,
-  NOT_PORTABLE,
   PATH_END,
   PATH_KEYS,
   PATH_TEXT_KEYS,
-  PORTABLE_PATH,
   proseFolderPattern,
+  rootsProblem,
   singleSlashes,
   visitStrings,
 } from './fixture-records.mjs';
@@ -285,21 +286,16 @@ async function main(argv) {
     });
     process.stdin.resume();
   }
+  const options = { '--checkout': values.checkout, '--scratch': values.scratch, '--home': values.home ?? os.homedir() };
+  // A bare path ends at white space or punctuation, so another root would move only in part; two equal roots would
+  // need a choice of fixed root, so the script refuses them (fail closed).
+  const problem = rootsProblem(options);
+  if (problem !== undefined) fail(problem);
+  const fixedRoots = { '--checkout': FIXTURE_CHECKOUT, '--scratch': FIXTURE_SCRATCH, '--home': FIXTURE_HOME };
   const roots = movedRoots(
-    [
-      ['--checkout', values.checkout, FIXTURE_CHECKOUT],
-      ['--scratch', values.scratch, FIXTURE_SCRATCH],
-      ['--home', values.home ?? os.homedir(), FIXTURE_HOME],
-    ]
+    Object.entries(options)
       .filter(([, root]) => root !== undefined)
-      .map(([option, root, fixed]) => {
-        if (!path.isAbsolute(root) || path.normalize(root) !== root || root === '/' || root.endsWith('/')) {
-          fail(`${option} ${root} is not a normalized absolute path of a folder below /, without a trailing /`);
-        }
-        // A bare path ends at white space or punctuation, so another root would move only in part.
-        if (!PORTABLE_PATH.test(root)) fail(`${option} ${JSON.stringify(root)} ${NOT_PORTABLE}`);
-        return [root, fixed];
-      }),
+      .map(([option, root]) => [root, fixedRoots[option]]),
   );
   const keep = lineFilter(values.lines);
   const lines = (await fs.promises.readFile(input, 'utf8'))

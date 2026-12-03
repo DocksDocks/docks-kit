@@ -57,10 +57,11 @@
 // that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
 // of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
-// The real path of the checkout, the home folder (the real path of HOME, which capture gives redact.mjs as `--home`),
-// the scratch base below it (checked before `docks-kit scratch new` makes a folder in it), and the new scratch root
-// must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH); else capture stops, and it removes a
-// scratch root that it made.
+// The real path of the checkout and the home folder (the real path of HOME, which capture gives both scratch commands
+// as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
+// not `/`, outside `/fixture-home`, not the same folder), before `docks-kit scratch new` makes a folder; the scratch
+// base below the home folder must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH). The new
+// scratch root is checked with them again; else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -93,6 +94,7 @@ import {
   PROVIDER,
   pathRootProblems,
   recordProblems,
+  rootsProblem,
   selector,
   WIDE_FILE,
 } from './fixture-records.mjs';
@@ -126,9 +128,9 @@ const FAIL_AGENT = 'capture-fail-probe';
 // The line count of LONG_FILE, a file whose whole range is above the byte limit of a read.
 const LONG_LINES = 1521;
 
-// A root that capture names to redact.mjs must be a PORTABLE_PATH; a symbolic link does not help, because capture
-// reads real paths.
-const PORTABLE_ADVICE = 'use a checkout and a home folder whose real paths hold only these characters';
+// The roots that capture names to redact.mjs must pass rootsProblem, the rule of redact.mjs; a symbolic link does not
+// help, because capture reads real paths.
+const ROOT_ADVICE = 'use a checkout and a home folder at real paths that pass this rule';
 const fail = (message) => {
   throw new CaptureError(message);
 };
@@ -141,7 +143,8 @@ function usageText() {
 
 /**
  * The home folder of `docks-kit scratch new` (engineHome of cli/src/engine-native/home.ts) as a real path, so a
- * trailing `/` or a symbolic link goes; capture checks it and gives that same path to redact.mjs as `--home`.
+ * trailing `/` or a symbolic link goes; capture checks it, gives it to both scratch commands as HOME, and gives it to
+ * redact.mjs as `--home`.
  */
 function homeFolder() {
   const home = process.env.HOME || os.homedir();
@@ -163,9 +166,12 @@ function scratchBase(home) {
   return [base, fs.realpathSync(existing)];
 }
 
-/** The scratch root that `docks-kit scratch new` made. */
-function scratchNew() {
-  const result = spawnSync(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'new', SCRATCH_LABEL], { encoding: 'utf8' });
+/** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
+function scratchNew(home) {
+  const result = spawnSync(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'new', SCRATCH_LABEL], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home },
+  });
   const made = result.stdout?.trim().split('\n').pop();
   if (result.status !== 0 || !made || !fs.existsSync(made)) {
     fail(`docks-kit scratch new ${SCRATCH_LABEL} failed: ${result.stderr || String(result.error ?? '')}`);
@@ -174,12 +180,14 @@ function scratchNew() {
 }
 
 /**
- * Removes the scratch root `root` with `docks-kit scratch remove` and gives true when it was removed. The command runs
- * in its own session, so an interrupt of the terminal does not stop the removal.
+ * Removes the scratch root `root` with `docks-kit scratch remove`, with the checked home folder `home` as HOME, and
+ * gives true when it was removed. The command runs in its own session, so an interrupt of the terminal does not stop
+ * the removal.
  */
-function scratchRemove(root) {
+function scratchRemove(root, home) {
   const { promise, resolve } = Promise.withResolvers();
   const child = spawn(path.join(CHECKOUT, 'docks-kit'), ['scratch', 'remove', root], {
+    env: { ...process.env, HOME: home },
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
   });
@@ -349,12 +357,12 @@ async function parent(values) {
   // A `.` or `..` part would be gone after path.resolve, before outputPath reads the parts of the path.
   if (hasDotPart(out)) fail(`--out ${out} has a . or .. part; name the path without them`);
   const outDir = outputPath(path.resolve(out));
-  if (!PORTABLE_PATH.test(CHECKOUT)) fail(`the checkout ${JSON.stringify(CHECKOUT)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
   const home = homeFolder();
-  if (!PORTABLE_PATH.test(home)) fail(`the home folder ${JSON.stringify(home)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
-  // Before docks-kit scratch new makes a folder, so such a base leaves nothing behind.
+  // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind.
+  const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home });
+  if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
   for (const base of scratchBase(home)) {
-    if (!PORTABLE_PATH.test(base)) fail(`the scratch base ${JSON.stringify(base)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
+    if (!PORTABLE_PATH.test(base)) fail(`the scratch base ${JSON.stringify(base)} ${NOT_PORTABLE}; ${ROOT_ADVICE}`);
   }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
   // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
@@ -372,9 +380,10 @@ async function parent(values) {
   // status.
   let failure;
   try {
-    const root = scratchNew();
+    const root = scratchNew(home);
     try {
-      if (!PORTABLE_PATH.test(root)) fail(`the scratch root ${JSON.stringify(root)} ${NOT_PORTABLE}; ${PORTABLE_ADVICE}`);
+      const problem = rootsProblem({ 'the checkout': CHECKOUT, 'the scratch root': root, 'the home folder': home });
+      if (problem !== undefined) fail(`${problem}; ${ROOT_ADVICE}`);
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
       if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);
@@ -389,7 +398,7 @@ async function parent(values) {
     } catch (error) {
       failure = error;
     } finally {
-      if (!(await scratchRemove(root))) status = 1;
+      if (!(await scratchRemove(root, home))) status = 1;
     }
   } finally {
     process.off('SIGINT', onSignal);
