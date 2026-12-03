@@ -36,16 +36,17 @@
 // The worker writes the raw transcripts to a stage folder in the scratch root. After each session, it checks the
 // transcripts of the kind with the transcript shape check of score.mjs, and a problem stops the script with exit 1,
 // the kind, the transcript, and the problem. After the worker ends, the parent prints the redact.mjs options as one
-// JSON array on the line `redact: [...]`, redacts each staged transcript into the scratch root with redact.mjs and
-// these options, and checks each redacted copy with the record check of its kind and the path check of
-// fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the script with exit 1 and
-// the kind. Only when every kind passes does the parent copy the raw transcripts to `--out`; when that copy fails, it
-// removes the entries that it wrote and names each one that it could not remove. `--out` gets only the raw
-// transcripts; redact each with redact.mjs and the `redact:` options before it becomes a
+// JSON array on the line `redact: [...]`; then capture-flow.mjs (finishCapture) redacts each staged transcript into the
+// scratch root with redact.mjs and these options, and checks each redacted copy with the record check of its kind and
+// the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the script
+// with exit 1 and the kind. Only when every kind passes does the parent copy the raw transcripts to `--out`; when that
+// copy fails, it removes the entries that it wrote and names each one that it could not remove. `--out` gets only the
+// raw transcripts; redact each with redact.mjs and the `redact:` options before it becomes a
 // fixture. A startup command of omp (the plugin link and the omp calls of `prepare.mjs`) that does not end within
-// STARTUP_TIMEOUT_MS stops the script with the command. A SIGINT or SIGTERM stops the worker and each process that it
-// started. The script removes the scratch root at the end, also after a stop; the removal runs in its own session,
-// and the signal handlers stay until it ends.
+// STARTUP_TIMEOUT_MS stops the script with the command. A SIGINT or SIGTERM ends the control pipe of the worker (its
+// stdin): the worker then exits, and the end of its PID namespace ends each process that it started. The script
+// removes the scratch root at the end, also after a stop; the removal runs in its own session, and the signal
+// handlers stay until it ends.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -67,6 +68,7 @@ import {
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
+import { createStop, finishCapture } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -80,9 +82,8 @@ const CONFIG_DIR_NAME = '.omp-capture';
 const EFFORTS = ['low', 'medium', 'high'];
 const FAILING = new Set([MODELS.failA, MODELS.failB]);
 const COMMAND_TIMEOUT_MS = 180_000;
-// The deadline of each startup command of omp, and the time that a stopped worker group gets before SIGKILL.
+// The deadline of each startup command of omp.
 const STARTUP_TIMEOUT_MS = 120_000;
-const STOP_GRACE_MS = 5_000;
 // The folder of the scratch root that the worker writes the transcripts to before the parent copies them to `--out`,
 // and the folder of their redacted copies.
 const STAGE_DIR = 'out';
@@ -146,21 +147,12 @@ function scratchRemove(root) {
   return promise;
 }
 
-/** Sends `signal` to the process group `pid`; a group that has ended gets nothing. */
-function signalGroup(pid, signal) {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
-  }
-}
-
 /**
- * Runs the worker under bubblewrap in its own process group and PID namespace and returns its exit status. `stops`
- * gets a function that stops the group: SIGTERM, then SIGKILL after STOP_GRACE_MS. When the worker ends, its remaining
- * processes get SIGKILL. The end of the namespace also ends each process that left the group, such as a daemon of omp.
+ * Runs the worker under bubblewrap in its own PID namespace and returns its exit status. The stdin of bubblewrap is
+ * the control pipe of the worker: a stop of `stop` ends it, and the worker exits at its end. The end of the namespace
+ * then ends each process that the worker started, also one in its own session, such as a daemon of omp.
  */
-function runWorker({ bwrap, omp, out, root }, stops) {
+function runWorker({ bwrap, omp, out, root }, stop) {
   const parentNet = fs.readlinkSync('/proc/self/ns/net');
   const argv = [
     '--die-with-parent',
@@ -187,33 +179,20 @@ function runWorker({ bwrap, omp, out, root }, stops) {
     parentNet,
   ];
   const { promise, resolve } = Promise.withResolvers();
-  // Its own process group, so a stop reaches the worker and each process that it started. A process group that is
-  // not in the foreground cannot read the terminal, so the worker gets no stdin.
-  const child = spawn(bwrap, argv, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+  const child = spawn(bwrap, argv, { stdio: ['pipe', 'inherit', 'inherit'] });
+  // A worker that has already ended closed its end of the pipe; ending the pipe then fails, which changes nothing.
+  child.stdin.on('error', () => {});
   child.on('error', (error) => {
     console.error(`capture: ${bwrap} did not start: ${error.message}`);
     resolve(1);
   });
-  if (child.pid !== undefined) {
-    const { pid } = child;
-    stops.push(() => {
-      signalGroup(pid, 'SIGTERM');
-      setTimeout(() => signalGroup(pid, 'SIGKILL'), STOP_GRACE_MS).unref();
-    });
-    child.on('close', (code) => {
-      signalGroup(pid, 'SIGKILL');
-      resolve(code ?? 1);
-    });
-  }
+  child.on('close', (code) => resolve(code ?? 1));
+  stop.stopped.then(() => child.stdin.end());
   return promise;
 }
 
-/**
- * Redacts each staged transcript of `stage` into the folder `redacted` with redact.mjs and the options `options`
- * (and `--keep-reply` for a probe), and stops with the kind when a redaction fails, or a redacted copy misses a record
- * of its kind or has a path outside the fixed roots.
- */
-function checkRedacted(stage, redacted, options) {
+/** Stops when the staged transcripts of `stage` are not the transcripts of FIXTURE_KINDS. */
+function checkStaged(stage) {
   const staged = fs
     .readdirSync(stage, { recursive: true })
     .map(String)
@@ -223,19 +202,37 @@ function checkRedacted(stage, redacted, options) {
   if (staged.join('\n') !== expected.join('\n')) {
     fail(`the staged transcripts are ${staged.join(', ')}, not ${expected.join(', ')}`);
   }
-  for (const [name, kind] of Object.entries(FIXTURE_KINDS)) {
+}
+
+/**
+ * The seams of finishCapture for the staged transcripts of `stage`: `redact` redacts a transcript into the folder
+ * `redacted` with redact.mjs and the options `options` (and `--keep-reply` for a probe), `validate` stops with the kind
+ * when a redacted copy misses a record of its kind or has a path outside the fixed roots, and `publish` copies the
+ * staged files to `outDir`.
+ */
+function captureSeams(stage, redacted, outDir, options) {
+  const redact = (name) => {
+    const kind = FIXTURE_KINDS[name];
     const target = path.join(redacted, name);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const args = [REDACT, path.join(stage, name), target, ...options];
     if (kind === 'probe') args.push('--keep-reply');
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: STARTUP_TIMEOUT_MS, killSignal: 'SIGKILL' });
-    if (result.status !== 0) {
-      fail(`${kind}: redact.mjs could not redact ${name}: ${(result.stderr || String(result.error ?? '')).trim()}`);
-    }
-    const text = fs.readFileSync(target, 'utf8');
+    const done =
+      result.status === 0
+        ? Promise.resolve(0)
+        : Promise.reject(
+            new CaptureError(`${kind}: redact.mjs could not redact ${name}: ${(result.stderr || String(result.error ?? '')).trim()}`),
+          );
+    return { done, closeControl: () => {} };
+  };
+  const readCopy = (name) => fs.promises.readFile(path.join(redacted, name), 'utf8');
+  const validate = (name, text) => {
+    const kind = FIXTURE_KINDS[name];
     const problems = [...recordProblems(kind, jsonlRecords(text)), ...pathRootProblems(text)];
     if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
-  }
+  };
+  return { redact, readCopy, validate, publish: () => publish(stage, outDir) };
 }
 
 /**
@@ -294,13 +291,11 @@ async function parent(values) {
   if (fs.readdirSync(outDir).length > 0) fail(`--out ${outDir} is not empty`);
   // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the
   // number of the signal. The handlers stay until the removal ends, so a later signal does not stop the cleanup.
-  const stops = [];
-  let stopSignal = null;
+  const stop = createStop();
   const onSignal = (signal) => {
-    if (stopSignal !== null) return;
-    stopSignal = signal;
+    if (stop.signal !== null) return;
     console.error(`capture: ${signal}: stopping the worker`);
-    for (const stop of stops) stop();
+    stop.raise(signal);
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
@@ -310,13 +305,14 @@ async function parent(values) {
     try {
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });
-      if (stopSignal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stops);
-      if (stopSignal === null && status === 0) {
+      if (stop.signal === null) status = await runWorker({ bwrap, omp: path.resolve(omp), out: stage, root }, stop);
+      if (stop.signal === null && status === 0) {
         // Each element is one argument of redact.mjs.
         const options = ['--checkout', CHECKOUT, '--scratch', root];
         console.log(`redact: ${JSON.stringify(options)}`);
-        checkRedacted(stage, path.join(root, REDACTED_DIR), options);
-        publish(stage, outDir);
+        checkStaged(stage);
+        const seams = captureSeams(stage, path.join(root, REDACTED_DIR), outDir, options);
+        status = await finishCapture({ names: Object.keys(FIXTURE_KINDS), stop, ...seams });
       }
     } finally {
       if (!(await scratchRemove(root))) status = 1;
@@ -325,7 +321,7 @@ async function parent(values) {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }
-  return stopSignal === null ? status : 128 + os.constants.signals[stopSignal];
+  return stop.signal === null ? status : 128 + os.constants.signals[stop.signal];
 }
 
 // ---------- worker: isolation checks ----------
@@ -581,6 +577,12 @@ async function worker(values) {
   const omp = values.omp;
   const out = values.out;
   const root = values.root;
+  // The parent stops the capture by ending the control pipe, the stdin of the worker.
+  process.stdin.on('end', () => {
+    console.error('capture: the control pipe of the worker closed: stopping');
+    process.exit(1);
+  });
+  process.stdin.resume();
   checkNetwork(values['parent-net']);
   checkReadOnlyCheckout();
 
@@ -912,3 +914,5 @@ try {
   console.error(`capture: ${error.message}`);
   process.exitCode = 1;
 }
+// The worker reads its control pipe until the pipe ends, so it exits here.
+if (process.argv.includes('--worker')) process.exit();
