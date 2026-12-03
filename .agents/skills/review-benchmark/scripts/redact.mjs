@@ -42,7 +42,6 @@ import {
   mapOtherText,
   PATH_KEYS,
   proseFolderPattern,
-  QUOTED_PATH,
   visitStrings,
 } from './fixture-records.mjs';
 
@@ -92,7 +91,7 @@ const TIER_KEY = 'serviceTier';
 // The text of these fields keeps only the paths under a moved root that it names (see rootPaths): score.mjs finds
 // the plugin roots and the agent files in the system prompt, and the case folder in the task.
 const PATH_TEXT_KEYS = new Set(['systemPrompt', 'task']);
-// A bare path in other text, which ends at white space or a bracket; a quoted path is QUOTED_PATH.
+// A bare path in other text, which ends at white space or a bracket; mapOtherText finds the quoted paths.
 const BARE_PATH = /(?:^|[\s(<[])(\/[^\s`'"()<>[\]]+)/g;
 
 function fail(message) {
@@ -141,11 +140,20 @@ const moveString = (text, roots, pathSource) =>
   pathSource && isCompletePath(text) ? moveCompletePath(text, roots) : moveText(text, roots);
 
 // The paths under a root of `roots` that `text` names, each once, in backticks on a line of its own, and moved. A
-// quoted path is whole; a bare path loses its trailing sentence punctuation. score.mjs reads a path in backticks as one
-// path, also with a space, and a path at the start of a line as a path of the task.
+// quoted path is whole; a bare path, found only outside the quoted paths, loses its trailing sentence punctuation.
+// score.mjs reads a path in backticks as one path, also with a space, and a path at the start of a line as a path of
+// the task.
 function rootPaths(text, roots) {
-  const quoted = [...text.matchAll(QUOTED_PATH)].map(([, found]) => found);
-  const bare = [...text.matchAll(BARE_PATH)].map(([, found]) => found.replace(/[.,;:!?]+$/, ''));
+  const quoted = [];
+  // The text with each quoted path blanked out, so that no bare path starts inside one.
+  const prose = mapOtherText(text, {
+    prose: (part) => part,
+    quoted: (found) => {
+      quoted.push(found);
+      return ' '.repeat(found.length);
+    },
+  });
+  const bare = [...prose.matchAll(BARE_PATH)].map(([, found]) => found.replace(/[.,;:!?]+$/, ''));
   const paths = [...quoted, ...bare].filter((found) => completePathFolder(found, roots.fixed.keys()) !== undefined);
   return [...new Set(paths)].map((found) => `\`${moveCompletePath(found, roots)}\``).join('\n');
 }
@@ -173,18 +181,19 @@ function leftRoot(records, roots) {
 const urlsOf = (text) => (text.match(/https?:\/\/[^\s<>()[\]{}"'`]+/g) ?? []).join('\n');
 
 // A copy of `value` with the redaction rules: `key` is the key of the value in its parent, `roots` are the moved
-// roots (see movedRoots), and `context` tells how to treat the text of a message content part.
-function redactValue(value, key, roots, context) {
+// roots (see movedRoots), `context` tells how to treat the text of a message content part, and `listItem` is true for
+// an item of a list, whose string is a complete path when it starts with `/` or `file:///` (see PATH_KEYS).
+function redactValue(value, key, roots, context, listItem = false) {
   if (key === TIER_KEY) return structuredClone(value);
   if (Array.isArray(value)) {
     if (KEPT_STRING_LISTS.has(key)) return value.map((item) => (typeof item === 'string' ? moveString(item, roots, true) : item));
     if (PATH_TEXT_KEYS.has(key)) return value.map((item) => (typeof item === 'string' ? rootPaths(item, roots) : item));
-    return value.map((item) => redactValue(item, key, roots, context));
+    return value.map((item) => redactValue(item, key, roots, context, true));
   }
   if (value !== null && typeof value === 'object') return redactObject(value, roots, context);
   if (typeof value !== 'string') return value;
   if (PATH_TEXT_KEYS.has(key)) return rootPaths(value, roots);
-  if (KEPT_STRING_KEYS.has(key)) return moveString(value, roots, PATH_KEYS.has(key));
+  if (KEPT_STRING_KEYS.has(key)) return moveString(value, roots, listItem || PATH_KEYS.has(key));
   return REDACTED;
 }
 

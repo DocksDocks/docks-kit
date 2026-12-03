@@ -154,6 +154,16 @@ test('the path check names a home folder and a path outside the fixed roots', ()
   ]);
 });
 
+test('the path check reads a quoted file URI and a quoted path with an apostrophe as complete paths', () => {
+  assert.deepEqual(pathRootProblems('{"text":"see \\"file:///fixture-home/checkout\\""}'), []);
+  assert.deepEqual(pathRootProblems('{"text":"see \\"file:///fixture-home/checkout!\\""}'), [
+    'the paths under /fixture-home/checkout!, not the checkout or the scratch root',
+  ]);
+  assert.deepEqual(pathRootProblems('{"text":"see \\"/fixture-home/checkout\'old/a\\""}'), [
+    "the paths under /fixture-home/checkout'old, not the checkout or the scratch root",
+  ]);
+});
+
 test('each fixture has the records of its kind that capture.mjs checks', () => {
   assert.deepEqual(Object.keys(FIXTURE_KINDS).sort(), fixtureFiles());
   for (const [file, kind] of Object.entries(FIXTURE_KINDS)) {

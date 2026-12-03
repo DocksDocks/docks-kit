@@ -48,17 +48,19 @@ export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
 // Where a folder ends in the text of a transcript, the one rule of the root moves and the residual check of redact.mjs
 // and of pathRootProblems. A string is one of three sources:
 // - a complete path: a value of PATH_KEYS or a list item that starts with `/` or `file:///`, or a quoted path
-//   (QUOTED_PATH) in other text. It names a folder only as the folder or a `<folder>/` prefix, after an optional
-//   `file://` (completePathFolder);
+//   (QUOTED_PATH, also a quoted `file:///` URI) in other text. It names a folder only as the folder or a `<folder>/`
+//   prefix, after an optional `file://` (completePathFolder);
 // - other text, outside its quoted paths: a folder counts when no path character or `/` comes before it (`file://`
 //   counts as a start) and `/` or PATH_END comes after it (proseFolderPattern);
 // - a key: other text.
+// mapOtherText is the one scanner that splits other text into its quoted paths and the prose between them.
 export const PATH_KEYS = new Set(['cwd', 'path', 'resolvedPath', 'value']);
 // The end of a folder in other text: an optional `.`, `!`, or `?`, then white space, a quote, a backtick, a bracket,
 // `,`, `;`, `:`, `=`, a backslash, or the end of the text. A regular expression source, for a lookahead.
 export const PATH_END = String.raw`[.!?]?(?:[\s'"\x60()[\]{}<>,;:=\\]|$)`;
-// A path in backticks or quotes in other text, which can hold a space.
-export const QUOTED_PATH = /[`'"](\/[^`'"\n]+)[`'"]/g;
+// A path in backticks or quotes in other text: a `/` or `file:///` path up to the delimiter that opened it, on one
+// line; it can hold a space and the other delimiters. The groups are the delimiter and the path.
+export const QUOTED_PATH = /([`'"])((?:file:\/\/)?\/(?:(?!\1)[^\n])*)\1/g;
 // A character that continues a file name.
 const PATH_CHAR = String.raw`[\w.~+@-]`;
 const FILE_URI = 'file://';
@@ -88,8 +90,8 @@ export function mapOtherText(text, { prose, quoted }) {
   let result = '';
   let last = 0;
   for (const match of text.matchAll(QUOTED_PATH)) {
-    const [whole, found] = match;
-    result += `${prose(text.slice(last, match.index))}${whole[0]}${quoted(found)}${whole.at(-1)}`;
+    const [whole, delimiter, found] = match;
+    result += `${prose(text.slice(last, match.index))}${delimiter}${quoted(found)}${delimiter}`;
     last = match.index + whole.length;
   }
   return result + prose(text.slice(last));
@@ -153,8 +155,8 @@ const toolCalls = (entries) =>
 // read of WIDE_FILE records the column cut, the read of LONG_FILE records a cut at the byte limit (`truncatedBy:
 // "bytes"`), and the read of END_FILE records a cut; each cut has a shown range. The read call that the byte-cut result
 // answers (matched by call id) has an `arguments.path` under FIXTURE_SCRATCH whose file part, before a `:` line
-// selector, is LONG_FILE; this holds for a redacted transcript, whose paths are under the fixed roots. Only `read`
-// calls count.
+// selector, is LONG_FILE; this holds for a redacted transcript, whose paths are under the fixed roots. The skill reads
+// and the call of the byte cut count only as `read` calls; the column and end cuts are checked by their results.
 function codeReviewerProblems(entries) {
   const problems = [];
   const calls = toolCalls(entries).filter((part) => part.name === 'read');
@@ -271,12 +273,12 @@ export const jsonlRecords = (text) =>
     .map((line) => JSON.parse(line));
 
 /**
- * The path problems of the redacted fixture text `text`, a JSONL text: a home folder that redact.mjs did not move
- * (`/home/` or `/Users/`), and a path under FIXTURE_HOME that is not FIXTURE_CHECKOUT or FIXTURE_SCRATCH or under one
- * of them, where a folder ends by the rule of the source of its string (see PATH_KEYS). A problem names FIXTURE_HOME
- * and the next component. An empty list when it has none.
+ * The path problems of the redacted fixture text `text`, a JSONL text, with its parsed records `records`: a home folder
+ * that redact.mjs did not move (`/home/` or `/Users/`), and a path under FIXTURE_HOME that is not FIXTURE_CHECKOUT or
+ * FIXTURE_SCRATCH or under one of them, where a folder ends by the rule of the source of its string (see PATH_KEYS). A
+ * problem names FIXTURE_HOME and the next component. An empty list when it has none.
  */
-export function pathRootProblems(text) {
+export function pathRootProblems(text, records = jsonlRecords(text)) {
   const problems = [];
   if (/\/home\/|\/Users\//.test(text)) problems.push('a home folder that redact.mjs did not move');
   const fixed = [FIXTURE_CHECKOUT, FIXTURE_SCRATCH];
@@ -297,7 +299,7 @@ export function pathRootProblems(text) {
     }
     return part;
   };
-  for (const record of jsonlRecords(text)) {
+  for (const record of records) {
     visitStrings(record, (string, complete) => {
       if (complete) completePath(string);
       else mapOtherText(string, { prose: otherText, quoted: (found) => (completePath(found), found) });

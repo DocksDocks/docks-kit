@@ -41,14 +41,16 @@
 // manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
 // and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
 // script with exit 1 and the kind. Only when every kind passes does the parent copy the six raw transcripts that it
-// checked to `--out`, and no other staged file; when that copy fails, it removes the entries that it wrote and names
-// each one that it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
+// checked to `--out`, and no other staged file. It makes each folder below `--out` itself, so an entry that another
+// writer adds stops the copy; when that copy fails, it removes only the entries that it wrote and names each one that
+// it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
 // `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
-// each process that it started. After a stop, the script writes nothing to `--out`. Two limits remain: a startup
+// each process that it started. A stop before the copy to `--out` starts leaves `--out` empty; the copy itself is not
+// stopped, so an exit with 128 plus a signal number does not prove that `--out` is empty. Two limits remain: a startup
 // command that stalls, such as a Git command of `prepare.mjs`, delays the end of the worker until it ends, and the
 // removal of the scratch root can start while a sandbox process still ends. The script removes the scratch root at
 // the end, also after a stop; the removal runs in its own session, and the signal handlers stay until it ends. When
@@ -257,7 +259,8 @@ function captureSeams(stage, redacted, outDir, options) {
   const readCopy = (name) => fs.promises.readFile(path.join(redacted, name), 'utf8');
   const validate = (name, text) => {
     const kind = FIXTURE_KINDS[name];
-    const problems = [...recordProblems(kind, jsonlRecords(text)), ...pathRootProblems(text)];
+    const records = jsonlRecords(text);
+    const problems = [...recordProblems(kind, records), ...pathRootProblems(text, records)];
     if (problems.length) fail(`${kind}: the redacted copy of ${name} has ${problems.join('; ')}`);
   };
   return { redact, readCopy, validate, publish: (names) => publish(stage, outDir, names) };
@@ -265,19 +268,23 @@ function captureSeams(stage, redacted, outDir, options) {
 
 /**
  * Copies the transcripts `names` of `stage` to the empty folder `outDir`, and makes each parent folder that a name
- * needs, such as `PinRaise194`. When a copy fails, it tries to remove each file and folder that it wrote, counts one
- * that is already gone as removed, and stops with the entries that it could not remove.
+ * needs, such as `PinRaise194`. It makes each parent folder itself and fails on an entry that is already there, so a
+ * copy goes only into `outDir` and the folders that this run made, never through a folder or a link that another
+ * writer added. When a copy fails, it tries to remove each file and folder that it wrote, counts one that is already
+ * gone as removed, and stops with the entries that it could not remove.
  */
 function publish(stage, outDir, names) {
   const written = [];
+  const made = new Set([outDir]);
   try {
     for (const name of names) {
       const target = path.join(outDir, name);
-      // The missing parent folders of the target, the outermost first.
+      // The parent folders of the target that this run has not made, the outermost first.
       const parents = [];
-      for (let dir = path.dirname(target); dir !== outDir && !fs.existsSync(dir); dir = path.dirname(dir)) parents.unshift(dir);
+      for (let dir = path.dirname(target); !made.has(dir); dir = path.dirname(dir)) parents.unshift(dir);
       for (const dir of parents) {
         fs.mkdirSync(dir);
+        made.add(dir);
         written.push(dir);
       }
       try {
@@ -334,6 +341,9 @@ async function parent(values) {
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   let status = 1;
+  // A failure after the scratch root exists waits for its removal, so that a stop during the removal still decides the
+  // status.
+  let failure;
   try {
     const root = scratchNew();
     try {
@@ -348,6 +358,8 @@ async function parent(values) {
         const seams = captureSeams(stage, path.join(root, REDACTED_DIR), outDir, options);
         status = await finishCapture({ names: Object.keys(FIXTURE_KINDS), stop, ...seams });
       }
+    } catch (error) {
+      failure = error;
     } finally {
       if (!(await scratchRemove(root))) status = 1;
     }
@@ -355,10 +367,13 @@ async function parent(values) {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }
-  const code = stop.signal === null ? status : 128 + os.constants.signals[stop.signal];
-  // A read or a redaction that a stop left pending keeps Bun alive.
-  if (stop.signal !== null) process.exit(code);
-  return code;
+  if (stop.signal !== null) {
+    if (failure !== undefined) console.error(failure instanceof CaptureError ? `capture: ${failure.message}` : failure);
+    // A read or a redaction that a stop left pending keeps Bun alive.
+    process.exit(128 + os.constants.signals[stop.signal]);
+  }
+  if (failure !== undefined) throw failure;
+  return status;
 }
 
 // ---------- worker: isolation checks ----------
