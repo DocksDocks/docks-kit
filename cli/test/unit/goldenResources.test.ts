@@ -1,6 +1,6 @@
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -324,6 +324,12 @@ describe("golden temporary resources", () => {
   it("rejects unknown stub override names", () => {
     expect(() => makeStubDir({ claud: "exit 0" })).toThrow(
       "Unknown golden stub override(s): claud",
+    );
+  });
+
+  it("refuses a stub folder whose path holds the PATH delimiter", () => {
+    expect(() => makeStubDir({}, { dir: join("/golden-test-tmp", `stubs${delimiter}x`) })).toThrow(
+      "holds the PATH delimiter",
     );
   });
 
