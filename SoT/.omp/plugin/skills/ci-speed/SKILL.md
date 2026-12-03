@@ -4,8 +4,8 @@ description: "Use when CI or test runs are slow or costly, or a pull request nee
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "0ec91af5dfa5ff47010d3cfa1b0f4283c076b0e99782bcd2f0e8bdaffd85f135"
+  updated: "2026-12-03"
+  content_hash: "6256fece2f3a9435b0d486e5b0ecf63768e22ab82fbb9448946dc6e3e41f0f18"
 ---
 
 # CI Speed

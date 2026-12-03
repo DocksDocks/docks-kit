@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
+
+### Fixed
+
+- ci-speed, Re-runs of failed jobs: a failed job is eligible for a re-run only
+  when GitHub's job record shows that no runner was assigned. A job that got a
+  runner, also one that lost it, takes the new-request path. The verifier
+  applies the same rule and prints the class of each failed job.
+- The verifier reads only attempts that exist, and in both modes requires that
+  the triggering actor of attempt 1 is the ready actor.
+- `measure.md`: a run counts only when every job of a complete read converts
+  to times; a failed `gh run list` read is reported; the recipes name `jq`.
+- The yolo skill Landing links the re-run procedure instead of repeating it.
+
 ## 2026-12-02 - docks-kit 0.33.5: a credential-free omp qualification gate
 
 ### Added

@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-02"
-  content_hash: "3de80cbd7bfb5204e8a9ed8afaf3bfdf6e69479195424656e9e2b9a1248846f2"
+  updated: "2026-12-03"
+  content_hash: "8a1f36aeed9fc3fa8c563cbf5521fc43ea37dbe7fde540feab0ebcb942cdd5c9"
 ---
 
 # Yolo
@@ -237,21 +237,13 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
 
 - Create new pull requests with `gh pr create --draft` in step 5. For an
   existing ready pull request, reuse a verified passing or active run for the
-  same reviewed head and base. Reuse a run that a later attempt recovered only
-  when the opt-in checks of [Verify a gate
-  result](../ci-speed/references/github-actions.md#verify-a-gate-result) pass.
-  If a fresh request is needed, convert it to a draft with
-  `gh pr ready <url> --undo` before updating or repairing it.
-- After the code pass lands, verify the remote head and current base still
-  match the reviewed commits. If either changed, update and review again. With
-  push access, run `gh pr ready <url>` on the verified draft to request CI. Do
-  this before waiting, including after a repair. Do not rerun jobs of an older
-  candidate. When the repository's landing rules allow it, use the contract's
-  infrastructure re-run instead of a new request, with the [re-run
-  procedure](../ci-speed/references/github-actions.md#re-runs-of-failed-jobs):
-  record the failed jobs and the `run_attempt`, then run
-  `gh run rerun --job <databaseId>` for one job or
-  `gh run rerun <run-id> --failed` for several.
+  same reviewed head and base. If a fresh request is needed, convert it to a
+  draft with `gh pr ready <url> --undo` before updating or repairing it.
+- After the code pass lands, verify that the remote head and the current base
+  still match the reviewed commits; if either changed, update and review
+  again. With push access, run `gh pr ready <url>` on the verified draft to
+  request CI before waiting, also after a repair. Never rerun an older
+  candidate; the current one can take the [infrastructure re-run](../ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
 - Wait for the required run on that candidate and verify its result before
   asking to merge. If the request fails or the required check never appears,
   leave the PR open. A local pass or a diagnostic workflow cannot replace it.

@@ -27,7 +27,8 @@ Other install paths include global `bun add -g docks-kit`, the POSIX curl
 installer, and the Windows PowerShell installer. See `./docks-kit docs install`.
 
 Every install requires Bun. An npm-global install needs npm.
-`jq` is optional doctor/test tooling. `curl` is needed only to download Bun's
+`jq` is optional doctor tooling; the unit tests need it on Linux and macOS.
+`curl` is needed only to download Bun's
 upstream installer when Bun is absent: by the POSIX launcher and installer, and
 by sync's Bun bootstrap. The Windows launcher and installer use
 Invoke-WebRequest.
@@ -63,17 +64,21 @@ requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
 If the head or base changes, or the run fails, convert the PR back to draft
 (`gh pr ready <pr> --undo`). Repeat the update, review and request. A failed or
 timed-out step of the candidate and a failed `request` job always take this
-path. The one exception is a run whose failed jobs all got no runner or lost
-their runner, with no failed step of the candidate; **Full CI**, which checks
-out no code and only reads their failed results, does not count. Those jobs can run
-again on the same run while the head and base match the review. `AGENTS.md`
-(Landing changes) has the full rule.
+path. The one exception is a run whose failed jobs all got no runner, as
+GitHub's job record shows; **Full CI**, which checks out no code and only
+reads their failed results, does not count when a producer failed in the same
+attempt. Those jobs can run again on the
+same run while the head and base match the review. `AGENTS.md`
+(Landing changes) has the full rule. The eligibility evidence follows
+[Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
 After the run completes, save the attempt number and the `databaseId` of each
 job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
 with `gh run rerun --job <databaseId>`, or several jobs with
 `gh run rerun <run-id> --failed`, which re-runs every failed job. A rejected
 request leaves the attempt number unchanged. Wait until a higher attempt
-finishes; when it left a leg out, re-run that leg with `--job` and its saved ID.
+finishes; when it left a leg out, re-run that leg with `--job` and its saved
+ID only when a complete job read of that attempt shows that every failed job
+still qualifies.
 A re-run carries forward the result of each job that it does not select from
 the previous attempt, and **Full CI** accepts only `success`. So verify that
 the triggering actor of every attempt has push access. **Re-run all jobs** runs
