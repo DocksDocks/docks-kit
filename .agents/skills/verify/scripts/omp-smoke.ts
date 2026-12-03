@@ -55,6 +55,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -101,7 +102,15 @@ import {
   type SessionRegistryChecks,
   sessionRegistryChecks,
 } from "./smokeScan.ts";
-import { writeLauncherScript } from "./smokeLauncher.ts";
+import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
+import {
+  removalOperands,
+  SCRATCH_NEW_CALL,
+  SCRATCH_REMOVE_CALL,
+  ScratchToolScript,
+  TIDY_REPORT_CALL,
+  writePrintedPathLauncher,
+} from "./smokeScratchTools.ts";
 import {
   type Deferred,
   expectTalkOffered,
@@ -633,6 +642,11 @@ interface Script {
    * request that it accepts gets the final scan. Without it, every plain or text answer does.
    */
   final?: ((request: JsonObject) => boolean) | undefined;
+  /**
+   * When it returns true after a scripted answer, the fake model answers that request with HTTP 503 in place of
+   * the answer, so omp sends the request again.
+   */
+  retry?: (() => boolean) | undefined;
 }
 
 function sseChunk(model: Json, choice: JsonObject, extra: JsonObject = {}): string {
@@ -681,12 +695,22 @@ function startFakeModel(requests: JsonObject[], script: Script): Promise<Server>
       const model = parsed["model"] ?? null;
       const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
       if (parsed["stream"] === true) {
-        res.writeHead(200, { "content-type": "text/event-stream" });
+        // A session without `retry` keeps the connection open with its headers while a turn waits.
+        const retry = script.retry;
+        if (retry === undefined) res.writeHead(200, { "content-type": "text/event-stream" });
         void scriptedAnswer(script, parsed)
           .catch((): Answer => PLAIN_ANSWER)
           .then((answer) => {
             // Cleanup closes the connection of a turn that still waits.
             if (res.destroyed) return;
+            if (retry !== undefined) {
+              if (retry()) {
+                res.writeHead(503, { "content-type": "application/json" });
+                res.end(JSON.stringify({ error: { message: "omp-smoke: send the request again" } }));
+                return;
+              }
+              res.writeHead(200, { "content-type": "text/event-stream" });
+            }
             if (typeof answer !== "string") {
               const toolCalls = answer.map((call, index) => ({
                 index,
@@ -1904,6 +1928,10 @@ interface SessionOptions {
   readonly final?: (request: JsonObject) => boolean;
   readonly mode?: string;
   readonly extraArgv?: readonly string[];
+  /** Variables that replace those of the hooks environment for this session, such as `PATH`. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** `Script.retry` for this session. */
+  readonly retry?: () => boolean;
 }
 
 interface SessionResult {
@@ -1962,12 +1990,17 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   const stateRoot = run.isolation.stateHome;
   const session = async (
     name: string,
-    { turns, final, mode, extraArgv = [] }: SessionOptions,
+    { turns, final, mode, extraArgv = [], env: sessionEnv = {}, retry }: SessionOptions,
   ): Promise<SessionResult> => {
-    const env: Record<string, string> = { ...gitEnv, XDG_STATE_HOME: join(stateRoot, name) };
+    const env: Record<string, string> = {
+      ...gitEnv,
+      XDG_STATE_HOME: join(stateRoot, name),
+      ...sessionEnv,
+    };
     if (mode !== undefined) env["DOCKS_VERIFY_GATE"] = mode;
     run.script.turns = turns;
     run.script.final = final;
+    run.script.retry = retry;
     const registry = printSessionRegistry(run, name, repoDir);
     const result = await run.omp(
       [
@@ -1989,6 +2022,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     );
     run.script.turns = [];
     run.script.final = undefined;
+    run.script.retry = undefined;
     const registryProblem = await registry.problem();
     if (registryProblem) registryProblems.push(registryProblem);
     if (result.code !== 0)
@@ -2246,52 +2280,84 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 
   // Hygiene tools: the model calls scratch_new, tidy_report, and scratch_remove through the host, so omp
   // validates each argument against the registered schema and runs the tool with the docks-kit on PATH.
-  // The scratch folder lives in the scratch home. The second turn checks the path that the first call
-  // printed: it must be a new directory whose canonical path is strictly inside the fixture scratch root.
-  // Only such a folder is recorded, so the third turn never sends another path to scratch_remove.
+  // The scratch folder lives in the scratch home. One driver runs every scratch tool session: it passes the
+  // turns of a new `ScratchToolScript` to `session` and returns what the checks read. The checks below read
+  // the canonical target of the folder, which the tool results name. Only two inputs vary: `printedBin` puts a
+  // stand-in `docks-kit` first on PATH, and `recheck` moves the folder away after the first passed check and
+  // answers that request with HTTP 503, so omp sends it again.
   const scratchRoot = join(realpathSync(run.isolation.home), ".cache", "docks-kit", "scratch");
-  const scratchBefore = new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []);
-  /** The canonical fixture folder that `printed` names, or the reason that it is not one. */
-  const fixtureFolder = (printed: string | undefined): { folder: string } | { problem: string } => {
-    if (printed === undefined || !isAbsolute(printed))
-      return { problem: `the result ${short(printed ?? "")} is not an absolute path` };
-    let canonical: string;
-    try {
-      canonical = realpathSync(printed);
-      if (!statSync(canonical).isDirectory()) return { problem: `${printed} is not a directory` };
-    } catch {
-      return { problem: `${printed} does not exist after the call` };
-    }
-    if (!canonical.startsWith(`${scratchRoot}${sep}`))
-      return { problem: `${canonical} is not strictly inside ${scratchRoot}` };
-    const entry = canonical.slice(scratchRoot.length + 1).split(sep)[0] ?? "";
-    if (scratchBefore.has(entry))
-      return { problem: `${canonical} was in the scratch root before the call` };
-    return { folder: canonical };
+  const scratchSession = async (
+    name: string,
+    inputs: { readonly printedBin?: string; readonly recheck?: boolean } = {},
+  ) => {
+    const script = new ScratchToolScript(
+      scratchRoot,
+      new Set(existsSync(scratchRoot) ? readdirSync(scratchRoot) : []),
+    );
+    const [create, report, remove] = script.turns();
+    if (create === undefined || typeof report !== "function" || typeof remove !== "function")
+      throw new Error("the scratch tool script has no second and third turn that read the request");
+    let reportRequests = 0;
+    let moved = false;
+    let answerWith503 = false;
+    // The removal turn ran after the second turn had answered a repeated request.
+    let removalAfterRepeat = false;
+    const from = run.requests.length;
+    const { messages } = await session(name, {
+      turns: [
+        create,
+        (request) => {
+          reportRequests += 1;
+          const calls = report(request);
+          const checked = script.created;
+          if (inputs.recheck === true && !moved && "target" in checked) {
+            renameSync(checked.target, `${checked.target}-moved`);
+            moved = true;
+            answerWith503 = true;
+          }
+          return calls;
+        },
+        (request) => {
+          if (reportRequests >= 2) removalAfterRepeat = true;
+          return remove(request);
+        },
+      ],
+      ...(inputs.printedBin === undefined
+        ? {}
+        : { env: { PATH: `${inputs.printedBin}${delimiter}${run.env["PATH"] ?? ""}` } }),
+      ...(inputs.recheck === true
+        ? {
+            retry: () => {
+              const once = answerWith503;
+              answerWith503 = false;
+              return once;
+            },
+          }
+        : {}),
+    });
+    const removals = removalOperands(run.requests.slice(from));
+    return {
+      created: script.created,
+      messages,
+      removals,
+      reportRequests,
+      requests: run.requests.length - from,
+      moved,
+      removalAfterRepeat,
+    };
   };
-  let createdFolder: string | undefined;
-  let createdProblem = "the session made no request after the scratch_new call";
-  const tools = await session("hygiene-tools", {
-    turns: [
-      [{ id: "tool-scratch-new", name: "scratch_new", arguments: { label: "smoke" } }],
-      (request) => {
-        const found = fixtureFolder(toolResultText(request, "tool-scratch-new")?.trim());
-        if ("folder" in found) createdFolder = found.folder;
-        createdProblem = "problem" in found ? found.problem : "";
-        return [{ id: "tool-tidy-report", name: "tidy_report", arguments: {} }];
-      },
-      () =>
-        createdFolder === undefined
-          ? []
-          : [{ id: "tool-scratch-remove", name: "scratch_remove", arguments: { paths: [createdFolder] } }],
-    ],
-  });
-  const created = callOutcome(tools.messages, "tool-scratch-new");
+  const tools = await scratchSession("hygiene-tools");
+  const createdFolder = "target" in tools.created ? tools.created.target : undefined;
+  const created = callOutcome(tools.messages, SCRATCH_NEW_CALL);
   if (!created) check("hygiene-tool-scratch-new", "no tool result in the event stream");
   else if (created.isError)
     check("hygiene-tool-scratch-new", `the call failed: ${short(created.text)}`);
-  else check("hygiene-tool-scratch-new", createdFolder === undefined ? createdProblem : null);
-  const report = callOutcome(tools.messages, "tool-tidy-report");
+  else
+    check(
+      "hygiene-tool-scratch-new",
+      "problem" in tools.created ? `${tools.created.problem}: ${short(created.text)}` : null,
+    );
+  const report = callOutcome(tools.messages, TIDY_REPORT_CALL);
   if (!report) check("hygiene-tool-tidy-report", "no tool result in the event stream");
   else if (report.isError)
     check("hygiene-tool-tidy-report", `the call failed: ${short(report.text)}`);
@@ -2302,7 +2368,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         ? null
         : `the report does not name the scratch folder: ${short(report.text)}`,
     );
-  const removed = callOutcome(tools.messages, "tool-scratch-remove");
+  const removed = callOutcome(tools.messages, SCRATCH_REMOVE_CALL);
   if (!removed) check("hygiene-tool-scratch-remove", "no tool result in the event stream");
   else if (removed.isError)
     check("hygiene-tool-scratch-remove", `the call failed: ${short(removed.text)}`);
@@ -2315,6 +2381,44 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
         ? null
         : `the result does not name the removed folder: ${short(removed.text)}`,
     );
+
+  // The same driver with a stand-in that prints the new folder as `<root>/./<name>`: scratch_remove must get
+  // that path as printed, and the removal must still remove the folder and name its real path.
+  const printedBin = join(scratch, "printed-bin");
+  writePrintedPathLauncher(printedBin, join(run.isolation.bin, LAUNCHER_NAME));
+  const printed = await scratchSession("hygiene-tools-printed", { printedBin });
+  const printedPath = callOutcome(printed.messages, SCRATCH_NEW_CALL)?.text.trim() ?? "";
+  const printedRemoved = callOutcome(printed.messages, SCRATCH_REMOVE_CALL);
+  check(
+    "hygiene-tool-printed-operand",
+    !printedPath.includes(`${sep}.${sep}`)
+      ? `the stand-in printed no path with /./: ${short(printedPath)}`
+      : JSON.stringify(printed.removals) !== JSON.stringify([[printedPath]])
+        ? `scratch_remove got ${short(JSON.stringify(printed.removals))}, not [["${printedPath}"]]`
+        : !("target" in printed.created) ||
+            printedRemoved === null ||
+            printedRemoved.isError ||
+            existsSync(printed.created.target) ||
+            !printedRemoved.text.includes(printed.created.target)
+          ? `the removal did not remove and name the real folder: ${short(printedRemoved?.text ?? "no tool result")}`
+          : null,
+  );
+
+  // The same driver with the recheck input: the session must reach the removal turn after the repeated
+  // request failed the folder check, and that turn must send no scratch_remove.
+  const recheck = await scratchSession("hygiene-tools-recheck", { recheck: true });
+  check(
+    "hygiene-tool-recheck",
+    !recheck.moved
+      ? "the first folder check of the second turn did not pass"
+      : recheck.reportRequests < 2
+        ? "omp did not send the second-turn request again after the HTTP 503 answer"
+        : !recheck.removalAfterRepeat
+          ? `the session ended before the removal turn that follows the failed folder check: the fake model got ${recheck.requests} requests in the session, ${recheck.reportRequests} of them in the second turn`
+          : recheck.removals.length > 0
+            ? `scratch_remove got ${short(JSON.stringify(recheck.removals))} after the repeated request failed the folder check`
+            : null,
+  );
 
   // A named service whose line is a tool command of the session: the verify-gate refuses the bash call in
   // each gate mode, so the `off` session shows that the refusal does not depend on the trailer check.
