@@ -15,7 +15,9 @@ import { describe, expect, it } from "vitest";
 import { isMap, isSeq, parseDocument } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 
-const workflows = join(import.meta.dirname, "../../../.github/workflows");
+/** `CI_WORKFLOWS` points the test at another copy of the workflows, so a mutated copy can prove the cases red. */
+const workflows =
+  process.env["CI_WORKFLOWS"] ?? join(import.meta.dirname, "../../../.github/workflows");
 const load = (file: string) => parseDocument(readFileSync(join(workflows, file), "utf8"));
 const ci = load("parity.yml");
 const jobs = ci.get("jobs", true);
@@ -155,19 +157,29 @@ describe("on-demand CI", () => {
 });
 
 describe("SDK check cache", () => {
-  /** The steps of `job` in `file`, as the text of one field of each step; a missing field gives "". */
+  /**
+   * The steps of `job` in `file`, as the text of one field of each step (a missing field gives ""),
+   * and the index of the cache step keyed by `cli/sdk-check/bun.lock` alone (-1 when none is).
+   */
   function stepFields(file: string, job: string) {
     const steps = load(file).getIn(["jobs", job, "steps"], true);
     if (!isSeq(steps)) throw new Error(`Missing ${job} steps in ${file}`);
     const field = (path: ReadonlyArray<string>) =>
       steps.items.map((step) => (isMap(step) ? String(step.getIn(path) ?? "") : ""));
+    const uses = field(["uses"]);
+    const keys = field(["with", "key"]);
+    const sdkCache = uses.findIndex(
+      (action, index) =>
+        action.startsWith("actions/cache@") &&
+        keys[index]?.includes("hashFiles('cli/sdk-check/bun.lock')") === true &&
+        keys[index]?.includes("hashFiles('bun.lock')") === false,
+    );
     return {
-      uses: field(["uses"]),
       runs: field(["run"]),
-      keys: field(["with", "key"]),
       paths: field(["with", "path"]),
       cacheDirs: field(["env", "BUN_INSTALL_CACHE_DIR"]),
       conditions: field(["if"]),
+      sdkCache,
     };
   }
 
@@ -183,13 +195,7 @@ describe("SDK check cache", () => {
   ])(
     "restores a cache keyed by cli/sdk-check/bun.lock before the SDK install in %s %s",
     (file, job, consumer) => {
-      const { uses, runs, keys, paths, cacheDirs } = stepFields(file, job);
-      const restore = uses.findIndex(
-        (action, index) =>
-          action.startsWith("actions/cache@") &&
-          keys[index]?.includes("hashFiles('cli/sdk-check/bun.lock')") === true &&
-          keys[index]?.includes("hashFiles('bun.lock')") === false,
-      );
+      const { runs, paths, cacheDirs, sdkCache: restore } = stepFields(file, job);
       expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
       const install = runs.findIndex((run) => consumer.test(run));
       expect(install, "no step installs the check package after the cache").toBeGreaterThan(
@@ -246,12 +252,12 @@ describe("SDK check cache", () => {
   );
 
   it("runs check:sdk once in the Full CI Linux job, in its own step after the cache", () => {
-    const { runs, cacheDirs, conditions, uses } = stepFields("parity.yml", "portable");
+    const { runs, cacheDirs, conditions, sdkCache: restore } = stepFields("parity.yml", "portable");
     // The job runs on a matrix; the SDK steps run on its Linux runner.
     const runners = ci.getIn(["jobs", "portable", "strategy", "matrix", "os"], true);
     if (!isSeq(runners)) throw new Error("Missing the portable job matrix");
     expect(runners.items.map(String).some((os) => os.startsWith("ubuntu-"))).toBe(true);
-    const restore = uses.findIndex((action) => action.startsWith("actions/cache@"));
+    expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
     expect(conditions[restore], "the SDK cache step must run on Linux").toBe(
       "runner.os == 'Linux'",
     );
@@ -267,21 +273,22 @@ describe("SDK check cache", () => {
   });
 
   it("runs the SDK check of the release job once, inside test:ci", () => {
-    const { runs, conditions, uses } = stepFields("release-cli.yml", "build");
+    const { runs, conditions, sdkCache: restore } = stepFields("release-cli.yml", "build");
     const install = runs.findIndex((run) =>
       /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),
     );
-    const restore = uses.findIndex((action) => action.startsWith("actions/cache@"));
-    expect([conditions[restore], conditions[install]], "the SDK steps must not be skipped").toEqual(
-      ["", ""],
-    );
+    const gates = runs.flatMap((run, index) => (/\bbun run test:ci\b/.test(run) ? [index] : []));
+    expect(gates, "test:ci must run in one release step").toHaveLength(1);
+    expect(
+      [conditions[restore], conditions[install], conditions[gates[0] ?? -1]],
+      "the SDK steps and the test:ci step must not be skipped",
+    ).toEqual(["", "", ""]);
     expect(
       runs.filter((run) => /\bcheck:sdk\b/.test(run)),
       "a release step runs check:sdk outside test:ci",
     ).toEqual([]);
-    expect(runs.filter((run) => /\bbun run test:ci\b/.test(run))).toHaveLength(1);
     const manifest: unknown = JSON.parse(
-      readFileSync(join(workflows, "../../package.json"), "utf8"),
+      readFileSync(join(import.meta.dirname, "../../../package.json"), "utf8"),
     );
     const testCi = String(Object(Object(manifest).scripts)["test:ci"]);
     expect(testCi, "test:ci must run check:sdk").toMatch(/\bcheck:sdk\b/);
