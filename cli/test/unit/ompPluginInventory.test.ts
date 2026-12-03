@@ -593,6 +593,39 @@ describe("omp plugin inventory", () => {
       expect(existsSync(join(root, ".cache", "docks-kit"))).toBe(true);
     });
 
+    it("warns once when the status line of the removed upgrade log fails with a message that reads only once", async () => {
+      const root = makeRoot();
+      mkdirSync(upgradeLog(root), { recursive: true });
+      respondWithInventory(inventory(root));
+      let reads = 0;
+      const sinkError = new Error();
+      Object.defineProperty(sinkError, "message", {
+        get: () => {
+          reads += 1;
+          if (reads > 1) throw new Error("message read twice");
+          return "status sink closed";
+        },
+      });
+      const output: Array<string> = [];
+      const ctx = makeCtx(root, { output });
+      // The status line of the removal fails; every other line reaches the output.
+      const write = (chunk: string): void => {
+        if (chunk.includes("removed the retired omp plugin upgrade log")) throw sinkError;
+        output.push(chunk);
+      };
+      const logger = makeEngineServices({ sinks: { stderr: write, stdout: write } }).logger;
+
+      await expect(
+        syncOmp({ ...ctx, services: { ...ctx.services, logger } }),
+      ).resolves.toBeDefined();
+
+      expect(existsSync(upgradeLog(root))).toBe(false);
+      expect(messageLines(output, "retired omp plugin upgrade log not removed")).toEqual([
+        "retired omp plugin upgrade log not removed: status sink closed",
+      ]);
+      expect(reads).toBe(1);
+    });
+
     it("keeps the retired upgrade log folder in a dry run", async () => {
       const root = makeRoot();
       mkdirSync(upgradeLog(root), { recursive: true });

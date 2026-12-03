@@ -248,9 +248,9 @@ const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   );
   if (Result.isFailure(removed)) {
     const { failure } = removed;
-    const detail = errorMessage(
-      failure._tag === "PlatformError" ? nodeError(failure) : failure.cause,
-    );
+    // The logger formatted its sink error once; a message getter can throw on a second read.
+    const detail =
+      failure._tag === "PlatformError" ? errorMessage(nodeError(failure)) : failure.message;
     yield* warn(`retired omp plugin upgrade log not removed: ${detail}`);
   }
 });
