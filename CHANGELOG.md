@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-02 - docks-kit 0.33.5: a credential-free omp qualification gate
+
+### Added
+
+- `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z>`
+  qualifies one omp release binary against the kit without a login, a model
+  call, or a live omp home. It checks the version (the output must equal
+  `omp/<x.y.z>`), the effective config, the trigger rules and their
+  discovery, the model catalog, the bash approval, and the V6 smoke modes,
+  and prints one summary line per check. Each check runs in a scratch folder
+  of the checkout launcher. Exit 0 means every check passed; exit 3 means a
+  check was unavailable, for example the catalog rows of a provider without a
+  login, and is not a pass. Topic `toolchain`.
+- Its `approval` check runs the SDK approval check of `cli/sdk-check/` in a
+  staged copy of the checkout, with the locked install and an empty home
+  folder. For a release other than the SDK pin, the check is unavailable.
+
+### Changed
+
+- The V6 smoke (`.agents/skills/verify/scripts/omp-smoke.ts`) creates and
+  removes each scratch folder with the checkout launcher by its path, and
+  puts a scratch `docks-kit` script that runs the same launcher first on the
+  `PATH` of each omp process. A V6 run no longer needs a `docks-kit` on
+  `PATH`, and it never uses a globally installed kit.
+
 ## 2026-12-02 - docks-kit 0.33.4: the omp pins move to 19.4.1
 
 ### Changed

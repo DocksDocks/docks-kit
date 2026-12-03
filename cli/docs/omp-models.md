@@ -140,6 +140,25 @@ on 19.4.1; it fails on 19.2.1 (DocksDocks/docks-kit#322), so the floor moved
 too. omp 19.4 lowered the `task.maxRecursionDepth` default to 1, and the kit
 keeps the omp default.
 
+The gate runs the release binary, so first check its checksum with the
+chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
+which runs the binary only after the checksum of that exact asset matched.
+Then `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks catalog`
+(topic `toolchain`) runs only the catalog check, without credentials, after
+the `version` check. It runs `omp models --json` in an empty control home and
+then with the shipped `config.yml` and `models.yml`. A control that fails is
+`invalid`, and a shipped run that fails or prints a new `config.yml` or
+`models.yml` line is a mismatch (`config-rejected`). Each selector is `exact`
+(the row exists and the role level is in the `thinking` ladder that the
+catalog row lists; the shipped `models.yml` overrides only the Astra ladder),
+`mismatch` (the provider has rows, but not this id or level), or
+`unavailable` (no row of the provider: a missing login). A home without logins
+has no `anthropic` or `openai-codex` rows, so those selectors are always
+`unavailable` there, and `unavailable` is never a pass. A pin needs `exact`
+for every required selector: get those rows from a logged-in catalog of the
+same release, with the same shipped `config.yml` and `models.yml` that sync
+deployed.
+
 What omp's settings catalog establishes about these roles:
 
 - `cycleOrder` lists the roles the model switcher cycles. `fable` is the

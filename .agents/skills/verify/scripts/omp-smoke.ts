@@ -29,15 +29,27 @@
  *              capability notice and no `/talk` command.
  *              Prints `ok <name>` or `FAIL <name>: <reason>`.
  *
- * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command.
+ * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command. Each command creates and
+ * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH, and
+ * its omp processes find a scratch `docks-kit` script first on PATH that runs the same launcher.
+ *
+ * Under a supervisor such as `cli/scripts/omp-qualify.ts`, `--scratch <folder>` and `--registry <folder>` give the
+ * scratch folder and the private talk registry folder that the supervisor made; the smoke then makes no folder
+ * itself, and it refuses folders that are not distinct, empty directories of the caller with mode 0700. Each
+ * process that the smoke starts carries the run marker (`RUN_MARKER` of `processSweep.ts`): the one of the
+ * supervisor, or a new one when the smoke runs alone. Before the cleanup removes a folder, it ends each process with
+ * the marker or with a HOME in a folder of the run, and it keeps the folders when it cannot confirm that none is left.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
+ *   [--scratch <folder> --registry <folder>]
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -48,13 +60,14 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
+import { RUN_MARKER, sweepRun } from "./processSweep.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -88,6 +101,7 @@ import {
   type SessionRegistryChecks,
   sessionRegistryChecks,
 } from "./smokeScan.ts";
+import { writeLauncherScript } from "./smokeLauncher.ts";
 import {
   type Deferred,
   expectTalkOffered,
@@ -216,6 +230,8 @@ const { values: args, positionals } = parseArgs({
   options: {
     repo: { type: "string" },
     omp: { type: "string" },
+    scratch: { type: "string" },
+    registry: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
   allowPositionals: true,
@@ -225,9 +241,12 @@ const command = positionals[0] ?? null;
 const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
-  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command))))
+  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command)))) ||
+  (args.scratch === undefined) !== (args.registry === undefined)
 ) {
-  console.log("usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]");
+  console.log(
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--scratch <folder> --registry <folder>]",
+  );
   process.exit(args.help === true ? 0 : 2);
 }
 // omp resolves the home folder from HOME only on Linux and macOS. On Windows the scratch home would not
@@ -249,23 +268,69 @@ const ompBinary =
     : args.omp.includes(sep) && !isAbsolute(args.omp)
       ? resolve(args.omp)
       : args.omp;
+/** The folders that a supervisor made (`--scratch` and `--registry`), or undefined when the smoke runs alone. */
+const provided =
+  args.scratch === undefined || args.registry === undefined
+    ? undefined
+    : { scratch: resolve(args.scratch), registry: resolve(args.registry) };
+
+/**
+ * The problem of a supplied folder, or an empty text: the smoke takes over a folder only when it is a directory (no
+ * link) that the caller owns, with mode 0700, and empty, because its cleanup removes the whole folder.
+ */
+function suppliedFolderProblem(path: string): string {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isDirectory()) return `${path} is no directory`;
+  if (process.getuid !== undefined && stat.uid !== process.getuid())
+    return `${path} is owned by uid ${stat.uid}, not by the caller`;
+  if ((stat.mode & 0o777) !== 0o700)
+    return `${path} has mode ${(stat.mode & 0o777).toString(8)}, not 700`;
+  if (readdirSync(path).length > 0) return `${path} is not empty`;
+  return "";
+}
+
+if (provided !== undefined) {
+  const problems = [provided.scratch, provided.registry].map(suppliedFolderProblem).filter(Boolean);
+  if (problems.length === 0) {
+    // Two paths can name one folder through a link above it, so the device and inode decide.
+    const [scratchStat, registryStat] = [statSync(provided.scratch), statSync(provided.registry)];
+    if (scratchStat.dev === registryStat.dev && scratchStat.ino === registryStat.ino)
+      problems.push("--scratch and --registry name one folder");
+  }
+  if (problems.length > 0) {
+    console.log(`FAIL the supplied folders cannot be used: ${problems.join("; ")}`);
+    process.exit(2);
+  }
+}
+
+/**
+ * The run marker (`RUN_MARKER` of `processSweep.ts`): the one of a supervisor, or a new one when the smoke runs
+ * alone. The smoke puts it into its own environment at once, so each process that it starts carries it: the omp
+ * processes (`isolatedEnv`), the registry scan children, and the processes that those start. The cleanup ends each
+ * process with the marker before it removes a folder.
+ */
+const runMarker = process.env[RUN_MARKER] ?? `smoke-${randomBytes(8).toString("hex")}`;
+process.env[RUN_MARKER] = runMarker;
 
 // ---------- process and scratch lifecycle ----------
 
 const children = new Set<ChildProcess>();
-/** The process groups of the running registry scan children (`scanInChild`), by the process id of each child. */
+/**
+ * The process groups of the registry scan children (`scanInChild`), by the process id of each child. A group stays
+ * here until its scan ends with a clean result or until the cleanup confirms that no process with the run marker
+ * is left, also after the smoke killed it, because a process in a stalled file system call can outlive SIGKILL.
+ */
 const scanGroups = new Set<number>();
 
 /**
  * Sends SIGKILL to the process group of a scan child, which reaches each process that the child started, such
  * as a macOS `ls -led`. The smoke calls it at the deadline, after an early exit or an invalid result, and in the
- * cleanup. After an early exit or an invalid result the child was already reaped, so its group id can be free
- * when no process of the group is left. The kill then relies on the short time between the reap and this call,
- * and on Linux and macOS giving out process ids in increasing order, so that no new process group gets that id
- * in that time.
+ * cleanup. The group stays in `scanGroups`. After an early exit or an invalid result the child was already reaped,
+ * so its group id can be free when no process of the group is left. The kill then relies on the short time between
+ * the reap and this call, and on Linux and macOS giving out process ids in increasing order, so that no new process
+ * group gets that id in that time.
  */
 function killScanGroup(pid: number): void {
-  scanGroups.delete(pid);
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
@@ -280,20 +345,43 @@ let scratch: string | null = null;
 let talkDir: string | null = null;
 let server: Server | null = null;
 
-/** Removes a temporary folder with `docks-kit scratch remove`. Returns false when the folder stays. */
+/**
+ * The checkout launcher of `repo`. Every scratch folder of the smoke is created and removed with it, never with a
+ * `docks-kit` from PATH, so the run uses the kit of the checkout under test.
+ */
+const launcher = join(repo, "docks-kit");
+
+/**
+ * Removes a temporary folder with `<repo>/docks-kit scratch remove`. Returns false when the folder stays, and then
+ * writes the exit status and both output streams of the launcher to standard error (the launcher prints a refusal on
+ * its standard output).
+ */
 function removeFolder(path: string): boolean {
-  const result = spawnSync("docks-kit", ["scratch", "remove", path], { encoding: "utf8" });
+  const result = spawnSync(launcher, ["scratch", "remove", path], { encoding: "utf8" });
   if (result.status === 0 && !existsSync(path)) return true;
-  const detail = (result.stderr || String(result.error ?? "")).trim();
-  if (detail) console.error(detail);
+  console.error(
+    [
+      `scratch remove exited ${String(result.status)}`,
+      result.stdout?.trim(),
+      result.stderr?.trim(),
+      result.error === undefined ? "" : String(result.error),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
   return false;
 }
 
+/** After SIGTERM, a process of the run gets this long to end, before SIGKILL. */
+const SWEEP_GRACE_MS = 5_000;
+
 /**
- * Stops children and the fake model, and removes the scratch folder and the talk registry folder.
- * Returns the paths of the folders that it could not remove.
+ * Stops children, the scan groups, and the fake model, then ends each process with the run marker or with a HOME in
+ * the scratch folder or the registry folder, such as the omp worker daemon (`sweepRun`). Only after a scan that
+ * finds none does it forget the scan groups and remove the scratch folder and the talk registry folder; when the
+ * sweep fails, the folders stay. Returns the problems.
  */
-function cleanup(): string[] {
+async function cleanup(): Promise<string[]> {
   for (const child of children) child.kill("SIGKILL");
   children.clear();
   for (const pid of scanGroups) killScanGroup(pid);
@@ -303,15 +391,84 @@ function cleanup(): string[] {
   server?.close();
   server = null;
   const folders = [scratch, talkDir].filter((path) => path !== null);
+  const sweep = await sweepRun({ markers: [runMarker], folders }, SWEEP_GRACE_MS, STOP_WAIT_MS);
+  if (sweep !== undefined)
+    return [
+      folders.length === 0
+        ? `a process of the run can still run: ${sweep}`
+        : `the folders ${folders.join(" and ")} stay, as a process of the run can still use them: ${sweep}`,
+    ];
+  scanGroups.clear();
   scratch = null;
   talkDir = null;
-  return folders.filter((path) => !removeFolder(path));
+  return folders
+    .filter((path) => !removeFolder(path))
+    .map((path) => `could not remove scratch folder ${path}`);
 }
 
-function reportCleanup(): boolean {
-  const kept = cleanup();
-  for (const path of kept) console.log(`FAIL could not remove scratch folder ${path}`);
-  return kept.length === 0;
+/** The one cleanup of the run: the normal end and a signal both wait for it, and no second cleanup starts. */
+let cleanupDone: Promise<boolean> | undefined;
+
+function reportCleanup(): Promise<boolean> {
+  cleanupDone ??= cleanup().then((problems) => {
+    for (const problem of problems) console.log(`FAIL ${problem}`);
+    return problems.length === 0;
+  });
+  return cleanupDone;
+}
+
+/** After SIGKILL, the smoke waits at most this long for its own processes and process groups to end. */
+const STOP_WAIT_MS = 5_000;
+
+/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
+function groupGone(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
+
+/**
+ * Stops each process and process group that the smoke started: SIGKILL to the omp children, to the process group of
+ * each scan child, and to each pseudo-terminal omp and its group. Resolves once each one is gone, or after
+ * `STOP_WAIT_MS`. The event loop runs while it waits, so the ended children are reaped.
+ */
+async function stopOwned(): Promise<void> {
+  const owned = [...children];
+  const scans = [...scanGroups];
+  const terminals = [...terminalChildren];
+  for (const child of owned) child.kill("SIGKILL");
+  for (const pid of scans) killScanGroup(pid);
+  for (const child of terminals) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // The pseudo-terminal omp leads no group of its own, or the group ended.
+    }
+    child.kill("SIGKILL");
+  }
+  const ended = (): boolean =>
+    owned.every((child) => child.exitCode !== null || child.signalCode !== null) &&
+    scans.every(groupGone) &&
+    terminals.every(
+      (child) => (child.exitCode !== null || child.signalCode !== null) && groupGone(child.pid),
+    );
+  for (let waited = 0; waited < STOP_WAIT_MS && !ended(); waited += 50)
+    await new Promise((done) => setTimeout(done, 50));
+}
+
+/**
+ * Set on SIGINT or SIGTERM. The smoke then starts no new process (`assertRunning`), stops the ones that it owns,
+ * waits for the one cleanup of the run (`reportCleanup`, also when the normal end already started it), and exits
+ * with 130 or 143. The qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns
+ * no folder and no process of the run, so it exits at once; its cleanup would end the processes of its own run.
+ */
+let stopped: Promise<never> | undefined;
+
+function assertRunning(): void {
+  if (stopped !== undefined) throw new Error("the smoke is stopping on a signal");
 }
 
 for (const [signal, code] of [
@@ -319,16 +476,40 @@ for (const [signal, code] of [
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
-    reportCleanup();
-    process.exit(code);
+    if (scanChild) process.exit(code);
+    stopped ??= stopOwned()
+      .then(reportCleanup)
+      .then(() => process.exit(code));
   });
 }
 
+/**
+ * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
+ * `<repo>/docks-kit scratch new`. A folder that the launcher made is the scratch folder of the run at once, so the
+ * cleanup removes it also when the launcher then failed.
+ */
 function createScratch(): string {
-  const result = spawnSync("docks-kit", ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
+  assertRunning();
+  if (provided !== undefined) {
+    if (!existsSync(provided.scratch))
+      throw new Error(`the scratch folder ${provided.scratch} does not exist`);
+    scratch = provided.scratch;
+    return provided.scratch;
+  }
+  const result = spawnSync(launcher, ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
   const path = result.stdout?.trim().split("\n").pop();
+  if (path && existsSync(path)) scratch = path;
   if (result.status !== 0 || !path || !existsSync(path)) {
-    throw new Error(`docks-kit scratch new failed: ${result.stderr || String(result.error ?? "")}`);
+    throw new Error(
+      [
+        `${launcher} scratch new exited ${String(result.status)}`,
+        result.stdout?.trim(),
+        result.stderr?.trim(),
+        result.error === undefined ? "" : String(result.error),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
   }
   return path;
 }
@@ -343,6 +524,8 @@ interface Isolation {
   readonly tmpDir: string;
   /** The private talk registry folder (mode 0700) in the system temporary root. */
   readonly registry: string;
+  /** The scratch `bin` folder, first on PATH, that holds only the `docks-kit` script of the checkout launcher. */
+  readonly bin: string;
 }
 
 /**
@@ -350,21 +533,28 @@ interface Isolation {
  * and no credential reaches omp. HOME is the scratch home, so the kit extensions (`hygiene.ts`) read and write
  * their `~/.cache/docks-kit` files there; PI_CONFIG_DIR names the isolated config root under it; XDG_STATE_HOME
  * is a scratch folder, so the verify-gate writes no line into the user log; TMPDIR is a scratch folder;
- * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder.
+ * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder. PATH starts
+ * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher; without a parent
+ * PATH, the system default search path (`DEFAULT_PATH`) follows it.
  * Each environment that a mode derives from this one keeps these variables.
  */
 const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
+/** The default search path of `confstr(_CS_PATH)` on macOS and on Linux, which a process without PATH uses. */
+const DEFAULT_PATH = process.platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/bin:/usr/bin";
 function isolatedEnv(isolation: Isolation): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
       env[key] = value;
   }
+  env["PATH"] = `${isolation.bin}${delimiter}${env["PATH"] ?? DEFAULT_PATH}`;
   env["HOME"] = isolation.home;
   env["PI_CONFIG_DIR"] = CONFIG_DIR_NAME;
   env["XDG_STATE_HOME"] = isolation.stateHome;
   env["TMPDIR"] = isolation.tmpDir;
   env[TALK_DIR_OVERRIDE] = isolation.registry;
+  // Each omp process carries the run marker, so the cleanup finds it (`processSweep.ts`).
+  env[RUN_MARKER] = runMarker;
   return env;
 }
 
@@ -390,6 +580,7 @@ function runOmp(
   beforeTimeoutKill?: () => Promise<unknown>,
 ): Promise<OmpResult> {
   const { promise, resolve: done } = Promise.withResolvers<OmpResult>();
+  assertRunning();
   const child = spawn(ompBinary, argv, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
   onSpawn?.(child.pid);
@@ -671,11 +862,12 @@ function checkLine(name: string, problem: string): string {
 }
 
 /**
- * Makes the private registry folder (mode 0700) in the system temporary root, and keeps it for the cleanup.
- * A wrong mode adds a failure.
+ * The private registry folder (mode 0700): the one that the supervisor made (`--registry`), or a new one in the
+ * system temporary root. The cleanup removes it. A wrong mode adds a failure.
  */
 function privateRegistry(failures: string[]): string {
-  const registry = mkdtempSync(join(tmpdir(), TALK_DIR_PREFIX));
+  // An absolute temporary root, so the registry path does not depend on the working folder.
+  const registry = provided?.registry ?? mkdtempSync(join(resolve(tmpdir()), TALK_DIR_PREFIX));
   talkDir = registry;
   const mode = statSync(registry).mode & PERMISSION_BITS;
   if (mode !== PRIVATE_FOLDER_MODE)
@@ -1032,6 +1224,7 @@ function scanInChild<T>(
   const payload = JSON.stringify({ ...request, stopAt: deadline - SCAN_REPORT_MARGIN_MS });
   // The child leads its own process group (`detached`), so one kill reaches each process that it started. The
   // smoke refuses to run on Windows, so it needs no Windows process tree kill.
+  assertRunning();
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), SCAN_COMMAND, payload], {
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
@@ -1386,6 +1579,7 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     stateHome: join(scratch, "state"),
     tmpDir: join(scratch, "tmp"),
     registry: privateRegistry(failures),
+    bin: join(scratch, "bin"),
   };
   const workDir = join(scratch, "work");
   // The folders are private (0700) whatever the umask, as a real home is: `docks-kit scratch remove`
@@ -1395,8 +1589,10 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     isolation.stateHome,
     isolation.tmpDir,
     workDir,
+    isolation.bin,
   ])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeLauncherScript(isolation.bin, launcher);
   // A fresh stamp: the `hygiene.ts` session-start sweep (`docks-kit tidy --apply`) is not due, so it does not start.
   const stamp = join(home, ".cache", ...SWEEP_STAMP);
   mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
@@ -1683,7 +1879,9 @@ function short(line: string): string {
   return flat.length > 160 ? `${flat.slice(0, 160)}...` : flat;
 }
 
+/** Runs one git command; after a signal, it throws instead (`assertRunning`), so a fixture flow stops there. */
 function gitIn(cwd: string, env: Record<string, string>, gitArgs: readonly string[]): string {
+  assertRunning();
   const result = spawnSync("git", gitArgs, { cwd, env, encoding: "utf8" });
   if (result.status !== 0)
     throw new Error(
@@ -2483,6 +2681,7 @@ interface RpcStart {
  * Returns the peer handle before readiness so both modes can scan and close it even if startup stalls.
  */
 function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, string>): RpcStart {
+  assertRunning();
   const child = spawn(ompBinary, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
   children.add(child);
   let stderr = "";
@@ -3427,6 +3626,7 @@ class TerminalOmp {
 
   constructor(argv: readonly string[], cwd: string, env: Record<string, string>) {
     this.#argv = argv;
+    assertRunning();
     const child = Bun.spawn([ompBinary, ...argv], {
       cwd,
       env,
@@ -4332,7 +4532,7 @@ try {
             : await smoke();
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup.
-  const removed = reportCleanup();
+  const removed = await reportCleanup();
   const kept =
     outcome.registry === null
       ? "no registry folder was made"
@@ -4344,6 +4544,10 @@ try {
 } catch (error) {
   console.log(`FAIL ${error instanceof Error ? error.message : String(error)}`);
 } finally {
-  if (!reportCleanup()) exitCode = 1;
+  // A signal handler that already runs ends the process itself after the shared cleanup, with its own exit status;
+  // a signal can also come while this cleanup runs, so the check follows it too.
+  if (stopped !== undefined) await stopped;
+  if (!(await reportCleanup())) exitCode = 1;
+  if (stopped !== undefined) await stopped;
 }
 process.exit(exitCode);

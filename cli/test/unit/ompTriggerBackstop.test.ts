@@ -2,8 +2,8 @@
  * Runs `ompTriggerBackstop.ts`, the Bun backstop for the linear time of the
  * conditions of the kit's omp trigger rules (plan DocksDocks/public#187). It
  * runs the measured input families under Bun, because V8 hides the
- * JavaScriptCore cost that froze omp. `ompTriggerRules.test.ts` holds the rule
- * tables and the shape guard.
+ * JavaScriptCore cost that froze omp. `ompTriggerRules.test.ts` runs the rule
+ * tables of `../lib/ompTriggerCases.ts` and the shape guard.
  *
  * The backstop needs about 70 s of processor time and spreads it over one
  * child per core. While it shared the cores with the other unit files, a slow
