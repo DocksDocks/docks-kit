@@ -113,10 +113,11 @@ export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }
 /**
  * The XDG data root candidate, which the data root becomes once it exists.
  * XDG is a Linux and macOS convention upstream disables whenever an agent-dir
- * override is active, and adopts a category only once its omp directory
- * exists - `omp config init-xdg` creates it without moving existing data. A
- * named profile keys on its own `profiles/<name>` path and adopts that path,
- * so a profile stays where it was first activated.
+ * override is active, and adopts a category only once its final candidate
+ * exists; the probe does not check its type. `omp config init-xdg` creates the
+ * candidate as a directory without moving existing data. A named profile keys
+ * on its own `profiles/<name>` path and adopts that path, so a profile stays
+ * where it was first activated.
  */
 function xdgDataCandidate(
   env: Record<string, string | undefined>,

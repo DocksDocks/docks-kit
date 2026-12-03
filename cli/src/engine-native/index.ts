@@ -32,11 +32,12 @@ export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
 /**
  * A run that failed: each failure keeps the original value that the seam
  * prints. An unrecovered file operation of an omp pass fails with its
- * `PlatformError` (a failed upgrade-log removal only warns), a YAML merge or
- * prune with `OmpYamlInvalid`, a kit plugin prune removal with
- * `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`, and the temporary
- * installer folder of the Bun bootstrap with `BunInstallFolderFailed`, and
- * the failed stop of an interrupted child with `ProcessStopFailed`.
+ * `PlatformError` (a failed upgrade-log removal is recovered when its warning
+ * succeeds), a YAML merge or prune with `OmpYamlInvalid`, a kit plugin prune
+ * removal with `PluginFolderRemoveFailed` or `PluginFileRemoveFailed`, and the
+ * temporary installer folder of the Bun bootstrap with
+ * `BunInstallFolderFailed`, and the failed stop of an interrupted child with
+ * `ProcessStopFailed`.
  */
 export type EngineFailure =
   | LockAcquireError

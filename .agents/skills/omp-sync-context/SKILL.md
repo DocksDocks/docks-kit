@@ -115,7 +115,7 @@ only, after `path.resolve` normalization. The default profile ignores a value
 that equals `<config root>/profiles/<PI_PROFILE>/agent`, because omp exports
 that value in a profile session. While an override is active, XDG is disabled.
 The agent directory never moves under XDG; only `dataRoot` does, on Linux and
-macOS, and only when the probed omp directory already exists.
+macOS, and only when the probed final candidate exists, whatever its type.
 Deploy `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to `agentDir`, and read
 the active `marketplaces.json` from `dataRoot`.
 Resolution stays env plus an existence probe of the final candidate

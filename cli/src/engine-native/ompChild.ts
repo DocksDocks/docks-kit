@@ -10,7 +10,7 @@ import type { OmpPaths } from "./ompPaths";
 
 /**
  * Run `omp args` pinned to the data root of `paths`, the root that the sync
- * locked. omp adopts `$XDG_DATA_HOME/omp` as its data root once that folder
+ * locked. omp adopts `$XDG_DATA_HOME/omp` as its data root once that path
  * exists, and another sync can create it after this sync took its locks.
  * When the locked data root is the config root, the child gets no
  * `XDG_DATA_HOME`, so its resolver keeps the config root. When the locked
