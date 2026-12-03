@@ -35,16 +35,20 @@
  *
  * Under a supervisor such as `cli/scripts/omp-qualify.ts`, `--scratch <folder>` and `--registry <folder>` give the
  * scratch folder and the private talk registry folder that the supervisor made; the smoke then makes no folder
- * itself, and it refuses folders that are not distinct, empty directories of the caller with mode 0700. Each
+ * itself, owns both, and refuses folders that are not distinct, empty directories of the caller with mode 0700. Each
  * process that the smoke starts carries the run marker (`RUN_MARKER` of `processSweep.ts`): the one of the
- * supervisor, or a new one when the smoke runs alone. Before the cleanup removes a folder, it ends each process with
- * the marker or with a HOME in a folder of the run, and it keeps the folders when it cannot confirm that none is left.
+ * supervisor, or a new one when the smoke runs alone. The smoke never signals a process group or a listed process:
+ * it stops each child that it started through the child's own process after an identity check, and waits for the
+ * group of the child to be empty. Before the cleanup removes a folder, it stops the units of the omp worker daemon
+ * and waits for each process with the marker or with a HOME in a folder of the run to end; it keeps the folders when
+ * it cannot confirm that none is left. It prints one `cleanup:` line for each folder and exits 3 when a folder stays
+ * or its removal is not confirmed. It stops with exit 2 when PATH is unset or empty.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
  *   [--scratch <folder> --registry <folder>]
  */
 
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   cpSync,
@@ -68,7 +72,20 @@ import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
-import { RUN_MARKER, sweepRun } from "./processSweep.ts";
+import {
+  awaitGroupEmpty,
+  daemonUnitsToStop,
+  type Leader,
+  LEADER_RESERVE_MS,
+  type ProcessStart,
+  type StopReport,
+  recordStart,
+  RUN_MARKER,
+  runBounded,
+  stopLeader,
+  sweepRun,
+} from "./processSweep.ts";
+import { sameFolder } from "./smokeFolders.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -300,12 +317,9 @@ function suppliedFolderProblem(path: string): string {
 
 if (provided !== undefined) {
   const problems = [provided.scratch, provided.registry].map(suppliedFolderProblem).filter(Boolean);
-  if (problems.length === 0) {
-    // Two paths can name one folder through a link above it, so the device and inode decide.
-    const [scratchStat, registryStat] = [statSync(provided.scratch), statSync(provided.registry)];
-    if (scratchStat.dev === registryStat.dev && scratchStat.ino === registryStat.ino)
-      problems.push("--scratch and --registry name one folder");
-  }
+  // Two paths can name one folder through a link above it, so the device and inode decide.
+  if (problems.length === 0 && sameFolder(provided.scratch, provided.registry))
+    problems.push("--scratch and --registry name one folder");
   if (problems.length > 0) {
     console.log(`FAIL the supplied folders cannot be used: ${problems.join("; ")}`);
     process.exit(2);
@@ -313,42 +327,99 @@ if (provided !== undefined) {
 }
 
 /**
+ * The search path of the parent. The checkout launcher installs Bun when it finds none on PATH, and omp and its
+ * tools need PATH, so the smoke does not start without it.
+ */
+const parentPath: string = process.env["PATH"] ?? "";
+if (parentPath === "") {
+  console.log("FAIL omp-smoke.ts needs PATH: run it from a shell that sets PATH");
+  process.exit(2);
+}
+
+/**
  * The run marker (`RUN_MARKER` of `processSweep.ts`): the one of a supervisor, or a new one when the smoke runs
  * alone. The smoke puts it into its own environment at once, so each process that it starts carries it: the omp
- * processes (`isolatedEnv`), the registry scan children, and the processes that those start. The cleanup ends each
- * process with the marker before it removes a folder.
+ * processes (`isolatedEnv`), the registry scan children, and the processes that those start. The cleanup waits for
+ * each process with the marker to end before it removes a folder.
  */
 const runMarker = process.env[RUN_MARKER] ?? `smoke-${randomBytes(8).toString("hex")}`;
 process.env[RUN_MARKER] = runMarker;
 
 // ---------- process and scratch lifecycle ----------
 
-const children = new Set<ChildProcess>();
 /**
- * The process groups of the registry scan children (`scanInChild`), by the process id of each child. A group stays
- * here until its scan ends with a clean result or until the cleanup confirms that no process with the run marker
- * is left, also after the smoke killed it, because a process in a stalled file system call can outlive SIGKILL.
+ * A child that the smoke started and that leads its own process group: an omp session or RPC peer (`omp`), a
+ * registry scan child (`scan`), or an omp process in a pseudo-terminal (`terminal`), with the start of its process
+ * that `recordStart` read right after the spawn.
  */
-const scanGroups = new Set<number>();
-
-/**
- * Sends SIGKILL to the process group of a scan child, which reaches each process that the child started, such
- * as a macOS `ls -led`. The smoke calls it at the deadline, after an early exit or an invalid result, and in the
- * cleanup. The group stays in `scanGroups`. After an early exit or an invalid result the child was already reaped,
- * so its group id can be free when no process of the group is left. The kill then relies on the short time between
- * the reap and this call, and on Linux and macOS giving out process ids in increasing order, so that no new process
- * group gets that id in that time.
- */
-function killScanGroup(pid: number): void {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // The group already ended.
-  }
+interface OwnedChild {
+  readonly kind: "omp" | "scan" | "terminal";
+  readonly leader: Leader;
+  readonly pgid: number | undefined;
+  readonly start: Promise<ProcessStart>;
 }
 
-/** The omp processes that run in a pseudo-terminal (the `talk-ui` mode). */
-const terminalChildren = new Set<Bun.Subprocess>();
+/**
+ * Each child that the smoke started whose process group is not confirmed empty. A child leaves the set once it
+ * ended and its group was found empty; the cleanup stops and waits for each one that is left.
+ */
+const owned = new Set<OwnedChild>();
+/** The start of a new child must be read within this time. */
+const IDENTITY_MS = 2_000;
+
+/** Records a child that the smoke just started, with the start of its process for the identity check. */
+function adopt(kind: OwnedChild["kind"], leader: Leader): OwnedChild {
+  const entry: OwnedChild = {
+    kind,
+    leader,
+    pgid: leader.pid,
+    start:
+      leader.pid === undefined
+        ? Promise.resolve({ failure: "the process did not start" })
+        : recordStart(leader, { deadline: Date.now() + IDENTITY_MS }),
+  };
+  owned.add(entry);
+  return entry;
+}
+
+/** Forgets an ended child once its process group is empty; a group that still has a process stays for the cleanup. */
+function forgetWhenEmpty(entry: OwnedChild): void {
+  if (entry.pgid === undefined) {
+    owned.delete(entry);
+    return;
+  }
+  void awaitGroupEmpty(entry.pgid, Date.now()).then((empty) => {
+    if (empty) owned.delete(entry);
+  });
+}
+
+/**
+ * Stops the child of `entry` through its own process, never its process group: `stopLeader` checks right before
+ * each signal that the child did not report its exit and that its process still has the start it had at spawn.
+ */
+async function stopChild(
+  entry: OwnedChild,
+  signals: readonly ("SIGTERM" | "SIGKILL")[],
+  deadline: number,
+): Promise<StopReport> {
+  return stopLeader({
+    child: entry.leader,
+    start: await entry.start,
+    signals,
+    graceMs: 0,
+    deadline,
+  });
+}
+
+/** The environment of the omp processes of each HOME, for the `omp ps` calls of the cleanup. */
+const ompHomes = new Map<string, Record<string, string>>();
+
+/** Records the HOME of an omp process that the smoke starts with `env`. */
+function noteHome(env: Record<string, string>): void {
+  const home = env["HOME"];
+  if (home !== undefined && !ompHomes.has(home)) ompHomes.set(home, env);
+}
+
 let scratch: string | null = null;
 /** The private talk registry folder of the run. It lies outside the scratch folder; cleanup removes it too. */
 let talkDir: string | null = null;
@@ -360,119 +431,182 @@ let server: Server | null = null;
  */
 const launcher = join(repo, "docks-kit");
 
+/** The total budget of the cleanup from its start; every stop, wait, call, and removal ends by then. */
+const CLEANUP_BUDGET_MS = 24_000;
+/** The end of the stops and their identity reads, from the start of the cleanup. */
+const STOP_PHASE_MS = 2_000;
+/** The end of the waits for the process groups of the children, from the start of the cleanup. */
+const GROUP_PHASE_MS = 6_000;
+/** The end of the `omp ps` calls, from the start of the cleanup. */
+const DAEMON_PHASE_MS = 11_000;
+/** The sweep cutoff, from the start of the cleanup: 5 s before the end of the budget, for the removals. */
+const SWEEP_CUTOFF_MS = 19_000;
+/** The time of the removal of one folder; the last slot ends at the end of the budget. */
+const REMOVAL_SLOT_MS = 2_500;
+/** After the deadline, an early exit, or an invalid result of a scan child, the wait for its process group. */
+const SCAN_GROUP_WAIT_MS = 5_000;
+/** The most output that one `omp ps` call or one removal may print. */
+const CLEANUP_MAX_BYTES = 4 * 1024 * 1024;
+
+/** What the cleanup did with the units of the omp worker daemon, or why it could not. */
+type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { readonly failure: string };
+
 /**
- * Removes a temporary folder with `<repo>/docks-kit scratch remove`. Returns false when the folder stays, and then
- * writes the exit status and both output streams of the launcher to standard error (the launcher prints a refusal on
- * its standard output).
+ * Stops the units that keep the omp worker daemon alive, for each HOME of the omp processes of the run:
+ * `omp ps list --all --json`, then `omp ps stop <unit>` for each unit of `daemonUnitsToStop`, each through
+ * `runBounded` until `deadline`. The daemon then exits by itself after its idle time. The calls run also after a
+ * signal, as they start no omp session.
  */
-function removeFolder(path: string): boolean {
-  const result = spawnSync(launcher, ["scratch", "remove", path], { encoding: "utf8" });
-  if (result.status === 0 && !existsSync(path)) return true;
-  console.error(
-    [
-      `scratch remove exited ${String(result.status)}`,
-      result.stdout?.trim(),
-      result.stderr?.trim(),
-      result.error === undefined ? "" : String(result.error),
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  );
-  return false;
+async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
+  let stopped = 0;
+  let daemon = false;
+  for (const [home, env] of ompHomes) {
+    const call = (argv: readonly string[]) =>
+      runBounded({
+        program: ompBinary,
+        argv,
+        env,
+        cwd: home,
+        deadline,
+        reserveMs: LEADER_RESERVE_MS,
+        maxBytes: CLEANUP_MAX_BYTES,
+        stop: "leader",
+      });
+    const listed = await call(["ps", "list", "--all", "--json"]);
+    if (!listed.ok) return { failure: `omp ps list ${listed.failure}` };
+    if (listed.code !== 0)
+      return {
+        failure: `omp ps list exited ${String(listed.code ?? listed.signal)}: ${short(listed.stderr || listed.stdout)}`,
+      };
+    const units = daemonUnitsToStop(listed.stdout);
+    if ("failure" in units) return units;
+    const listing = parseJsonText(listed.stdout);
+    if (isObject(listing) && listing["daemon"] !== null && listing["daemon"] !== undefined)
+      daemon = true;
+    for (const id of units.ids) {
+      const stop = await call(["ps", "stop", id]);
+      if (!stop.ok) return { failure: `omp ps stop ${id} ${stop.failure}` };
+      if (stop.code !== 0)
+        return {
+          failure: `omp ps stop ${id} exited ${String(stop.code ?? stop.signal)}: ${short(stop.stderr || stop.stdout)}`,
+        };
+      stopped += 1;
+    }
+  }
+  return { stopped, daemon: daemon || stopped > 0 };
 }
 
-/** After SIGTERM, a process of the run gets this long to end, before SIGKILL. */
-const SWEEP_GRACE_MS = 5_000;
+/** The lines of the cleanup, and whether it removed each folder of the run. */
+interface CleanupReport {
+  readonly lines: string[];
+  readonly complete: boolean;
+}
 
 /**
- * Stops children, the scan groups, and the fake model, then ends each process with the run marker or with a HOME in
- * the scratch folder or the registry folder, such as the omp worker daemon (`sweepRun`). Only after a scan that
- * finds none does it forget the scan groups and remove the scratch folder and the talk registry folder; when the
- * sweep fails, the folders stay. Returns the problems.
+ * The cleanup of the run, under one budget of `CLEANUP_BUDGET_MS` from its start. It closes the fake model, stops
+ * each child that it started through the child's own process (`stopChild` with SIGKILL), and waits for each process
+ * group to be empty. Then it stops the units of the omp worker daemon (`stopDaemonUnits`) and waits, without a
+ * signal, until no process with the run marker or with a HOME in the scratch folder or the registry folder is left
+ * (`sweepRun`, up to the sweep cutoff). Only then does it remove the folders with the checkout launcher, each in its
+ * slot of `REMOVAL_SLOT_MS`. Each folder gets one line: `cleanup: removed`, `cleanup: retained` (no removal was
+ * tried), or `cleanup: unconfirmed` (the removal failed or did not end, so the folder can be partly removed). A
+ * problem before the first removal keeps both folders; a later one keeps the folders not yet removed.
  */
-async function cleanup(): Promise<string[]> {
-  for (const child of children) child.kill("SIGKILL");
-  children.clear();
-  for (const pid of scanGroups) killScanGroup(pid);
-  for (const child of terminalChildren) child.kill("SIGKILL");
-  terminalChildren.clear();
+async function cleanup(): Promise<CleanupReport> {
+  const started = Date.now();
+  const lines: string[] = [];
   server?.closeAllConnections();
   server?.close();
   server = null;
   const folders = [scratch, talkDir].filter((path) => path !== null);
-  const sweep = await sweepRun({ markers: [runMarker], folders }, SWEEP_GRACE_MS, STOP_WAIT_MS);
-  if (sweep !== undefined)
-    return [
-      folders.length === 0
-        ? `a process of the run can still run: ${sweep}`
-        : `the folders ${folders.join(" and ")} stay, as a process of the run can still use them: ${sweep}`,
-    ];
-  scanGroups.clear();
-  scratch = null;
-  talkDir = null;
-  return folders
-    .filter((path) => !removeFolder(path))
-    .map((path) => `could not remove scratch folder ${path}`);
+  const problems: string[] = [];
+  const entries = [...owned];
+  const stops = await Promise.all(
+    entries.map((entry) => stopChild(entry, ["SIGKILL"], started + STOP_PHASE_MS)),
+  );
+  const empties = await Promise.all(
+    entries.map((entry) =>
+      entry.pgid === undefined ? true : awaitGroupEmpty(entry.pgid, started + GROUP_PHASE_MS),
+    ),
+  );
+  for (const [index, entry] of entries.entries()) {
+    if (empties[index]) owned.delete(entry);
+    else {
+      const stop = stops[index]!;
+      problems.push(
+        `the process group ${String(entry.pgid)} of a child still had a process; the smoke sent ${stop.sent}${stop.reason === undefined ? "" : ` (${stop.reason})`}`,
+      );
+    }
+  }
+  const daemon = await stopDaemonUnits(started + DAEMON_PHASE_MS);
+  const sweep =
+    problems.length === 0
+      ? await sweepRun({ markers: [runMarker], folders }, started + SWEEP_CUTOFF_MS)
+      : undefined;
+  if (sweep !== undefined) problems.push(sweep);
+  if ("failure" in daemon) lines.push(`FAIL daemon-stop: ${daemon.failure}`);
+  else if (!daemon.daemon) lines.push("ok daemon-stop: no daemon");
+  else if (problems.length === 0)
+    lines.push(`ok daemon-stop: ${String(daemon.stopped)} unit(s) stopped, the daemon exited`);
+  else
+    lines.push(
+      `FAIL daemon-stop: ${String(daemon.stopped)} unit(s) stopped, but the cleanup did not confirm that the daemon exited`,
+    );
+  let blocked = problems.length === 0 ? undefined : problems.join("; ");
+  let complete = true;
+  const budget = started + CLEANUP_BUDGET_MS;
+  for (const [index, folder] of folders.entries()) {
+    if (blocked !== undefined) {
+      lines.push(`cleanup: retained ${folder}: ${blocked}`);
+      complete = false;
+      continue;
+    }
+    const removed = await runBounded({
+      program: launcher,
+      argv: ["scratch", "remove", folder],
+      deadline: budget - (folders.length - 1 - index) * REMOVAL_SLOT_MS,
+      reserveMs: LEADER_RESERVE_MS,
+      maxBytes: CLEANUP_MAX_BYTES,
+      stop: "leader",
+    });
+    if (removed.ok && removed.code === 0 && !existsSync(folder)) {
+      lines.push(`cleanup: removed ${folder}`);
+      if (folder === scratch) scratch = null;
+      if (folder === talkDir) talkDir = null;
+      continue;
+    }
+    complete = false;
+    if (!removed.ok && removed.pid === undefined)
+      lines.push(`cleanup: retained ${folder}: the removal did not start: ${removed.failure}`);
+    else
+      lines.push(
+        `cleanup: unconfirmed ${folder}: ${
+          removed.ok
+            ? `scratch remove exited ${String(removed.code ?? removed.signal)}: ${short(`${removed.stdout}${removed.stderr}`)}`
+            : removed.failure
+        }`,
+      );
+    blocked = `the removal of ${folder} did not complete`;
+  }
+  return { lines, complete };
 }
 
 /** The one cleanup of the run: the normal end and a signal both wait for it, and no second cleanup starts. */
-let cleanupDone: Promise<boolean> | undefined;
+let cleanupDone: Promise<CleanupReport> | undefined;
 
-function reportCleanup(): Promise<boolean> {
-  cleanupDone ??= cleanup().then((problems) => {
-    for (const problem of problems) console.log(`FAIL ${problem}`);
-    return problems.length === 0;
+function reportCleanup(): Promise<CleanupReport> {
+  cleanupDone ??= cleanup().then((report) => {
+    for (const line of report.lines) console.log(line);
+    return report;
   });
   return cleanupDone;
 }
 
-/** After SIGKILL, the smoke waits at most this long for its own processes and process groups to end. */
-const STOP_WAIT_MS = 5_000;
-
-/** True when no process of the group `pgid` is left (`kill(-pgid, 0)` fails with ESRCH). */
-function groupGone(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
-}
-
 /**
- * Stops each process and process group that the smoke started: SIGKILL to the omp children, to the process group of
- * each scan child, and to each pseudo-terminal omp and its group. Resolves once each one is gone, or after
- * `STOP_WAIT_MS`. The event loop runs while it waits, so the ended children are reaped.
- */
-async function stopOwned(): Promise<void> {
-  const owned = [...children];
-  const scans = [...scanGroups];
-  const terminals = [...terminalChildren];
-  for (const child of owned) child.kill("SIGKILL");
-  for (const pid of scans) killScanGroup(pid);
-  for (const child of terminals) {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // The pseudo-terminal omp leads no group of its own, or the group ended.
-    }
-    child.kill("SIGKILL");
-  }
-  const ended = (): boolean =>
-    owned.every((child) => child.exitCode !== null || child.signalCode !== null) &&
-    scans.every(groupGone) &&
-    terminals.every(
-      (child) => (child.exitCode !== null || child.signalCode !== null) && groupGone(child.pid),
-    );
-  for (let waited = 0; waited < STOP_WAIT_MS && !ended(); waited += 50)
-    await new Promise((done) => setTimeout(done, 50));
-}
-
-/**
- * Set on SIGINT or SIGTERM. The smoke then starts no new process (`assertRunning`), stops the ones that it owns,
- * waits for the one cleanup of the run (`reportCleanup`, also when the normal end already started it), and exits
- * with 130 or 143. The qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns
- * no folder and no process of the run, so it exits at once; its cleanup would end the processes of its own run.
+ * Set on SIGINT or SIGTERM. The smoke then starts no new omp session or scan (`assertRunning`), runs the one cleanup
+ * of the run (`reportCleanup`, also when the normal end already started it), and exits with 130 or 143. The
+ * qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns no folder and no
+ * process of the run, so it exits at once.
  */
 let stopped: Promise<never> | undefined;
 
@@ -486,9 +620,7 @@ for (const [signal, code] of [
 ] as const) {
   process.on(signal, () => {
     if (scanChild) process.exit(code);
-    stopped ??= stopOwned()
-      .then(reportCleanup)
-      .then(() => process.exit(code));
+    stopped ??= reportCleanup().then(() => process.exit(code));
   });
 }
 
@@ -531,7 +663,7 @@ interface Isolation {
   readonly stateDir: string;
   readonly stateHome: string;
   readonly tmpDir: string;
-  /** The private talk registry folder (mode 0700) in the system temporary root. */
+  /** The private talk registry folder (mode 0700): the folder of `--registry`, or a new one in the system temporary root when the smoke runs alone. */
   readonly registry: string;
   /** The scratch `bin` folder, first on PATH, that holds only the `docks-kit` script of the checkout launcher. */
   readonly bin: string;
@@ -543,20 +675,18 @@ interface Isolation {
  * their `~/.cache/docks-kit` files there; PI_CONFIG_DIR names the isolated config root under it; XDG_STATE_HOME
  * is a scratch folder, so the verify-gate writes no line into the user log; TMPDIR is a scratch folder;
  * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder. PATH starts
- * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher; without a parent
- * PATH, the system default search path (`DEFAULT_PATH`) follows it.
+ * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher; the PATH of the
+ * parent (`parentPath`, which the smoke requires) follows it.
  * Each environment that a mode derives from this one keeps these variables.
  */
 const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
-/** The default search path of `confstr(_CS_PATH)` on macOS and on Linux, which a process without PATH uses. */
-const DEFAULT_PATH = process.platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/bin:/usr/bin";
 function isolatedEnv(isolation: Isolation): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
       env[key] = value;
   }
-  env["PATH"] = `${isolation.bin}${delimiter}${env["PATH"] ?? DEFAULT_PATH}`;
+  env["PATH"] = `${isolation.bin}${delimiter}${parentPath}`;
   env["HOME"] = isolation.home;
   env["PI_CONFIG_DIR"] = CONFIG_DIR_NAME;
   env["XDG_STATE_HOME"] = isolation.stateHome;
@@ -578,8 +708,9 @@ interface OmpResult extends OmpDiagnostics {
 }
 
 /**
- * Runs omp to its exit. `onSpawn` gets the process id of the omp process, or undefined when it did not start.
- * At the command timeout the session is still live: `beforeTimeoutKill` runs and ends first, and then the kill.
+ * Runs omp to its exit, as the leader of its own process group. `onSpawn` gets the process id of the omp process, or
+ * undefined when it did not start. At the command timeout the session is still live: `beforeTimeoutKill` runs and
+ * ends first, and then SIGKILL to the omp process after its identity check (`stopChild`), never to its group.
  */
 function runOmp(
   argv: readonly string[],
@@ -590,15 +721,18 @@ function runOmp(
 ): Promise<OmpResult> {
   const { promise, resolve: done } = Promise.withResolvers<OmpResult>();
   assertRunning();
-  const child = spawn(ompBinary, argv, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-  children.add(child);
+  const child = spawn(ompBinary, argv, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const entry = adopt("omp", child);
+  noteHome(env);
   onSpawn?.(child.pid);
   let stdout = "";
   let stderr = "";
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    void (beforeTimeoutKill?.() ?? Promise.resolve()).finally(() => child.kill("SIGKILL"));
+    void (beforeTimeoutKill?.() ?? Promise.resolve()).finally(
+      () => void stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS),
+    );
   }, COMMAND_TIMEOUT_MS);
   child.stdout.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
@@ -611,7 +745,7 @@ function runOmp(
   });
   child.on("close", (code) => {
     clearTimeout(timer);
-    children.delete(child);
+    forgetWhenEmpty(entry);
     done({ argv, code: timedOut ? "timeout" : code, stdout, stderr });
   });
   return promise;
@@ -867,8 +1001,8 @@ function realStateChanges(before: RealState): string[] {
 // ---------- talk registry ----------
 
 /**
- * The prefix of the private registry folder in the system temporary root. The scratch folder is too deep:
- * the short path keeps each socket path inside `sun_path`.
+ * The prefix of the registry folder that the smoke makes when it runs alone, in the system temporary root. The
+ * scratch folder is too deep: the short path keeps each socket path inside `sun_path`.
  */
 const TALK_DIR_PREFIX = "dkt-";
 const PRIVATE_FOLDER_MODE = 0o700;
@@ -1233,12 +1367,13 @@ type ScanOutcome<T> = { readonly value: T } | { readonly failure: string };
  * Runs one registry scan, entry matching included, in a scan child process (`SCAN_COMMAND`) under one deadline
  * of `REGISTRY_TIMEOUT_MS` from its launch. `decode` checks the JSON result for the kind of the request; a result
  * that it rejects is an invalid result. The child starts no poll after its cutoff, `SCAN_REPORT_MARGIN_MS` before
- * the deadline. A file system call that stalls blocks only the child: at the deadline the smoke kills the process
- * group of the child and gives up on it at once, also when the killed child does not exit yet. An early exit or
- * an invalid result kills the group too, before the smoke forgets it, because a process that the child started,
- * such as a macOS `ls -led`, can outlive the child (`killScanGroup`). A clean result sends no signal: a clean
- * scan waits for each process that it started, so nothing remains to stop. A child that could not start has no
- * process and no group, so it gets no signal either.
+ * the deadline. A file system call that stalls blocks only the child. At the deadline, while the child has not
+ * reported its exit, the smoke sends SIGKILL to the child itself after its identity check (`stopChild`), never to
+ * its process group. After the deadline, an early exit, or an invalid result, the smoke waits up to
+ * `SCAN_GROUP_WAIT_MS` for the group of the child to be empty, because a process that the child started, such as a
+ * macOS `ls -led`, can outlive the child; a process left keeps the child in `owned`, so the cleanup keeps both
+ * folders. A clean result sends no signal: a clean scan waits for each process that it started. A child that could
+ * not start has no process and no group.
  */
 function scanInChild<T>(
   request: JsonObject,
@@ -1246,35 +1381,48 @@ function scanInChild<T>(
 ): Promise<ScanOutcome<T>> {
   const deadline = Date.now() + REGISTRY_TIMEOUT_MS;
   const payload = JSON.stringify({ ...request, stopAt: deadline - SCAN_REPORT_MARGIN_MS });
-  // The child leads its own process group (`detached`), so one kill reaches each process that it started. The
-  // smoke refuses to run on Windows, so it needs no Windows process tree kill.
+  // The child leads its own process group (`detached`), so the smoke can wait for each process that it started.
+  // The smoke refuses to run on Windows, so it needs no Windows process tree.
   assertRunning();
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), SCAN_COMMAND, payload], {
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
   });
-  const pid = child.pid;
-  if (pid !== undefined) scanGroups.add(pid);
+  const entry = adopt("scan", child);
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   const scanned = Promise.withResolvers<ScanOutcome<T>>();
   let settled = false;
-  const settle = (outcome: ScanOutcome<T>): void => {
+  const settle = (outcome: ScanOutcome<T>, late = false): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    if (pid !== undefined) {
-      if ("value" in outcome) scanGroups.delete(pid);
-      else killScanGroup(pid);
+    if ("value" in outcome || entry.pgid === undefined) {
+      forgetWhenEmpty(entry);
+      scanned.resolve(outcome);
+      return;
     }
-    scanned.resolve(outcome);
+    const pgid = entry.pgid;
+    void (async (): Promise<void> => {
+      let failure = outcome.failure;
+      if (late) {
+        const within = `did not end within ${REGISTRY_TIMEOUT_MS / 1_000} s`;
+        const stop = await stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS);
+        failure =
+          stop.sent === "SIGKILL"
+            ? `${within}, so the smoke sent SIGKILL to the scan child`
+            : stop.exited
+              ? `${within} after the scan child exited; the smoke sent no signal`
+              : `${within}; the smoke sent no signal: ${stop.reason ?? "no reason"}`;
+      }
+      if (await awaitGroupEmpty(pgid, Date.now() + SCAN_GROUP_WAIT_MS)) owned.delete(entry);
+      else
+        failure += `; a process of its process group still ran after ${SCAN_GROUP_WAIT_MS / 1_000} s, so both folders stay`;
+      scanned.resolve({ failure });
+    })();
   };
-  const timedOut: ScanOutcome<T> = {
-    failure: `did not end within ${REGISTRY_TIMEOUT_MS / 1_000} s, so the smoke killed the scan child and its process group`,
-  };
-  // A child in an uninterruptible file system call ends only when the call returns, so the scan does not wait
-  // for its exit after the kill.
-  const timer = setTimeout(() => settle(timedOut), REGISTRY_TIMEOUT_MS);
+  const timedOut: ScanOutcome<T> = { failure: "the deadline passed" };
+  const timer = setTimeout(() => settle(timedOut, true), REGISTRY_TIMEOUT_MS);
   child.on("error", (error) =>
     settle({ failure: `could not start the scan child: ${error.message}` }),
   );
@@ -1292,7 +1440,7 @@ function scanInChild<T>(
   });
   child.on("close", (code, signal) => {
     if (code !== 0 || signal !== null) return;
-    if (Date.now() > deadline) return settle(timedOut);
+    if (Date.now() > deadline) return settle(timedOut, true);
     const source = Buffer.concat(output).toString("utf8");
     const parsed = parseJsonText(source);
     const value = isObject(parsed) ? decode(parsed) : undefined;
@@ -2786,8 +2934,9 @@ interface RpcStart {
  */
 function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, string>): RpcStart {
   assertRunning();
-  const child = spawn(ompBinary, argv, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-  children.add(child);
+  const child = spawn(ompBinary, argv, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const entry = adopt("omp", child);
+  noteHome(env);
   let stderr = "";
   let next = 0;
   let ended = false;
@@ -2796,11 +2945,12 @@ function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, s
   const output = createInterface({ input: child.stdout });
   const shutdown = peerShutdown(child, {
     endInput: () => child.stdin.end(),
-    signal: (signal) => child.kill(signal),
+    // Each signal goes to the peer process alone, after its identity check, never to its process group.
+    signal: (signal) => void stopChild(entry, [signal], Date.now() + STOP_PHASE_MS),
     unref: () => child.unref(),
     release: (problem) => {
       ended = true;
-      children.delete(child);
+      forgetWhenEmpty(entry);
       output.close();
       child.stdin.destroy();
       child.stdout.destroy();
@@ -3444,8 +3594,12 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   const senderResult =
     senderRun === null
       ? null
-      : await withTimeout(senderRun, PEER_CLOSE_MS, "the sender exit").catch(() => {
-          for (const child of children) child.kill("SIGKILL");
+      : await withTimeout(senderRun, PEER_CLOSE_MS, "the sender exit").catch(async () => {
+          await Promise.all(
+            [...owned]
+              .filter((entry) => entry.kind === "omp")
+              .map((entry) => stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS)),
+          );
           return senderRun;
         });
   const sessionFailures: string[] = [];
@@ -3724,6 +3878,7 @@ function olderThan(version: RegExpExecArray, needed: string): boolean {
 class TerminalOmp {
   readonly #argv: readonly string[];
   readonly #process: Bun.Subprocess;
+  readonly #entry: OwnedChild;
   readonly #decoder = new TextDecoder();
   #raw = "";
   #waiters: Array<() => void> = [];
@@ -3745,8 +3900,11 @@ class TerminalOmp {
       },
     });
     this.#process = child;
-    terminalChildren.add(child);
-    void child.exited.then(() => terminalChildren.delete(child));
+    // The pseudo-terminal omp leads its own session and process group.
+    this.#entry = adopt("terminal", child);
+    noteHome(env);
+    const entry = this.#entry;
+    void child.exited.then(() => forgetWhenEmpty(entry));
   }
 
   /** The process id of the omp process. */
@@ -3858,12 +4016,15 @@ class TerminalOmp {
     return promise;
   }
 
-  /** Writes `ctrl+d` and waits for the exit; SIGKILL when omp does not exit in time. The screen text is `stderr`. */
+  /**
+   * Writes `ctrl+d` and waits for the exit; when omp does not exit in time, SIGKILL to the omp process after its
+   * identity check (`stopChild`). The screen text is `stderr`.
+   */
   async close(): Promise<OmpResult> {
     if (this.#process.exitCode === null) this.write(CTRL_D_KEY);
     const code = await withTimeout(this.#process.exited, PEER_CLOSE_MS, "the exit").catch(
-      (): "timeout" => {
-        this.#process.kill("SIGKILL");
+      async (): Promise<"timeout"> => {
+        await stopChild(this.#entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS);
         return "timeout";
       },
     );
@@ -4636,7 +4797,7 @@ try {
             : await smoke();
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup.
-  const removed = await reportCleanup();
+  const cleaned = await reportCleanup();
   const kept =
     outcome.registry === null
       ? "no registry folder was made"
@@ -4644,14 +4805,18 @@ try {
         ? `the registry folder ${outcome.registry} still exists`
         : "";
   console.log(checkLine("registry-removed", kept));
-  exitCode = removed && !kept && !outcome.lines.some((line) => line.startsWith("FAIL")) ? 0 : 1;
+  const failed =
+    kept !== "" ||
+    [...outcome.lines, ...cleaned.lines].some((line) => line.startsWith("FAIL"));
+  // A folder that stays or whose removal is not confirmed outranks the result of the checks.
+  exitCode = !cleaned.complete ? 3 : failed ? 1 : 0;
 } catch (error) {
   console.log(`FAIL ${error instanceof Error ? error.message : String(error)}`);
 } finally {
   // A signal handler that already runs ends the process itself after the shared cleanup, with its own exit status;
   // a signal can also come while this cleanup runs, so the check follows it too.
   if (stopped !== undefined) await stopped;
-  if (!(await reportCleanup())) exitCode = 1;
+  if (!(await reportCleanup()).complete) exitCode = 3;
   if (stopped !== undefined) await stopped;
 }
 process.exit(exitCode);
