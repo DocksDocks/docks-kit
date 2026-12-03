@@ -174,7 +174,9 @@ the name is refused. When the host cannot give the real path of the current
 directory, every bare name is refused before the PATH search; an absolute path
 to an existing executable file still runs, and a relative path with only
 backslash separators goes through the PATH search (for example `.\tool.exe`).
-The agent docs, plan, and skill commands keep their own spawns.
+Such an absolute path skips only the current-directory check; the other checks
+of `run` still apply, such as the refusal of a `%` in the path of a command
+shim. The agent docs, plan, and skill commands keep their own spawns.
 
 `run` owns the child in its scope and stops it in one of two ways:
 

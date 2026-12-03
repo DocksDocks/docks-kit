@@ -865,11 +865,12 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
 
 /**
  * Latest mtime of a scratch entry and its immediate children; it fails when
- * unknown. Only ENOENT makes the entry itself absent: an ENOTDIR (its root
- * became a file) fails as `cannot check <path>: ENOTDIR`. A directory is read
- * again after the scan of its children: a file created during the scan
- * changes its mtime, so a changed mtime or inode, or an entry that is gone,
- * is unknown, and the entry stays.
+ * unknown. At the first read, only ENOENT makes the entry absent: an ENOTDIR
+ * there (its root became a file) fails as `cannot check <path>: ENOTDIR`. A
+ * directory is read again after the scan of its children: a file created
+ * during the scan changes its mtime, so a changed mtime or inode, or an entry
+ * that is gone (ENOENT or ENOTDIR at this second read), gives `cannot check
+ * <path>: changed during the check`, and the entry stays.
  */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
   const stats = yield* lstatIfPresent(path, ["ENOENT"]);

@@ -81,7 +81,9 @@ jobs:
           if (run.error) throw run.error;
           if (json) {
             const results = JSON.parse(readFileSync(report, 'utf8'));
-            const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '').length;
+            // A file error: a message, or a failed file with no failed test (a worker that died).
+            const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '' ||
+              (file.status === 'failed' && !file.assertionResults.some((test) => test.status === 'failed'))).length;
             const tests = results.testResults.flatMap((file) =>
               file.assertionResults.map((test) => ({ title: test.title, status: test.status })));
             console.log(['PROBE-RESULTS', JSON.stringify({ fileErrors, tests })].join(' '));

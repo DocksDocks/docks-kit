@@ -95,6 +95,18 @@ async function settleReleased(
   if (caseError !== undefined) throw caseError;
 }
 
+/** Whether `fiber` ends within 2 s with an interruption alone; a fiber that waits on gives false. */
+async function interruptedWithin(fiber: Fiber.Fiber<unknown, unknown>): Promise<boolean> {
+  const settled = await Effect.runPromise(
+    Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")),
+  );
+  return (
+    Option.isSome(settled) &&
+    Exit.isFailure(settled.value) &&
+    Cause.hasInterruptsOnly(settled.value.cause)
+  );
+}
+
 /** A process service that records each child in `processRun`. */
 const recordingProcess = Layer.succeed(
   HostProcess,
@@ -594,6 +606,7 @@ describe("per-run Bun bootstrap", () => {
       bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
     );
     let awaiter: typeof claimer | undefined;
+    let later: typeof claimer | undefined;
     let caseError: unknown;
     try {
       const reached = await Effect.runPromise(
@@ -611,14 +624,13 @@ describe("per-run Bun bootstrap", () => {
       expect(child.interrupted).toBe(true);
       expect(mocks.rmSync).toHaveBeenCalledTimes(1);
       for (const fiber of [claimer, awaiter]) {
-        const exit = await Effect.runPromise(Fiber.await(fiber));
-        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        expect(await interruptedWithin(fiber), "awaiter gets the interruption").toBe(true);
       }
       // A later call of the same run gets the same interruption and starts no installer.
-      const later = await Effect.runPromise(
-        Effect.exit(bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess))),
+      later = Effect.runFork(
+        bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
       );
-      expect(Exit.isFailure(later) && Cause.hasInterruptsOnly(later.cause)).toBe(true);
+      expect(await interruptedWithin(later), "later call gets the interruption").toBe(true);
       expect(processRun).toHaveBeenCalledTimes(1);
     } catch (error) {
       caseError = error;
@@ -628,6 +640,7 @@ describe("per-run Bun bootstrap", () => {
       [
         ["the interrupted bootstrap", claimer],
         ["the awaiting bootstrap", awaiter],
+        ["the later bootstrap", later],
       ],
       caseError,
     );
@@ -666,8 +679,7 @@ describe("per-run Bun bootstrap", () => {
       expect(wait.interrupted).toBe(true);
       expect(mocks.rmSync).toHaveBeenCalledTimes(1);
       for (const fiber of [claimer, awaiter]) {
-        const exit = await Effect.runPromise(Fiber.await(fiber));
-        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        expect(await interruptedWithin(fiber), "awaiter gets the interruption").toBe(true);
       }
     } catch (error) {
       caseError = error;

@@ -28,7 +28,12 @@ import {
   type ProcessOptions,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
-import { fixtureLifeline, untilTrue, type FixtureLifeline } from "../lib/goldenResources";
+import {
+  fixtureLifeline,
+  processIsAlive,
+  untilTrue,
+  type FixtureLifeline,
+} from "../lib/goldenResources";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -52,22 +57,21 @@ const run = (command: string, args: ReadonlyArray<string>, options?: ProcessOpti
   }).pipe(Effect.provide(HostProcess.layer));
 
 /**
- * Whether `pid` still runs. A killed orphan can stay a zombie until an init
- * process reaps it, so on Linux a zombie counts as ended.
+ * Whether `pid` still runs. Only `ESRCH` proves an end (`processIsAlive`). A
+ * killed orphan can stay a zombie until an init process reaps it, so on Linux
+ * a zombie counts as ended, but only when its state was read.
  */
 function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
+  if (!processIsAlive(pid)) return false;
   if (process.platform !== "linux") return true;
+  let stat: string;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   } catch {
-    return false;
+    // An unread state proves nothing: the process counts as running until a later read.
+    return true;
   }
+  return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
 }
 
 /** Whether a process of the group `pgid` runs; a zombie counts until a parent reaps it. */
@@ -430,37 +434,34 @@ describe("HostProcess time limit", () => {
       if (call?.type !== "return") throw new Error("test child did not start");
       const child = call.value;
       started = child;
-      try {
-        if (!child.stdout || !child.stderr || !child.pid) {
-          throw new Error("missing child pipes or PID");
-        }
-        await Promise.all([
-          once(createInterface({ input: child.stdout }), "line", options).then(([line]) => {
-            const pid = Number(line);
-            if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid fixture PID");
-            grandchild = pid;
-          }),
-          once(createInterface({ input: child.stderr }), "line", options),
-        ]);
-        const completion = Promise.all([result, once(child, "exit", options)]);
-        vi.advanceTimersByTime(1000);
-        const [outcome] = await completion;
-        expect(outcome).toStrictEqual({
-          exitCode: null,
-          timedOut: true,
-          stdout: `${grandchild}\n`,
-          stderr: "waiting\n",
+      // The teardown (`endFixture`) owns the release and the stop of the child.
+      if (!child.stdout || !child.stderr || !child.pid) {
+        throw new Error("missing child pipes or PID");
+      }
+      await Promise.all([
+        once(createInterface({ input: child.stdout }), "line", options).then(([line]) => {
+          const pid = Number(line);
+          if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid fixture PID");
+          grandchild = pid;
+        }),
+        once(createInterface({ input: child.stderr }), "line", options),
+      ]);
+      const completion = Promise.all([result, once(child, "exit", options)]);
+      vi.advanceTimersByTime(1000);
+      const [outcome] = await completion;
+      expect(outcome).toStrictEqual({
+        exitCode: null,
+        timedOut: true,
+        stdout: `${grandchild}\n`,
+        stderr: "waiting\n",
+      });
+      vi.useRealTimers();
+      // Windows ends the direct child through its handle; only POSIX ends the whole tree.
+      if (POSIX) {
+        await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
+          timeout: Math.max(0, deadline - performance.now()),
         });
-        vi.useRealTimers();
-        // Windows ends the direct child through its handle; only POSIX ends the whole tree.
-        if (POSIX) {
-          await vi.waitFor(() => expect(isRunning(grandchild)).toBe(false), {
-            timeout: Math.max(0, deadline - performance.now()),
-          });
-          grandchild = 0;
-        }
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        grandchild = 0;
       }
     } finally {
       vi.useRealTimers();
@@ -684,7 +685,8 @@ const groupFixture = (
 describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   let dir = "";
   let lifeline: FixtureLifeline;
-  const pids: Array<number> = [];
+  /** The launchers of the case, kept from their spawn, before any readiness wait. */
+  const launchers: Array<childProcess.ChildProcess> = [];
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-stop-"));
@@ -692,21 +694,24 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
   });
 
   afterEach(async () => {
-    try {
-      await endFixture(lifeline, [], pids.splice(0), performance.now() + 2_000);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    // Records that came late are read here; the folder goes only after every end is confirmed.
+    const pids = [recordedPid(join(dir, "leader")), recordedPid(join(dir, "grandchild"))];
+    await endFixture(lifeline, launchers.splice(0), pids, performance.now() + 2_000);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   /** Start the fixture, wait until both processes run their handlers, and give the pids. */
   const startGroup = async (onLeaderTerm: string, onGrandchildTerm: string, leaderEnd?: string) => {
     const fixture = groupFixture(dir, lifeline.guard, onLeaderTerm, onGrandchildTerm, leaderEnd);
+    vi.mocked(childProcess.spawn).mockClear();
     const fiber = Effect.runFork(
       run(process.execPath, fixture, {
         stdio: ["ignore", "pipe", "pipe"],
       }),
     );
+    const call = vi.mocked(childProcess.spawn).mock.results[0];
+    if (call?.type !== "return") throw new Error("test leader did not start");
+    launchers.push(call.value);
     const pidOf = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
     await vi.waitFor(
       () => {
@@ -717,7 +722,6 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
     );
     const leader = pidOf("leader");
     const grandchild = pidOf("grandchild");
-    pids.push(leader, grandchild);
     return { fiber, leader, grandchild };
   };
 
@@ -804,7 +808,8 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
 describe.skipIf(!POSIX)("HostProcess shared group", () => {
   let dir = "";
   let lifeline: FixtureLifeline;
-  let grandchild = 0;
+  /** The wrappers of the case, kept from their spawn, before any readiness wait. */
+  const wrappers: Array<childProcess.ChildProcess> = [];
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "docks-exec-shared-"));
@@ -812,12 +817,14 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
   });
 
   afterEach(async () => {
-    try {
-      await endFixture(lifeline, [], [grandchild], performance.now() + 2_000);
-    } finally {
-      grandchild = 0;
-      rmSync(dir, { recursive: true, force: true });
-    }
+    // The record holds the wrapper pid and the grandchild pid, when it came at all.
+    const text = existsSync(join(dir, "pids")) ? readFileSync(join(dir, "pids"), "utf8") : "";
+    const pids = text
+      .split(" ")
+      .map(Number)
+      .filter((pid) => Number.isSafeInteger(pid));
+    await endFixture(lifeline, wrappers.splice(0), pids, performance.now() + 2_000);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
@@ -846,6 +853,7 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
         .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
         .trim();
 
+    vi.mocked(childProcess.spawn).mockClear();
     const pending = Effect.runPromise(
       run(process.execPath, wrapper, {
         stdio: ["ignore", "pipe", "ignore"],
@@ -853,13 +861,16 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
         timeoutMs: 4000,
       }),
     );
+    const call = vi.mocked(childProcess.spawn).mock.results[0];
+    if (call?.type !== "return") throw new Error("test wrapper did not start");
+    wrappers.push(call.value);
     await vi.waitFor(() => expect(existsSync(join(dir, "pids"))).toBe(true), {
       timeout: TEST_TIMEOUT_MS / 2,
     });
     const [wrapperPid, grandchildPid] = readFileSync(join(dir, "pids"), "utf8")
       .split(" ")
       .map(Number);
-    grandchild = grandchildPid ?? 0;
+    const grandchild = grandchildPid ?? 0;
     expect(pgidOf(wrapperPid ?? 0)).toBe(pgidOf(process.pid));
 
     const result = await pending;

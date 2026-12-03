@@ -27,6 +27,7 @@ import {
   childEnv,
   fixtureLifeline,
   makeStubDir,
+  processIsAlive,
   untilTrue,
   type FixtureLifeline,
 } from "../lib/goldenResources";
@@ -140,16 +141,6 @@ function positivePid(path: string): number {
   return /^\d+$/.test(text) ? Number(text) : 0;
 }
 
-/** Whether the process `pid` runs; reading it sends no signal. */
-function processRuns(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The `jq` stub of the public probe case: `jq --version` records the pid of
  * its runner in the file that `PROBE_RUNNER_RECORD` names, then waits until
@@ -247,30 +238,28 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
     vi.mocked(childProcess.spawn).mockReset();
     vi.mocked(childProcess.spawn).mockImplementation(realSpawn);
     vi.unstubAllEnvs();
-    try {
-      lifeline?.release();
-      for (const { child, stop, releaseExit, releaseClose } of owned) {
-        releaseExit();
-        releaseClose();
-        if (!exited(child)) stop();
-      }
-      for (const { child } of owned) {
-        await untilTrue(() => exited(child), performance.now() + 5_000, "the exit of a case child");
-      }
-      const pids = recorded.map((read) => read());
-      await untilTrue(
-        () => pids.every((pid) => pid <= 0 || !processRuns(pid)),
-        performance.now() + 5_000,
-        "the end of the recorded processes",
-      );
-    } finally {
-      lifeline = undefined;
-      owned.length = 0;
-      recorded.length = 0;
-      // A process that just ended can still hold the folder for a moment on Windows (EBUSY).
-      rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    const children = owned.splice(0);
+    const readers = recorded.splice(0);
+    lifeline?.release();
+    lifeline = undefined;
+    for (const { child, stop, releaseExit, releaseClose } of children) {
+      releaseExit();
+      releaseClose();
+      if (!exited(child)) stop();
     }
-  });
+    // The folder goes only after each child and each recorded process has ended; a process
+    // that is still unconfirmed at the deadline fails the hook, and the folder stays.
+    const childDeadline = performance.now() + 5_000;
+    for (const { child } of children) {
+      await untilTrue(() => exited(child), childDeadline, `the exit of child ${child.pid}`);
+    }
+    const pidDeadline = performance.now() + 5_000;
+    for (const pid of readers.map((read) => read())) {
+      if (pid > 0) await untilTrue(() => !processIsAlive(pid), pidDeadline, `the end of ${pid}`);
+    }
+    // A process that just ended can still hold the folder for a moment on Windows (EBUSY).
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }, TEST_TIMEOUT_MS);
 
   it(
     "runs no taskkill.exe at a deadline or an interrupt, with a stub first on PATH and in SystemRoot",
@@ -443,7 +432,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       // The 4 s deadline kill fails; the nudge warns and ends with no wait for the fetch.
       expect(await stillWaiting(nudge, TEST_TIMEOUT_MS / 2)).toBe(false);
       expect(warnings.join("")).toContain("cannot stop git");
-      expect(child.pid !== undefined && processRuns(child.pid)).toBe(true);
+      expect(child.pid !== undefined && processIsAlive(child.pid)).toBe(true);
     },
     TEST_TIMEOUT_MS,
   );

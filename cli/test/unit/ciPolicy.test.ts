@@ -74,6 +74,15 @@ function inProbeSandbox(
       join(dir, "unrelated.test.js"),
       'test("must not run", () => { throw Error("wrong selection") });',
     );
+    // A file that fails to load, and a file whose worker dies before it records a result.
+    writeFileSync(
+      join(dir, "broken.test.js"),
+      'throw Error("load failure"); test("never", () => {});',
+    );
+    writeFileSync(
+      join(dir, "crash.test.js"),
+      'test("crash", () => process.kill(process.pid, "SIGKILL"));',
+    );
     use(
       (filter, reporter) => {
         const run = spawnSync(process.execPath, ["-e", command], {
@@ -185,17 +194,32 @@ describe("on-demand CI", () => {
     // The record goes to the log: the probe uploads no artifact.
     expect(JSON.stringify(probe.toJSON())).not.toContain("actions/upload-artifact");
     inProbeSandbox((runProbe, { checkout: sandbox, runnerTemp }) => {
-      const run = runProbe("selected.test.js", "json");
-      expect(run.status, run.stdout + run.stderr).toBe(0);
-      const records = run.stdout.split("\n").filter((line) => line.startsWith("PROBE-RESULTS {"));
-      expect(records, "one result record").toHaveLength(1);
-      expect(JSON.parse(records[0]!.slice("PROBE-RESULTS ".length))).toEqual({
-        fileErrors: 0,
-        tests: [{ title: "selected", status: "passed" }],
+      /** The exit status and the one `PROBE-RESULTS` record of a json probe run of `filter`. */
+      const probeRecord = (filter: string) => {
+        const run = runProbe(filter, "json");
+        const records = run.stdout.split("\n").filter((line) => line.startsWith("PROBE-RESULTS {"));
+        expect(records, `one result record for ${filter}`).toHaveLength(1);
+        return {
+          status: run.status,
+          record: JSON.parse(records[0]!.slice("PROBE-RESULTS ".length)),
+        };
+      };
+      expect(probeRecord("selected.test.js")).toEqual({
+        status: 0,
+        record: { fileErrors: 0, tests: [{ title: "selected", status: "passed" }] },
       });
       // The report stays out of the checkout, whose tree-clean guard counts every new file.
       expect(existsSync(join(sandbox, "probe-report.json")), "report in the checkout").toBe(false);
       expect(existsSync(join(runnerTemp, "probe-report.json")), "report in RUNNER_TEMP").toBe(true);
+      // A file that fails to load and a file whose worker died each count as a file error.
+      expect(probeRecord("broken.test.js"), "load failure").toEqual({
+        status: 1,
+        record: { fileErrors: 1, tests: [] },
+      });
+      expect(probeRecord("crash.test.js"), "worker crash").toEqual({
+        status: 1,
+        record: { fileErrors: 1, tests: [{ title: "crash", status: "pending" }] },
+      });
     });
   });
 });

@@ -70,6 +70,7 @@ import {
   makeStubDir,
   sweepStaleTemporaryDirs,
   temporaryDir,
+  untilTrue,
 } from "../lib/goldenResources";
 
 const NOW_MS = 10 * 60 * 60 * 1000;
@@ -373,39 +374,63 @@ describe("golden temporary resources", () => {
     const remaining = (bound: number): number =>
       Math.max(0, Math.min(bound, deadline - performance.now()));
     let exited = false;
+    let isClosed = false;
     let child: ChildProcess | undefined;
+    let caseError: unknown;
     const closed = Promise.withResolvers<void>();
     try {
       const lifeline = fixtureLifeline(folder);
-      // The guard ends the child; the long timer stands for work that would outlive the case.
-      child = spawn(process.execPath, ["-e", `${lifeline.guard}\nsetTimeout(() => {}, 30_000)`], {
-        stdio: "ignore",
-      });
+      const ready = join(folder, "ready");
+      // The guard ends the child; the ready file comes after the guard has started its poll,
+      // and the long timer stands for work that would outlive the case.
+      const code = [
+        lifeline.guard,
+        `require("node:fs").writeFileSync(${JSON.stringify(ready)}, "")`,
+        "setTimeout(() => {}, 30_000)",
+      ].join("\n");
+      child = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
       const ended = Promise.withResolvers<
         { code: number | null; signal: NodeJS.Signals | null } | Error
       >();
       child.once("error", (error) => {
         ended.resolve(error);
+        isClosed = true;
         closed.resolve();
       });
-      child.once("exit", (code, signal) => {
+      child.once("exit", (exitCode, signal) => {
         exited = true;
-        ended.resolve({ code, signal });
+        ended.resolve({ code: exitCode, signal });
       });
-      child.once("close", () => closed.resolve());
+      child.once("close", () => {
+        isClosed = true;
+        closed.resolve();
+      });
 
-      const early = await Promise.race([ended.promise, sleep(remaining(300), "running" as const)]);
-      expect(early, "fixture runs").toBe("running");
+      await untilTrue(
+        () => exited || realFs.existsSync(ready),
+        deadline,
+        "the readiness of the fixture",
+      );
+      expect(exited, "fixture runs").toBe(false);
       lifeline.release();
       const result = await Promise.race([ended.promise, sleep(remaining(2_000), "late" as const)]);
       expect(result, "lifeline exit").toEqual({ code: 0, signal: null });
-    } finally {
-      // A signal goes only through the handle, and only before its exit was observed.
-      if (child === undefined) closed.resolve();
-      else if (!exited) child.kill("SIGKILL");
-      await Promise.race([closed.promise, sleep(2_000)]);
-      mocks.writeFileSync.mockReset();
-      realFs.rmSync(folder, { recursive: true, force: true });
+    } catch (error) {
+      caseError = error;
     }
+    // The teardown runs also after a failed assertion. A signal goes only through the handle,
+    // and only before its exit was observed.
+    if (child === undefined) isClosed = true;
+    else if (!exited) child.kill("SIGKILL");
+    if (!isClosed) await Promise.race([closed.promise, sleep(2_000)]);
+    mocks.writeFileSync.mockReset();
+    // The folder goes only after the close of the fixture process.
+    if (!isClosed) {
+      throw new Error(`the fixture process ${child?.pid} did not close; ${folder} stays`, {
+        cause: caseError,
+      });
+    }
+    realFs.rmSync(folder, { recursive: true, force: true });
+    if (caseError !== undefined) throw caseError;
   });
 });

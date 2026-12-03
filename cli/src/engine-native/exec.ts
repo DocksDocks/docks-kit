@@ -638,7 +638,8 @@ function windowsPathEntries(path: string): Array<string> {
  * command with a folder part is the choice of the caller: an absolute path to
  * an existing executable file still runs, and a relative path with only
  * backslash separators (for example `.\tool.exe`) goes through the PATH
- * search. Plain `which` keeps the first hit.
+ * search. Such an absolute path skips only the current-directory check; the
+ * other checks of `run` still apply. Plain `which` keeps the first hit.
  */
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
   let found: string;

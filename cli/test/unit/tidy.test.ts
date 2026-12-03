@@ -3,6 +3,7 @@ import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -623,18 +624,25 @@ describe("scratch and marker reads", () => {
     setAge(join(entry, "second.txt"), 8 * DAY_MS);
     setAge(entry, 8 * DAY_MS);
     let first: string | undefined;
-    const otherRead = Promise.withResolvers<void>();
+    const otherStarted = Promise.withResolvers<void>();
 
     const tidyPlan = await withFileSystem(planTidy(quiet, host()), (fs) => ({
       lstat: (path) => {
         if (!entryChild(path)) return fs.lstat(path);
         if (first === undefined) first = path;
         if (path !== first) {
-          return fs.lstat(path).pipe(Effect.tap(() => Effect.sync(() => otherRead.resolve())));
+          // The read gives the modification time that the file has when the read starts.
+          return Effect.suspend(() => {
+            const seen = lstatSync(path).mtime;
+            otherStarted.resolve();
+            return fs
+              .lstat(path)
+              .pipe(Effect.map((info) => ({ ...info, mtime: Option.some(seen) })));
+          });
         }
         const other = join(entry, basename(path) === "result.txt" ? "second.txt" : "result.txt");
-        // A parallel scan finishes the other read while this one waits; a serial scan has not started it.
-        return Effect.promise(() => Promise.race([otherRead.promise, sleep(200)])).pipe(
+        // A parallel scan starts the other read while this one waits; a serial scan has not started it.
+        return Effect.promise(() => Promise.race([otherStarted.promise, sleep(200)])).pipe(
           Effect.andThen(fs.lstat(path)),
           Effect.tap(() => Effect.sync(() => writeFileSync(other, "y\n"))),
         );
@@ -657,14 +665,19 @@ describe("scratch and marker reads", () => {
     const tidyPlan = await withFileSystem(planTidy(inputs, stubHost()), (fs) => ({
       lstat: (path) => {
         if (path === head) {
-          return Effect.fail(
-            systemError({
-              _tag: "PermissionDenied",
-              module: "FileSystem",
-              method: "lstat",
-              pathOrDescriptor: path,
-              cause: Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
-            }),
+          // The failure comes after an asynchronous step, so a parallel scan starts `index` first.
+          return Effect.promise(() => sleep(50)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "lstat",
+                  pathOrDescriptor: path,
+                  cause: Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+                }),
+              ),
+            ),
           );
         }
         if (path === index) indexReads += 1;
