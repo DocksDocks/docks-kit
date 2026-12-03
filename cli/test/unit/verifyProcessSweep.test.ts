@@ -115,6 +115,35 @@ function script(dir: string, name: string, body: string): string {
   return path;
 }
 
+/**
+ * A `/proc` reader for a scan: `EACCES` for the `environ` of `pid`, its `stat` with the parent 1 when `reparent` is
+ * set, as for a daemon that left its parent, and its `cmdline` from `cmdline` (a text, or `EACCES`). Every other
+ * file is the real one.
+ */
+function unreadableHolder(
+  pid: number,
+  options: { readonly reparent: boolean; readonly cmdline: string },
+): (path: string) => Buffer | string {
+  const base = `/proc/${String(pid)}/`;
+  const denied = (path: string): Error =>
+    Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: "EACCES" });
+  return (path) => {
+    if (path === `${base}environ`) throw denied(path);
+    if (path === `${base}cmdline`) {
+      if (options.cmdline === "EACCES") throw denied(path);
+      return options.cmdline;
+    }
+    const text = readFileSync(path);
+    if (path !== `${base}stat` || !options.reparent) return text;
+    // Field 4, the parent, is the second field after the command name in parentheses.
+    const stat = text.toString();
+    const end = stat.lastIndexOf(")");
+    const fields = stat.slice(end + 2).split(" ");
+    fields[1] = "1";
+    return `${stat.slice(0, end + 2)}${fields.join(" ")}`;
+  };
+}
+
 describe("process sweep of the omp qualification gate", () => {
   it.skipIf(!LINUX)("scanRun ignores a HOME in the arguments", async () => {
     const run = folder();
@@ -392,5 +421,72 @@ describe("process sweep of the omp qualification gate", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure).toContain("output over 100 bytes");
+  });
+
+  it.skipIf(!LINUX)("sweepRun skips an unreadable process outside the run", async () => {
+    const run = folder();
+    const other = folder();
+    const holderProcess = await holder({ env: holderEnv() });
+    const readFile = unreadableHolder(holderProcess.pid, {
+      reparent: true,
+      cmdline: `gpg-agent\0--homedir\0${other}/gnupg\0`,
+    });
+    const problem = await sweepRun(
+      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
+      Date.now() + 5_000,
+      "linux",
+      readFile,
+    );
+    expect(problem).toBeUndefined();
+    expect(alive(holderProcess.pid)).toBe(true);
+  });
+
+  it.skipIf(!LINUX)("scanRun counts an unreadable process that names a run folder", async () => {
+    const run = folder();
+    const holderProcess = await holder({ env: holderEnv() });
+    const readFile = unreadableHolder(holderProcess.pid, {
+      reparent: true,
+      cmdline: `gpg-agent\0--homedir\0${run}/gnupg\0`,
+    });
+    const scan = await scanRun(
+      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
+      Date.now() + 10_000,
+      "linux",
+      readFile,
+    );
+    expect("failure" in scan).toBe(false);
+    if ("failure" in scan) return;
+    expect(scan.possible).toContain(holderProcess.pid);
+  });
+
+  it.skipIf(!LINUX)("scanRun counts an unreadable descendant of this program", async () => {
+    const holderProcess = await holder({ env: holderEnv() });
+    const readFile = unreadableHolder(holderProcess.pid, {
+      reparent: false,
+      cmdline: "bun\0-e\0setInterval(() => undefined, 1_000)\0",
+    });
+    const scan = await scanRun(
+      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
+      Date.now() + 10_000,
+      "linux",
+      readFile,
+    );
+    expect("failure" in scan).toBe(false);
+    if ("failure" in scan) return;
+    expect(scan.possible).toContain(holderProcess.pid);
+  });
+
+  it.skipIf(!LINUX)("scanRun counts a process whose command line cannot be read", async () => {
+    const holderProcess = await holder({ env: holderEnv() });
+    const readFile = unreadableHolder(holderProcess.pid, { reparent: true, cmdline: "EACCES" });
+    const scan = await scanRun(
+      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
+      Date.now() + 10_000,
+      "linux",
+      readFile,
+    );
+    expect("failure" in scan).toBe(false);
+    if ("failure" in scan) return;
+    expect(scan.possible).toContain(holderProcess.pid);
   });
 });

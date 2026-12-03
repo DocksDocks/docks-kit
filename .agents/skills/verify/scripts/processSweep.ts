@@ -110,13 +110,17 @@ function statFields(text: string): string[] | undefined {
   return end < 0 ? undefined : text.slice(end + 1).trim().split(/\s+/);
 }
 
-/** The parent (field 4) and the start in clock ticks (field 22) of `/proc/<pid>/stat`. */
-function procIdentity(pid: number, readFile: ProcReader): Identity | { readonly failure: string } {
+/** The parent (field 4) and the start in clock ticks (field 22) of `/proc/<pid>/stat`, or the read failure. */
+function procIdentity(
+  pid: number,
+  readFile: ProcReader,
+): Identity | { readonly failure: string; readonly code?: string } {
   let text: string;
   try {
     text = readFile(`/proc/${String(pid)}/stat`).toString();
   } catch (error) {
-    return { failure: `/proc/${String(pid)}/stat cannot be read (${errorCode(error)})` };
+    const code = errorCode(error);
+    return { failure: `/proc/${String(pid)}/stat cannot be read (${code})`, code };
   }
   const fields = statFields(text);
   const parent = Number(fields?.[1]);
@@ -124,6 +128,42 @@ function procIdentity(pid: number, readFile: ProcReader): Identity | { readonly 
   if (!Number.isInteger(parent) || start === undefined || !/^\d+$/.test(start))
     return { failure: `/proc/${String(pid)}/stat has no parent or start` };
   return { parent, start, state: fields?.[0] ?? "", vsize: fields?.[20] ?? "" };
+}
+
+/** The longest parent chain that a scan follows; a longer one counts as reaching this program. */
+const MAX_PARENT_STEPS = 1_024;
+
+/**
+ * True when an unreadable process of this user with the parent `parent` counts as a possible member of the run of
+ * `match`: its parent chain (`/proc/<pid>/stat` field 4, up to pid 1) reaches this program, or a NUL-separated
+ * argument of its `/proc/<pid>/cmdline` is a folder of the run, lies below one, or contains a marker. A failed read
+ * of a `stat` in the chain, a chain over `MAX_PARENT_STEPS` steps, or a failed `cmdline` read counts too; a process
+ * whose own `cmdline` is gone (`ENOENT`, `ESRCH`) ended and does not count.
+ */
+function tracedToRun(pid: number, parent: number, match: RunMatch, readFile: ProcReader): boolean {
+  let current = parent;
+  for (let step = 0; current > 1; step += 1) {
+    if (current === process.pid || step >= MAX_PARENT_STEPS) return true;
+    const ancestor = procIdentity(current, readFile);
+    if ("failure" in ancestor) return true;
+    current = ancestor.parent;
+  }
+  let cmdline: string;
+  try {
+    cmdline = readFile(`/proc/${String(pid)}/cmdline`).toString();
+  } catch (error) {
+    const code = errorCode(error);
+    return code !== "ENOENT" && code !== "ESRCH";
+  }
+  return cmdline
+    .split("\0")
+    .some(
+      (argument) =>
+        match.markers.some((marker) => argument.includes(marker)) ||
+        match.folders.some(
+          (folder) => argument === folder || argument.startsWith(`${folder}${sep}`),
+        ),
+    );
 }
 
 /**
@@ -476,10 +516,12 @@ export type ScanResult =
 /**
  * One scan of the processes of the run of `match`, without zombies (state `Z`), the calling process, and the `ps`
  * process. The `ps` list runs through `runBounded` until `deadline`. On Linux (`ps axww -o pid=,stat=`) a process
- * whose `/proc` environment holds the marker or a HOME in a folder is confirmed; a process of this user (real or
+ * whose `/proc` environment holds the marker or a HOME in a folder is confirmed. A process of this user (real or
  * effective id) that started no earlier than this program and whose environment cannot be read (`EACCES`, `EPERM`)
- * is possible; a process that ended (`ENOENT`, `ESRCH`) is skipped; another error fails the scan. Elsewhere
- * (`ps axeww -o pid=,stat=,command=`) a line that names the marker or a folder is possible.
+ * is possible only when its parent chain reaches this program or its command line names a folder or a marker
+ * (`tracedToRun`); a failed read of its `stat` counts too. A process that ended (`ENOENT`, `ESRCH`) is skipped;
+ * another error fails the scan. Elsewhere (`ps axeww -o pid=,stat=,command=`) a line that names the marker or a
+ * folder is possible.
  */
 export async function scanRun(
   match: RunMatch,
@@ -536,18 +578,20 @@ export async function scanRun(
         if (statusCode === "ENOENT" || statusCode === "ESRCH") continue;
         return { failure: `/proc/${String(pid)}/status cannot be read (${statusCode})` };
       }
+      const mine = ids?.some((id) => users.includes(id)) === true;
+      if (!mine || own === undefined) continue;
       const identity = procIdentity(pid, readFile);
+      if ("failure" in identity) {
+        if (identity.code !== "ENOENT" && identity.code !== "ESRCH") possible.push(pid);
+        continue;
+      }
       // A process that ends while the scan runs has released its memory (`vsize` 0) or is a zombie; its environment
       // can no longer be read, and it runs no code.
+      if (identity.state === "Z" || identity.state === "X" || identity.vsize === "0") continue;
       if (
-        "failure" in identity ||
-        identity.state === "Z" ||
-        identity.state === "X" ||
-        identity.vsize === "0"
+        BigInt(identity.start) >= BigInt(own.start) &&
+        tracedToRun(pid, identity.parent, match, readFile)
       )
-        continue;
-      const mine = ids?.some((id) => users.includes(id)) === true;
-      if (mine && own !== undefined && BigInt(identity.start) >= BigInt(own.start))
         possible.push(pid);
       continue;
     }

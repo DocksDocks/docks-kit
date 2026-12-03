@@ -21,7 +21,9 @@
   group that keeps a process makes the check `invalid` and keeps its folders.
   The V6 smoke stops the units of the omp worker daemon with `omp ps stop`.
   The cleanup reads process environments from `/proc` on Linux and signals
-  no listed process; a process of the run that does not end keeps the folders.
+  no listed process; a process of the run that it can identify (by its
+  environment, its parent chain, or its command line), or whose parent chain
+  or command line cannot be read, keeps the folders while it runs.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 

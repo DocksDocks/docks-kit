@@ -120,11 +120,17 @@ removes them; the gate reports each path still present as `present after
 driver exit`. A mode whose driver never started leaves its unused scratch
 folder to the gate. The gate signals no listed process. On Linux a member has
 the marker of the home or mode, or a `HOME` in the folder, in its `/proc`
-environment; a process of the user that started during the run and whose
-environment cannot be read, and on other platforms a `ps` line that names the
-marker or the folder, is a possible member. The gate waits for both to end
-until the sweep cutoff, 5 seconds after the release starts; otherwise the
-folder stays and the check is `invalid`. Each folder then has a removal slot
+environment; a process of the user that started during the run, whose
+environment cannot be read, and that descends from the gate or names the
+folder or the marker in its command line, and on other platforms a `ps` line
+that names the marker or the folder, is a possible member. The gate waits for
+both to end until the sweep cutoff, 5 seconds after the release starts;
+otherwise the folder stays and the check is `invalid`. So is such a process
+whose parent chain or command line cannot be read: a failed read keeps the
+folder too. Only these processes protect a folder: an unreadable process of
+the run that left the gate's tree and names neither the folder nor the marker
+in its command line is missed, and the gate can remove a folder it still
+uses. Each folder then has a removal slot
 of 2.5 seconds: the total release budget is 5 seconds plus 2.5 seconds for
 each folder. The V6 driver stops the units of the omp worker daemon with
 `omp ps stop`, so that the daemon exits by itself. When
