@@ -86,13 +86,15 @@ import {
   archiveKind,
   authorityEvents,
   cycleComments,
-  grantState,
+  formatGrant,
   landingRecord,
+  parentAuthority,
   parentRecord,
   recorded,
+  resolveAuthority,
   reviewVerdicts,
   trustedComments,
-  type GrantState,
+  type Authority,
 } from "./reviews";
 import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
 import {
@@ -374,18 +376,19 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-/** The `grant:` state of a plan, with the parent read when the grant rule needs it. */
-const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  const { nameWithOwner } = yield* currentRepository();
-  const first = grantState(issue, goal, nameWithOwner);
+/** The authority of a plan's events, with one read of the parent when the grant rule needs it. */
+const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
+  issue: PlanIssue,
+  nameWithOwner: string,
+) {
+  const first = resolveAuthority(issue, nameWithOwner);
   if (!("readParent" in first)) return first;
   const parentRead = yield* Effect.result(
     readSnapshot(first.readParent, { comments: true, parent: true }),
   );
-  const second = grantState(
-    issue,
-    goal,
-    nameWithOwner,
+  return parentAuthority(
+    first.event,
+    first.readParent,
     parentRead._tag === "Failure"
       ? { kind: "unreadable" }
       : {
@@ -394,9 +397,28 @@ const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIs
           hasParent: Boolean(parentRead.success.issue.parent),
         },
   );
-  const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
-  return state;
 });
+
+/** The `grant:` state of a plan for the live delegation lines of `goal`. */
+const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
+  const { nameWithOwner } = yield* currentRepository();
+  return formatGrant(yield* resolveGrant(issue, nameWithOwner), liveDelegationLines(goal));
+});
+
+// The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
+// the deciding grant event puts in force alone, or why no line was checked or matched.
+function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
+  if (authority.kind === "parentUnreadable")
+    return `the Goal has ${lines.length} live delegation lines, and parent #${authority.parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read`;
+  if (authority.kind === "event") {
+    const kept = lines.find((line) =>
+      formatGrant(authority, [line]).line.startsWith("grant: in force "),
+    );
+    if (kept !== undefined)
+      return `the Goal has ${lines.length} live delegation lines; keep only the line that matches the grant event comment ${authority.event.id}, "${kept}", and remove the others`;
+  }
+  return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
+}
 
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -558,7 +580,14 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
   yield* files.writeFile(fileBytes, body);
-  yield* writeIssueIfUnchanged(issue, { body });
+  const owners = yield* writeIssueIfUnchanged(issue, { body });
+  // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
+  // when that set is exactly the viewer, so the claim of an unassigned plan counts and no other owner does.
+  const owned: PlanIssue = {
+    ...issue,
+    assignees:
+      owners?.length === 1 && owners[0] === issue.viewer.id ? [{ login: issue.viewer.login }] : [],
+  };
   // Refresh provenance only after the remote write, so a failed write can be retried with the same file (#78).
   yield* files.writeFile(originBytes, `${bodyDigest(body)}\n`, 0o600);
   yield* files.chmod(originBytes, 0o600);
@@ -571,7 +600,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
   // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
-    const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+    const grant = yield* readGrantState(owned, parsed.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
@@ -580,25 +609,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
-  // With more than one live delegation line, `show` reads no grant. The advice names the one line that a valid
-  // trusted grant event would put in force alone, or tells the user to remove the lines when no line has one.
+  // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
-    let kept: { readonly line: string; readonly id: string } | undefined;
-    for (const line of delegationLines) {
-      const id = /^grant: in force \([a-z-]+\) by comment (\d+)$/.exec(
-        (yield* readGrantState(issue, line)).line,
-      )?.[1];
-      if (id !== undefined) {
-        kept = { line, id };
-        break;
-      }
-    }
-    extra.push(
-      kept
-        ? `the Goal has ${delegationLines.length} live delegation lines; keep only the line that matches the grant event comment ${kept.id}, "${kept.line}", and remove the others`
-        : `the Goal has ${delegationLines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`,
-    );
+    const { nameWithOwner } = yield* currentRepository();
+    extra.push(delegationLinesAdvice(yield* resolveGrant(owned, nameWithOwner), delegationLines));
   }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(

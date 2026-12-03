@@ -352,17 +352,105 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
     }
   }
 });
-// Plan #315: a removed key in a quoted spelling that the line reader does not decode (a YAML `\x` escape) still reads
-// as the key in the YAML parser, so renderAgent refuses the copy instead of writing it.
-test('renderAgent refuses a copy that keeps a removed key in a spelling that the line reader misses', () => {
+// Plan #340: renderAgent reads the key of each frontmatter entry as omp 19.4.1 reads it, so a removed key in a quoted
+// spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry.
+test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
   const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
     .concat(['', 'Body.', ''])
     .join('\n');
   const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  const { result } = onBun('prepare.mjs', 'renderAgent', [source, options]);
+  assert.equal(
+    result,
+    ['---', 'name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high', 'description: Reviews.', '---']
+      .concat(['', 'Body.', ''])
+      .join('\n'),
+  );
+});
+// Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy
+// refuses a copy whose merged mapping brings back a removed key.
+test('renderAgent keeps a merge-key entry and refuses a copy whose merged mapping brings back a removed key (#316)', () => {
+  const agent = (base) =>
+    ['---', 'name: plan-reviewer', `x-base: &b ${base}`, '<<: *b', '---', '', 'Body.', ''].join('\n');
+  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  const { result } = onBun('prepare.mjs', 'renderAgent', [agent('{description: Reviews.}'), options]);
+  assert.equal(
+    result,
+    ['---', 'name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high', 'x-base: &b {description: Reviews.}']
+      .concat(['<<: *b', '---', '', 'Body.', ''])
+      .join('\n'),
+  );
   assert.throws(
-    () => onBun('prepare.mjs', 'renderAgent', [source, options]),
+    () => onBun('prepare.mjs', 'renderAgent', [agent('{autoloadSkills: plan-reviewer}'), options]),
     /the agent copy still holds the removed frontmatter key autoloadSkills/,
   );
+});
+// Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it reads each tab as two spaces,
+// quotes a plain value that holds `: `, and ends the frontmatter at the first line that starts with `---`. The copy
+// keeps the closing line and the body of the source, and loses each removed key, also one in an escaped spelling.
+test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
+  isolateGit();
+  const root = neutralScratch();
+  const repo = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  const baselineDir = path.join(root, 'baseline-plugin');
+  fs.mkdirSync(project);
+  gitIn(root, 'init', '-q', '-b', 'main', repo);
+  const roles = ['code', 'plan'];
+  for (const role of roles) {
+    const skill = `${role}-reviewer`;
+    const text = [
+      '---',
+      `"\\x6eame": ${skill}`,
+      'description: Review: API changes',
+      `x-skill: &s ${skill}`,
+      '"\\x61utoloadSkills": *s',
+      'autoload-skills:',
+      `\t- ${skill}`,
+      '"\\x6dodel": old/model',
+      'tools: read, glob, grep',
+      '---  ',
+      '',
+      `Follow \`skill://${skill}/SKILL.md\`.`,
+      '',
+    ].join('\n');
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, text);
+    put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
+  }
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'agents');
+  const script = copyScripts(repo);
+  const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
+  const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
+    encoding: 'utf8',
+    env: fakeOmp().env,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const agentDir = path.join(project, '.omp', 'agents');
+  const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
+  assert.ok(configs.length > 0);
+  const pluginRoots = { baseline: baselineDir, candidate: path.join(repo, KIT_ROOT) };
+  for (const { name } of configs) {
+    for (const [side, pluginRoot] of Object.entries(pluginRoots)) {
+      for (const role of roles) {
+        const agent = `review-bench-${side}-${role}-${name}`;
+        const expected = [
+          '---',
+          `name: ${agent}`,
+          `model: ${MODEL}`,
+          'thinking-level: high',
+          'description: Review: API changes',
+          `x-skill: &s ${role}-reviewer`,
+          'tools: read, glob, grep',
+          '---  ',
+          '',
+          `Follow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.`,
+          '',
+        ].join('\n');
+        assert.equal(readText(path.join(agentDir, `${agent}.md`)), expected);
+      }
+    }
+  }
 });
 test('agents gives a fixer model in no tier family the tier null and refuses --fixer-tier for it', () => {
   const fixture = selfReviewAgents('project', { 'fixer-model': NO_TIER_MODEL });

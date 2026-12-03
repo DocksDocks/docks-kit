@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.9: plan edit advice reads the claimed owner, and code rounds name their head
+
+### Fixed
+
+- `docks-kit plan edit`: the advice for several live delegation lines
+  trusts only its own write's owner set, reads the grant once, and gives no
+  removal advice when the parent cannot be read.
+- A Goal line whose spaces and tabs reach column 4 is indented code.
+- Plan contract and skills: code rounds name their head and base tip; the
+  merge polls the head and the test merge commit; only an attended merge can
+  use the local check fallback; ultra-yolo keeps each verified grant.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed

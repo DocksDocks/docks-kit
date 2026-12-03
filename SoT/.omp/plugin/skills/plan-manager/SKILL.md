@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "47764e2006127e88ba6fd4486f6afe2c8caac0add40652d9bc8bead0a0dc30e0"
+  updated: "2026-12-03"
+  content_hash: "01a0d5ec41c1f406b189ab0d23799db0953bc121b7acf38f387627d91e3a9343"
 ---
 
 # Plan Manager
@@ -154,12 +154,19 @@ the delta rule compares the delta diff with it:
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
-base=$(git merge-base "origin/<default>" HEAD)
+tip=$(git rev-parse origin/<default>)
+base=$(git merge-base "$tip" HEAD)
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
 git diff --binary "$base" > "$review_diff"
 git ls-files --others --exclude-standard -z |
   while IFS= read -r -d '' file; do git diff --no-index --binary -- /dev/null "$file"; done >> "$review_diff"
 ```
+
+The inputs hold only when `git merge-base --is-ancestor "$tip" HEAD` succeeds;
+otherwise update the branch from the default branch, commit, and build them
+again. Write `$tip` as the base tip of the round's `Reviewed head:` line. Right
+before the dispatch, read `gh api repos/<owner>/<repo>/commits/<default> --jq .sha`;
+when it differs from `$tip`, fetch and build the inputs again.
 
 `git diff --no-index` exits 1 when the files differ, so that exit status is
 expected here. Build the base-instructions folder for every round too. It holds
@@ -222,7 +229,8 @@ git diff --binary <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-roun
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Post one comment per round: the blocks of the
-round, then the manager response to the previous round, as the contract's
+round, the `Reviewed head:` line of the contract's Code-review rounds, then the
+manager response to the previous round, as the contract's
 review loop says. Write the reviewer's repair record and rejection files from
 that response. Record the models of each round in the `Models` list of its
 manager response, from the runtime records that the contract names. While any

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-03"
-  content_hash: "8a1f36aeed9fc3fa8c563cbf5521fc43ea37dbe7fde540feab0ebcb942cdd5c9"
+  content_hash: "01fee2036013adbd9cda8953591f9a35158f62a4456aaebee2bee95077d93b3e"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round |
+| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops as the contract's Code pass says |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -280,8 +280,8 @@ trigger, follow the repository's documented request procedure instead.
    third fix attempt on either path, stop fixing it. That is a stall: apply
    the Stall rule of the contract's Delegated decisions, then the contract's
    Round ceiling, as its Checks and merge says.
-7. Confirm that `gh pr view <url> --json headRefOid,baseRefName` shows the
-   reviewed head and the default branch. Write the pull request URL and the
+7. Confirm the reviewed head, the default branch, and the tested base, as the
+   contract's Checks and merge says. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run
    the landing self-check in the contract's Checks and merge: untick each item
    without evidence, add its reason, and update the body again.
@@ -289,8 +289,9 @@ trigger, follow the repository's documented request procedure instead.
    `<k> of <n> checklist items ticked` and `<d> delegated decisions`, point to
    Delegated decisions in the run summary, list each unticked item with its
    reason, and ask one question:
-   `Merge pull request #<pr> into <default>?`, with the options `Merge now` and
-   `Leave pull request open`. An unticked item does not block the question.
+   `Merge pull request #<pr> (head <sha>) into <default> at <tested base>?`,
+   with the options `Merge now` and `Leave pull request open`. An unticked
+   item does not block the question.
    The `Merge now` option states the teardown, as the
    contract's Checks and merge says, including `git branch -d <branch>`.
 9. On `Merge now`, merge as the contract says. Ask separately before each plan

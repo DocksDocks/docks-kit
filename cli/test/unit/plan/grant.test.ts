@@ -826,4 +826,78 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // A linked child grant under a yolo parent grant, for the advice of `edit` with several live delegation lines.
+  function linkedChild(context: PlanCliContext): {
+    readonly parent: number;
+    readonly child: number;
+  } {
+    const parent = context.createPlan("yolo parent", withGoal(YOLO_LINE));
+    const parentGrant = post(context, parent, "Delegation grant: yolo: go");
+    const child = childWithGoal(context, parent, YOLO_LINE);
+    post(context, child, `Delegation grant: yolo: go\nParent event: ${parentGrant}`);
+    return { parent, child };
+  }
+
+  const withLines =
+    (...lines: ReadonlyArray<string>) =>
+    (text: string): string =>
+      text.replace(`\n${YOLO_LINE}\n`, `\n${lines.join("\n")}\n`);
+
+  it(
+    "edit gives no removal advice for two delegation lines when the parent of the plan cannot be read (#313)",
+    () => {
+      const context = planCliContext();
+      const { parent, child } = linkedChild(context);
+      context.updateIssue(parent, (entry) => {
+        entry.readError = "HTTP 502: Bad Gateway";
+      });
+      const edited = context.edit(child, withLines(ULTRA_LINE, YOLO_LINE));
+      expectSuccess(edited, "edit in a second delegation line");
+      expect(edited.stdout).toContain(
+        `advice: the Goal has 2 live delegation lines, and parent #${parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read\n`,
+      );
+      expect(edited.stdout).not.toContain("remove them");
+      expect(edited.stdout).not.toContain("remove the others");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "edit checks the delegation lines of an unassigned plan with the owner that its claim confirmed (#313)",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("unassigned plan", withGoal(YOLO_LINE));
+      const grant = post(context, plan, "Delegation grant: yolo: go");
+      context.updateIssue(plan, (entry) => {
+        entry.assignees = [];
+      });
+      const edited = context.edit(plan, withLines(ULTRA_LINE, YOLO_LINE));
+      expectSuccess(edited, "edit an unassigned plan");
+      expect(edited.stdout).toContain(
+        `advice: the Goal has 2 live delegation lines; keep only the line that matches the grant event comment ${grant}, "${YOLO_LINE}", and remove the others\n`,
+      );
+      expect(context.issue(plan).assignees).toStrictEqual(["plan-agent"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "edit reads the parent once for the delegation lines of a child (#313)",
+    () => {
+      const context = planCliContext();
+      const { parent, child } = linkedChild(context);
+      context.updateState((state) => {
+        state.calls = [];
+      });
+      const edited = context.edit(child, withLines(ULTRA_LINE, delegatedLine(QUOTE), YOLO_LINE));
+      expectSuccess(edited, "edit in three delegation lines");
+      expect(edited.stdout).toContain(`, "${YOLO_LINE}", and remove the others\n`);
+      const parentReads = context
+        .loadState()
+        .calls.filter((call) => call.includes(`number=${parent}`));
+      expect(parentReads).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

@@ -50,6 +50,101 @@ export const STRUCTURED_KEY = 'structured';
 // The tools that run a command and that query a language server. Both can open files that no `path` argument names.
 export const COMMAND_TOOLS = ['bash', 'lsp'];
 
+// The frontmatter reader with which omp 19.4.1 loads an agent file (packages/utils/src/frontmatter.ts, parseFrontmatter
+// with its defaults). It reads `\r\n` and a lone `\r` as LF and drops HTML comments before an opening `---`. A text
+// that starts with `---` has a frontmatter when a later line starts with `---`: the first `\n---` from index 3 closes
+// it, so a closing line can have trailing spaces or more dashes. The body is the text after those four characters,
+// trimmed; a text without a frontmatter is all body, untrimmed.
+const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
+
+// The parts of `text` as omp reads them: `metadata`, the text between the opening line and the closing line;
+// `closing`, the normalized text from the closing line on; and `body`, the body that omp gives the agent. A text
+// without a frontmatter gives undefined.
+export function ompFrontmatterParts(text) {
+  const lf = text.replace(/\r\n?/g, '\n');
+  const comments = LEADING_HTML_COMMENTS.exec(lf);
+  const rest = comments ? lf.slice(comments[0].length) : '';
+  const normalized = comments && /^\s*---/.test(rest) ? rest.replace(/^\s+/, '') : lf;
+  if (!normalized.startsWith('---')) return undefined;
+  const end = normalized.indexOf('\n---', 3);
+  if (end === -1) return undefined;
+  return { metadata: normalized.slice(4, end), closing: normalized.slice(end + 1), body: normalized.slice(end + 4).trim() };
+}
+
+// The camelCase spelling of a frontmatter key, as omp stores each key: `thinking-level` gives `thinkingLevel`.
+export const ompKey = (key) => key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+
+const camelKeys = (value) => {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(camelKeys);
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [ompKey(key), camelKeys(item)]));
+};
+
+// A plain scalar value that holds `: `, which omp quotes when the first parse fails.
+const PLAIN_SCALAR_KEY_VALUE = /^(\s*[A-Za-z_][\w-]*:\s+)(\S.*?)(\s*)$/;
+const FLOW_OR_EXPLICIT_VALUE_START = new Set(['"', "'", '[', '{', '|', '>', '!', '&', '*', '#']);
+
+// `metadata` with each ambiguous plain scalar in double quotes, or undefined when it has none.
+function quoteAmbiguousPlainScalars(metadata) {
+  let changed = false;
+  const lines = metadata.split('\n').map((line) => {
+    const match = PLAIN_SCALAR_KEY_VALUE.exec(line);
+    const value = match?.[2].trimEnd();
+    if (!match || !value.includes(': ') || FLOW_OR_EXPLICIT_VALUE_START.has(value[0])) return line;
+    changed = true;
+    return `${match[1]}${JSON.stringify(value)}${match[3]}`;
+  });
+  return changed ? lines.join('\n') : undefined;
+}
+
+// The YAML document `metadata` as one mapping, each tab read as two spaces; another value gives an empty record.
+function yamlRecord(metadata) {
+  const loaded = Bun.YAML.parse(metadata.replaceAll('\t', '  '));
+  return loaded !== null && typeof loaded === 'object' && !Array.isArray(loaded) ? loaded : {};
+}
+
+// The line fallback of omp: each `key: value` line with a bare key, its value parsed alone when it is a scalar or a
+// list, else kept as its raw text.
+function lineRecord(metadata) {
+  const record = {};
+  for (const line of metadata.split('\n')) {
+    const match = /^([\w-]+):\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const raw = match[2].trim();
+    let value = raw;
+    if (raw.length > 0) {
+      try {
+        const parsed = Bun.YAML.parse(raw);
+        if ((parsed !== null && typeof parsed !== 'object') || Array.isArray(parsed)) value = parsed;
+      } catch {
+        // omp keeps the raw text of a value that is not YAML.
+      }
+    }
+    record[match[1]] = value;
+  }
+  return record;
+}
+
+// The record that omp 19.4.1 reads from the frontmatter `metadata` of an agent: without HTML comments, parsed as one
+// YAML document with each tab as two spaces; when that fails, parsed again with each ambiguous plain scalar quoted;
+// when that fails too, read line by line, as the lenient load of an agent does. Each key is in camelCase (ompKey), also
+// in nested mappings, unless `rawKeys`.
+export function ompFrontmatter(metadata, { rawKeys = false } = {}) {
+  const text = metadata.replace(/<!--[\s\S]*?-->/g, '');
+  let record;
+  try {
+    record = yamlRecord(text);
+  } catch {
+    const quoted = quoteAmbiguousPlainScalars(text);
+    try {
+      record = quoted === undefined ? lineRecord(text) : yamlRecord(quoted);
+    } catch {
+      record = lineRecord(text);
+    }
+  }
+  return rawKeys ? record : camelKeys(record);
+}
+
 // The service tiers per provider family (`tier.<family>`). omp applies an agent tier override only when the family of
 // the resolved model supports the value. A model selector names its provider before the first `/`, and the provider
 // gives the family. A model of a provider outside these families takes no tier.

@@ -672,6 +672,34 @@ test('agents refuses colliding plugin copies, bad variant options, and unusable 
   assert.match(cli.stderr, /--contract-overlay names variants of --variants; give --variants too/);
   assert.deepEqual(treeState(root), state);
 });
+// Plan #340: omp 19.4.1 ends the frontmatter at the first line that starts with `---`, also with trailing spaces, and
+// gives the reviewer only the text after it. A reviewer skill path in that frontmatter is not in the body, so the
+// preflight refuses the variant before it writes.
+test('agents --variants refuses a variant whose reviewer skill path is only in frontmatter that a closing fence with trailing spaces ends (#316)', () => {
+  const fixture = variantRepo();
+  const { root, repo } = fixture;
+  const agentFile = `${KIT_ROOT}/agents/plan-reviewer.md`;
+  const agent = [
+    '---',
+    'name: plan-reviewer',
+    'description: Reviews plans.',
+    'autoload-skills: skill://plan-reviewer/SKILL.md',
+    '---  ',
+    '',
+    '# Plan Reviewer',
+    '',
+  ].join('\n');
+  put(repo, agentFile, agent);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'spaced closing fence');
+  gitIn(repo, 'tag', 'spaced-fence');
+  const message = `variant a: ${agentFile} at spaced-fence must name its reviewer skill as skill://plan-reviewer/SKILL.md, or at a ref before the native omp packages as ${LEGACY_PLUGIN_ROOT}/skills/[<folder>/]plan-reviewer/SKILL.md, and name no other plugin root`;
+  const state = treeState(root);
+  assert.throws(() => agentsOnBun({ ...variantOptions(fixture), variants: '16=v16,a=spaced-fence' }, repo), {
+    message,
+  });
+  assert.deepEqual(treeState(root), state);
+});
 test('agents --variants takes an --out folder whose parent has a space and keeps the same-root check', () => {
   const fixture = variantRepo();
   const { root, repo, agentDir, shas } = fixture;

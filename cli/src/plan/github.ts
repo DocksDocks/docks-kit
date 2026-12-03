@@ -834,7 +834,8 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
 // before that read, so the read is the last one before the write. GitHub runs the mutation fields in order: updateIssue
 // first, so the body and the claim of an unassigned plan land in one write; then discrete label additions and
 // removals, so a non-phase label that someone else adds meanwhile survives. The last field returns the stored state,
-// which the post-write checks read: the body, the claim, and exactly the expected phase labels.
+// which the post-write checks read: the body, the claim, and exactly the expected phase labels. A sent write returns the
+// IDs of the owners that the stored issue holds.
 export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(function* (
   issue: WritablePlanIssue,
   { body, add, remove = [], labelIds, state, stateReason, phases, verify = false }: IssueWrite = {},
@@ -928,6 +929,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   ]);
   if (!sameList(phaseLabels(storedLabels), expected))
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
+  return stored.assignees.nodes.map((owner) => owner.id);
 });
 
 export interface MergedPullRequest {

@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-02"
-  content_hash: "5efd1d1bf3eb82f0fe672a4f9cfe3c6c1af836716d3742fadc518a0ab2d84a85"
+  updated: "2026-12-03"
+  content_hash: "7654175babe6270e6d977900a75c4db99e0b7d69c8af6424418f31ee6eb6b200"
 ---
 
 # Ultra-yolo
@@ -94,24 +94,29 @@ with evidence against the finding itself, never because fixes failed.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
-   sequence once: the Continuation eligibility rules, the Plan target check,
-   the Goal and Mode edit of yolo adoption step 2 with the ultra-yolo line,
-   the prior event from the `authority:` line, one grant post, and the Grant
-   check. A plan that Continuation skips gets no Goal edit and no post. For a
-   plan that the run creates, run the Goal, prior event, post, and Grant check
-   steps right after `new`.
+   sequence once: the Continuation posting cases and parent rule, the Plan
+   target check, the Goal and Mode edit of yolo adoption step 2 with the
+   ultra-yolo line, the prior event from the `authority:` line, the pending
+   record, one grant post, the Grant check, and the verified record. A plan
+   that those rules skip gets no Goal edit and no post; a named child with
+   unfinished Depends still gets its startup grant and waits to implement.
+   For each plan that the run creates, a child included, run every Startup
+   step, 1 to 8, right after `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
-6. Make no delegated decision before every startup grant reads
-   `in force (ultra-yolo)`. After that, grant-checked decisions that prepare or
-   repair a plan for review are allowed. Implementation waits for the plan
-   pass that a new grant needs. Then continue at yolo adoption step 4, where
-   the step 3 event is the startup event. For a named parent, replace the
-   child adoption of yolo adoption step 1 with the child selection of the
-   contract's Continuation: make no Goal edit and no post on a child that it
-   does not select. An adopted `code=pass` counts as done only with the
-   `Landing:` line of the contract's Code pass for the current reviewed head,
-   as the yolo Run order says.
+6. Make no delegated decision before every startup plan passes the
+   Verified-grant check, which reads `in force (ultra-yolo)`. After that,
+   grant-checked decisions that prepare or repair a plan for review are
+   allowed. Implementation waits for the plan pass that a new grant needs.
+   Then continue at yolo adoption step 4, where the step 3 event is the
+   startup event. For a named parent, replace the child adoption of yolo
+   adoption step 1 with the child selection of the contract's Continuation:
+   make no Goal edit and no post on an existing child that the request
+   reaches only through Continuation and that it does not select; a child
+   that the run creates gets its Startup post under the parent Grant check.
+   An adopted `code=pass` counts as done only with the `Landing:` line of the
+   contract's Code pass for the current reviewed head, as the yolo Run order
+   says.
 
 ## Grant events
 
@@ -130,9 +135,10 @@ Run start: <the Date header of Start step 1>
 A linked child event adds one exact fourth line, `Parent event: <comment id>`,
 with digits only. Any other line refuses the grant. A child that the run
 creates later reuses the same `Run start:` line. Right after each post, run
-the Grant check: `show <n>` must read
+the Grant check, then write the verified record: `show <n>` must read
 `grant: in force (ultra-yolo) by comment <id>` for that event. Otherwise stop
-as the contract's Ended grant says.
+as the contract's Ended grant says. Before each later delegated write, run the
+contract's Verified-grant check.
 
 ## Review loops
 
@@ -176,11 +182,12 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 ## Children and named plans
 
 Before the first child of a parent, and after each archived child, select
-the next child as the contract's Continuation says, and record the grant
-comment of its `in force (ultra-yolo)` line. Skip and report each other child,
-with no Goal edit and no post. Archive the parent only when the contract's
-Archive conditions hold. Run named plans in the order that the request names
-them.
+the next child as the contract's Continuation says: a ready child that the
+request names directly comes first, in request order, then the other ready
+children in Steps order. A child that fails the Verified-grant check is
+skipped and reported; never take a newer comment. Archive the parent only
+when the contract's Archive conditions hold. Run named plans in the order that
+the request names them.
 
 ## Recover after compaction
 
