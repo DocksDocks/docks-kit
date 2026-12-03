@@ -11,10 +11,12 @@
   names it. Before, a tool command in such syntax could pass the rule.
 - A pin raise records each changed approval decision in
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
-- Review benchmark capture: a signal during redaction or validation writes
-  nothing to `--out`; an empty last fallback reply stops the capture; only
-  the six checked transcripts go to `--out`; redaction moves a folder only at
-  whole path components; the probe reviewer must read its skill.
+- Review benchmark capture: a stop recorded before the final check writes
+  nothing to `--out`; capture makes `--out` itself (mode 0700) and refuses an
+  existing path; an empty last fallback reply stops the capture; only the six
+  checked transcripts go to `--out`; redaction moves a folder only at whole
+  path components and writes a moved quoted file URI as a plain path; the
+  probe reviewer must read its skill.
 
 ## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
 

@@ -222,12 +222,52 @@ const sequenceProblems = (what, actual, expected) =>
     ? []
     : [`not the ${what} ${expected.join(', ')} (it has ${actual.join(', ') || 'none'})`];
 
+// The keys whose text redact.mjs keeps as root paths (rootPaths), one path in backticks per line, at any depth:
+// score.mjs finds the plugin roots and the agent files in the system prompt, and the case folder in the task.
+export const PATH_TEXT_KEYS = new Set(['systemPrompt', 'task']);
+
+// The strings of `value`, also in a nested list, added to `texts`.
+function addStrings(value, texts) {
+  if (typeof value === 'string') texts.push(value);
+  else if (Array.isArray(value)) for (const item of value) addStrings(item, texts);
+}
+
+// The texts of `value` that redact.mjs keeps as root paths: the values of PATH_TEXT_KEYS, and the text parts of a user
+// message.
+function pathTexts(value, texts = []) {
+  if (Array.isArray(value)) for (const item of value) pathTexts(item, texts);
+  else if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      if (PATH_TEXT_KEYS.has(key)) addStrings(item, texts);
+      else pathTexts(item, texts);
+    }
+    if (value.type === 'message' && value.message?.role === 'user') {
+      for (const part of objects(value.message.content)) if (part.type === 'text') addStrings(part.text, texts);
+    }
+  }
+  return texts;
+}
+
+// The problem of a path that holds a backtick in a text of pathTexts: score.mjs reads a path in backticks only up to
+// the next backtick, so it would read another path. A line that starts with a backtick must be one path in backticks.
+function backtickPathProblems(entries) {
+  const lines = pathTexts(entries)
+    .flatMap((text) => text.split('\n'))
+    .filter((line) => line.startsWith('`') && !/^`[^`]*`$/.test(line));
+  return lines.length ? [`a path with a backtick: ${lines.join(', ')}`] : [];
+}
+
 /**
  * The records that the transcript records `entries` of the fixture kind `kind` miss, as a list of problems; an empty
  * list when it has each record of its kind. The kinds are `probe-reviewer`, `probe-manager`, `code-reviewer`, `nested`,
- * `failed-request`, and `main-session`.
+ * `failed-request`, and `main-session`. A path that holds a backtick (see backtickPathProblems) is a problem of each
+ * kind.
  */
 export function recordProblems(kind, entries) {
+  return [...kindProblems(kind, entries), ...backtickPathProblems(entries)];
+}
+
+function kindProblems(kind, entries) {
   switch (kind) {
     case 'probe-reviewer':
       return probeProblems(entries, true);

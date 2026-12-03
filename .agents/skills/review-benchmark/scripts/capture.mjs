@@ -40,22 +40,25 @@
 // FIXTURE_KINDS into the scratch root with redact.mjs and these options (`--keep-reply` for the probe reviewer and
 // manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
 // and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
-// script with exit 1 and the kind. Only when every kind passes does the parent copy the six raw transcripts that it
-// checked to `--out`, and no other staged file. It makes each folder below `--out` itself, so an entry that another
-// writer adds stops the copy; when that copy fails, it removes only the entries that it wrote and names each one that
+// script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and copy to it the six
+// raw transcripts that it checked, and no other staged file. `--out` must be a path that does not exist: the parent
+// makes the folder with mode 0700 and no parent folders, and refuses an existing path, also one that another process
+// made during the run, so each entry below `--out` is one that this run made. Other users cannot enter the folder;
+// another process of the same user can still change it, as any file of that user (outside the scope of the script).
+// When the copy fails, the parent removes only the entries that it wrote, `--out` included, and names each one that
 // it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
 // `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
-// each process that it started. A stop before the copy to `--out` starts leaves `--out` empty; the copy itself is not
-// stopped, so an exit with 128 plus a signal number does not prove that `--out` is empty. Two limits remain: a startup
-// command that stalls, such as a Git command of `prepare.mjs`, delays the end of the worker until it ends, and the
-// removal of the scratch root can start while a sandbox process still ends. The script removes the scratch root at
-// the end, also after a stop; the removal runs in its own session, and the signal handlers stay until it ends. When
-// the removal fails, the script prints `capture: could not remove <root>: <reason>` and exits 1, or 128 plus the
-// number of the signal after a stop.
+// each process that it started. A stop recorded before the final check leaves no `--out`; a signal after that check
+// does not stop the copy, so an exit with 128 plus a signal number does not prove that there is no `--out`. Two
+// limits remain: a startup command that stalls, such as a Git command of `prepare.mjs`, delays the end of the worker
+// until it ends, and the removal of the scratch root can start while a sandbox process still ends. The script removes
+// the scratch root at the end, also after a stop; the removal runs in its own session, and the signal handlers stay
+// until it ends. When the removal fails, the script prints `capture: could not remove <root>: <reason>` and exits 1,
+// or 128 plus the number of the signal after a stop.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -267,14 +270,19 @@ function captureSeams(stage, redacted, outDir, options) {
 }
 
 /**
- * Copies the transcripts `names` of `stage` to the empty folder `outDir`, and makes each parent folder that a name
- * needs, such as `PinRaise194`. It makes each parent folder itself and fails on an entry that is already there, so a
- * copy goes only into `outDir` and the folders that this run made, never through a folder or a link that another
- * writer added. When a copy fails, it tries to remove each file and folder that it wrote, counts one that is already
- * gone as removed, and stops with the entries that it could not remove.
+ * Makes the folder `outDir` with mode 0700, which must not exist, and copies the transcripts `names` of `stage` to it.
+ * It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is already there,
+ * so every entry below `outDir` is one that this run made. When a copy fails, it tries to remove each file and folder
+ * that it wrote, `outDir` last, counts one that is already gone as removed, and stops with the entries that it could
+ * not remove.
  */
 function publish(stage, outDir, names) {
-  const written = [];
+  try {
+    fs.mkdirSync(outDir, { mode: 0o700 });
+  } catch (error) {
+    fail(`could not make the folder --out ${outDir}: ${error.message}`);
+  }
+  const written = [outDir];
   const made = new Set([outDir]);
   try {
     for (const name of names) {
@@ -283,7 +291,7 @@ function publish(stage, outDir, names) {
       const parents = [];
       for (let dir = path.dirname(target); !made.has(dir); dir = path.dirname(dir)) parents.unshift(dir);
       for (const dir of parents) {
-        fs.mkdirSync(dir);
+        fs.mkdirSync(dir, { mode: 0o700 });
         made.add(dir);
         written.push(dir);
       }
@@ -328,8 +336,12 @@ async function parent(values) {
     }
   }
   const outDir = path.resolve(out);
-  if (!fs.statSync(outDir, { throwIfNoEntry: false })?.isDirectory()) fail(`--out ${outDir} is not a folder`);
-  if (fs.readdirSync(outDir).length > 0) fail(`--out ${outDir} is not empty`);
+  if (fs.lstatSync(outDir, { throwIfNoEntry: false }) !== undefined) {
+    fail(`--out ${outDir} exists; name a path that does not exist, and capture makes the folder`);
+  }
+  if (!fs.statSync(path.dirname(outDir), { throwIfNoEntry: false })?.isDirectory()) {
+    fail(`the parent of --out ${outDir} is not a folder`);
+  }
   // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the
   // number of the signal. The handlers stay until the removal ends, so a later signal does not stop the cleanup.
   const stop = createStop();

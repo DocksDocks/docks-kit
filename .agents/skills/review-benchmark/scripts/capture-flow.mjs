@@ -23,10 +23,10 @@ export function createStop() {
 }
 
 /**
- * Redacts, validates, and publishes the transcripts `names` and gives the exit status of the capture: 0, or 128 plus
- * the number of the signal of `stop` when a stop came first. A stop ends the sequence before the next step, during a
- * redaction (it closes the control input of the redaction and waits for its end), during the read of a redacted copy,
- * and in the turn after the last check, before the publication.
+ * the number of the signal of `stop` when a stop came first. A stop recorded before the final check ends the sequence
+ * before the next step: during a redaction (it closes the control input of the redaction and waits for its end),
+ * during the read of a redacted copy, or in the turn after the last validation. A stop recorded after the final check
+ * does not stop the publication.
  * - `redact(name)` starts the redaction of one transcript and gives `{ done, closeControl }`: `done` resolves when the
  *   redaction ends and rejects when it fails, and `closeControl()` ends its control input.
  * - `readCopy(name)` gives the text of the redacted copy, and `validate(name, text)` throws on a problem of it.
@@ -50,7 +50,7 @@ export async function finishCapture({ names, redact, readCopy, validate, publish
     if (text === STOPPED) return stopStatus();
     validate(name, text);
   }
-  // A signal that came during the synchronous checks runs its handler in this turn.
+  // A signal that came during the synchronous checks runs its handler in this turn; the final check follows it.
   await new Promise((resolve) => setImmediate(resolve));
   if (stop.signal !== null) return stopStatus();
   publish(names);

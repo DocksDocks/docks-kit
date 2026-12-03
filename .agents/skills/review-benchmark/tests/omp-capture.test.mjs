@@ -1,7 +1,8 @@
-// scripts/capture.mjs and scripts/redact.mjs without a real omp. Cases 1 and 2 run capture.mjs with B1, a fake
+// scripts/capture.mjs and scripts/redact.mjs without a real omp. Cases 1, 2, 5, and 6 run capture.mjs with B1, a fake
 // bubblewrap that stages copies of the fixtures of tests/fixtures/omp/ as the worker would, and check what capture
-// publishes to `--out`. Cases 3 and 4 run redact.mjs: its root moves, and its stop on the end of its control input
-// during a blocked read. The file sends no signal; each child is a direct child that the test joins.
+// publishes to `--out`. Cases 3, 4, and 7 run redact.mjs: its root moves, its stop on the end of its control input
+// during a blocked read, and paths that score.mjs reads. The file sends no signal; each child is a direct child that
+// the test joins.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished, test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
-import { FIXTURE_KINDS } from '../scripts/fixture-records.mjs';
+import { FIXTURE_KINDS, recordProblems } from '../scripts/fixture-records.mjs';
+import { transcriptSession } from '../scripts/score.mjs';
 import { put, REPO_ROOT, SCRIPTS_DIR, scratch } from './helpers.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'omp');
@@ -25,8 +27,8 @@ const CLEANUP_MS = 5000;
 const POLL_MS = 10;
 
 // B1: it checks that `--out` is the existing stage `<root>/out` of the worker, copies FAKE_STAGE into it, and writes
-// the scratch root to FAKE_ROOT_FILE. As another writer after the empty check of capture, it also writes the file
-// FAKE_OUT_FILE and the link FAKE_OUT_LINK to FAKE_LINK_TARGET when the test names them.
+// the scratch root to FAKE_ROOT_FILE. As another process during the run, it also makes the folder FAKE_OUT_DIR with the
+// file `note` when the test names it.
 const B1 = `#!/bin/sh
 set -eu
 out='' root=''
@@ -36,8 +38,7 @@ if [ -z "$root" ] || [ "$out" != "$root/out" ] || [ ! -d "$out" ]; then
 fi
 cp -R "$FAKE_STAGE/." "$out/"
 printf '%s\\n' "$root" > "$FAKE_ROOT_FILE"
-if [ -n "\${FAKE_OUT_FILE:-}" ]; then printf 'another writer\\n' > "$FAKE_OUT_FILE"; fi
-if [ -n "\${FAKE_OUT_LINK:-}" ]; then ln -s "$FAKE_LINK_TARGET" "$FAKE_OUT_LINK"; fi
+if [ -n "\${FAKE_OUT_DIR:-}" ]; then mkdir "$FAKE_OUT_DIR"; printf 'another writer\\n' > "$FAKE_OUT_DIR/note"; fi
 `;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -56,9 +57,9 @@ const entries = (dir) =>
     .sort();
 
 /**
- * A capture setup: B1, a stage with copies of the fixtures that `change(stage)` can edit, and an empty `--out`
- * folder. When the test ends, it removes the scratch root of the capture with `docks-kit scratch remove` when capture
- * left it.
+ * A capture setup: B1, a stage with copies of the fixtures that `change(stage)` can edit, and an `--out` path that
+ * does not exist. When the test ends, it removes the scratch root of the capture with `docks-kit scratch remove` when
+ * capture left it.
  */
 function captureSetup(change = () => {}) {
   const dir = scratch();
@@ -68,7 +69,6 @@ function captureSetup(change = () => {}) {
   fs.cpSync(FIXTURES, stage, { recursive: true });
   change(stage);
   const out = path.join(dir, 'out');
-  fs.mkdirSync(out);
   const rootFile = path.join(dir, 'root');
   onTestFinished(() => {
     if (!fs.existsSync(rootFile)) return;
@@ -111,6 +111,7 @@ test('capture publishes only the six checked transcripts and no other staged fil
   });
   const { code, stdout, stderr } = await runCapture(setup);
   assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.equal(fs.statSync(setup.out).mode & 0o777, 0o700);
   assert.deepEqual(entries(setup.out), [...NAMES, 'PinRaise194'].sort());
   for (const name of NAMES) {
     assert.deepEqual(fs.readFileSync(path.join(setup.out, name)), fs.readFileSync(path.join(setup.stage, name)), name);
@@ -129,31 +130,26 @@ test('capture stops before redaction when the last fallback reply is empty', asy
   assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
   assert.match(stderr, /failed-request: redact\.mjs could not redact FailProbe\.jsonl/);
   assert.match(stderr, /has no text in the last assistant message/);
-  assert.deepEqual(entries(setup.out), []);
+  assert.equal(fs.existsSync(setup.out), false);
 });
 
-test('capture removes only its own entries when another writer takes a later name in --out', async () => {
+test('capture refuses an --out path that exists', async () => {
   const setup = captureSetup();
-  const taken = path.join(setup.out, 'main-session.jsonl');
-  const { code, stdout, stderr } = await runCapture(setup, { FAKE_OUT_FILE: taken });
+  put(setup.out, 'kept.txt', 'kept\n');
+  const { code, stdout, stderr } = await runCapture(setup);
   assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.match(stderr, /could not write the transcripts to .*EEXIST.*; removed the 6 entries that this run wrote/);
-  // The five copies and the folder PinRaise194 that capture made are gone; the file of the other writer stays.
-  assert.deepEqual(entries(setup.out), ['main-session.jsonl']);
-  assert.equal(fs.readFileSync(taken, 'utf8'), 'another writer\n');
+  assert.match(stderr, /--out .* exists; name a path that does not exist/);
+  assert.deepEqual(entries(setup.out), ['kept.txt']);
+  assert.equal(fs.existsSync(setup.rootFile), false);
 });
 
-test('capture writes nothing through a parent folder that it did not make', async () => {
+test('capture writes nothing to an --out folder that another process makes during the run', async () => {
   const setup = captureSetup();
-  const elsewhere = path.join(path.dirname(setup.out), 'elsewhere');
-  fs.mkdirSync(elsewhere);
-  const link = path.join(setup.out, 'PinRaise194');
-  const { code, stdout, stderr } = await runCapture(setup, { FAKE_OUT_LINK: link, FAKE_LINK_TARGET: elsewhere });
+  const { code, stdout, stderr } = await runCapture(setup, { FAKE_OUT_DIR: setup.out });
   assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
-  assert.match(stderr, /could not write the transcripts to .*EEXIST.*; removed the 2 entries that this run wrote/);
-  assert.deepEqual(fs.readdirSync(elsewhere), []);
-  assert.deepEqual(fs.readdirSync(setup.out), ['PinRaise194']);
-  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.match(stderr, /could not make the folder --out .*EEXIST/);
+  assert.deepEqual(entries(setup.out), ['note']);
+  assert.equal(fs.readFileSync(path.join(setup.out, 'note'), 'utf8'), 'another writer\n');
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -210,18 +206,23 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   }
 });
 
-test('redact.mjs reads each quoted path whole, a quoted file URI as a path, and a list item as a path', () => {
+test('redact.mjs reads quoted paths whole, a quoted file URI as a plain path that score.mjs reads, and list items as paths', () => {
   const dir = scratch();
   const input = path.join(dir, 'quoted.jsonl');
   const output = path.join(dir, 'quoted.out.jsonl');
   const reply = 'see "/work/project\'old/a", "file:///work/project!", "file:///work/project", and "file:///work/project/x".';
+  const skill = 'file:///work/project/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
   fs.writeFileSync(
     input,
     jsonl([
       { type: 'session', runtime: { version: '19.4.1' } },
+      { type: 'session_init', systemPrompt: ['You review code.', `Read "${skill}" first.`] },
       // One quoted path outside the checkout whose name holds a space and a checkout path.
       { type: 'prose', task: 'see `/other /work/project/a`' },
+      { type: 'tasks', task: ['/work/project old/a', '/work/project/b', 'see "/work/project/c"'] },
       { type: 'search', query: ['/work/project old/d', '/work/project/q'] },
+      { type: 'read', notes: [['/work/project/n', 'see /work/project.']] },
+      { type: 'tick', task: 'see "/work/project/a`b"' },
       { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
     ]),
   );
@@ -231,12 +232,20 @@ test('redact.mjs reads each quoted path whole, a quoted file URI as a path, and 
     { encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stderr);
-  const [, task, search, message] = readJsonl(output);
+  const records = readJsonl(output);
+  const [, init, task, tasks, search, read, tick, message] = records;
+  assert.deepEqual(init.systemPrompt, ['', '`/fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md`']);
+  assert.deepEqual(transcriptSession(records).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
   assert.equal(task.task, '');
+  assert.deepEqual(tasks.task, ['', '`/fixture-home/checkout/b`', '`/fixture-home/checkout/c`']);
   assert.deepEqual(search.query, ['/work/project old/d', '/fixture-home/checkout/q']);
+  assert.deepEqual(read.notes, [['/fixture-home/checkout/n', 'see /fixture-home/checkout.']]);
+  // score.mjs would read only `/fixture-home/checkout/a`, so the record check refuses the path.
+  assert.equal(tick.task, '`/fixture-home/checkout/a`b`');
+  assert.equal(recordProblems('nested', [tick]).at(-1), 'a path with a backtick: `/fixture-home/checkout/a`b`');
   assert.equal(
     message.message.content[0].text,
-    'see "/work/project\'old/a", "file:///work/project!", "file:///fixture-home/checkout", and "file:///fixture-home/checkout/x".',
+    'see "/work/project\'old/a", "file:///work/project!", "/fixture-home/checkout", and "/fixture-home/checkout/x".',
   );
 });
 
