@@ -71,8 +71,9 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    # 3 x (p90 74 s + 9 s cold setup) = 249 s, rounded up.
-    timeout-minutes: 5
+    # 3 x (max 268 s + 9 s estimated cold setup) = 831 s, rounded up. The max
+    # is from the 2 successful builds with the SDK steps; 1 build hit the 300 s limit.
+    timeout-minutes: 14
     steps:
       # No `ref:` override. An empty `ref` makes actions/checkout pin the
       # event's commit and assert it, which is exactly the guarantee a release
