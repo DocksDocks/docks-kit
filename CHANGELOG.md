@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.9: effect-ts documents the effect-tsgo tsrs and Oxlint modes
+
+### Changed
+
+- effect-ts: `effect-tsgo tsc` is the default gate; `tsrs` replaces it only
+  with a build for the pinned TypeScript and a parity run on planted probes.
+  Oxlint with the Effect rules, also on tsrs, is an extra lint pass. A
+  support table check lists the packages that each mode reads.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed

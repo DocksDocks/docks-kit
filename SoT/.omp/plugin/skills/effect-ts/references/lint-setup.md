@@ -1,16 +1,18 @@
 # Effect diagnostics as lint rules
 
-The Effect language service reports Effect mistakes as diagnostics. This file connects them to the editor, the package scripts, and continuous integration (CI). Agents, hooks, and CI run one gate command: `effect-tsgo tsc --noEmit -p <tsconfig>`. It reports plain type errors and Effect diagnostics in one pass.
+The Effect language service reports Effect mistakes as diagnostics. This file connects them to the editor, the package scripts, and continuous integration (CI). Agents, hooks, and CI run one gate command, by default `effect-tsgo tsc --noEmit -p <tsconfig>` ([tsrs mode](#effect-tsgo-modes)). It reports plain type errors and Effect diagnostics in one pass.
 
 ## Contents
 
 - [Pick the package](#pick-the-package)
 - [Install](#install)
+- [Support table check](#support-table-check)
 - [tsconfig plugin block](#tsconfig-plugin-block)
 - [Unstable and experimental APIs](#unstable-and-experimental-apis)
 - [Scripts and CI](#scripts-and-ci)
 - [Exit options](#exit-options)
 - [Output formats](#output-formats)
+- [effect-tsgo modes](#effect-tsgo-modes)
 - [Suppression, Oxlint, and editors](#suppression-oxlint-and-editors)
 - [Setup check](#setup-check)
 
@@ -35,6 +37,23 @@ bun add -d -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>    # B
 pnpm add -D -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>   # pnpm
 grep -n -A8 'Supported Package Versions' node_modules/@effect/tsgo/README.md  # confirm the installed pair
 ```
+
+Then run the [Support table check](#support-table-check) for each mode that you run.
+
+## Support table check
+
+Run it in the folder where you run `effect-tsgo`, after each install, for each mode that you run. effect-tsgo resolves each package with Node from that folder, as `require.resolve("<package>/package.json")` from a file in it, so parent folders and `exports` apply. Read each package the same way. A package that does not resolve is absent. A `package.json` that resolves but does not parse, or has no `version` string, stops the check, as it stops effect-tsgo.
+
+1. When `vite-plus` resolves, stop: effect-tsgo then also reads packages through Vite+, which this check does not cover. Check those versions by hand.
+2. Read the version of `@effect/tsgo`. Stop when it does not resolve or has no readable version.
+3. In the `README.md` beside its `package.json`, take the table between `<!-- supported-components:start -->` and `<!-- supported-components:end -->`. Stop unless each marker appears once, the start marker comes first, and each component (TypeScript, tsrs, Oxlint, oxlint-tsgolint) has exactly one row with at least one version in backticks. Each step below looks up that one row.
+4. Check the packages that the mode reads. A wrapper error stops effect-tsgo itself. A fallback is the latest bundled build, which effect-tsgo runs without an error when the installed version is missing or not listed; the project does not pin it, and this skill does not adopt a mode on a fallback.
+   - `tsc`: the first of `typescript` and `@typescript/native` at major 7 or later must be in the TypeScript row; none, or an unlisted one, is a fallback.
+   - `tsrs`: `tsrs` must resolve and be in the tsrs row; a missing or unlisted `tsrs` is a fallback.
+   - `oxlint` and `--tsrs-lint`: both invocations read `oxlint`, then `oxlint-tsgolint` from the same folder, then tsrs, before they pick a backend. Each of them that resolves must have a readable version, or effect-tsgo stops. `oxlint` must resolve and be in the Oxlint row, or effect-tsgo stops.
+   - Plain Oxlint runs `oxlint-tsgolint` when it resolves, and stops when its version is not in the oxlint-tsgolint row. Without it, plain Oxlint runs `tsrs`, and stops when `tsrs` is not in the tsrs row. With neither package, effect-tsgo picks no backend and Oxlint looks for one itself, for example through `OXLINT_TSGOLINT_PATH`: this check covers only listed backends that resolve as packages, so it refuses that case and a set `OXLINT_TSGOLINT_PATH`.
+   - `--tsrs-lint` runs `tsrs`; a missing or unlisted `tsrs` is a fallback.
+5. A wrapper error or a fallback means that this install does not support the mode: install a listed version, or keep the current mode.
 
 ## tsconfig plugin block
 
@@ -96,7 +115,7 @@ The defaults already fail on errors and warnings, for example `floatingEffect`, 
 - `typecheck` is the gate. It reports plain type errors and Effect diagnostics in one pass. Do not add `tsc`, `bun check`, or `lint:effect` to the same gate: each one type checks again.
 - `lint:effect` is for investigation. It prints one line per Effect finding, with the rule name. A plain type error does not make it fail.
 - Bun runs a package script in place of a built-in command with the same name: `bun check` runs a `check` script, and `bun fmt` runs a `fmt` script. For the built-in command, write `bun check --no-script` or `bun fmt --no-script`. `bun run <name>` always runs the script.
-- Use `effect-tsgo tsc`, not `effect-tsgo patch`, in scripts, hooks, and CI. `patch` rewrites the compiler in `node_modules`. With a shared store (pnpm global virtual store, Yarn PnP, Nix), the change reaches other projects. The gate does not need a patch.
+- Use the `effect-tsgo` commands, not `effect-tsgo patch`, in scripts, hooks, and CI. `patch` rewrites the compiler in `node_modules`. With a shared store (pnpm global virtual store, Yarn PnP, Nix), the change reaches other projects. The gate does not need a patch.
 
 GitHub Actions steps for a job with `timeout-minutes` and a checkout with `persist-credentials: false`. The gate runs once. The optional last step adds Effect annotations to the pull request only after the gate failed, so a green run type checks once.
 
@@ -127,22 +146,46 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 | Command | Output | Exits 1 on |
 |---|---|---|
 | `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | plain type errors, Effect errors, Effect warnings |
+| `effect-tsgo tsrs --noEmit -p tsconfig.json` | as for `effect-tsgo tsc` | the same findings, with exit code 2 |
 | `effect-tsgo diagnostics --format text` | `<path>(4,3): error effect(floatingEffect): <message>`, then a summary. Suggestions print as `message` | Effect errors; with `--strict`, Effect warnings too. Never on messages |
 | `diagnostics --format github-actions` or `json` | `::error file=<path>,line=4,...,title=floatingEffect::<message>`, or `{ "diagnostics": [...], "summary": {...} }` | as for `text` |
-| `effect-tsgo oxlint --type-aware` | `src/main.ts:4:3: error effecttsgo(floating-effect): <message>` | errors |
+| `effect-tsgo oxlint --type-aware --format=unix` | `src/main.ts:4:3: <message> [Error/effecttsgo(floating-effect)]` | errors; warnings too with `--deny-warnings` |
+
+## effect-tsgo modes
+
+`effect-tsgo` runs four tools without a patch. The compiler gate is `effect-tsgo tsc`, with Effect diagnostics on; only `tsrs` can replace it.
+
+| Mode | Command | Role | Adopt it only when |
+|---|---|---|---|
+| tsc | `effect-tsgo tsc --noEmit -p tsconfig.json` | the default gate | the support table check passes for `tsc` |
+| tsrs | `effect-tsgo tsrs --noEmit -p tsconfig.json` | replaces the `tsc` gate | the support table check passes for `tsrs`; the tsrs package reports in its tsrs.typescriptVersion field the pinned TypeScript version (read it with `npm view tsrs@<version> tsrs.typescriptVersion` before you install it; every tsrs build that `@effect/tsgo` 0.74.1 to 0.74.4 lists reports `7.1.0-beta`, so a project on 7.0.2 does not adopt it); the parity run passes with the tsc command as old and the tsrs command as new, both with `--pretty false`; and the Setup check passes with the typecheck script set to the tsrs command |
+| Oxlint | `effect-tsgo oxlint --type-aware --format=unix` | an extra lint pass that never replaces the gate; under Oxlint step 4 it replaces the `lint:effect` investigation pass | the support table check passes for `oxlint`; to replace `lint:effect`, every condition of Oxlint step 4 holds and the command runs with --deny-warnings; otherwise run both |
+| `--tsrs-lint` (experimental) | `effect-tsgo --tsrs-lint oxlint --type-aware --format=unix` | runs the Oxlint pass on tsrs instead of `oxlint-tsgolint` | the support table check passes for `--tsrs-lint`; a listed `oxlint-tsgolint` resolves, so that the old command runs on it; and the parity run passes with the plain Oxlint command as old and the same command with `--tsrs-lint` as new. Then `oxlint-tsgolint` can go |
+
+**Parity run.** Run the old and the new command with the same configuration, the same paths, and fixed output options, on the whole project:
+
+1. On the current tree, both commands pass.
+2. Plant one probe file at a time in a folder that both commands check: for the compilers, a plain type error; for both kinds, a probe for each severity that fails under your options, with a rule that the configuration enables (an error such as `floatingEffect`; a warning such as `globalDateInEffect` when warnings fail). For each probe, both commands exit nonzero, each prints the expected diagnostic for the probe file (its code or rule), and the two outputs are equal line for line, in the order printed. Do not sort the lines: a sorted comparison can move a message line to another diagnostic.
+3. Remove the probe; both commands pass again.
+
+Exit codes can differ (`tsc` exits 1, `tsrs` 2). Any other difference refuses the new command.
+
+- Run each Oxlint invocation with `--format=unix`: without it, Oxlint picks its output format from the environment.
+- With neither `oxlint-tsgolint` nor `tsrs` installed and no other backend path, `effect-tsgo oxlint --type-aware` fails with `Failed to find type-aware linter executable`.
+- The packaged tsrs and Oxlint builds do not support Linux musl.
 
 ## Suppression, Oxlint, and editors
 
 **Suppression.** Fix the code first: see the `lint-no-suppressions` skill. When the user approves an exception, write `// @effect-diagnostics-next-line floatingEffect:off` with the bare rule name. The `effect/floatingEffect:off` form does not work in `@effect/tsgo`.
 
-**Oxlint (optional, experimental).** It adds Effect findings to a project that already runs type-aware Oxlint. `effect-tsgo tsc` stays the gate.
+**Oxlint (optional, experimental).** It adds Effect findings to a project that already runs type-aware Oxlint. The compiler command stays the gate, with Effect diagnostics on.
 
-1. Install `oxlint` and `oxlint-tsgolint` at versions from the tsgo support table.
+1. Install `oxlint` and `oxlint-tsgolint` at versions from the tsgo support table. Run the [Support table check](#support-table-check) for `oxlint`.
 2. In `.oxlintrc.json`, set `"$schema": "./node_modules/@effect/tsgo/oxlint-schema.json"` and `"extends": ["./node_modules/@effect/tsgo/oxlint-presets/recommended.json"]`. Other presets: `strict`, `correctness`, `antipattern`, `effect-native`, `style`, `maintainers`.
 3. Run `effect-tsgo oxlint --type-aware`. Stock `oxlint` fails with `Unknown plugin: 'effecttsgo'`.
-4. To make Oxlint the Effect gate instead, do all of this in one change: set every rule that the tsconfig plugin enables, with its severity, in `.oxlintrc.json`; add `--deny-warnings`; keep a plain type check in the gate (`tsc --noEmit`), because Oxlint reports TypeScript errors only with its experimental `--type-check` flag; update every gate command (package script, CI, hook, `AGENTS.md`). Then run the Setup check below against the new gate.
+4. Oxlint never replaces the gate and never turns off compiler diagnostics: never set the plugin option diagnostics to false, which turns off the Effect diagnostics of the gate and of the editor. Oxlint can replace only the optional `lint:effect` investigation pass (`effect-tsgo diagnostics --strict`), and only when both passes fail on the same effective rules at the same severities, in both directions: each rule that fails `lint:effect` fails Oxlint at the same severity, and no rule fails only in Oxlint. The `recommended` preset differs both ways: it lacks `globalDateInEffect`, a warning in the tsconfig block, and it sets `effect-fn-opportunity` to `warn`, a suggestion in the compiler config that `lint:effect` does not fail on. Oxlint must also check the same files as the tsconfig and run with --deny-warnings, because warnings fail under `--strict`. Otherwise run both.
 
-**Editors.** Use `effect-tsgo` instead of `tsgo`, not next to it, because two servers give duplicate diagnostics. A Language Server Protocol (LSP) client starts `effect-tsgo tsc --lsp --stdio` and needs no patch. For VS Code, run `pnpm exec effect-tsgo setup --project tsconfig.json --non-interactive --accept-defaults --typescript --vscode` (Bun: `bun x --no-install effect-tsgo setup` with the same flags). Without `--apply`, it prints the changes and writes nothing. With `--apply`, it writes `.vscode/settings.json` (`"js/ts.experimental.useTsgo": true`) and a `prepare` script that runs `effect-tsgo patch`, because these settings need the patched `typescript`. Keep that script only for the editor and only when the store is not shared. The gate stays `effect-tsgo tsc`: an install with `--ignore-scripts` skips `prepare`, and stock `tsc` then exits 0 without Effect diagnostics. `effect-tsgo unpatch` restores the files.
+**Editors.** Use `effect-tsgo` instead of `tsgo`, not next to it, because two servers give duplicate diagnostics. A Language Server Protocol (LSP) client starts `effect-tsgo tsc --lsp --stdio` and needs no patch. For VS Code, run `pnpm exec effect-tsgo setup --project tsconfig.json --non-interactive --accept-defaults --typescript --vscode` (Bun: `bun x --no-install effect-tsgo setup` with the same flags). Without `--apply`, it prints the changes and writes nothing. With `--apply`, it writes `.vscode/settings.json` (`"js/ts.experimental.useTsgo": true`) and a `prepare` script that runs `effect-tsgo patch`, because these settings need the patched `typescript`. Keep that script only for the editor and only when the store is not shared. The gate stays an `effect-tsgo` compiler command: an install with `--ignore-scripts` skips `prepare`, and stock `tsc` then exits 0 without Effect diagnostics. `effect-tsgo unpatch` restores the files.
 
 ## Setup check
 
@@ -173,6 +216,6 @@ Confirm that the gate passes on the current tree, fails on each of a plain type 
 
 ## Sources
 
-- https://github.com/Effect-TS/tsgo: support table, `tsc`, `patch`, `diagnostics`, `setup`, plugin options (exit options, `allowedUnstableApis`, `allowedExperimentalApis`, `overrides`), LSP command, and "LSP-based linter" (one type check in `tsc` mode, a second in `diagnostics` mode). Oxlint setup and presets: https://github.com/Effect-TS/tsgo/blob/main/docs/README.md
+- https://github.com/Effect-TS/tsgo: support table, `tsc`, `patch`, `diagnostics`, `setup`, plugin options (exit options, `allowedUnstableApis`, `allowedExperimentalApis`, `overrides`), LSP command, and "LSP-based linter" (one type check in `tsc` mode, a second in `diagnostics` mode). Oxlint setup and presets: https://github.com/Effect-TS/tsgo/blob/main/docs/README.md; modes: https://github.com/Effect-TS/tsgo#run-the-patched-tools-without-patching; tsrs: https://github.com/oxc-project/tsrs; Oxlint rule settings: https://github.com/Effect-TS/tsgo/blob/main/docs/rules/global-date-in-effect.md#oxlint-configuration; resolution: https://nodejs.org/api/modules.html#all-together; https://oxc.rs/docs/guide/usage/linter/cli
 - https://github.com/Effect-TS/language-service: TypeScript 5 and 6 plugin, `diagnostics`, and `patch`
 - https://bun.com/docs/runtime/check, https://bun.com/docs/pm/bunx, https://pnpm.io/global-virtual-store, https://oxc.rs/docs/guide/usage/linter/config, https://oxc.rs/docs/guide/usage/linter/cli (`--deny-warnings`)
