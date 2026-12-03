@@ -115,7 +115,7 @@ only, after `path.resolve` normalization. The default profile ignores a value
 that equals `<config root>/profiles/<PI_PROFILE>/agent`, because omp exports
 that value in a profile session. While an override is active, XDG is disabled.
 The agent directory never moves under XDG; only `dataRoot` does, on Linux and
-macOS, and only when the probed omp directory already exists.
+macOS, and only when the probed final candidate exists, whatever its type.
 Deploy `AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to `agentDir`, and read
 the active `marketplaces.json` from `dataRoot`.
 Resolution stays env plus an existence probe of the final candidate
@@ -263,7 +263,9 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
   lock and before the folder locks, and passes the result into `ompSync`; a
   dry run (`engineSync`) resolves them the same way and takes no lock.
   `ompSync` writes only into these locked folders. A second resolution could
-  pick a `$XDG_DATA_HOME/omp` folder that another sync created after the locks.
+  pick the XDG data folder of the active profile (`$XDG_DATA_HOME/omp`, or
+  `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile) that another sync
+  created after the locks.
 - Every `omp` command of the plugin pass starts through
   `ompChild.ts spawnOmp`. When the locked data root is the config root, the
   child gets no `XDG_DATA_HOME`, so the omp resolver keeps the locked root.

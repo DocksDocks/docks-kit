@@ -106,7 +106,7 @@ describe("omp path resolution", () => {
     },
   );
 
-  it("adopts the XDG data root for the default profile only after its omp directory exists", async () => {
+  it("adopts the XDG data root for the default profile only after its final candidate exists", async () => {
     const dataHome = join(sandbox, "xdg-data");
     mkdirSync(dataHome);
 
@@ -136,7 +136,7 @@ describe("omp path resolution", () => {
     });
   });
 
-  it("keys a named profile on its own XDG profile directory and adopts that path", async () => {
+  it("keys a named profile on its own XDG profile path and adopts that path", async () => {
     const dataHome = join(sandbox, "xdg-data");
     mkdirSync(join(dataHome, "omp"), { recursive: true });
     const env = { XDG_DATA_HOME: dataHome, OMP_PROFILE: "work" };

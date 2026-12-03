@@ -59,8 +59,10 @@ runs never write the same files at once.
 - A sync finds the omp folders once, before it takes the locks. The omp
   pipeline and each `omp` command that it starts use these folders. When the
   locked data root is the omp config root, each `omp` command starts without
-  `XDG_DATA_HOME`. So a `$XDG_DATA_HOME/omp` folder that appears during the
-  sync does not move the plugin data to a folder without a lock. A later
+  `XDG_DATA_HOME`. So an XDG data folder of the active profile
+  (`$XDG_DATA_HOME/omp`, or `$XDG_DATA_HOME/omp/profiles/<name>` for a named
+  profile) that appears during the sync does not move the plugin data to a
+  folder without a lock. A later
   `omp` uses that new folder, so the sync then prints
   `omp data root moved to <root> during the sync; run docks-kit sync again`
   and exits 1. The next sync locks the new folder and installs the plugins

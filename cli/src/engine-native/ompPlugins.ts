@@ -233,7 +233,8 @@ function unreadableRegistryWarning(file: string): string {
  * Removes the folder of the retired plugin upgrade log, which only the
  * marketplace plugin upgrades wrote. The kit owns the folder. The removal is
  * one started mutation. When the removal or its status line fails, the pass
- * only warns, as the base `catch` did; a failed warning fails the pass.
+ * only warns, as the base `catch` did. When that warning fails, the pass fails
+ * with the `LoggerWriteFailed` of the warning, and the removal error is lost.
  */
 const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   const { verbose, warn } = ctx.services.logger;
@@ -248,9 +249,9 @@ const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   );
   if (Result.isFailure(removed)) {
     const { failure } = removed;
-    const detail = errorMessage(
-      failure._tag === "PlatformError" ? nodeError(failure) : failure.cause,
-    );
+    // The logger formatted its sink error once; a message getter can throw on a second read.
+    const detail =
+      failure._tag === "PlatformError" ? errorMessage(nodeError(failure)) : failure.message;
     yield* warn(`retired omp plugin upgrade log not removed: ${detail}`);
   }
 });

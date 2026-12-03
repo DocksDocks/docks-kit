@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -5,7 +6,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Exit, Fiber, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
@@ -208,6 +209,100 @@ describe("toolchain outdated", () => {
     expect(failed).toEqual({ ok: false, reason: "network unavailable" });
     expect(recovered).toEqual({ ok: true, version: "1.7.0" });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts every lookup before any settles and expires one deadline during its body read", async () => {
+    const bunUrl = "https://api.github.com/repos/oven-sh/bun/releases/latest";
+    const ompUrl = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
+    // Each lookup of the report gets its deadline from AbortSignal.timeout; the
+    // case owns each one. The fake applies only in the async context of the
+    // report, and every other call gets the native deadline.
+    const inReport = new AsyncLocalStorage<true>();
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadlines: Array<AbortController> = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      if (inReport.getStore() !== true) return nativeTimeout(ms);
+      const deadline = new AbortController();
+      deadlines.push(deadline);
+      return deadline.signal;
+    });
+    const started: Array<string> = [];
+    const bodies: Array<ReturnType<typeof Promise.withResolvers<string>>> = [];
+    const omp = Promise.withResolvers<ReturnType<typeof Promise.withResolvers<string>>>();
+    let bunBodyStarted = false;
+    let ended = false;
+    const fetchImpl = async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const address = String(url);
+      started.push(address);
+      const body = Promise.withResolvers<string>();
+      body.promise.catch(() => {});
+      bodies.push(body);
+      if (address === ompUrl) omp.resolve(body);
+      init?.signal?.addEventListener("abort", () => body.reject(init.signal?.reason));
+      if (ended) body.reject(new Error("case ended"));
+      // The headers arrive at once; the body read waits for the case or the deadline.
+      return {
+        status: 200,
+        text: () => {
+          if (address === bunUrl) bunBodyStarted = true;
+          return body.promise;
+        },
+      } as Response;
+    };
+    const stdout: Array<string> = [];
+    // The case owns the report: the teardown cancels it and awaits its exit.
+    const report = inReport.run(true, () =>
+      Effect.runFork(
+        outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      ),
+    );
+    // The spy goes when the report exits, also when that is after the case.
+    report.addObserver(() => timeout.mockRestore());
+    let caseError: unknown;
+    try {
+      // Each wait is bounded, so a failure reaches the teardown.
+      await vi.waitFor(() => expect([...started].sort()).toEqual([bunUrl, ompUrl].sort()));
+      await vi.waitFor(() => expect(bunBodyStarted).toBe(true));
+      expect(deadlines).toHaveLength(2);
+      deadlines[started.indexOf(bunUrl)]!.abort(
+        new DOMException("The operation timed out.", "TimeoutError"),
+      );
+      (await omp.promise).resolve(JSON.stringify({ tag_name: `v${verifiedVersion("omp")}` }));
+      const exit = await Effect.runPromise(
+        Fiber.await(report).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(exit) && Exit.isSuccess(exit.value) && exit.value.value).toBe(0);
+    } catch (error) {
+      caseError = error;
+    }
+    // The teardown runs also after a failed assertion. A late request gets a
+    // rejected body at once.
+    ended = true;
+    for (const deadline of deadlines) deadline.abort();
+    for (const body of bodies) body.reject(new Error("case ended"));
+    const settled = await Effect.runPromise(
+      Fiber.interrupt(report).pipe(Effect.timeoutOption("2 seconds")),
+    );
+    if (Option.isNone(settled)) {
+      throw new Error("the report did not exit by the teardown deadline", { cause: caseError });
+    }
+    if (caseError !== undefined) throw caseError;
+    const output = stdout.join("");
+    expect(output).toMatch(
+      /^bun\s+managed\s+\S+\s+-\s+lookup failed: The operation timed out\.\s+github oven-sh\/bun$/m,
+    );
+    const ompPin = verifiedVersion("omp").replaceAll(".", "\\.");
+    expect(output).toMatch(
+      new RegExp(
+        `^omp\\s+check\\s+${ompPin}\\s+${ompPin}\\s+current\\s+github can1357/oh-my-pi$`,
+        "m",
+      ),
+    );
   });
 
   describe("spawned CLI", () => {

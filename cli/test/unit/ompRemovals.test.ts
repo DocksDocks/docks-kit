@@ -442,9 +442,9 @@ describe("retired omp config keys", () => {
 
       const stdout = await runOmpSync(root, true);
 
-      // The engine joins its paths with `/` (`exec.ts p`); Windows paths of the host use `\`.
-      expect(stdout.join("").replaceAll("\\", "/")).toContain(
-        `[dry-run] cp embedded:SoT/.omp/config.yml -> ${file.replaceAll("\\", "/")}\n`,
+      // The engine appends `/.omp/agent/config.yml` to the home with `/` (`exec.ts p`), also on Windows.
+      expect(stdout.join("")).toContain(
+        `[dry-run] cp embedded:SoT/.omp/config.yml -> ${root}/.omp/agent/config.yml\n`,
       );
       expect(existsSync(linkTarget)).toBe(false);
       expect(lstatSync(file).isSymbolicLink()).toBe(true);

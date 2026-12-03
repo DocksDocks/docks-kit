@@ -10,8 +10,10 @@ import type { OmpPaths } from "./ompPaths";
 
 /**
  * Run `omp args` pinned to the data root of `paths`, the root that the sync
- * locked. omp adopts `$XDG_DATA_HOME/omp` as its data root once that folder
- * exists, and another sync can create it after this sync took its locks.
+ * locked. omp adopts the final XDG candidate of the active profile,
+ * `$XDG_DATA_HOME/omp` or `$XDG_DATA_HOME/omp/profiles/<name>` for a named
+ * profile, as its data root once that path exists, and another sync can
+ * create it after this sync took its locks.
  * When the locked data root is the config root, the child gets no
  * `XDG_DATA_HOME`, so its resolver keeps the config root. When the locked
  * data root is the XDG root, the child gets the environment of this process.

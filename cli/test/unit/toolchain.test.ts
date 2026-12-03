@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   chmodSync,
   mkdirSync,
@@ -9,7 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
@@ -24,7 +23,8 @@ import { report } from "../../src/engine-native/toolchain";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { runEngine } from "../lib/engineRun";
 import { runPublicCli } from "../lib/goldenExecution";
-import { cleanupTemporaryDirs, makeStubDir, REPO_DIR, temporaryDir } from "../lib/goldenResources";
+import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
+import { awaitProcessGroup } from "../lib/processGroup";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
@@ -343,45 +343,34 @@ describe.runIf(POSIX_INSTALLER_HOST)("public toolchain ensure installer folder",
       );
       stub("bash", `cd -P -- "\${1%/*}" && printf '%s' "$(pwd -P)" > "$HOME/bash-folder"`);
 
-      // BUN_RUNTIME is an absolute path, so the CLI starts without a PATH lookup.
-      // Bun is absent for the CLI: no PATH folder holds it, BUN_INSTALL is unset,
-      // and the home is empty. The CLI leads its own process group, so the
-      // watchdog can stop the stubs with it.
-      const child = spawn(
-        BUN_RUNTIME,
-        ["--no-env-file", cliEntry(), "toolchain", "ensure", "bun"],
-        {
-          cwd: REPO_DIR,
-          detached: true,
-          env: {
-            HOME: home,
-            USERPROFILE: home,
-            PATH: stubs,
-            TMPDIR: `${root}/lexical/link/..`,
-            LC_ALL: "C",
-            TERM: "dumb",
-          },
-          stdio: ["ignore", "pipe", "pipe"],
+      // BUN_RUNTIME and the entry are absolute, so the CLI starts in the fixture
+      // root without a PATH lookup, and the single relative PATH entry `stubs`
+      // resolves there whatever TMPDIR holds. Bun is absent for the CLI: no PATH
+      // folder holds it, BUN_INSTALL is unset, and the home is empty. The
+      // watchdog asks the CLI to stop its installer groups, and its SIGKILL
+      // confirms only the CLI exit.
+      const entry = resolve(cliEntry());
+      const child = spawn(BUN_RUNTIME, ["--no-env-file", entry, "toolchain", "ensure", "bun"], {
+        cwd: root,
+        detached: true,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          PATH: "stubs",
+          TMPDIR: `${root}/lexical/link/..`,
+          LC_ALL: "C",
+          TERM: "dumb",
         },
-      );
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      // The watchdog observes the child before the test touches a stream. A failed
+      // spawn may leave the pipes absent or set them up; either way its `error`
+      // rejects this wait, and `?.` skips a pipe that is absent.
+      const wait = awaitProcessGroup(child, { deadlineMs: CHILD_DEADLINE_MS });
       let stderr = "";
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-      child.stdout.resume();
-      // A real-time watchdog, not a wait: the child gets its own deadline before
-      // the case deadline. On expiry the test kills the process group of the
-      // child and waits for the child to exit, so no process of the fixture
-      // outlives the case.
-      let expired = false;
-      const deadline = setTimeout(() => {
-        expired = true;
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      }, CHILD_DEADLINE_MS);
-      let code: number | null;
-      try {
-        [code] = (await once(child, "close")) as [number | null];
-      } finally {
-        clearTimeout(deadline);
-      }
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+      child.stdout?.resume();
+      const { code, expired } = await wait;
 
       expect(expired, `the child did not exit within ${CHILD_DEADLINE_MS} ms`).toBe(false);
       // The stubs install no Bun, so the bootstrap ends with install-failed and exit 1.

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
@@ -464,6 +464,12 @@ export function makeStubDir(
   }
   const hostId = childHostId(opts.nativeHost === true);
   const dir = opts.dir ?? temporaryDir("golden-stubs-");
+  // A consumer puts this absolute folder on PATH, where the delimiter would split it.
+  if (dir.includes(delimiter)) {
+    throw new Error(
+      `golden stub folder ${dir} holds the PATH delimiter "${delimiter}"; set TMPDIR to a folder without it`,
+    );
+  }
   writeFileSync(join(dir, STUB_HOST_MARKER), `${hostId}\n`);
   const runnerPath = join(dir, "golden-stub-runner.mjs");
   const cases: Array<string> = [];
