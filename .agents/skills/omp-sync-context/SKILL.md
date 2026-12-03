@@ -263,7 +263,9 @@ folder of `ompSync.ts ompWriteFolders`: the `ompPaths` `agentDir` and the
   lock and before the folder locks, and passes the result into `ompSync`; a
   dry run (`engineSync`) resolves them the same way and takes no lock.
   `ompSync` writes only into these locked folders. A second resolution could
-  pick a `$XDG_DATA_HOME/omp` folder that another sync created after the locks.
+  pick the XDG data folder of the active profile (`$XDG_DATA_HOME/omp`, or
+  `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile) that another sync
+  created after the locks.
 - Every `omp` command of the plugin pass starts through
   `ompChild.ts spawnOmp`. When the locked data root is the config root, the
   child gets no `XDG_DATA_HOME`, so the omp resolver keeps the locked root.

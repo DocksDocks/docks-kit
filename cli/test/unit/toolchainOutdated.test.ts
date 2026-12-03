@@ -223,7 +223,7 @@ describe("toolchain outdated", () => {
     const started: Array<string> = [];
     const bodies: Array<ReturnType<typeof Promise.withResolvers<string>>> = [];
     const omp = Promise.withResolvers<ReturnType<typeof Promise.withResolvers<string>>>();
-    const bunBodyRead = Promise.withResolvers<void>();
+    let bunBodyStarted = false;
     let ended = false;
     const fetchImpl = async (
       url: string | URL | Request,
@@ -241,28 +241,33 @@ describe("toolchain outdated", () => {
       return {
         status: 200,
         text: () => {
-          if (address === bunUrl) bunBodyRead.resolve();
+          if (address === bunUrl) bunBodyStarted = true;
           return body.promise;
         },
       } as Response;
     };
     const stdout: Array<string> = [];
-    const report = runReport(makeCtx(stdout), { refresh: true, fetchImpl });
+    // The report is observed from the start; each wait below is bounded, so a failure reaches `finally`.
+    let reported: { readonly code?: number; readonly error?: unknown } | undefined;
+    void runReport(makeCtx(stdout), { refresh: true, fetchImpl }).then(
+      (code) => (reported = { code }),
+      (error: unknown) => (reported = { error }),
+    );
     try {
       await vi.waitFor(() => expect([...started].sort()).toEqual([bunUrl, ompUrl].sort()));
-      await bunBodyRead.promise;
+      await vi.waitFor(() => expect(bunBodyStarted).toBe(true));
       expect(deadlines).toHaveLength(2);
       deadlines[started.indexOf(bunUrl)]!.abort(
         new DOMException("The operation timed out.", "TimeoutError"),
       );
       (await omp.promise).resolve(JSON.stringify({ tag_name: `v${verifiedVersion("omp")}` }));
-      expect(await report).toBe(0);
+      await vi.waitFor(() => expect(reported).toEqual({ code: 0 }));
     } finally {
       // A late request gets a rejected body at once, so the report ends before the spy goes.
       ended = true;
       for (const deadline of deadlines) deadline.abort();
       for (const body of bodies) body.reject(new Error("case ended"));
-      await report.catch(() => undefined);
+      await vi.waitFor(() => expect(reported).toBeDefined()).catch(() => undefined);
       timeout.mockRestore();
     }
     const output = stdout.join("");

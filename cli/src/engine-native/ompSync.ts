@@ -108,9 +108,11 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
 
   const pluginsInstalled = yield* syncPlugins(ctx, paths);
 
-  // omp adopts `$XDG_DATA_HOME/omp` once it exists. When another sync created
-  // it during this run, a later omp process uses that root and does not see
-  // the plugins of the locked root. The next sync locks and fills the new root.
+  // omp adopts the final XDG candidate of the active profile, `$XDG_DATA_HOME/omp`
+  // or `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile, once it exists.
+  // When another sync created it during this run, a later omp process uses that
+  // root and does not see the plugins of the locked root. The next sync locks
+  // and fills the new root.
   if (!ctx.dryRun) {
     const currentRoot = (yield* currentOmpPaths(ctx)).dataRoot;
     if (currentRoot !== paths.dataRoot) {

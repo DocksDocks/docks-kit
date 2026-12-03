@@ -37,9 +37,13 @@ export async function awaitProcessGroup(
   options: { readonly deadlineMs: number; readonly graceMs?: number; readonly kill?: Kill },
 ): Promise<{ readonly code: number | null; readonly expired: boolean }> {
   const { deadlineMs, graceMs = PROCESS_STOP_GRACE_MS + 2_000, kill = process.kill } = options;
-  const pid = child.pid;
-  if (pid === undefined) throw new Error("the detached child has no process id");
+  // Observed at once: a failed spawn has no pid and emits `error`, which rejects this wait.
   const closed = once(child, "close") as Promise<[number | null]>;
+  const pid = child.pid;
+  if (pid === undefined) {
+    await closed;
+    throw new Error("the detached child has no process id");
+  }
   const failed = Promise.withResolvers<never>();
   const timers: Array<NodeJS.Timeout> = [];
   let expired = false;

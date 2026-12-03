@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -620,8 +621,9 @@ describe("omp plugin inventory", () => {
       ).resolves.toBeDefined();
 
       expect(existsSync(upgradeLog(root))).toBe(false);
-      expect(messageLines(output, "retired omp plugin upgrade log not removed")).toEqual([
-        "retired omp plugin upgrade log not removed: status sink closed",
+      // Every warning line, so a second warning of any text fails the case.
+      expect(messageLines(output, "[warn]").map((line) => stripVTControlCharacters(line))).toEqual([
+        "[warn] retired omp plugin upgrade log not removed: status sink closed",
       ]);
       expect(reads).toBe(1);
     });

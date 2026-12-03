@@ -22,6 +22,11 @@ if (FIXTURE_BUDGET_MS + CLOSE_BUDGET_MS > TEST_TIMEOUT_MS - 3_000) {
 }
 /** The grace of the watchdog in these cases; case (a) waits past it before it lets the child exit. */
 const GRACE_MS = 50;
+/**
+ * The lifetime of a fixture child: past the case timeout, so a worker that
+ * Vitest kills before the teardown leaves no child that runs on.
+ */
+const FIXTURE_LIFETIME_MS = 2 * TEST_TIMEOUT_MS;
 
 /** A failure of the errno `code`, as `process.kill` throws it. */
 const killError = (code: string) => Object.assign(new Error(`kill ${code}`), { code });
@@ -46,10 +51,11 @@ async function bounded<T>(promise: Promise<T>, what: string, deadline: number): 
 }
 
 /**
- * Start a detached Bun child that ignores SIGTERM and exits 0 on SIGUSR2, and
- * wait by `deadline` until it printed that its handlers are set. `stop` is its
- * teardown: SIGKILL to its own group while it has not exited, then its close
- * within `CLOSE_BUDGET_MS`.
+ * Start a detached Bun child that ignores SIGTERM, exits 0 on SIGUSR2, and
+ * exits 1 after `FIXTURE_LIFETIME_MS`, and wait by `deadline` until it printed
+ * that its handlers are set. A failed spawn or an early exit ends the wait.
+ * `stop` is its teardown: SIGKILL to its own group while it runs, then its
+ * close within `CLOSE_BUDGET_MS`.
  */
 async function startChild(deadline: number) {
   const child = spawn(
@@ -57,17 +63,34 @@ async function startChild(deadline: number) {
     [
       "--no-env-file",
       "-e",
-      'process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(0)); setInterval(() => {}, 1000); console.log("ready")',
+      `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(0)); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS}); console.log("ready")`,
     ],
     { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
+  // Observed at once: a failed spawn emits `error`, which rejects this wait.
   const closed = once(child, "close");
   const stop = async (): Promise<void> => {
-    if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, "SIGKILL");
-    await bounded(closed, "the close of the fixture child", performance.now() + CLOSE_BUDGET_MS);
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      process.kill(-child.pid, "SIGKILL");
+    }
+    await bounded(
+      closed.then(
+        () => undefined,
+        () => undefined,
+      ),
+      "the close of the fixture child",
+      performance.now() + CLOSE_BUDGET_MS,
+    );
   };
   try {
-    await bounded(once(child.stdout, "data"), "the readiness line of the fixture child", deadline);
+    const ended = closed.then(() => {
+      throw new Error("the fixture child ended before its readiness line");
+    });
+    await bounded(
+      Promise.race([once(child.stdout, "data"), ended]),
+      "the readiness line of the fixture child",
+      deadline,
+    );
   } catch (error) {
     await stop();
     throw error;
@@ -89,16 +112,19 @@ describe.skipIf(process.platform === "win32")("process group watchdog", () => {
         term.resolve();
         throw killError("ESRCH");
       };
-      const wait = awaitProcessGroup(child, { deadlineMs: 1, graceMs: GRACE_MS, kill });
+      // The outcome is observed from the start, so an early rejection is no unhandled one.
+      const outcome = awaitProcessGroup(child, { deadlineMs: 1, graceMs: GRACE_MS, kill }).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
       await bounded(term.promise, "the SIGTERM stage", deadline);
       // A real-time wait past the grace boundary: the escalation would run there.
       await bounded(sleep(GRACE_MS * 10), "the grace observation", deadline);
       expect(signals).toEqual(["SIGTERM"]);
       // The test, not the watchdog, ends the child.
       process.kill(child.pid!, "SIGUSR2");
-      expect(await bounded(wait, "the watchdog wait", deadline)).toEqual({
-        code: 0,
-        expired: true,
+      expect(await bounded(outcome, "the watchdog wait", deadline)).toEqual({
+        value: { code: 0, expired: true },
       });
     } finally {
       await stop();

@@ -596,11 +596,11 @@ describe("per-run Bun bootstrap", () => {
 
   it("ends an interrupted waiter while the first bootstrap holds and before its failed cleanup", async () => {
     const test = rig("linux", { curl: true, installed: false });
-    const started = Promise.withResolvers<void>();
+    let curlStarted = false;
     const release = Promise.withResolvers<void>();
     processRun.mockImplementation(async (cmd) => {
       if (cmd === "curl") {
-        started.resolve();
+        curlStarted = true;
         await release.promise;
       }
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -612,9 +612,11 @@ describe("per-run Bun bootstrap", () => {
     const claimer = Effect.runFork(
       bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
     );
+    let waiter: typeof claimer | undefined;
     try {
-      await started.promise;
-      const waiter = Effect.runFork(
+      // Bounded, so a bootstrap that never starts curl fails here and reaches the teardown.
+      await vi.waitFor(() => expect(curlStarted).toBe(true));
+      waiter = Effect.runFork(
         bunBootstrap(test.ctx, test.services).pipe(Effect.provide(recordingProcess)),
       );
       Effect.runFork(Fiber.interrupt(waiter));
@@ -629,7 +631,10 @@ describe("per-run Bun bootstrap", () => {
       ).toBe(true);
       expect(mocks.rmSync).not.toHaveBeenCalled();
     } finally {
+      // Both fibers settle before the next case, also after a failed assertion.
       release.resolve();
+      if (waiter !== undefined) await Effect.runPromise(Fiber.interrupt(waiter));
+      await Effect.runPromise(Fiber.await(claimer).pipe(Effect.timeoutOption("2 seconds")));
     }
     const failed = await Effect.runPromise(Effect.flip(Fiber.join(claimer)));
     expect(failed._tag).toBe("BunInstallFolderFailed");
