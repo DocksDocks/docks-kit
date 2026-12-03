@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
@@ -142,6 +143,47 @@ export function processIsAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** The lifeline of a fixture: every process that runs `guard` ends once `path` is gone. */
+export interface FixtureLifeline {
+  readonly path: string;
+  /** One statement for a `node -e` or Bun script; it keeps no process alive. */
+  readonly guard: string;
+  /** Remove the lifeline file, as a removal of its folder does. */
+  readonly release: () => void;
+}
+
+/**
+ * Write `<folder>/lifeline`. A fixture process that starts with `guard`
+ * exits 0 at once when the file is gone, else at the first unref'd 50 ms poll
+ * after it goes. Its owner needs no pid record of that process: removing the
+ * file, or the folder, ends it.
+ */
+export function fixtureLifeline(folder: string): FixtureLifeline {
+  const path = join(folder, "lifeline");
+  writeFileSync(path, "");
+  const quoted = JSON.stringify(path);
+  const guard =
+    `{ const fs = process.getBuiltinModule("node:fs"); ` +
+    `if (!fs.existsSync(${quoted})) process.exit(0); ` +
+    `setInterval(() => { if (!fs.existsSync(${quoted})) process.exit(0); }, 50).unref(); }`;
+  return { path, guard, release: () => rmSync(path, { force: true }) };
+}
+
+/**
+ * Poll `check` every 20 ms until it gives true; throw `<what> did not happen
+ * by its deadline` past `deadline` (`performance.now()` time).
+ */
+export async function untilTrue(
+  check: () => boolean,
+  deadline: number,
+  what: string,
+): Promise<void> {
+  while (!check()) {
+    if (performance.now() > deadline) throw new Error(`${what} did not happen by its deadline`);
+    await sleep(20);
   }
 }
 

@@ -1,6 +1,8 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
 import { delimiter, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -61,6 +63,7 @@ vi.mock("node:os", async () => {
 
 import {
   childEnv,
+  fixtureLifeline,
   cleanupTemporaryDirs,
   removeTemporaryDirs,
   removeTree,
@@ -356,6 +359,53 @@ describe("golden temporary resources", () => {
     } finally {
       if (original === undefined) delete process.env["GOLDEN_UNRELATED"];
       else process.env["GOLDEN_UNRELATED"] = original;
+    }
+  });
+
+  it("ends a fixture process that nobody recorded once its lifeline goes", async () => {
+    const realFs = await vi.importActual<typeof FsModule>("node:fs");
+    const realOs = await vi.importActual<typeof OsModule>("node:os");
+    // This case writes and removes a real lifeline file.
+    mocks.writeFileSync.mockImplementation(realFs.writeFileSync);
+    mocks.rmSync.mockImplementation(realFs.rmSync);
+    const folder = realFs.mkdtempSync(join(realOs.tmpdir(), "golden-lifeline-"));
+    const deadline = performance.now() + 8_000;
+    const remaining = (bound: number): number =>
+      Math.max(0, Math.min(bound, deadline - performance.now()));
+    let exited = false;
+    let child: ChildProcess | undefined;
+    const closed = Promise.withResolvers<void>();
+    try {
+      const lifeline = fixtureLifeline(folder);
+      // The guard ends the child; the long timer stands for work that would outlive the case.
+      child = spawn(process.execPath, ["-e", `${lifeline.guard}\nsetTimeout(() => {}, 30_000)`], {
+        stdio: "ignore",
+      });
+      const ended = Promise.withResolvers<
+        { code: number | null; signal: NodeJS.Signals | null } | Error
+      >();
+      child.once("error", (error) => {
+        ended.resolve(error);
+        closed.resolve();
+      });
+      child.once("exit", (code, signal) => {
+        exited = true;
+        ended.resolve({ code, signal });
+      });
+      child.once("close", () => closed.resolve());
+
+      const early = await Promise.race([ended.promise, sleep(remaining(300), "running" as const)]);
+      expect(early, "fixture runs").toBe("running");
+      lifeline.release();
+      const result = await Promise.race([ended.promise, sleep(remaining(2_000), "late" as const)]);
+      expect(result, "lifeline exit").toEqual({ code: 0, signal: null });
+    } finally {
+      // A signal goes only through the handle, and only before its exit was observed.
+      if (child === undefined) closed.resolve();
+      else if (!exited) child.kill("SIGKILL");
+      await Promise.race([closed.promise, sleep(2_000)]);
+      mocks.writeFileSync.mockReset();
+      realFs.rmSync(folder, { recursive: true, force: true });
     }
   });
 });
