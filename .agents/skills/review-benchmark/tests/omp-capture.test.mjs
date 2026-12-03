@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished, test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
-import { FIXTURE_KINDS, recordProblems } from '../scripts/fixture-records.mjs';
+import { FIXTURE_KINDS, recordProblems, rootsProblem } from '../scripts/fixture-records.mjs';
 import { transcriptSession } from '../scripts/score.mjs';
 import { put, REPO_ROOT, SCRIPTS_DIR } from './helpers.mjs';
 
@@ -23,6 +23,8 @@ const REDACT = path.join(SCRIPTS_DIR, 'redact.mjs');
 const CHECKOUT = fs.realpathSync(REPO_ROOT);
 const DOCKS_KIT = path.join(CHECKOUT, 'docks-kit');
 const NAMES = Object.keys(FIXTURE_KINDS);
+// A portable home folder for the redact.mjs runs that do not check the home folder rule.
+const HOME_OPTION = ['--home', '/work/home'];
 // The deadline of the readiness and the exit of the redactor in case 4, and the deadline of its cleanup.
 const DEADLINE_MS = 5000;
 const CLEANUP_MS = 5000;
@@ -83,27 +85,27 @@ function captureSetup(change = () => {}) {
   change(stage);
   const out = path.join(dir, 'out');
   const rootFile = path.join(dir, 'root');
-  // A case that runs capture with its own home folder sets `home`, so the removal finds the root below it.
-  const setup = { b1, stage, out, rootFile, home: undefined };
+  // A portable home folder of the test: capture makes its scratch root below it, and Bun its caches.
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home, { mode: 0o700 });
   onTestFinished(() => {
     if (!fs.existsSync(rootFile)) return;
     const root = fs.readFileSync(rootFile, 'utf8').trim();
     if (!fs.existsSync(root)) return;
-    const env = setup.home === undefined ? process.env : { ...process.env, HOME: setup.home };
-    const removal = spawnSync(DOCKS_KIT, ['scratch', 'remove', root], { encoding: 'utf8', env });
+    const removal = spawnSync(DOCKS_KIT, ['scratch', 'remove', root], { encoding: 'utf8', env: { ...process.env, HOME: home } });
     assert.equal(removal.status, 0, `docks-kit scratch remove ${root}: ${removal.stderr}`);
   });
-  return setup;
+  return { b1, stage, out, rootFile, home };
 }
 
 /**
- * Runs capture.mjs with B1 as its omp and its bubblewrap, with the extra environment `env` for B1, and gives its exit
- * code and output after its close.
+ * Runs capture.mjs with B1 as its omp and its bubblewrap, with the home folder of the test as HOME and the extra
+ * environment `env` for B1, and gives its exit code and output after its close.
  */
-function runCapture({ b1, stage, out, rootFile }, env = {}) {
+function runCapture({ b1, stage, out, rootFile, home }, env = {}) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const child = spawn(BUN_RUNTIME, [CAPTURE, '--omp', b1, '--bwrap', b1, '--out', out], {
-    env: { ...process.env, ...env, FAKE_STAGE: stage, FAKE_ROOT_FILE: rootFile },
+    env: { ...process.env, HOME: home, ...env, FAKE_STAGE: stage, FAKE_ROOT_FILE: rootFile },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -125,10 +127,8 @@ test('capture publishes only the six checked redacted copies, byte for byte, and
     put(stage, 'extra/x.bin', 'extra\n');
     fs.appendFileSync(path.join(stage, 'main-session.jsonl'), `${JSON.stringify({ type: 'custom', id: `see ${CHECKOUT}.` })}\n`);
   });
-  // A portable home folder of the test with a trailing `/`: capture checks its real path, makes the scratch root below
-  // it, and gives that path to redact.mjs as `--home`.
-  setup.home = path.join(path.dirname(setup.out), 'home');
-  fs.mkdirSync(setup.home, { mode: 0o700 });
+  // The home folder of the test with a trailing `/`: capture checks its real path, makes the scratch root below it,
+  // and gives that path to redact.mjs as `--home`.
   const { code, stdout, stderr } = await runCapture(setup, { HOME: `${setup.home}/` });
   assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
   assert.ok(stdout.includes(`,"--home",${JSON.stringify(fs.realpathSync(setup.home))}]\n`), stdout);
@@ -261,6 +261,8 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
     assert.equal(fs.existsSync(setup.out), false);
     assert.equal(fs.existsSync(setup.rootFile), false);
   };
+  /** The sorted entries of each folder of `folders`, or null for one that does not exist. */
+  const state = (folders) => folders.map((folder) => (fs.existsSync(folder) ? fs.readdirSync(folder).sort() : null));
   // docks-kit scratch new makes the scratch root below the home folder: a space, a colon, and a new line.
   for (const name of ['my home', 'team:lab', 'new\nline']) {
     const home = path.join(parent, name);
@@ -271,25 +273,29 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
   }
   // `/` and the checkout: redact.mjs would refuse them as `--home`, so capture refuses them before the scratch root.
   // Bun keeps its caches below the home folder, so these runs move its install cache to a folder of the test and turn
-  // off its transpiler cache.
+  // off its transpiler cache. The test owns neither folder, so it compares their entries with the start.
   const bunCache = { BUN_INSTALL_CACHE_DIR: path.join(parent, 'bun-cache'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+  const watched = ['/', CHECKOUT].flatMap((home) =>
+    ['.bun', '.cache', '.cache/docks-kit', '.cache/docks-kit/scratch'].map((part) => path.join(home, part)),
+  );
+  const start = state(watched);
   await refused('/', 'the home folder / is not a normalized absolute path of a folder below /, without a trailing /', bunCache);
-  const checkoutCache = fs.existsSync(path.join(CHECKOUT, '.cache', 'docks-kit'));
   await refused(
     CHECKOUT,
     `the checkout and the home folder are the same folder ${CHECKOUT}; name different folders`,
     bunCache,
   );
-  assert.equal(fs.existsSync(path.join(CHECKOUT, '.cache', 'docks-kit')), checkoutCache);
-  assert.equal(fs.existsSync(path.join(CHECKOUT, '.bun')), false);
-  // A portable home folder whose `.cache` is a link to a folder with a space: the real path of the base is checked.
+  assert.deepEqual(state(watched), start);
+  // A portable home folder whose `.cache` is a link to a folder with a space: the real path that the scratch base
+  // will have is checked, and nothing is made in that folder.
   const plain = path.join(parent, 'plain');
   const spaced = path.join(parent, 'my cache');
   fs.mkdirSync(plain, { mode: 0o700 });
   fs.mkdirSync(spaced, { mode: 0o700 });
   fs.symlinkSync(spaced, path.join(plain, '.cache'));
-  await refused(plain, `the scratch base ${JSON.stringify(fs.realpathSync(spaced))}`);
-  assert.deepEqual(fs.readdirSync(spaced), []);
+  const spacedStart = state([spaced]);
+  await refused(plain, `the scratch base ${JSON.stringify(`${fs.realpathSync(spaced)}/docks-kit/scratch`)} holds a`);
+  assert.deepEqual(state([spaced]), spacedStart);
 });
 
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
@@ -382,11 +388,19 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   const portable = (option, root) =>
     `${option} ${JSON.stringify(root)} holds a character other than a letter, a digit, ".", "_", "-", or "/"`;
   for (const [args, problem] of [
-    [['--checkout', '/work/my project'], portable('--checkout', '/work/my project')],
-    [['--checkout', '/work/team:lab'], portable('--checkout', '/work/team:lab')],
+    [['--checkout', '/work/my project', ...HOME_OPTION], portable('--checkout', '/work/my project')],
+    [['--checkout', '/work/team:lab', ...HOME_OPTION], portable('--checkout', '/work/team:lab')],
     [['--home', '/work/team:lab'], portable('--home', '/work/team:lab')],
     [['--home', '/'], '--home / is not a normalized absolute path of a folder below /, without a trailing /'],
     [['--home', '/fixture-home/a'], '--home /fixture-home/a is in /fixture-home, the folder of the moved paths'],
+    [
+      ['--checkout', '/checkout', ...HOME_OPTION],
+      '--checkout /checkout is in the moved path /fixture-home/checkout/, so the final check would stop on it; name another folder',
+    ],
+    [
+      ['--scratch', '/scratch', ...HOME_OPTION],
+      '--scratch /scratch is in the moved path /fixture-home/scratch/, so the final check would stop on it; name another folder',
+    ],
     [
       ['--checkout', '/work/a', '--home', '/work/a'],
       '--checkout and --home are the same folder /work/a; name different folders',
@@ -404,6 +418,20 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     assert.equal(refused.status, 2, refused.stderr);
     assert.equal(refused.stderr, `redact.mjs: ${problem}\n`);
   }
+  // The same rule for capture: an empty root, and the real path that a scratch base would have.
+  assert.equal(
+    rootsProblem({ 'the home folder': '' }),
+    'the home folder  is not a normalized absolute path of a folder below /, without a trailing /',
+  );
+  assert.equal(
+    rootsProblem({ 'the scratch base': '/fixture-home/a/.cache/docks-kit/scratch' }),
+    'the scratch base /fixture-home/a/.cache/docks-kit/scratch is in /fixture-home, the folder of the moved paths',
+  );
+  assert.equal(
+    rootsProblem({ 'the checkout': '/checkout' }),
+    'the checkout /checkout is in the moved path /fixture-home/checkout/, so the final check would stop on it; name another folder',
+  );
+  assert.equal(rootsProblem({ 'the checkout': '/work/checkout', 'the scratch base': '/work/s/docks-kit/scratch' }), undefined);
 });
 
 test('redact.mjs reads quoted paths whole and list items as paths, and stops on a file URI', () => {
@@ -537,7 +565,7 @@ test('redact.mjs --stdin-control stops when its stdin ends during a blocked read
   // open of a pipe never waits for a writer.
   const child = spawn(
     'bash',
-    ['-c', 'exec "$0" "$1" <(exec cat <&3 2>/dev/null) "$2" --stdin-control 3<&-', bun, REDACT, out],
+    ['-c', 'exec "$0" "$1" <(exec cat <&3 2>/dev/null) "$2" --stdin-control --home /work/home 3<&-', bun, REDACT, out],
     { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
   );
   let stderr = '';
@@ -581,12 +609,12 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   const input = path.join(dir, 'in.jsonl');
   fs.writeFileSync(input, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, { type: 'custom', id: 'record' }]));
   const out = path.join(dir, 'out.jsonl');
-  const first = spawnSync(BUN_RUNTIME, [REDACT, input, out], { encoding: 'utf8' });
+  const first = spawnSync(BUN_RUNTIME, [REDACT, input, out, ...HOME_OPTION], { encoding: 'utf8' });
   assert.equal(first.status, 0, first.stderr);
   assert.equal(fs.statSync(out).mode & 0o777, 0o600);
   const whole = fs.readFileSync(out, 'utf8');
   // An output that exists stays as it is.
-  const again = spawnSync(BUN_RUNTIME, [REDACT, input, out], { encoding: 'utf8' });
+  const again = spawnSync(BUN_RUNTIME, [REDACT, input, out, ...HOME_OPTION], { encoding: 'utf8' });
   assert.equal(again.status, 2, again.stderr);
   assert.equal(again.stderr, `redact.mjs: ${out} exists; name a new output path\n`);
   assert.equal(fs.readFileSync(out, 'utf8'), whole);
@@ -596,7 +624,7 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   fs.mkdirSync(shared);
   fs.chmodSync(shared, 0o777);
   const sharedOut = path.join(shared, 'out.jsonl');
-  const refused = spawnSync(BUN_RUNTIME, [REDACT, input, sharedOut], { encoding: 'utf8' });
+  const refused = spawnSync(BUN_RUNTIME, [REDACT, input, sharedOut, ...HOME_OPTION], { encoding: 'utf8' });
   assert.equal(refused.status, 2, refused.stderr);
   assert.equal(
     refused.stderr,
@@ -610,7 +638,7 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   fs.mkdirSync(path.join(dir, 'real'));
   fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'));
   for (const spelled of [`${dir}/missing/../dotted.jsonl`, `${dir}/link/../dotted.jsonl`]) {
-    const dotted = spawnSync(BUN_RUNTIME, [REDACT, input, spelled], { encoding: 'utf8' });
+    const dotted = spawnSync(BUN_RUNTIME, [REDACT, input, spelled, ...HOME_OPTION], { encoding: 'utf8' });
     assert.equal(dotted.status, 2, dotted.stderr);
     assert.equal(dotted.stderr, `redact.mjs: ${spelled} has a . or .. part; name the path without them\n`);
   }
@@ -623,7 +651,7 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   fs.mkdirSync(path.join(unsafe, 'sub'), { recursive: true });
   fs.chmodSync(unsafe, 0o020);
   const unsafeOut = path.join(unsafe, 'sub', 'out.jsonl');
-  const nested = spawnSync(BUN_RUNTIME, [REDACT, input, unsafeOut], { encoding: 'utf8' });
+  const nested = spawnSync(BUN_RUNTIME, [REDACT, input, unsafeOut, ...HOME_OPTION], { encoding: 'utf8' });
   fs.chmodSync(unsafe, 0o700);
   assert.equal(nested.status, 2, nested.stderr);
   assert.equal(
@@ -646,7 +674,9 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
     searchable = false;
   }
   const lockedOut = path.join(locked, 'sub', 'out.jsonl');
-  const unreadable = searchable ? undefined : spawnSync(BUN_RUNTIME, [REDACT, input, lockedOut], { encoding: 'utf8' });
+  const unreadable = searchable
+    ? undefined
+    : spawnSync(BUN_RUNTIME, [REDACT, input, lockedOut, ...HOME_OPTION], { encoding: 'utf8' });
   fs.chmodSync(locked, 0o700);
   if (unreadable !== undefined) {
     assert.equal(unreadable.status, 2, unreadable.stderr);
@@ -659,7 +689,7 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   const records = Array.from({ length: 30000 }, (_, index) => ({ type: 'custom', id: `record ${index} ${'x'.repeat(32)}` }));
   fs.writeFileSync(large, jsonl([{ type: 'session', runtime: { version: '19.4.1' } }, ...records]));
   const largeOut = path.join(dir, 'large.out.jsonl');
-  const bounded = spawnSync(BUN_RUNTIME, [REDACT, large, largeOut], { encoding: 'utf8' });
+  const bounded = spawnSync(BUN_RUNTIME, [REDACT, large, largeOut, ...HOME_OPTION], { encoding: 'utf8' });
   assert.equal(bounded.status, 2, bounded.stderr);
   assert.match(bounded.stderr, /^redact\.mjs: the output would hold \d+ bytes, more than 1048576; keep fewer lines with --lines\n$/);
   assert.equal(fs.existsSync(largeOut), false);
@@ -667,7 +697,9 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   // The open, the write, and the close are one synchronous block: with its stdin open, a --stdin-control run writes
   // the whole output and exits 0, and the end of its stdin afterwards changes nothing.
   const controlled = path.join(dir, 'controlled.jsonl');
-  const child = spawn(BUN_RUNTIME, [REDACT, input, controlled, '--stdin-control'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(BUN_RUNTIME, [REDACT, input, controlled, '--stdin-control', ...HOME_OPTION], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
   let stderr = '';
   child.stdout.resume();
   child.stderr.on('data', (part) => {

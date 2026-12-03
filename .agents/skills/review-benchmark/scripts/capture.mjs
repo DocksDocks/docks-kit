@@ -57,11 +57,11 @@
 // that it could not remove. Read each copy in `--out` for private text before it becomes a fixture. A startup command
 // of omp (the plugin link and the omp calls of
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
-// The real path of the checkout and the home folder (the real path of HOME, which capture gives both scratch commands
-// as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
-// not `/`, outside `/fixture-home`, not the same folder), before `docks-kit scratch new` makes a folder; the scratch
-// base below the home folder must hold only `/` and the POSIX portable file name characters (PORTABLE_PATH). The new
-// scratch root is checked with them again; else capture stops, and it removes a scratch root that it made.
+// The real path of the checkout, the home folder (the real path of HOME, which capture gives both scratch commands as
+// HOME and redact.mjs as `--home`), and the real path that the scratch base below it will have must pass rootsProblem
+// of fixture-records.mjs, the rule of redact.mjs (portable, not `/`, outside `/fixture-home`, not in a moved prefix,
+// not the same folder), before `docks-kit scratch new` makes a folder. The new scratch root is checked with the
+// checkout and the home folder again; else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -89,8 +89,6 @@ import {
   MODELS,
   PROBE_REPLY,
   PROBE_SKILL,
-  NOT_PORTABLE,
-  PORTABLE_PATH,
   PROVIDER,
   pathRootProblems,
   recordProblems,
@@ -156,14 +154,15 @@ function homeFolder() {
 }
 
 /**
- * The folder below the real home folder `home` in which `docks-kit scratch new` makes its folder (scratchRoot of
- * cli/src/engine-native/scratch.ts), and the real path of its longest part that exists.
+ * The real path that the folder below the real home folder `home` in which `docks-kit scratch new` makes its folder
+ * (scratchRoot of cli/src/engine-native/scratch.ts) has or will have: the real path of its longest part that exists,
+ * with the parts that do not exist yet after it.
  */
 function scratchBase(home) {
   const base = `${home}/.cache/docks-kit/scratch`;
   let existing = base;
   while (!fs.existsSync(existing)) existing = path.dirname(existing);
-  return [base, fs.realpathSync(existing)];
+  return `${fs.realpathSync(existing)}${base.slice(existing.length)}`;
 }
 
 /** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
@@ -358,12 +357,14 @@ async function parent(values) {
   if (hasDotPart(out)) fail(`--out ${out} has a . or .. part; name the path without them`);
   const outDir = outputPath(path.resolve(out));
   const home = homeFolder();
-  // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind.
-  const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home });
+  // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind:
+  // the scratch root will be below the scratch base, so the base must pass it too.
+  const rootProblem = rootsProblem({
+    'the checkout': CHECKOUT,
+    'the home folder': home,
+    'the scratch base': scratchBase(home),
+  });
   if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
-  for (const base of scratchBase(home)) {
-    if (!PORTABLE_PATH.test(base)) fail(`the scratch base ${JSON.stringify(base)} ${NOT_PORTABLE}; ${ROOT_ADVICE}`);
-  }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
   // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
   // not stop the cleanup.

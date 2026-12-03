@@ -116,23 +116,32 @@ export const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
 // The problem of a root that is not a PORTABLE_PATH, after its name.
 export const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
 
+// The moved prefixes that each redacted fixture holds: a root that the residual check (anyFolderPattern) finds in one
+// of them would stop the redaction on its own moved paths.
+const MOVED_PREFIXES = [`${FIXTURE_CHECKOUT}/`, `${FIXTURE_SCRATCH}/`];
+
 /**
  * The problem of the first root of `roots` (a name, such as `--checkout`, to a path; an undefined path is left out)
  * that redact.mjs cannot move, or undefined. Each root must be a normalized absolute path below `/` without a trailing
- * `/`, a PORTABLE_PATH, and outside FIXTURE_HOME (the moved paths are there); no two roots may be the same folder,
- * because each root moves to its own fixed root. redact.mjs checks its options with it, and capture checks its roots
- * before it makes the scratch root and again with that root.
+ * `/`, a PORTABLE_PATH, outside FIXTURE_HOME (the moved paths are there), and not found by the residual check in a
+ * moved prefix (MOVED_PREFIXES, such as the root `/checkout`); no two roots may be the same folder, because each root
+ * moves to its own fixed root. redact.mjs checks its options with it; capture checks its roots and the real path that
+ * the scratch base will have before it makes the scratch root, and its roots again with that root.
  */
 export function rootsProblem(roots) {
   const named = Object.entries(roots).filter(([, root]) => root !== undefined);
   for (const [name, root] of named) {
     const parts = root.split('/');
-    if (parts[0] !== '' || parts.slice(1).some((part) => part === '' || part === '.' || part === '..')) {
+    if (!root.startsWith('/') || parts.slice(1).some((part) => part === '' || part === '.' || part === '..')) {
       return `${name} ${root} is not a normalized absolute path of a folder below /, without a trailing /`;
     }
     if (!PORTABLE_PATH.test(root)) return `${name} ${JSON.stringify(root)} ${NOT_PORTABLE}`;
     if (root === FIXTURE_HOME || root.startsWith(`${FIXTURE_HOME}/`)) {
       return `${name} ${root} is in ${FIXTURE_HOME}, the folder of the moved paths`;
+    }
+    const prefix = MOVED_PREFIXES.find((moved) => anyFolderPattern([root]).test(moved));
+    if (prefix !== undefined) {
+      return `${name} ${root} is in the moved path ${prefix}, so the final check would stop on it; name another folder`;
     }
   }
   for (const [index, [name, root]] of named.entries()) {
