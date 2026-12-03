@@ -3,7 +3,8 @@
 // commit was verified. Format: `Verified: <command>[; <command>]` or `Verified: none - <reason>`.
 // It also refuses a bash call with a non-blank `name` when a command word matches its tool-command
 // rule (`serviceToolCommand`): an active tool name of the session other than the excluded names,
-// or one of the separately listed names. It does so in each mode.
+// or one of the separately listed names. It does so in each mode. The rule models no compound
+// shell syntax, so it first refuses a named line that holds syntax that it does not read.
 //
 // Mode comes from DOCKS_VERIFY_GATE:
 //   off      check no commit and write nothing.
@@ -313,6 +314,34 @@ const NOT_COMMANDS: ReadonlySet<string> = new Set(['bash', 'todo', 'yield', 'ask
 // Tool names that the rule checks also when the session does not list them as active.
 const EXTRA_COMMANDS: ReadonlyArray<string> = ['resolve', 'reject', 'propose', 'report_issue'];
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+// The reserved words of bash(1) (RESERVED WORDS), which start a compound command in command position.
+const RESERVED_WORDS: ReadonlySet<string> = new Set([
+  '!',
+  'case',
+  'coproc',
+  'do',
+  'done',
+  'elif',
+  'else',
+  'esac',
+  'fi',
+  'for',
+  'function',
+  'if',
+  'in',
+  'select',
+  'then',
+  'time',
+  'until',
+  'while',
+  '{',
+  '}',
+  '[[',
+  ']]',
+]);
+// The raw syntax that the rule does not model: a parenthesis (subshells, arrays, `$(`), a
+// backtick, a brace, a comment, the word `case`, a here-document, and a numbered redirection.
+const UNMODELED_SYNTAX = /[(`{}#]|(?<!\w)case(?!\w)|<<|\d[<>]/u;
 
 // The index of the command name in the words of a simple command: the first word after the
 // leading `NAME=value` words.
@@ -323,40 +352,9 @@ function commandIndex(words: ReadonlyArray<string>): number {
 }
 
 // The first command name of `commands` that `names` holds: the command name of each simple
-// command, without the patterns of a `case` branch (from `in` or `;;` to the `)` that ends the
-// pattern list) and without the values of an array assignment (`NAME=(...)`), which the parser
-// splits at `|`, `(`, and `)`. Gives undefined when no command name matches.
+// command. Gives undefined when no command name matches.
 function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: ReadonlySet<string>): string | undefined {
-  let inCase = false;
-  let pattern = false;
-  let arrayValues = false;
-  let previous: ShellCommand | undefined;
-  for (const command of commands) {
-    const { words } = command;
-    const afterAssignment =
-      previous !== undefined && previous.end === '(' && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/u.test(previous.words.at(-1) ?? '');
-    previous = command;
-    if (afterAssignment) arrayValues = true;
-    if (arrayValues) {
-      if (command.end === ')') arrayValues = false;
-      continue;
-    }
-    if (inCase && words[0] === 'esac') {
-      inCase = false;
-      pattern = false;
-      continue;
-    }
-    if (inCase && command.ops.includes(';;')) pattern = true;
-    if (pattern) {
-      if (command.end === ')') pattern = false;
-      continue;
-    }
-    if (words[0] === 'case') {
-      inCase = true;
-      // The words after `in` start the first pattern list, which ends at its `)`.
-      pattern = words.includes('in') && command.end !== ')';
-      continue;
-    }
+  for (const { words } of commands) {
     const head = words[commandIndex(words)];
     if (head !== undefined && names.has(head)) return head;
   }
@@ -364,17 +362,34 @@ function firstToolCommand(commands: ReadonlyArray<ShellCommand>, names: Readonly
 }
 
 // Check a bash call before it runs, in each mode: refuse it when `name` is a non-blank string and
-// a command word of `command` is a checked tool name: an active tool of `activeTools()` that is
-// not in NOT_COMMANDS, or a name of EXTRA_COMMANDS. `activeTools` runs only for a named call.
-// Returns the reason, or null to allow the call.
+// its line holds shell syntax that the rule does not model, or a command word of `command` is a
+// checked tool name: an active tool of `activeTools()` that is not in NOT_COMMANDS, or a name of
+// EXTRA_COMMANDS. `activeTools` runs only for a named call. Returns the reason, or null to allow
+// the call.
 export function serviceToolCommand(
   command: string,
   name: unknown,
   activeTools: () => ReadonlyArray<string>,
 ): string | null {
   if (typeof name !== 'string' || name.trim() === '') return null;
+  // The first syntax that the rule does not model, as the token that the reason names: a line
+  // continuation first, which bash removes before it reads the words, then the first raw token of
+  // UNMODELED_SYNTAX, then a reserved word in command position.
+  const raw = command.includes('\\\n') ? 'line continuation' : UNMODELED_SYNTAX.exec(command)?.[0];
+  const commands = raw === undefined ? parseShell(command) : [];
+  const syntax =
+    raw ??
+    commands
+      .map(({ words }) => words[commandIndex(words)])
+      .find((word) => word !== undefined && RESERVED_WORDS.has(word));
+  if (syntax !== undefined) {
+    return (
+      `verify-gate: a named service line holds unmodeled shell syntax (\`${syntax}\`). ` +
+      'Run tool commands without `name`, and start the service from a plain command line or a script file.'
+    );
+  }
   const names = new Set([...activeTools().filter((tool) => !NOT_COMMANDS.has(tool)), ...EXTRA_COMMANDS]);
-  const head = firstToolCommand(parseShell(command), names);
+  const head = firstToolCommand(commands, names);
   if (head === undefined) return null;
   return (
     `verify-gate: a named service cannot run the tool command \`${head}\`. ` +
