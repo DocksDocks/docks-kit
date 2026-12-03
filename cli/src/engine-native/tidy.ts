@@ -814,16 +814,19 @@ export const worktreeRepository = Effect.fnUntraced(function* (
 
 /**
  * `lstat` with three outcomes: the information; `undefined` when the path is
- * absent (ENOENT or ENOTDIR); or a `cannot check <path>: <code>` failure for
- * any other error. An unknown state never counts as absent, so it never
- * permits an action.
+ * absent (an error code in `absent`, by default ENOENT or ENOTDIR); or a
+ * `cannot check <path>: <code>` failure for any other error. An unknown state
+ * never counts as absent, so it never permits an action.
  */
-const lstatIfPresent = Effect.fnUntraced(function* (path: string) {
+const lstatIfPresent = Effect.fnUntraced(function* (
+  path: string,
+  absent: ReadonlyArray<string> = ["ENOENT", "ENOTDIR"],
+) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.lstat(path).pipe(
     Effect.catchTag("PlatformError", (error) => {
       const code = errorCode(nodeError(error));
-      return code === "ENOENT" || code === "ENOTDIR"
+      return code !== undefined && absent.includes(code)
         ? Effect.undefined
         : Effect.fail(checkFailed(path, error));
     }),
@@ -862,12 +865,17 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
 
 /**
  * Latest mtime of a scratch entry and its immediate children; it fails when
- * unknown. A directory is read again after the scan of its children: a file
- * created during the scan changes its mtime, so a changed mtime or inode, or
- * an entry that is gone, is unknown, and the entry stays.
+ * unknown. At the first read, only ENOENT makes the entry absent: an ENOTDIR
+ * there (its root became a file) fails as `cannot check <path>: ENOTDIR`. A
+ * directory is read again after the scan of its children: a file created
+ * during the scan changes its mtime. A change that this final read detects (a
+ * changed mtime or inode, or an entry that is gone, ENOENT or ENOTDIR) gives
+ * `cannot check <path>: changed during the check`. A read that fails before
+ * it, such as the read of the children, gives its own `cannot check <path>:
+ * <code>`. In both cases the entry stays.
  */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
-  const stats = yield* lstatIfPresent(path);
+  const stats = yield* lstatIfPresent(path, ["ENOENT"]);
   if (stats === undefined) return undefined;
   const entryMtime = yield* mtimeOf(path, stats);
   if (stats.type !== "Directory") return entryMtime;
@@ -1349,8 +1357,9 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
  * `docker` call through the process service; each `process.kill` stop and
  * each scratch removal is one step that an interrupt does not split. After
  * the actions, also after an interrupt or a failure, one mutation region
- * rotates and appends `tidy.log` with the lines so far and prints them,
- * inside the apply lock of the caller.
+ * writes `tidy.log` with the lines so far, then prints them, inside the apply
+ * lock of the caller: it rotates the log only when it is past the size limit,
+ * and it writes no log when there is no line.
  */
 export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,

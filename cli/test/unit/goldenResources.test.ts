@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
 import { delimiter, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -61,12 +63,18 @@ vi.mock("node:os", async () => {
 
 import {
   childEnv,
+  endFixture,
+  fixtureLifeline,
   cleanupTemporaryDirs,
   removeTemporaryDirs,
   removeTree,
   makeStubDir,
   sweepStaleTemporaryDirs,
   temporaryDir,
+  untilTrue,
+  watchFixtureChild,
+  type FixtureChild,
+  type FixtureLifeline,
 } from "../lib/goldenResources";
 
 const NOW_MS = 10 * 60 * 60 * 1000;
@@ -357,5 +365,64 @@ describe("golden temporary resources", () => {
       if (original === undefined) delete process.env["GOLDEN_UNRELATED"];
       else process.env["GOLDEN_UNRELATED"] = original;
     }
+  });
+
+  it("ends a fixture process that nobody recorded once its lifeline goes", async () => {
+    const realFs = await vi.importActual<typeof FsModule>("node:fs");
+    const realOs = await vi.importActual<typeof OsModule>("node:os");
+    // This case writes and removes a real lifeline file.
+    mocks.writeFileSync.mockImplementation(realFs.writeFileSync);
+    mocks.rmSync.mockImplementation(realFs.rmSync);
+    const folder = realFs.mkdtempSync(join(realOs.tmpdir(), "golden-lifeline-"));
+    const deadline = performance.now() + 8_000;
+    const remaining = (bound: number): number =>
+      Math.max(0, Math.min(bound, deadline - performance.now()));
+    let lifeline: FixtureLifeline | undefined;
+    let watched: FixtureChild | undefined;
+    let caseError: unknown;
+    try {
+      lifeline = fixtureLifeline(folder);
+      const ready = join(folder, "ready");
+      // The guard ends the child; the ready file comes after the guard has started its poll,
+      // and the long timer stands for work that would outlive the case.
+      const code = [
+        lifeline.guard,
+        `require("node:fs").writeFileSync(${JSON.stringify(ready)}, "")`,
+        "setTimeout(() => {}, 30_000)",
+      ].join("\n");
+      const child = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
+      const started = watchFixtureChild(child);
+      watched = started;
+      let exited = false;
+      const ended = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null }>();
+      child.once("exit", (exitCode, signal) => {
+        exited = true;
+        ended.resolve({ code: exitCode, signal });
+      });
+
+      await untilTrue(
+        () => exited || started.ended() || realFs.existsSync(ready),
+        deadline,
+        "the readiness of the fixture",
+      );
+      // A start that failed ends the case with its own error.
+      const startError = started.startError();
+      if (startError !== undefined) throw startError;
+      expect(exited, "fixture runs").toBe(false);
+      lifeline.release();
+      const result = await Promise.race([ended.promise, sleep(remaining(2_000), "late" as const)]);
+      expect(result, "lifeline exit").toEqual({ code: 0, signal: null });
+    } catch (error) {
+      caseError = error;
+    }
+    try {
+      await endFixture(
+        { folder, lifeline, children: watched === undefined ? [] : [watched] },
+        caseError,
+      );
+    } finally {
+      mocks.writeFileSync.mockReset();
+    }
+    if (caseError !== undefined) throw caseError;
   });
 });

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -21,6 +22,7 @@ import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
 import { Deferred, Effect, Fiber, FileSystem, Option, type Scope } from "effect";
+import { systemError } from "effect/PlatformError";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
@@ -611,6 +613,114 @@ describe("scratch and marker reads", () => {
 
     expect(outcome.lines).toEqual([`failed scratch ${entry}: does not exist`]);
     expect(outcome.failures).toBe(1);
+    expect(existsSync(entry)).toBe(true);
+  });
+
+  it("keeps an idle scratch entry when one of its existing children changes during the scan", async () => {
+    const quiet = quietInputs("child-write-race");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+    writeFileSync(join(entry, "second.txt"), "x\n");
+    setAge(join(entry, "second.txt"), 8 * DAY_MS);
+    setAge(entry, 8 * DAY_MS);
+    let first: string | undefined;
+    const otherStarted = Promise.withResolvers<void>();
+
+    const tidyPlan = await withFileSystem(planTidy(quiet, host()), (fs) => ({
+      lstat: (path) => {
+        if (!entryChild(path)) return fs.lstat(path);
+        if (first === undefined) first = path;
+        if (path !== first) {
+          // The read gives the modification time that the file has when the read starts.
+          return Effect.suspend(() => {
+            const seen = lstatSync(path).mtime;
+            otherStarted.resolve();
+            return fs
+              .lstat(path)
+              .pipe(Effect.map((info) => ({ ...info, mtime: Option.some(seen) })));
+          });
+        }
+        const other = join(entry, basename(path) === "result.txt" ? "second.txt" : "result.txt");
+        // A parallel scan starts the other read while this one waits; a serial scan has not started it.
+        return Effect.promise(() => Promise.race([otherStarted.promise, sleep(200)])).pipe(
+          Effect.andThen(fs.lstat(path)),
+          Effect.tap(() => Effect.sync(() => writeFileSync(other, "y\n"))),
+        );
+      },
+    }));
+
+    expect(first).toBeDefined();
+    expect(kinds(tidyPlan, "remove-scratch"), "serial child read").toEqual([]);
+    expect(keptReason(tidyPlan, `scratch ${entry}`)).toBe("active 0 h ago");
+  });
+
+  it("keeps a worktree at the first failed metadata read without a later read", async () => {
+    const merged = sandbox.worktrees.merged;
+    const marker = readFileSync(join(merged, ".git"), "utf8").trim();
+    const admin = realpathSync(marker.slice("gitdir: ".length));
+    const head = join(admin, "HEAD");
+    const index = join(admin, "index");
+    let indexReads = 0;
+
+    const tidyPlan = await withFileSystem(planTidy(inputs, stubHost()), (fs) => ({
+      lstat: (path) => {
+        if (path === head) {
+          // The failure comes after an asynchronous step, so a parallel scan starts `index` first.
+          return Effect.promise(() => sleep(50)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "lstat",
+                  pathOrDescriptor: path,
+                  cause: Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+                }),
+              ),
+            ),
+          );
+        }
+        if (path === index) indexReads += 1;
+        return fs.lstat(path);
+      },
+    }));
+
+    expect(indexReads, "first worktree error").toBe(0);
+    expect(keptReason(tidyPlan, `worktree ${merged}`)).toBe(`cannot check ${head}: EACCES`);
+  });
+
+  it("keeps a scratch entry at apply time whose check gives ENOTDIR, apart from a missing entry", async () => {
+    const quiet = quietInputs("not-a-directory-at-apply");
+    const entry = join(quiet.scratchRoot, "old-entry");
+    seedScratchEntry(entry);
+
+    const outcome = await withFileSystem(
+      applyTidy(
+        planOf([{ kind: "remove-scratch", path: entry, reason: "idle 8 d" }]),
+        quiet,
+        host(),
+      ),
+      (fs) => ({
+        // The scratch root became a regular file: the `lstat` of its entry gives ENOTDIR.
+        lstat: (path) =>
+          path === entry
+            ? Effect.fail(
+                systemError({
+                  _tag: "BadResource",
+                  module: "FileSystem",
+                  method: "lstat",
+                  pathOrDescriptor: path,
+                  cause: Object.assign(new Error("ENOTDIR: not a directory"), {
+                    code: "ENOTDIR",
+                  }),
+                }),
+              )
+            : fs.lstat(path),
+      }),
+    );
+
+    expect(outcome.lines).toEqual([`kept scratch ${entry}: cannot check ${entry}: ENOTDIR`]);
+    expect(outcome.failures).toBe(0);
     expect(existsSync(entry)).toBe(true);
   });
 
@@ -1558,6 +1668,32 @@ describe("spawned docks-kit tidy", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it.skipIf(!POSIX)(
+    "keeps a scratch entry whose root becomes a file between the plan and the apply, and exits 0",
+    async () => {
+      // Skipped on Windows: it has no tidy process list, and libuv maps ENOTDIR to ENOENT.
+      const fixture = makeFixture();
+      writeProcessStubs(fixture);
+      const root = scratchRoot(fixture.home);
+      const entry = join(root, "idle-entry");
+      seedScratchEntry(entry);
+      const preload = join(fixture.root, "root-to-file.mjs");
+      writeFileSync(preload, ROOT_TO_FILE_PRELOAD);
+
+      const run = launchTidy(fixture, ["--apply"], {
+        preloads: [preload],
+        env: { TIDY_RACE_ENTRY: entry },
+      });
+
+      expect(await run.ended).toEqual({ code: 0, signal: null });
+      const lines = run.stdout().split("\n");
+      expect(lines).toContain(`remove scratch ${entry}: idle 8 d`);
+      expect(lines).toContain(`kept scratch ${entry}: cannot check ${entry}: ENOTDIR`);
+      expect(existsSync(join(`${root}.moved`, "idle-entry"))).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "prints the measured entry of a seeded .npm folder in the package cache section of --report",
     async () => {
@@ -1911,6 +2047,28 @@ async function removeFixtureAfterRecord(fixture: Fixture, name: string): Promise
     await sleep(20);
   }
 }
+
+/**
+ * The test preload of the root-to-file race. It wraps `console.log`: at the
+ * plan line of the entry `TIDY_RACE_ENTRY`, which the CLI prints before the
+ * apply, it moves the scratch root aside to `<root>.moved` and leaves a
+ * regular file in its place, so the apply-time check of the entry gives ENOTDIR.
+ */
+const ROOT_TO_FILE_PRELOAD = `import { renameSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
+const entry = process.env["TIDY_RACE_ENTRY"]
+const root = dirname(entry)
+const log = console.log
+let moved = false
+console.log = (...args) => {
+  if (!moved && typeof args[0] === "string" && args[0].startsWith(\`remove scratch \${entry}:\`)) {
+    moved = true
+    renameSync(root, \`\${root}.moved\`)
+    writeFileSync(root, "")
+  }
+  return log.apply(console, args)
+}
+`;
 
 /**
  * The test preload of the deferral cases. `TIDY_SIGNAL_POINT` `recheck`

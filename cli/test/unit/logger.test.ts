@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Cause, Deferred, Effect, Exit, Fiber, Result } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { engineFailureDetail } from "../../src/engine";
@@ -485,21 +485,58 @@ describe("logger terminal lease", () => {
   });
 
   it("ends an interrupted run while the lease draws on a stalled sink, with no wait for the sink", async () => {
-    // A stream whose write never calls back, as a stalled terminal.
-    const stalled = { write: () => true };
+    // A stream whose write calls back only in the teardown, as a stalled terminal.
+    const callbacks: Array<() => void> = [];
+    let draining = false;
+    const stalled = {
+      write: (_chunk: string, callback?: (error?: Error | null) => void) => {
+        if (callback === undefined) return true;
+        if (draining) queueMicrotask(() => callback(null));
+        else callbacks.push(() => callback(null));
+        return true;
+      },
+    };
     const logger = makeLogger({ progress: stalled, stderr: stalled, stdout: stalled });
     const entered = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
 
     const fiber = Effect.runFork(
       logger.withTerminal("Syncing...", () =>
-        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Effect.die(new Error("released by the case teardown"))),
+        ),
       ),
     );
-    await Effect.runPromise(Deferred.await(entered));
-    await Effect.runPromise(Fiber.interrupt(fiber));
+    let caseError: unknown;
+    try {
+      const reached = await Effect.runPromise(
+        Deferred.await(entered).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(reached), "fake reached").toBe(true);
+      const interrupted = await Effect.runPromise(
+        Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+      );
+      expect(Option.isSome(interrupted), "interrupt bound").toBe(true);
 
-    const exit = await Effect.runPromise(Fiber.await(fiber));
-    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      const exit = await Effect.runPromise(Fiber.await(fiber));
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    } catch (error) {
+      caseError = error;
+    }
+    // The teardown runs also after a failed assertion: it releases the body and the sink.
+    await Effect.runPromise(Deferred.succeed(release, undefined));
+    draining = true;
+    for (const done of callbacks.splice(0)) done();
+    const settled = await Effect.runPromise(
+      Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")),
+    );
+    if (Option.isNone(settled)) {
+      throw new Error("the lease run did not settle by the teardown deadline", {
+        cause: caseError,
+      });
+    }
+    if (caseError !== undefined) throw caseError;
   });
 });
 

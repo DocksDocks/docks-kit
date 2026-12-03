@@ -171,8 +171,12 @@ against the current directory. A hit of a bare name whose real folder is the
 current directory, or whose folder has no real path that the host can give,
 is skipped, and the search goes on to the next PATH entry; with no other hit,
 the name is refused. When the host cannot give the real path of the current
-directory, every bare name is refused; an explicit path still runs. The agent docs,
-plan, and skill commands keep their own spawns.
+directory, every bare name is refused before the PATH search; an absolute path
+to an existing executable file still runs, and a relative path with only
+backslash separators goes through the PATH search (for example `.\tool.exe`).
+Such an absolute path skips only the current-directory check; the other checks
+of `run` still apply, such as the refusal of a `%` in the path of a command
+shim. The agent docs, plan, and skill commands keep their own spawns.
 
 `run` owns the child in its scope and stops it in one of two ways:
 
