@@ -59,11 +59,11 @@
 // `prepare.mjs`) that does not end within STARTUP_TIMEOUT_MS stops the script with the command.
 // The real path of the checkout and the home folder (the real path of HOME, which capture gives both scratch commands
 // as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
-// not `/`, outside `/fixture-home`, not in a path of SCRIPTED_PATHS, not the same folder), and each existing part of
-// the scratch base `<home>/.cache/docks-kit/scratch` must be a folder, not a symbolic link, before `docks-kit scratch
-// new` makes a folder; so the real base is that path, below the home folder, where `docks-kit scratch remove` takes
-// it. The new scratch root is checked with the checkout and the home folder again before the worker runs; else
-// capture stops, and it removes a scratch root that it made.
+// not `/`, outside `/fixture-home`, not in a moved path of movedPaths, not the same folder), and the scratch base
+// `<home>/.cache/docks-kit/scratch` must pass untrustedFolder up to its deepest existing part (real folders of root
+// or of you that others cannot write, or sticky), the trust rule of `docks-kit scratch remove`, before `docks-kit
+// scratch new` makes a folder. The new scratch root is checked with the checkout and the home folder again before the
+// worker runs; else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -100,7 +100,15 @@ import {
   WIDE_FILE,
 } from './fixture-records.mjs';
 import { prepareAgents, prepareProbe } from './prepare.mjs';
-import { CaptureError, createStop, finishCapture, hasDotPart, publishCopies, untrustedFolder } from './capture-flow.mjs';
+import {
+  CaptureError,
+  createStop,
+  finishCapture,
+  hasDotPart,
+  movedPaths,
+  publishCopies,
+  untrustedFolder,
+} from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
 const SCRIPT = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -158,23 +166,29 @@ function homeFolder() {
 
 /**
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
- * (scratchRoot of cli/src/engine-native/scratch.ts), and its first part below `home` that exists and is a symbolic
- * link, no folder, or cannot be read, or undefined. With no such part, the real path of the base is the base.
+ * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
+ * would not trust, or undefined: untrustedFolder up to and with its deepest existing part (a symbolic link, no folder,
+ * an owner other than root or you, or a group or other write without the sticky bit). `docks-kit scratch new` makes
+ * each missing part with mode 0700, which no umask widens, and sets the base to 0700.
  */
 function scratchBase(home) {
   const base = path.join(home, '.cache', 'docks-kit', 'scratch');
-  for (let part = home, rest = ['.cache', 'docks-kit', 'scratch']; rest.length > 0; rest = rest.slice(1)) {
-    part = path.join(part, rest[0]);
+  let deepest = home;
+  for (const part of ['.cache', 'docks-kit', 'scratch']) {
+    const next = path.join(deepest, part);
     let entry;
     try {
-      entry = fs.lstatSync(part, { throwIfNoEntry: false });
+      entry = fs.lstatSync(next, { throwIfNoEntry: false });
     } catch {
-      return { base, bad: part };
+      deepest = next;
+      break;
     }
     if (entry === undefined) break;
-    if (!entry.isDirectory()) return { base, bad: part };
+    deepest = next;
+    if (!entry.isDirectory()) break;
   }
-  return { base, bad: undefined };
+  // The scratch root, a new folder of this run, comes after the deepest existing part.
+  return { base, bad: untrustedFolder(path.join(deepest, SCRATCH_LABEL)) };
 }
 
 /** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
@@ -370,11 +384,16 @@ async function parent(values) {
   const outDir = outputPath(path.resolve(out));
   const home = homeFolder();
   // The rule of redact.mjs, before docks-kit scratch new makes a folder, so such a root or base leaves nothing behind.
-  const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home });
+  const moved = movedPaths();
+  const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home }, moved);
   if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
   const { base, bad } = scratchBase(home);
   if (bad !== undefined) {
-    fail(`the scratch base ${base} has the part ${bad}, which is a symbolic link or no folder; make it a folder`);
+    fail(
+      `the scratch base ${base} has the part ${bad}, which is a symbolic link, no folder, or a folder that another ` +
+        'user can change, so docks-kit scratch remove would refuse its root; make it a folder of root or of you ' +
+        'that only its owner can write',
+    );
   }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
   // and exits with 128 plus the number of the signal. The handlers stay until the removal ends, so a later signal does
@@ -394,7 +413,7 @@ async function parent(values) {
   try {
     const root = scratchNew(home);
     try {
-      const problem = rootsProblem({ 'the checkout': CHECKOUT, 'the scratch root': root, 'the home folder': home });
+      const problem = rootsProblem({ 'the checkout': CHECKOUT, 'the scratch root': root, 'the home folder': home }, moved);
       if (problem !== undefined) fail(`${problem}; ${ROOT_ADVICE}`);
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });

@@ -46,8 +46,9 @@ export const FIXTURE_CHECKOUT = `${FIXTURE_HOME}/checkout`;
 export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
 // The project folder of a capture below its scratch root; the code reviewer reads its files.
 export const PROJECT_DIR = 'project';
-// The moved paths that each scripted capture writes in a required call (capture.mjs): the read of PROBE_SKILL by the
-// probe reviewer and the reads of the code reviewer. rootsProblem refuses a root that the residual check finds in one.
+// The fixed moved paths that each scripted capture writes in a required call (capture.mjs): the read of PROBE_SKILL
+// by the probe reviewer and the reads of the code reviewer. movedPaths of capture-flow.mjs adds to them each complete
+// path under FIXTURE_HOME of the tracked fixtures (fixtureHomePaths), as the scripted capture writes the same paths.
 export const SCRIPTED_PATHS = [
   `${FIXTURE_CHECKOUT}/${PROBE_SKILL}`,
   ...[WIDE_FILE, LONG_FILE, END_FILE].map((file) => `${FIXTURE_SCRATCH}/${PROJECT_DIR}/${file}`),
@@ -128,12 +129,12 @@ export const NOT_PORTABLE = 'holds a character other than a letter, a digit, "."
  * The problem of the first root of `roots` (a name, such as `--checkout`, to a path; an undefined path is left out)
  * that redact.mjs cannot move, or undefined. Each root must be a normalized absolute path below `/` without a trailing
  * `/`, a PORTABLE_PATH, outside FIXTURE_HOME (the moved paths are there), and not found by the residual check in a
- * path of SCRIPTED_PATHS (such as the root `/checkout`, `/SoT`, or `/long.diff`); no two roots may be the same folder,
- * because each root moves to its own fixed root. redact.mjs checks its options with it; capture checks its roots
- * before it makes the scratch root, and again with that root before the worker runs. A root in another moved path
- * still stops the final check of redact.mjs (fail closed).
+ * path of `moved` (by default SCRIPTED_PATHS; capture and redact.mjs give movedPaths of capture-flow.mjs, such as for
+ * the root `/checkout`, `/SoT`, or `/no-such-file.txt`); no two roots may be the same folder, because each root moves
+ * to its own fixed root. capture checks its roots before it makes the scratch root, and again with that root before
+ * the worker runs. A root in a moved path that no tracked fixture holds still stops the final check (fail closed).
  */
-export function rootsProblem(roots) {
+export function rootsProblem(roots, moved = SCRIPTED_PATHS) {
   const named = Object.entries(roots).filter(([, root]) => root !== undefined);
   for (const [name, root] of named) {
     const parts = root.split('/');
@@ -144,9 +145,9 @@ export function rootsProblem(roots) {
     if (root === FIXTURE_HOME || root.startsWith(`${FIXTURE_HOME}/`)) {
       return `${name} ${root} is in ${FIXTURE_HOME}, the folder of the moved paths`;
     }
-    const scripted = SCRIPTED_PATHS.find((moved) => anyFolderPattern([root]).test(moved));
-    if (scripted !== undefined) {
-      return `${name} ${root} is in the moved path ${scripted} of each capture, so the final check would stop on it; name another folder`;
+    const found = moved.find((movedPath) => anyFolderPattern([root]).test(movedPath));
+    if (found !== undefined) {
+      return `${name} ${root} is in the moved path ${found} of each capture, so the final check would stop on it; name another folder`;
     }
   }
   for (const [index, [name, root]] of named.entries()) {
@@ -204,6 +205,25 @@ export function visitStrings(value, visit, pathSource = false) {
       visitStrings(item, visit, PATH_KEYS.has(key));
     }
   }
+}
+
+/**
+ * The complete paths under FIXTURE_HOME of the parsed records `records`, each once: PATH_KEYS values and list items
+ * that are complete paths, and quoted paths in other text (the complete paths of the root moves).
+ */
+export function fixtureHomePaths(records) {
+  const found = new Set();
+  const add = (target) => {
+    if (completePathFolder(target, [FIXTURE_HOME]) !== undefined) found.add(target);
+    return target;
+  };
+  for (const record of records) {
+    visitStrings(record, (text, complete) => {
+      if (complete) add(text);
+      else mapOtherText(text, { prose: (part) => part, quoted: add });
+    });
+  }
+  return [...found];
 }
 
 // The assistant messages of a failed-request transcript, each as its model and its stop reason, in their order: two

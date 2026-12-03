@@ -3,10 +3,13 @@
 // capture first. capture.mjs gives it the processes and the files as seams, so a test runs the sequence with no
 // process, file, or signal. publishCopies writes the checked copies to `--out`; a test gives it a failing write.
 // untrustedFolder is the one trust walk of an output path, for the `--out` of capture.mjs and the output of
-// redact.mjs.
+// redact.mjs, and of the scratch base of capture.mjs. movedPaths gives the moved paths of each capture for the root
+// rule (rootsProblem) of both scripts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FIXTURE_KINDS, fixtureHomePaths, jsonlRecords, SCRIPTED_PATHS } from './fixture-records.mjs';
 
 /** A failure of the capture, which capture.mjs prints without a stack trace. */
 export class CaptureError extends Error {}
@@ -14,6 +17,22 @@ export class CaptureError extends Error {}
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
 const STICKY = 0o1000;
 const GROUP_OR_OTHER_WRITE = 0o022;
+// The tracked fixtures of FIXTURE_KINDS, which a capture replaces.
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'fixtures', 'omp');
+
+/**
+ * The moved paths of each capture: SCRIPTED_PATHS and each complete path under `/fixture-home` of the tracked fixtures
+ * of FIXTURE_KINDS, which the scripted capture writes again. rootsProblem refuses a root that the residual check
+ * finds in one of them.
+ */
+export function movedPaths() {
+  const paths = new Set(SCRIPTED_PATHS);
+  for (const name of Object.keys(FIXTURE_KINDS)) {
+    const records = jsonlRecords(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
+    for (const found of fixtureHomePaths(records)) paths.add(found);
+  }
+  return [...paths];
+}
 
 /** True when the path `target`, as given, has a `.` or `..` part: path.resolve would drop it before untrustedFolder. */
 export const hasDotPart = (target) => target.split('/').some((part) => part === '.' || part === '..');

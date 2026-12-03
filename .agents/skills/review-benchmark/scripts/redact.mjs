@@ -33,8 +33,9 @@
 // `--checkout`, `--scratch`, and `--home` must pass rootsProblem of fixture-records.mjs, the rule that capture also
 // checks: each a normalized absolute path below `/` that holds only `/` and the POSIX portable file name characters
 // (PORTABLE_PATH; a bare path in prose ends at white space or punctuation, so such a root would move only in part),
-// outside `/fixture-home`, not in a moved path that each capture writes (SCRIPTED_PATHS, such as the root `/checkout`:
-// the final check would stop on it), and no two the same folder (each root has one fixed root).
+// outside `/fixture-home`, not in a moved path of each capture (movedPaths of capture-flow.mjs: the fixed calls and the
+// tracked fixtures, such as the root `/checkout`: the final check would stop on it), and no two the same folder (each
+// root has one fixed root).
 // The output must be a new path with no `.` or `..` part (hasDotPart) in a folder that no other user can change
 // (untrustedFolder of capture-flow.mjs, the rules of the capture `--out`), and it holds at most MAX_OUTPUT_BYTES
 // (1 MiB). After the final check, the script creates the file (mode 0600), writes it, and closes it in one
@@ -53,7 +54,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { hasDotPart, untrustedFolder } from './capture-flow.mjs';
+import { hasDotPart, movedPaths, untrustedFolder } from './capture-flow.mjs';
 import {
   anyFolderPattern,
   completePathFolder,
@@ -290,7 +291,7 @@ async function main(argv) {
   const options = { '--checkout': values.checkout, '--scratch': values.scratch, '--home': values.home ?? os.homedir() };
   // A bare path ends at white space or punctuation, so another root would move only in part; two equal roots would
   // need a choice of fixed root, so the script refuses them (fail closed).
-  const problem = rootsProblem(options);
+  const problem = rootsProblem(options, movedPaths());
   if (problem !== undefined) fail(problem);
   const fixedRoots = { '--checkout': FIXTURE_CHECKOUT, '--scratch': FIXTURE_SCRATCH, '--home': FIXTURE_HOME };
   const roots = movedRoots(
