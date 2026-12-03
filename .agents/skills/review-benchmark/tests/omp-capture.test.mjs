@@ -152,6 +152,31 @@ test('capture writes nothing to an --out folder that another process makes durin
   assert.equal(fs.readFileSync(path.join(setup.out, 'note'), 'utf8'), 'another writer\n');
 });
 
+test('capture refuses an --out path in a folder that another user can change', async () => {
+  const setup = captureSetup();
+  const shared = path.join(path.dirname(setup.out), 'shared');
+  fs.mkdirSync(shared);
+  fs.chmodSync(shared, 0o775);
+  const out = path.join(shared, 'out');
+  const { code, stdout, stderr } = await runCapture({ ...setup, out });
+  assert.equal(code, 1, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.ok(stderr.includes(`another user can change the folder ${fs.realpathSync(shared)} of --out`), stderr);
+  assert.equal(fs.existsSync(out), false);
+  assert.equal(fs.existsSync(setup.rootFile), false);
+});
+
+test('capture publishes to an --out path in a shared folder with the sticky bit', async () => {
+  const setup = captureSetup();
+  const shared = path.join(path.dirname(setup.out), 'sticky');
+  fs.mkdirSync(shared);
+  fs.chmodSync(shared, 0o1777);
+  const out = path.join(shared, 'out');
+  const { code, stdout, stderr } = await runCapture({ ...setup, out });
+  assert.equal(code, 0, `capture exited ${code}: ${stdout}${stderr}`);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o700);
+  assert.deepEqual(entries(out), [...NAMES, 'PinRaise194'].sort());
+});
+
 test('redact.mjs moves a root only at whole path components and stops on a root that it left', () => {
   const dir = scratch();
   const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
@@ -247,6 +272,28 @@ test('redact.mjs reads quoted paths whole, a quoted file URI as a plain path tha
     message.message.content[0].text,
     'see "/work/project\'old/a", "file:///work/project!", "/fixture-home/checkout", and "/fixture-home/checkout/x".',
   );
+
+  // A percent-encoded file URI (RFC 8089) under a checkout whose name holds a space.
+  const encodedInput = path.join(dir, 'encoded.jsonl');
+  const encodedOutput = path.join(dir, 'encoded.out.jsonl');
+  const encodedSkill = 'file:///work/Team%20Project/SoT/.omp/plugin/skills/code-reviewer/SKILL%2Emd';
+  fs.writeFileSync(
+    encodedInput,
+    jsonl([
+      { type: 'session', runtime: { version: '19.4.1' } },
+      { type: 'session_init', systemPrompt: [`Read "${encodedSkill}" first.`] },
+      { type: 'uri', resolvedPath: 'file:///work/Team%20Project/a%20b.txt' },
+    ]),
+  );
+  const encoded = spawnSync(
+    BUN_RUNTIME,
+    [REDACT, encodedInput, encodedOutput, '--checkout', '/work/Team Project', '--scratch', '/work/scratch', '--home', '/work/home'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const encodedRecords = readJsonl(encodedOutput);
+  assert.deepEqual(transcriptSession(encodedRecords).pluginRoots, ['/fixture-home/checkout/SoT/.omp/plugin']);
+  assert.equal(encodedRecords[2].resolvedPath, 'file:///fixture-home/checkout/a%20b.txt');
 });
 
 /** True when the process `pid` runs `binary` and two of its descriptors name one pipe. */

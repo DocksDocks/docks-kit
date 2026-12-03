@@ -15,9 +15,9 @@
 // scratch root `--scratch` of the capture to FIXTURE_SCRATCH, and the home folder `--home` (default: the home folder
 // of the user) to FIXTURE_HOME. A root moves only at whole path components, by the rules of fixture-records.mjs (see
 // PATH_KEYS): a path field, a list item, or a quoted path moves only as the root or under it, and in other text a root
-// also ends at white space, a quote, a bracket, or punctuation. A quoted `file:///` URI that moves becomes a plain
-// absolute path, which score.mjs reads. capture.mjs prints the `--checkout` and `--scratch` options of its
-// transcripts.
+// also ends at white space, a quote, a bracket, or punctuation. A `file:///` URI names the percent-decoded path
+// (RFC 8089); a quoted one that moves becomes that plain absolute path, which score.mjs reads. capture.mjs prints the
+// `--checkout` and `--scratch` options of its transcripts.
 //
 // - `--lines` keeps only the listed transcript lines (from 1), for example `1-12,40-60`, so a long main session
 //   gives a small fixture.
@@ -36,6 +36,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   completePathFolder,
+  completePathTarget,
   FIXTURE_CHECKOUT,
   FIXTURE_HOME,
   FIXTURE_SCRATCH,
@@ -110,28 +111,32 @@ function lineFilter(spec) {
 }
 
 // The moved roots of the [root, fixed root] pairs `pairs`: `fixed` maps each root to its fixed root, and `prose`
-// matches a root where it counts in other text. The longest root comes first, so a root inside another moves to its
-// own fixed root.
+// matches a root where it counts in other text, also in its percent-encoded form (encodeURI) in a file URI, which
+// `proseFixed` maps to the same fixed root. The longest root comes first, so a root inside another moves to its own
+// fixed root.
 function movedRoots(pairs) {
   const fixed = new Map(pairs);
-  return { fixed, prose: proseFolderPattern(fixed.keys()) };
+  const proseFixed = new Map(fixed);
+  for (const [root, target] of fixed) if (!proseFixed.has(encodeURI(root))) proseFixed.set(encodeURI(root), target);
+  return { fixed, proseFixed, prose: proseFolderPattern(proseFixed.keys()) };
 }
 
-// The complete path `text` with the root of `roots` that it names moved under its fixed root, after an optional
-// `file://`. With `plain`, a moved `file:///` URI becomes a plain absolute path: score.mjs reads a path in text only
-// when it starts with `/`.
+// The complete path `text` with the root of `roots` that its path (completePathTarget: a file URI percent-decoded)
+// names moved under its fixed root. A moved file URI stays a URI, percent-encoded again when it was encoded; with
+// `plain`, it becomes a plain absolute path: score.mjs reads a path in text only when it starts with `/`.
 function moveCompletePath(text, roots, plain = false) {
   const root = completePathFolder(text, roots.fixed.keys());
   if (root === undefined) return text;
-  const scheme = text.startsWith('file:///') ? 'file://' : '';
-  return `${plain ? '' : scheme}${roots.fixed.get(root)}${text.slice(scheme.length + root.length)}`;
+  const moved = `${roots.fixed.get(root)}${completePathTarget(text).slice(root.length)}`;
+  if (plain || !text.startsWith('file:///')) return moved;
+  return `file://${text.includes('%') ? encodeURI(moved) : moved}`;
 }
 
 // The other text `text` with each root that it names moved: each quoted path as a complete path, a quoted `file:///`
 // URI as a plain path, the rest as prose.
 const moveText = (text, roots) =>
   mapOtherText(text, {
-    prose: (part) => part.replace(roots.prose, (root) => roots.fixed.get(root)),
+    prose: (part) => part.replace(roots.prose, (root) => roots.proseFixed.get(root)),
     quoted: (found) => moveCompletePath(found, roots, true),
   });
 

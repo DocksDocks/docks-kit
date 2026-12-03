@@ -13,10 +13,11 @@
   `cli/sdk-check/approval-cases.ts`; the changelog does not list them.
 - Review benchmark capture: a stop recorded before the final check writes
   nothing to `--out`; capture makes `--out` itself (mode 0700) and refuses an
-  existing path; an empty last fallback reply stops the capture; only the six
-  checked transcripts go to `--out`; redaction moves a folder only at whole
-  path components and writes a moved quoted file URI as a plain path; the
-  probe reviewer must read its skill.
+  existing path or a folder that another user can change; an empty last
+  fallback reply stops the capture; only the six checked transcripts go to
+  `--out`; redaction moves a folder only at whole path components and writes
+  a moved quoted file URI as a decoded plain path; the probe reviewer must
+  read its skill.
 
 ## 2026-12-03 - docks-kit 0.33.6: a re-run of the manual full CI gate needs a job that got no runner
 

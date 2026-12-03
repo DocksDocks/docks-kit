@@ -49,7 +49,8 @@ export const FIXTURE_SCRATCH = `${FIXTURE_HOME}/scratch`;
 // and of pathRootProblems. A string is one of three sources:
 // - a complete path: a value of PATH_KEYS or a list item that starts with `/` or `file:///`, or a quoted path
 //   (QUOTED_PATH, also a quoted `file:///` URI) in other text. It names a folder only as the folder or a `<folder>/`
-//   prefix, after an optional `file://` (completePathFolder);
+//   prefix of its path (completePathTarget: a local file URI without `file://` and percent-decoded, RFC 8089)
+//   (completePathFolder);
 // - other text, outside its quoted paths: a folder counts when no path character or `/` comes before it (`file://`
 //   counts as a start) and `/` or PATH_END comes after it (proseFolderPattern);
 // - a key: other text.
@@ -70,9 +71,23 @@ const byLength = (folders) => [...folders].sort((a, b) => b.length - a.length);
 /** True when the string `text` of a PATH_KEYS value or a list item is a complete path. */
 export const isCompletePath = (text) => text.startsWith('/') || text.startsWith(`${FILE_URI}/`);
 
+/**
+ * The path of the complete path `text`: for a local file URI (`file:///...`), the path after `file://`,
+ * percent-decoded (RFC 8089); else `text`. A URI with an invalid percent escape stays encoded.
+ */
+export function completePathTarget(text) {
+  if (!text.startsWith(`${FILE_URI}/`)) return text;
+  const encoded = text.slice(FILE_URI.length);
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return encoded;
+  }
+}
+
 /** The longest folder of `folders` that the complete path `text` names, or undefined. */
 export function completePathFolder(text, folders) {
-  const target = text.startsWith(`${FILE_URI}/`) ? text.slice(FILE_URI.length) : text;
+  const target = completePathTarget(text);
   return byLength(folders).find((folder) => target === folder || target.startsWith(`${folder}/`));
 }
 
@@ -325,7 +340,7 @@ export function pathRootProblems(text, records = jsonlRecords(text)) {
   const others = new Set();
   const completePath = (target) => {
     if (completePathFolder(target, [FIXTURE_HOME]) === undefined || completePathFolder(target, fixed) !== undefined) return;
-    const rest = (target.startsWith(`${FILE_URI}/`) ? target.slice(FILE_URI.length) : target).slice(FIXTURE_HOME.length);
+    const rest = completePathTarget(target).slice(FIXTURE_HOME.length);
     others.add(`${FIXTURE_HOME}${rest === '' ? '' : `/${rest.slice(1).split('/')[0]}`}`);
   };
   // In other text, FIXTURE_HOME and its next component, which ends at `/` or PATH_END.

@@ -41,10 +41,13 @@
 // manager, `--require-reply` for the failed request), and checks each redacted copy with the record check of its kind
 // and the path check of fixture-records.mjs (pathRootProblems), the checks of the fixture tests; a problem stops the
 // script with exit 1 and the kind. Only when every kind passes does the parent make `--out` and copy to it the six
-// raw transcripts that it checked, and no other staged file. `--out` must be a path that does not exist: the parent
-// makes the folder with mode 0700 and no parent folders, and refuses an existing path, also one that another process
-// made during the run, so each entry below `--out` is one that this run made. Other users cannot enter the folder;
-// another process of the same user can still change it, as any file of that user (outside the scope of the script).
+// raw transcripts that it checked, and no other staged file. `--out` must be a path that does not exist, in a folder
+// that no other user can change (see outputPath): each folder from its parent up to `/` belongs to root or to this
+// user and is not writable by its group or by others, or has the sticky bit. The parent makes `--out` below the real
+// path of that folder, with mode 0700 and no parent folders, and refuses an existing path, also one that another
+// process made during the run, so each entry below `--out` is one that this run made, and no other user can replace
+// `--out` or enter it. Another process of the same user can still change it, as any file of that user (outside the
+// scope of the script).
 // When the copy fails, the parent removes only the entries that it wrote, `--out` included, and names each one that
 // it could not remove. `--out` gets only the raw transcripts; redact each with redact.mjs and the
 // `redact:` options before it becomes a fixture. A startup command of omp (the plugin link and the omp calls of
@@ -269,6 +272,38 @@ function captureSeams(stage, redacted, outDir, options) {
   return { redact, readCopy, validate, publish: (names) => publish(stage, outDir, names) };
 }
 
+// The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
+const STICKY = 0o1000;
+
+/**
+ * The path of the new folder `--out` `out`, below the real path of its parent. Stops when `out` exists, or when
+ * another user can replace an entry on that path (rename(2)): each folder from the parent up to `/` must belong to root
+ * or to this user and must not be writable by its group or by others, unless it has the sticky bit.
+ */
+function outputPath(out) {
+  if (fs.lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
+    fail(`--out ${out} exists; name a path that does not exist, and capture makes the folder`);
+  }
+  let parentDir;
+  try {
+    parentDir = fs.realpathSync(path.dirname(out));
+  } catch (error) {
+    fail(`the parent of --out ${out} is not a folder: ${error.message}`);
+  }
+  const uid = process.getuid();
+  for (let dir = parentDir; ; dir = path.dirname(dir)) {
+    const entry = fs.statSync(dir);
+    const shared = (entry.mode & 0o022) !== 0 && (entry.mode & STICKY) === 0;
+    if (!entry.isDirectory() || (entry.uid !== 0 && entry.uid !== uid) || shared) {
+      fail(
+        `another user can change the folder ${dir} of --out ${out}; name an --out path whose folders belong to root ` +
+          'or to you and are not writable by their group or by others, or have the sticky bit',
+      );
+    }
+    if (dir === path.dirname(dir)) return path.join(parentDir, path.basename(out));
+  }
+}
+
 /**
  * Makes the folder `outDir` with mode 0700, which must not exist, and copies the transcripts `names` of `stage` to it.
  * It makes each parent folder that a name needs, such as `PinRaise194`, and fails on an entry that is already there,
@@ -335,13 +370,7 @@ async function parent(values) {
       fail(`${option} ${file} is not an absolute path of a file`);
     }
   }
-  const outDir = path.resolve(out);
-  if (fs.lstatSync(outDir, { throwIfNoEntry: false }) !== undefined) {
-    fail(`--out ${outDir} exists; name a path that does not exist, and capture makes the folder`);
-  }
-  if (!fs.statSync(path.dirname(outDir), { throwIfNoEntry: false })?.isDirectory()) {
-    fail(`the parent of --out ${outDir} is not a folder`);
-  }
+  const outDir = outputPath(path.resolve(out));
   // A SIGINT or SIGTERM stops the worker; the parent then removes the scratch root and exits with 128 plus the
   // number of the signal. The handlers stay until the removal ends, so a later signal does not stop the cleanup.
   const stop = createStop();
