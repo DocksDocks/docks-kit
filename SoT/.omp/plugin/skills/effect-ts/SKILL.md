@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-03"
-  content_hash: "4b2563afc6995ff8948ef1fd264e7439636525a5f198777b7c6c14bb8eb3b7d8"
+  content_hash: "372eecc788914b9005e32ae8e6712812891896480c4912657151e9317c65d6c1"
 ---
 
 # Effect (TypeScript)
@@ -203,7 +203,7 @@ effect-tsgo diagnostics --project tsconfig.json --format text --strict
 vitest run
 ```
 
-With the default plugin options, the gate exits 1 on a plain type error, an Effect error, or an Effect warning. Suggestions and messages print, but do not change the exit code. The `ignoreEffect*InTscExitCode` options in [references/lint-setup.md](references/lint-setup.md#exit-options) change this.
+With the default plugin options, the gate exits with a nonzero status on a plain type error, an Effect error, or an Effect warning: `effect-tsgo tsc` exits 1, and `effect-tsgo tsrs` exits 2. Test the gate for a nonzero status, not for one value. Suggestions and messages print, but do not change the exit status. The `ignoreEffect*InTscExitCode` options in [references/lint-setup.md](references/lint-setup.md#exit-options) change this.
 
 The Effect-patched tsrs (`effect-tsgo tsrs --noEmit`) can replace the gate under its conditions. Oxlint with the Effect rules (`effect-tsgo oxlint --type-aware`, or `effect-tsgo --tsrs-lint oxlint --type-aware`) is an extra lint pass that never replaces the gate; it can replace the `effect-tsgo diagnostics` investigation pass only under its conditions. See [references/lint-setup.md](references/lint-setup.md#effect-tsgo-modes).
 
