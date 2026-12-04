@@ -927,8 +927,8 @@ describe.skipIf(WINDOWS)(
     /**
      * A stub omp for the real V6 driver that ends each command at once: `--version` prints `omp/9.9.9`, `ps list
      * --all --json` prints an empty daemon listing, `ps stop` exits 0, and each other command appends its HOME and its
-     * talk registry folder to `records` and exits 0, so each check of the mode fails and the driver reaches its
-     * cleanup by itself.
+     * talk registry folder to `records` as two NUL-terminated fields (so a path with spaces stays whole) and exits 0,
+     * so each check of the mode fails and the driver reaches its cleanup by itself.
      */
     function recordingOmp(records: string): string {
       return writeExecutable(
@@ -936,7 +936,7 @@ describe.skipIf(WINDOWS)(
         [
           'case "$1" in --version) echo omp/9.9.9; exit 0 ;; esac',
           `case "$1 $2" in "ps list") echo '{"daemon":null,"reports":[]}'; exit 0 ;; "ps stop") exit 0 ;; esac`,
-          `printf '%s %s\\n' "$HOME" "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records)}`,
+          `printf '%s\\000%s\\000' "$HOME" "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records)}`,
           "exit 0",
         ].join("\n"),
       );
@@ -944,10 +944,11 @@ describe.skipIf(WINDOWS)(
 
     /** The scratch folder (the folder of the HOME) and the registry folder of each call of a `recordingOmp` run. */
     function recordedFolders(records: string): Array<{ scratch: string; registry: string }> {
-      return fileLines(records).map((line) => {
-        const [homePath = "", registry = ""] = line.split(" ");
-        return { scratch: dirname(homePath), registry };
-      });
+      const fields = existsSync(records) ? readFileSync(records, "utf8").split("\0") : [];
+      const calls: Array<{ scratch: string; registry: string }> = [];
+      for (let index = 0; index + 1 < fields.length; index += 2)
+        calls.push({ scratch: dirname(fields[index]!), registry: fields[index + 1]! });
+      return calls;
     }
 
     /** One line `<first word> <rest>` of a record file, split at the first space. */
@@ -1148,10 +1149,13 @@ describe.skipIf(WINDOWS)(
       const retained = String(load?.["stdout"] ?? "")
         .split("\n")
         .filter((line) => line.startsWith("cleanup: retained "));
-      expect(retained.map((line) => line.split(" ")[2]!.replace(/:$/, "")).sort()).toEqual(
-        [...used].sort(),
-      );
-      for (const line of retained) expect(line).toContain("the processes could not be listed");
+      expect(retained).toHaveLength(2);
+      for (const folder of used)
+        expect(
+          retained.filter((line) =>
+            line.startsWith(`cleanup: retained ${folder}: the processes could not be listed`),
+          ),
+        ).toHaveLength(1);
       expect([...presentLines(run)].sort()).toEqual(
         used.map((folder) => `present after driver exit ${folder}`).sort(),
       );
@@ -1809,11 +1813,14 @@ describe.skipIf(WINDOWS)(
       expect(readdirSync(tmp).filter((name) => name.startsWith("dkt-"))).toEqual([]);
       const scratchRootDir = join(home, ".cache", "docks-kit", "scratch");
       expect(readdirSync(scratchRootDir).filter((name) => name.startsWith("dkt-"))).toEqual([]);
+      // The launcher removes the home of the version check and the plugin snapshot of the smoke check, and nothing of
+      // a smoke mode.
       const removals = fileLines(calls).filter((call) => call.startsWith("scratch remove "));
-      expect(removals).toHaveLength(1);
-      expect(basename(removals[0]!.slice("scratch remove ".length))).toMatch(
-        /^omp-qualify-version-/,
-      );
+      expect(
+        removals
+          .map((call) => basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""))
+          .sort(),
+      ).toEqual(["omp-qualify-plugin", "omp-qualify-version"]);
     });
   },
 );

@@ -22,6 +22,7 @@ import {
   scanRun,
   stopLeader,
   sweepRun,
+  utf8Decoder,
 } from "../../../.agents/skills/verify/scripts/processSweep.ts";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
@@ -30,6 +31,18 @@ const POSIX = process.platform !== "win32";
 const LINUX = process.platform === "linux";
 /** The time that a holder gets to print its first line. */
 const READY_MS = 10_000;
+/**
+ * The cutoff of a real scan, or of a sweep that ends at its first empty scan: a full parallel suite can make one
+ * `ps` list and its `/proc` reads take seconds.
+ */
+const SCAN_MS = 20_000;
+/**
+ * The cutoff of a sweep that finds a member, which scans until it: its first scan must end by then, and a later
+ * scan that a loaded host makes late still reports the member of the last complete scan.
+ */
+const MEMBER_SWEEP_MS = 10_000;
+/** The time limit of a sweep test, above its cutoff and the start of its holders. */
+const MEMBER_TEST_MS = 40_000;
 /** The longest life of a fixture process, when its exit channel never closes. */
 const LIFETIME_MS = 60_000;
 /**
@@ -178,7 +191,7 @@ describe("process sweep of the omp qualification gate", () => {
   it.skipIf(!LINUX)("scanRun ignores a HOME in the arguments", async () => {
     const run = folder();
     const outside = await holder({ env: holderEnv(), args: [`HOME=${run}/x`] });
-    const scan = await scanRun({ markers: [], folders: [run] }, Date.now() + 10_000, "linux");
+    const scan = await scanRun({ markers: [], folders: [run] }, Date.now() + SCAN_MS, "linux");
     expect("failure" in scan).toBe(false);
     if ("failure" in scan) return;
     expect(scan.confirmed).not.toContain(outside.pid);
@@ -193,68 +206,105 @@ describe("process sweep of the omp qualification gate", () => {
         env: holderEnv({ [RUN_MARKER]: `${marker}-home-1` }),
         args: [`${RUN_MARKER}=other`],
       });
-      const scan = await scanRun({ markers: [marker], folders: [] }, Date.now() + 10_000, "linux");
+      const scan = await scanRun({ markers: [marker], folders: [] }, Date.now() + SCAN_MS, "linux");
       expect("failure" in scan).toBe(false);
       if ("failure" in scan) return;
       expect(scan.confirmed).toContain(member.pid);
     },
   );
 
-  it.skipIf(!LINUX)("sweepRun reports an unreadable possible member without a signal", async () => {
-    const log = join(folder(), "terms.log");
-    const member = await holder({ env: holderEnv({ TERM_LOG: log }) });
-    const environ = `/proc/${String(member.pid)}/environ`;
-    const readFile = (path: string): Buffer => {
-      if (path === environ)
-        throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
-          code: "EACCES",
-        });
-      return readFileSync(path);
-    };
-    const problem = await sweepRun(
-      { markers: ["vps-unmatched"], folders: [] },
-      Date.now() + 5_000,
-      "linux",
-      readFile,
-    );
-    expect(problem).toContain(String(member.pid));
-    expect(alive(member.pid)).toBe(true);
-    expect(existsSync(log)).toBe(false);
-  });
+  it.skipIf(!LINUX)(
+    "sweepRun reports an unreadable possible member without a signal",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const log = join(folder(), "terms.log");
+      const member = await holder({ env: holderEnv({ TERM_LOG: log }) });
+      const environ = `/proc/${String(member.pid)}/environ`;
+      const status = `/proc/${String(member.pid)}/status`;
+      const cutoff = Date.now() + MEMBER_SWEEP_MS;
+      // The first scan sees the unreadable member. The second scan reads its `status` only after the cutoff, so that
+      // scan is late, and the sweep must keep the member of the first scan with the failure of the second.
+      let statusReads = 0;
+      const readFile = (path: string): Buffer | Promise<Buffer> => {
+        if (path === environ)
+          throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
+            code: "EACCES",
+          });
+        if (path === status && ++statusReads === 2) {
+          const slow = Promise.withResolvers<Buffer>();
+          setTimeout(
+            () => {
+              try {
+                slow.resolve(readFileSync(path));
+              } catch (error) {
+                slow.reject(error);
+              }
+            },
+            cutoff - Date.now() + 200,
+          );
+          return slow.promise;
+        }
+        return readFileSync(path);
+      };
+      const problem = await sweepRun(
+        { markers: ["vps-unmatched"], folders: [] },
+        cutoff,
+        "linux",
+        readFile,
+      );
+      expect(statusReads).toBe(2);
+      expect(problem).toContain(String(member.pid));
+      expect(problem).toContain("the next scan failed: the scan did not end by its cutoff");
+      expect(alive(member.pid)).toBe(true);
+      expect(existsSync(log)).toBe(false);
+    },
+  );
 
-  it.skipIf(!POSIX)("sweepRun signals nothing without a structured environment", async () => {
-    const log = join(folder(), "terms.log");
-    const run = folder();
-    const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
-    // An argument with another marker comes before the marker of the environment on the `ps` line.
-    const member = await holder({
-      env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }),
-      args: [`${RUN_MARKER}=other`],
-    });
-    // An exact HOME of the run that another environment entry follows.
-    const home = await holder({ env: holderEnv({ HOME: run, TERM_LOG: log }) });
-    const problem = await sweepRun(
-      { markers: [marker], folders: [run] },
-      // `ps axeww` reads the environment of each process, which a loaded host can make slow.
-      Date.now() + 10_000,
-      "darwin",
-    );
-    expect(problem).toContain(String(member.pid));
-    expect(problem).toContain(String(home.pid));
-    expect(alive(member.pid)).toBe(true);
-    expect(alive(home.pid)).toBe(true);
-    expect(existsSync(log)).toBe(false);
-  });
+  it.skipIf(!POSIX)(
+    "sweepRun signals nothing without a structured environment",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const log = join(folder(), "terms.log");
+      const run = folder();
+      const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
+      // An argument with another marker comes before the marker of the environment on the `ps` line.
+      const member = await holder({
+        env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }),
+        args: [`${RUN_MARKER}=other`],
+      });
+      // An exact HOME of the run that another environment entry follows.
+      const home = await holder({ env: holderEnv({ HOME: run, TERM_LOG: log }) });
+      const problem = await sweepRun(
+        { markers: [marker], folders: [run] },
+        // `ps axeww` reads the environment of each process, which a loaded host can make slow.
+        Date.now() + MEMBER_SWEEP_MS,
+        "darwin",
+      );
+      expect(problem).toContain(String(member.pid));
+      expect(problem).toContain(String(home.pid));
+      expect(alive(member.pid)).toBe(true);
+      expect(alive(home.pid)).toBe(true);
+      expect(existsSync(log)).toBe(false);
+    },
+  );
 
-  it.skipIf(!LINUX)("sweepRun sends no signal to a confirmed member", async () => {
-    const log = join(folder(), "terms.log");
-    const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
-    const member = await holder({ env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }) });
-    const problem = await sweepRun({ markers: [marker], folders: [] }, Date.now() + 5_000, "linux");
-    expect(problem).toContain(String(member.pid));
-    expect(alive(member.pid)).toBe(true);
-    expect(existsSync(log)).toBe(false);
-  });
+  it.skipIf(!LINUX)(
+    "sweepRun sends no signal to a confirmed member",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const log = join(folder(), "terms.log");
+      const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
+      const member = await holder({ env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }) });
+      const problem = await sweepRun(
+        { markers: [marker], folders: [] },
+        Date.now() + MEMBER_SWEEP_MS,
+        "linux",
+      );
+      expect(problem).toContain(String(member.pid));
+      expect(alive(member.pid)).toBe(true);
+      expect(existsSync(log)).toBe(false);
+    },
+  );
 
   it.skipIf(!POSIX)("stopLeader signals only the process of an unreported child", async () => {
     // The leader starts a holder in its own process group and prints the id of the holder.
@@ -333,34 +383,41 @@ describe("process sweep of the omp qualification gate", () => {
   });
 
   it("daemonUnitsToStop returns the live units that keep the daemon alive", () => {
+    const ids = {
+      live: "0b8f1c2e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+      ended: "1c9e2d3f-5e6b-4c7d-9e8f-0a1b2c3d4e5f",
+      kept: "2d0f3e4a-6f7c-4d8e-8f9a-1b2c3d4e5f6a",
+    };
     const list = {
       daemon: { pid: 1 },
       reports: [
         {
           units: [
-            { id: "live", state: "ready", policy: { hold: "leases" } },
-            { id: "ended", state: "exited", policy: { hold: "leases" } },
-            { id: "kept", state: "ready", policy: { hold: "detached" } },
+            { id: ids.live, state: "ready", policy: { hold: "leases" } },
+            { id: ids.ended, state: "exited", policy: { hold: "leases" } },
+            { id: ids.kept, state: "ready", policy: { hold: "detached" } },
           ],
         },
       ],
     };
-    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({ ids: ["live"], daemon: true });
+    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({ ids: [ids.live], daemon: true });
     expect(daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [] }))).toEqual({
       ids: [],
       daemon: false,
     });
     expect(daemonUnitsToStop("not json")).toHaveProperty("failure");
-    // A unit without a known state or hold policy authorizes no stop: the listing fails.
-    for (const unit of [
-      { id: "nostate", policy: { hold: "leases" } },
-      { id: "odd", state: "sleeping", policy: { hold: "leases" } },
-      { id: "nopolicy", state: "ready" },
-      { id: "oddhold", state: "ready", policy: { hold: "forever" } },
-    ])
+    // A unit without a known state or hold policy, or with an id that is not a unit id of the pinned form (a key or
+    // a label, which `omp ps stop` would resolve to another unit), authorizes no stop: the listing fails.
+    for (const [unit, problem] of [
+      [{ id: ids.live, policy: { hold: "leases" } }, ids.live],
+      [{ id: ids.live, state: "sleeping", policy: { hold: "leases" } }, ids.live],
+      [{ id: ids.live, state: "ready" }, ids.live],
+      [{ id: ids.live, state: "ready", policy: { hold: "forever" } }, ids.live],
+      [{ id: "predict", state: "ready", policy: { hold: "leases" } }, "unit id"],
+    ] as const)
       expect(
         daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [{ units: [unit] }] })),
-      ).toEqual({ failure: expect.stringContaining(unit.id) });
+      ).toEqual({ failure: expect.stringContaining(problem) });
   });
 
   it.skipIf(!POSIX)("stopLeader sends nothing when the start time differs", async () => {
@@ -501,40 +558,35 @@ describe("process sweep of the omp qualification gate", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure).toContain("output over 100 bytes");
-    // Below the limit, a character whose bytes come in two writes is decoded whole. The pause in the program lets
-    // the first byte reach the runner as its own chunk; no clock of this process can split the output.
-    const split = await runBounded({
-      program: BUN_RUNTIME,
-      argv: [
-        "-e",
-        "process.stdout.write(Buffer.from([0xc3]), () => setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 100));",
-      ],
-      env: holderEnv(),
-      deadline: Date.now() + 10_000,
-      reserveMs: 2_000,
-      maxBytes: 100,
-      stop: "leader",
-    });
-    expect(split).toMatchObject({ ok: true, code: 0, stdout: "é" });
+    // Below the limit, a character whose bytes come in two chunks is decoded whole: the decoder of the runner gets
+    // the chunk boundary inside the character.
+    const decode = utf8Decoder();
+    expect(
+      [decode(Buffer.from([0x61, 0xc3])), decode(Buffer.from([0xa9, 0x62])), decode()].join(""),
+    ).toBe("aéb");
   });
 
-  it.skipIf(!LINUX)("sweepRun skips an unreadable process outside the run", async () => {
-    const run = folder();
-    const other = folder();
-    const holderProcess = await holder({ env: holderEnv() });
-    const readFile = unreadableHolder(holderProcess.pid, {
-      reparent: true,
-      cmdline: `gpg-agent\0--homedir\0${other}/gnupg\0`,
-    });
-    const problem = await sweepRun(
-      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
-      Date.now() + 5_000,
-      "linux",
-      readFile,
-    );
-    expect(problem).toBeUndefined();
-    expect(alive(holderProcess.pid)).toBe(true);
-  });
+  it.skipIf(!LINUX)(
+    "sweepRun skips an unreadable process outside the run",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const run = folder();
+      const other = folder();
+      const holderProcess = await holder({ env: holderEnv() });
+      const readFile = unreadableHolder(holderProcess.pid, {
+        reparent: true,
+        cmdline: `gpg-agent\0--homedir\0${other}/gnupg\0`,
+      });
+      const problem = await sweepRun(
+        { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
+        Date.now() + SCAN_MS,
+        "linux",
+        readFile,
+      );
+      expect(problem).toBeUndefined();
+      expect(alive(holderProcess.pid)).toBe(true);
+    },
+  );
 
   it.skipIf(!LINUX)("scanRun counts an unreadable process that names a run folder", async () => {
     const run = folder();
@@ -545,7 +597,7 @@ describe("process sweep of the omp qualification gate", () => {
     });
     const scan = await scanRun(
       { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
-      Date.now() + 10_000,
+      Date.now() + SCAN_MS,
       "linux",
       readFile,
     );
@@ -562,7 +614,7 @@ describe("process sweep of the omp qualification gate", () => {
     });
     const scan = await scanRun(
       { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
-      Date.now() + 10_000,
+      Date.now() + SCAN_MS,
       "linux",
       readFile,
     );
@@ -576,7 +628,7 @@ describe("process sweep of the omp qualification gate", () => {
     const readFile = unreadableHolder(holderProcess.pid, { reparent: true, cmdline: "EACCES" });
     const scan = await scanRun(
       { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
-      Date.now() + 10_000,
+      Date.now() + SCAN_MS,
       "linux",
       readFile,
     );

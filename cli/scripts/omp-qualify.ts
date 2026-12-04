@@ -49,6 +49,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -87,6 +88,7 @@ import {
   recordStart,
   RUN_MARKER,
   runBounded,
+  startBounded,
   type StopReport,
   stopLeader,
   sweepRun,
@@ -300,6 +302,10 @@ const shutdown = {
   folders: new Set<string>(),
   held: new Set<string>(),
   pending: new Set<Promise<unknown>>(),
+  calls: new Set<{
+    readonly abort: (deadline: number) => void;
+    readonly settled: Promise<unknown>;
+  }>(),
 };
 
 /** Keeps `work` in `shutdown.pending` until it settles, so an interruption waits for it before the exit. */
@@ -533,27 +539,47 @@ function releaseFolders(
 }
 
 /**
- * Makes one folder with `./docks-kit scratch new <label>` through `runBounded`, until `LAUNCHER_TIMEOUT_MS`. The
- * folder goes into `shutdown.folders` as soon as the launcher gives its path, before the gate handles a failed or
- * late call. Returns the folder that exists, if any, and the failure of the launcher, if any.
+ * Runs one launcher call (`scratch new`, `--version`) through `startBounded` until `LAUNCHER_TIMEOUT_MS`. The call is
+ * in `shutdown.calls` from before its start until `onSettle` has recorded its result, so an interruption stops it
+ * (`abort`) and waits for it before it releases the folders of the run.
+ */
+function launcherCall(
+  argv: readonly string[],
+  onSettle: (result: BoundedResult) => void = () => undefined,
+): Promise<BoundedResult> {
+  const run = startBounded({
+    program: launcher,
+    argv,
+    deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
+    reserveMs: LEADER_RESERVE_MS,
+    maxBytes: LAUNCHER_MAX_BYTES,
+    stop: "leader",
+  });
+  const settled = run.settled.then((result) => {
+    onSettle(result);
+    return result;
+  });
+  const call = { abort: run.abort, settled };
+  shutdown.calls.add(call);
+  void settled.finally(() => shutdown.calls.delete(call));
+  return settled;
+}
+
+/**
+ * Makes one folder with `./docks-kit scratch new <label>` (`launcherCall`). The folder goes into `shutdown.folders`
+ * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call. Returns the
+ * folder that exists, if any, and the failure of the launcher, if any.
  */
 async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
-  const created = await track(
-    runBounded({
-      program: launcher,
-      argv: ["scratch", "new", label],
-      deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
-      reserveMs: LEADER_RESERVE_MS,
-      maxBytes: LAUNCHER_MAX_BYTES,
-      stop: "leader",
-    }),
-  );
-  const path = created.stdout.trim().split("\n").pop();
-  const folder = path && isAbsolute(path) && notGone(path) ? path : undefined;
-  if (folder !== undefined) {
-    shutdown.folders.add(folder);
-    scratchRoots.add(dirname(folder));
-  }
+  let folder: string | undefined;
+  const created = await launcherCall(["scratch", "new", label], (result) => {
+    const path = result.stdout.trim().split("\n").pop();
+    if (path && isAbsolute(path) && notGone(path)) {
+      folder = path;
+      shutdown.folders.add(path);
+      scratchRoots.add(dirname(path));
+    }
+  });
   return {
     ...(folder === undefined ? {} : { folder }),
     ...(folder !== undefined && created.ok && created.code === 0
@@ -775,19 +801,20 @@ function linkOrSpecialFile(folder: string): string | undefined {
 }
 
 /**
- * The real path of the kit plugin folder `SoT/.omp/plugin`, read before the home of `rules`, `discovery`, and
- * `smoke`. The folder must lie inside the checkout and hold no symbolic link and no special file; its `package.json`
- * must parse, and each entry that omp opens (`tools`, `hooks`, `extensions`, `commands` of `omp` or `pi`, also under
- * `features.<name>`) must be a relative path whose join with the folder lies inside it and names a regular file. A
- * refusal makes the check invalid before omp runs.
+ * The real path of a kit plugin folder, read before the home of `rules`, `discovery`, and `smoke`: by default
+ * `SoT/.omp/plugin`, which must lie inside the checkout, or the private `snapshot` that the smoke check copied from
+ * it. The folder must hold no symbolic link and no special file; its `package.json` must parse, and each entry that
+ * omp opens (`tools`, `hooks`, `extensions`, `commands` of `omp` or `pi`, also under `features.<name>`) must be a
+ * relative path whose join with the folder lies inside it and names a regular file. A refusal makes the check
+ * invalid before omp runs.
  */
-function pluginInput(): { readonly plugin: string } | CheckOutcome {
+function pluginInput(snapshot?: string): { readonly plugin: string } | CheckOutcome {
   let plugin: string;
   let problem: string | undefined;
   let manifest: Json | undefined;
   try {
-    plugin = realpathSync(pluginDir);
-    if (!insideFolder(realRepo, plugin))
+    plugin = realpathSync(snapshot ?? pluginDir);
+    if (snapshot === undefined && !insideFolder(realRepo, plugin))
       return invalid("the plugin folder SoT/.omp/plugin resolves outside the checkout");
     problem = linkOrSpecialFile(plugin);
     manifest =
@@ -1598,22 +1625,57 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Pr
 }
 
 /**
- * Runs each V6 mode (`smokeMode`) after the check of the plugin input (`pluginInput`). A run that an interruption
- * stopped before each selected mode ended is invalid; the report keeps the results of the modes that ended.
+ * Copies the checked plugin folder `plugin` into a private scratch folder (`omp-qualify-plugin`) and checks the copy
+ * as the source was checked (`pluginInput`), so a change of the checkout between modes cannot reach a driver: every
+ * smoke mode links or copies this snapshot. Returns the snapshot and its scratch folder, or the invalid outcome.
+ */
+async function pluginSnapshot(
+  plugin: string,
+): Promise<{ readonly plugin: string; readonly folder: string } | CheckOutcome> {
+  const { folder, failure: created } = await provisionFolder("omp-qualify-plugin");
+  if (folder === undefined || created !== undefined) {
+    const release = folder === undefined ? [] : await releaseFolders([folder], [runId]);
+    return invalid("./docks-kit scratch new failed for the plugin snapshot", { created, release });
+  }
+  const copy = join(folder, "plugin");
+  try {
+    cpSync(plugin, copy, { recursive: true, verbatimSymlinks: true });
+  } catch (error) {
+    const release = await releaseFolders([folder], [runId]);
+    return invalid(`the plugin snapshot cannot be made: ${errorCode(error)}`, { release });
+  }
+  const checked = pluginInput(copy);
+  if (!("plugin" in checked)) {
+    const release = await releaseFolders([folder], [runId]);
+    return release.length === 0 ? checked : { ...checked, details: { release } };
+  }
+  return { plugin: checked.plugin, folder };
+}
+
+/**
+ * Runs each V6 mode (`smokeMode`) after the check of the plugin input (`pluginInput`), on a checked private snapshot
+ * of the plugin folder (`pluginSnapshot`), which the gate removes after the last mode. No program of the gate runs in
+ * the snapshot folder, so its removal needs no sweep. A run that an interruption stopped before each selected mode
+ * ended is invalid; the report keeps the results of the modes that ended.
  */
 async function smokeCheck(): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
   const input = pluginInput();
   if (!("plugin" in input)) return input;
+  const snapshot = await pluginSnapshot(input.plugin);
+  if (!("folder" in snapshot)) return snapshot;
   const modes: SmokeMode[] = [];
   for (const mode of SMOKE_MODES) {
     if (shutdown.cancelled) break;
     modes.push(
       parsed["no-talk"] === true && TALK_MODES.includes(mode)
         ? { mode, status: "unavailable" }
-        : await smokeMode(mode, input.plugin),
+        : await smokeMode(mode, snapshot.plugin),
     );
   }
+  const snapshotRemoval = shutdown.folders.delete(snapshot.folder)
+    ? await track(removeScratch(snapshot.folder, Date.now() + SWEEP_CUTOFF_MS + REMOVAL_SLOT_MS))
+    : undefined;
   const count = (status: Result): number => modes.filter((item) => item.status === status).length;
   const counts = {
     modes: modes.length,
@@ -1622,12 +1684,23 @@ async function smokeCheck(): Promise<CheckOutcome> {
     invalid: count("invalid"),
     unavailable: count("unavailable"),
   };
+  const snapshotDetails =
+    snapshotRemoval === undefined
+      ? {}
+      : { snapshot: { folder: snapshot.folder, removal: snapshotRemoval } };
   if (shutdown.cancelled)
     return {
       result: "invalid",
       counts,
       reason: `the run was interrupted after ${modes.length} of ${SMOKE_MODES.length} modes`,
-      details: { modes },
+      details: { modes, ...snapshotDetails },
+    };
+  if (snapshotRemoval !== undefined)
+    return {
+      result: "invalid",
+      counts,
+      reason: `could not remove the plugin snapshot folder ${snapshot.folder}`,
+      details: { modes, ...snapshotDetails },
     };
   const result: Result =
     counts.invalid > 0
@@ -1761,6 +1834,11 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   const problems: unknown[] = [];
   const programs = [...shutdown.programs];
   for (const program of programs) program.interrupt();
+  // Each launcher call in flight gets the stop of its runner and settles within the grace time; a `scratch new` that
+  // printed a path records the folder before the release reads the folders of the run.
+  const calls = [...shutdown.calls];
+  for (const call of calls) call.abort(Date.now() + GRACE_MS);
+  await Promise.allSettled(calls.map((call) => call.settled));
   const ended = await Promise.all(programs.map((program) => program.settled));
   for (const [index, result] of ended.entries())
     if (result.code === "not-stopped")
@@ -1817,14 +1895,7 @@ async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Prom
 
 const version = await runCheck("version", versionCheck);
 if (version.result === "pass") for (const name of selected) await runCheck(name, RUNNERS[name]);
-const launcherRun = await runBounded({
-  program: launcher,
-  argv: ["--version"],
-  deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
-  reserveMs: LEADER_RESERVE_MS,
-  maxBytes: LAUNCHER_MAX_BYTES,
-  stop: "leader",
-});
+const launcherRun = await launcherCall(["--version"]);
 const launcherVersion = firstLine(launcherRun.stdout);
 if (interruption !== undefined) await interruption;
 console.log(`launcher ./docks-kit ${launcherVersion}`);

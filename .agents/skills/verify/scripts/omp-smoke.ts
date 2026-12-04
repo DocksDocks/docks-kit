@@ -76,6 +76,7 @@ import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import {
   awaitGroupEmpty,
+  groupEmptyNow,
   type BoundedResult,
   daemonUnitsToStop,
   type Leader,
@@ -85,6 +86,7 @@ import {
   recordStart,
   RUN_MARKER,
   runBounded,
+  startBounded,
   stopLeader,
   sweepRun,
 } from "./processSweep.ts";
@@ -396,9 +398,8 @@ function forgetWhenEmpty(entry: OwnedChild): void {
     owned.delete(entry);
     return;
   }
-  void awaitGroupEmpty(entry.pgid, Date.now()).then((empty) => {
-    if (empty) owned.delete(entry);
-  });
+  // A current observation is enough here: a group that is not empty now stays for the cleanup.
+  if (groupEmptyNow(entry.pgid)) owned.delete(entry);
 }
 
 /**
@@ -443,6 +444,11 @@ let talkDir: string | null = provided?.registry ?? null;
  * keeps both folders when it holds one, also when the group is empty by then.
  */
 const liveScanGroups: string[] = [];
+/**
+ * The outcome of each registry scan in flight. A scan records a failed group cutoff in `liveScanGroups` before its
+ * outcome settles, and the cleanup waits for each one before it decides (its retention barrier).
+ */
+const pendingScans = new Set<Promise<unknown>>();
 let server: Server | null = null;
 
 /**
@@ -540,8 +546,10 @@ async function cleanup(): Promise<CleanupReport> {
   server?.closeAllConnections();
   server?.close();
   server = null;
-  const folders = [scratch, talkDir].filter((path) => path !== null);
-  const problems: string[] = [...liveScanGroups];
+  // Each setup call in flight gets the stop of its runner, so a stalled launcher or git call ends within the budget.
+  const calls = [...setupCalls];
+  for (const call of calls) call.abort(started + STOP_PHASE_MS);
+  const problems: string[] = [];
   const entries = [...owned];
   const stops = await Promise.all(
     entries.map((entry) => stopChild(entry, ["SIGKILL"], started + STOP_PHASE_MS)),
@@ -560,6 +568,20 @@ async function cleanup(): Promise<CleanupReport> {
       );
     }
   }
+  // The retention barrier: each setup call and each scan outcome in flight settles, or the folders stay. A settled
+  // setup call has recorded the scratch path it printed, and a settled scan has recorded a failed group cutoff.
+  const pending = [...calls.map((call) => call.settled), ...pendingScans];
+  const barrier = Promise.withResolvers<boolean>();
+  const barrierTimer = setTimeout(
+    () => barrier.resolve(false),
+    Math.max(0, started + GROUP_PHASE_MS - Date.now()),
+  );
+  void Promise.allSettled(pending).then(() => barrier.resolve(Date.now() <= started + GROUP_PHASE_MS));
+  if (!(await barrier.promise))
+    problems.push("a setup call or a registry scan of the run did not settle within the cleanup budget");
+  clearTimeout(barrierTimer);
+  problems.push(...liveScanGroups);
+  const folders = [scratch, talkDir].filter((path) => path !== null);
   const daemon = await stopDaemonUnits(started + DAEMON_PHASE_MS);
   if ("failure" in daemon) problems.push(`the daemon cleanup failed: ${daemon.failure}`);
   const sweep =
@@ -653,15 +675,26 @@ for (const [signal, code] of [
 }
 
 /**
+ * Each setup call of the run in flight (`shortCall`): its stop (`abort`) and its settlement, after which it has
+ * recorded what it made. The cleanup stops each one and waits for it before it reads the folders of the run.
+ */
+const setupCalls = new Set<{
+  readonly abort: (deadline: number) => void;
+  readonly settled: Promise<BoundedResult>;
+}>();
+
+/**
  * Runs one short subprocess of a mode (the launcher, `git`, `getconf`) in its own process group through
- * `runBounded` until `COMMAND_TIMEOUT_MS`, so a stalled call cannot block the run or its signal handling.
+ * `startBounded` until `COMMAND_TIMEOUT_MS`, so a stalled call cannot block the run or its signal handling. The call
+ * is in `setupCalls` from before its start until `onSettle` has recorded its result.
  */
 function shortCall(
   program: string,
   argv: readonly string[],
   options: { readonly cwd?: string; readonly env?: Record<string, string> } = {},
+  onSettle?: (result: BoundedResult) => void,
 ): Promise<BoundedResult> {
-  return runBounded({
+  const run = startBounded({
     program,
     argv,
     ...options,
@@ -670,6 +703,16 @@ function shortCall(
     maxBytes: CLEANUP_MAX_BYTES,
     stop: "leader",
   });
+  const call = {
+    abort: run.abort,
+    settled: run.settled.then((result) => {
+      onSettle?.(result);
+      return result;
+    }),
+  };
+  setupCalls.add(call);
+  void call.settled.finally(() => setupCalls.delete(call));
+  return call.settled;
 }
 
 /** The exit and the output of a failed `shortCall`, for an error message. */
@@ -686,7 +729,7 @@ function callFailure(result: BoundedResult): string {
 /**
  * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
  * `<repo>/docks-kit scratch new` (`shortCall`). A folder whose path the launcher printed is the scratch folder of the
- * run at once, before the smoke handles a failed or late call, so the cleanup removes it also then.
+ * run when the call settles, before the smoke or the cleanup handles a failed, late, or stopped call.
  */
 async function createScratch(): Promise<string> {
   assertRunning();
@@ -695,12 +738,17 @@ async function createScratch(): Promise<string> {
       throw new Error(`the scratch folder ${provided.scratch} does not exist`);
     return provided.scratch;
   }
-  const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL]);
-  const path = result.stdout.trim().split("\n").pop();
-  if (path && isAbsolute(path) && pathState(path).kind !== "absent") scratch = path;
-  if (!result.ok || result.code !== 0 || scratch !== path || path === undefined)
+  let printed: string | undefined;
+  const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL], {}, (settled) => {
+    const path = settled.stdout.trim().split("\n").pop();
+    if (path && isAbsolute(path) && pathState(path).kind !== "absent") {
+      scratch = path;
+      printed = path;
+    }
+  });
+  if (!result.ok || result.code !== 0 || printed === undefined)
     throw new Error(`${launcher} scratch new ${callFailure(result)}`);
-  return path;
+  return printed;
 }
 
 /** The isolated folders of one run: the private talk registry folder, and the others inside the scratch folder. */
@@ -1486,6 +1534,8 @@ function scanInChild<T>(
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   const scanned = Promise.withResolvers<ScanOutcome<T>>();
+  pendingScans.add(scanned.promise);
+  void scanned.promise.finally(() => pendingScans.delete(scanned.promise));
   let settled = false;
   const settle = (outcome: ScanOutcome<T>, late = false): void => {
     if (settled) return;
