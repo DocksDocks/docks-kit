@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-04 - docks-kit 0.33.14: plan review passes from round 3 with only LOW findings open
+## 2026-12-04 - docks-kit 0.33.15: plan review passes from round 3 with only LOW findings open
 
 ### Changed
 
@@ -23,9 +23,9 @@
   the loop, and its body starts with a record line. The loop starts after the
   latest earlier pass response of the phase by creation time: a manager
   response posted as its own comment, with its marker outside fences and
-  quotes. When one was posted by anyone but the current owner, or an edited
-  comment of the owner or an edited manager response hides its original text,
-  the run stops without a write. Before it creates one, the run looks for an
+  quotes. When one was posted by anyone but the current owner, or any comment
+  of the plan issue was edited, which hides its original text, the run stops
+  without a write. Before it creates one, the run looks for an
   issue of the loop by any creator, also from an earlier round of the loop,
   under another title by its record line, or, in code review, under the older
   code round title. A recorded URL counts first. With no recorded URL and no
@@ -37,6 +37,15 @@
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.
+
+## 2026-12-04 - docks-kit 0.33.14: effect-ts documents the effect-tsgo tsrs and Oxlint modes
+
+### Changed
+
+- effect-ts: `effect-tsgo tsc` is the default gate; `tsrs` replaces it only
+  with a build for the pinned TypeScript and a parity run on planted probes.
+  Oxlint with the Effect rules, also on tsrs, is an extra lint pass. A
+  support table check lists the packages that each mode reads.
 
 ## 2026-12-04 - docks-kit 0.33.13: ci-speed allows an affected-only required gate
 

@@ -713,16 +713,15 @@ gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='que
 An edited comment (`lastEditedAt` is not `null`) shows only its current text,
 so its original text cannot be read. Ignore an unedited comment that is no pass
 response. `<s>` is unresolved, and the run creates nothing, reuses nothing,
-stops, and reports the plan for the user, when the read fails; when an edited
-comment was posted by the current sole assignee of the plan, or holds a line
-`#### Manager response to round <k>`; when a pass response of the phase was
-posted by another login or has no author; or when the pass responses of the
-phase with the latest `createdAt` answer different rounds. Otherwise `<s>` is
-the first round of the review loop: round 1 when no earlier pass response of
-the phase exists, and otherwise the first round after the pass that the one
-with the latest `createdAt` answers. A pass response marks the boundary only
-and is no review evidence. Every
-round of one loop has the same `<s>`, the title is exactly
+stops, and reports the plan for the user, when the read fails; when any
+comment of the plan issue, by any author, is edited; when a pass response of
+the phase was posted by another login or has no author; or when the pass
+responses of the phase with the latest `createdAt` answer different rounds.
+Otherwise `<s>` is the first round of the review loop: round 1 when no earlier
+pass response of the phase exists, and otherwise the first round after the
+pass that the one with the latest `createdAt` answers. A pass response marks
+the boundary only and is no review evidence. Every round of one loop has the
+same `<s>`, the title is exactly
 `Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
 starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
 An accepted title is that title or, in code review only,
