@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
+
+### Fixed
+
+- `omp-qualify.ts` resolves `TMPDIR` once and gives the absolute path to the
+  V6 driver and each launcher run. For each smoke mode it reads the removal
+  roots again and makes the registry folder only on the filesystem of the root
+  that removes it, trying the next root when the folder cannot be made.
+- The catalog check reads one snapshot of the shipped files and stops as
+  `invalid` on a malformed selector list; it reports a role alias, a candidate
+  list, `:auto`, `:inherit`, and a selector with `*` as `unsupported`. A
+  symbolic link or special file in `SoT/.omp/plugin`, or a manifest entry
+  that is absolute, outside it, or a folder, makes the rules, discovery, and
+  smoke checks `invalid`.
+- The gate and the V6 smoke stop with exit 2 when `PATH` is unset or empty,
+  instead of letting the checkout launcher install Bun.
+- The gate never signals a process group: at a deadline or a stop it signals
+  only the program's own process, then waits for the group to be empty, and a
+  group that keeps a process makes the check `invalid` and keeps its folders.
+  The V6 smoke stops the units of the omp worker daemon with `omp ps stop`.
+  The cleanup reads process environments from `/proc` on Linux and signals
+  no listed process; a process of the run that it can identify (by its
+  environment, its parent chain, or its command line), or whose parent chain
+  or command line cannot be read, keeps the folders while it runs.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed
