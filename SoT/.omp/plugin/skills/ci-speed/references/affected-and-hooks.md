@@ -1,6 +1,6 @@
 # Affected-only runs and pre-push hooks
 
-Use this file to run only the work that a change affects, and to give fast feedback before a push. This is feedback only. The full CI gate runs every suite, unfiltered, before each merge.
+Use this file to run only the work that a change affects, and to give fast feedback before a push. Most of it is feedback: the full CI gate runs every suite, unfiltered, before each merge, except under [Affected-only required gate](#affected-only-required-gate).
 
 ## Contents
 
@@ -8,6 +8,8 @@ Use this file to run only the work that a change affects, and to give fast feedb
 - [Nx](#nx)
 - [Turborepo](#turborepo)
 - [pnpm filters](#pnpm-filters)
+- [Affected-only required gate](#affected-only-required-gate)
+- [Split a growing repository into projects](#split-a-growing-repository-into-projects)
 - [Changed-file test modes](#changed-file-test-modes)
 - [Prove the skip logic](#prove-the-skip-logic)
 - [Pre-push hooks](#pre-push-hooks)
@@ -29,7 +31,7 @@ Affected-only tools compare the change with a base commit. The default `actions/
 | pnpm | Compares against `<since>` directly: the selection is wrong |
 
 ```yaml
-  affected: # a manual diagnostics job (workflow_dispatch); never the required gate
+  affected: # a manual diagnostics job (workflow_dispatch); the required gate uses the affected job below
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions: { contents: read, actions: read } # nx-set-shas reads past runs
@@ -66,6 +68,195 @@ Affected-only tools compare the change with a base commit. The default `actions/
 - `--fail-if-no-match` fails when the filter matches no package. Add it where an empty selection is a bug, such as a canary.
 - `pnpm ls -r --depth -1 --filter "...[<base>]"` lists the selection without a run.
 
+## Affected-only required gate
+
+The required gate stays unfiltered by default. A repository without explicit project boundaries keeps it unfiltered. A required gate may run only the affected targets when all of these hold:
+
+1. A dependency-graph tool selects the tasks by their inputs: Nx 24 task-based affected, Turborepo 2.11.12 or later with `futureFlags.affectedUsingTaskInputs`, Bazel `rdeps` over the changed files, or an equivalent. Earlier Turborepo releases can map a lockfile or a package-local file in `globalDependencies` to one package, so they keep the unfiltered gate. Nx 23 and earlier select by project ([affected](https://nx.dev/docs/features/ci-features/affected#nx-23-and-earlier-use-project-based-affected)), so they keep the unfiltered gate too, and the gate job checks the installed version. Selection by package or project alone is feedback, and selection by path patterns alone, such as a `paths` filter, never gates. Nx selects with Ultracache off (`NX_CLOUD_ULTRACACHE_MODE=off`). With Ultracache, CI hashes a recorded task from the files that it read in a recorded run, not from its declared inputs, so a global input that the task never read stops counting ([Ultracache](https://nx.dev/docs/features/ci-features/remote-cache#ultracache)).
+2. Every full-run trigger is a global input in the tool's own configuration, so that a change to it selects every task: each lockfile, shared config, CI workflow, and graph-tool config, wherever it lives, package-local ones included, such as `pnpm-workspace.yaml`; Nx `project.json`, `nx.json`, `.nxignore`, `.gitignore`, and the configs that Nx infers targets from (`vite.config.*`, `vitest.config.*`, `jest.config.*`, `eslint.config.*`); Turborepo `turbo.json` and `turbo.jsonc`; Bazel `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `REPO.bazel`, `WORKSPACE`. Nx: list them in `sharedGlobals`, keep `sharedGlobals` in the inputs of every target, and add `implicitDependencies` for a project that reads another without an import. Turborepo: list them in `globalDependencies` and declare each task's `inputs`. Each list below is a starting set for the stated layout: add every other file that changes what the tool sees or builds. Inventory the full-run triggers of the repository yourself, independent of these lists, and prove each one visible with the tool itself, with the canaries of condition 5. `git check-ignore --no-index -v -- <path>` does not prove visibility, because Git and the selector can apply the ignore rules in a different order. A trigger that the tool cannot take as an input, or that you cannot prove visible, keeps the gate unfiltered. Each test task depends on its dependencies (Nx `^default` in its inputs and `dependsOn: ["^build"]`; Turborepo `dependsOn: ["^build"]` on `test`), so that a library change selects the tests of every dependent area. Type-aware lint reads the types of its dependencies, so each lint task gets the same dependency inputs and `dependsOn: ["^build"]`. Git hides a submodule change under `ignore=all` or `diff.ignoreSubmodules`, so the job reads the diff with `--ignore-submodules=none` and selects the unfiltered command when a gitlink changed.
+3. The gitlink step succeeds only when the diff and the scan both succeed and find no gitlink. It also fails when parent 1 and parent 2 of the checkout are not the base and the head of the pull request event. Any other result, a failed diff included, selects the unfiltered command, with task caches bypassed and without the affected-mode version check. That command still needs a configuration that the installed tool can read: when it cannot run, the gate fails (Turborepo 2.4.0, for example, rejects `futureFlags` in `turbo.json`).
+4. A workflow file dedicated to the unfiltered full suite, with task caches bypassed, has an unfiltered `push` trigger on the default branch, and with a merge queue also a `merge_group` trigger: a new file at adoption, never a workflow that ran a smoke or partial suite on a push ([full-suite workflow](#full-suite-workflow)). GitHub can suppress the push run of a landed commit; the release check then blocks publication of that SHA ([suppressed push runs](#full-suite-workflow)). A merge-queue run is additional to the default-branch push run, never a replacement: the release check reads only push runs. Each job that writes a release runs the [release check](#release-check) as its last step before the write, so each publish attempt runs a fresh check: it reads the latest push run of the full-suite workflow for the release commit and for the branch tip that it samples and needs `completed success` for both. Each write step runs only when that check step succeeded in the same attempt. A failed, pending, or missing result for either blocks that publish attempt. Every job that writes a release counts, including the paths that older or re-run workflow revisions still offer; if you cannot make each of them run the check and make each write depend on it, keep the gate unfiltered. These full runs are the backstop, not the selection: each full run detects, in the tree that it tests, each failure that a test of the full suite detects. A tree that gets no full run gets no such check, and the release check blocks a SHA without a passing push run of its own. A passing full run does not prove that the selection was complete. The required pull-request check may select the affected tasks only while one of these holds:
+   - With a merge queue: the push trigger stays, and each queue entry also runs the unfiltered full suite and reports the same required check; the queue merges only entries that passed (`ALLGREEN`, condition 6). A failed queue entry blocks that merge. The queue run never replaces the push run: a commit without its own push run fails the release check.
+   - Without a merge queue: only the push trigger runs the unfiltered full suite on the default branch, after the merge. The residual risk: a selection miss that a test of the full suite catches can reach the default branch; a failed, pending, or missing run for the release commit or the sampled tip blocks each publish attempt that reads it. Fix the default branch before the next release.
+
+   A required suite that a pull request removes, such as a package that loses its `test` script, is caught by the ready review of the exact head and base (the `package.json` diff), not by the full run: the full run runs the suites that exist, as an unfiltered gate does.
+5. Canaries check the selection by hand ([Prove the skip logic](#prove-the-skip-logic)), with the gate's own selector, settings, and commit range: a planted change in each area selects that area's suite, one in a shared dependency selects the suite of every area that depends on it and, with type-aware lint, its lint task, and one in each listed trigger file selects every target. Run them at adoption and after each change to the selector configuration (ignore files, task-input declarations, graph configuration, the selector version): with Ultracache off, count only tasks that have a command, and remove the script of one required task in a throwaway commit, which must fail the canary. They are a speed and coverage check, not a proof: a miss that they do not plant is left to the full runs of condition 4, which test only the trees that they run on. They prove only the triggers they plant; the inventory of condition 2 covers the rest.
+6. With a merge queue, the queue run reports the required context: its aggregate job has the name of the required check (`Full CI`) and `if: always()`, and passes only when the full suite passed. The pull-request check keeps its manual ready authorization. The queue merges only entries that passed: set **Only merge non-failing pull requests** (ruleset `grouping_strategy: ALLGREEN`) and verify it with `gh api repos/<owner>/<repo>/rules/branches/main --jq '.[] | select(.type == "merge_queue") | .parameters.grouping_strategy'`, which must print `ALLGREEN`. With `HEADGREEN`, an entry whose own checks failed merges when the head of its group passes.
+
+The gate job never skips: the selection runs inside it, so the required check still reports. Each test checkout, in the gate, the full run, and the release, checks out the submodules that its suite needs at their recorded commits before the install and the graph, and fails when one is missing or at another commit.
+
+Nx: the full-run triggers and dependency edges in `nx.json`, for a pnpm workspace (adapt the globs; the canaries check them):
+
+```json
+{
+  "namedInputs": {
+    "sharedGlobals": [
+      "{workspaceRoot}/**/pnpm-lock.yaml", "{workspaceRoot}/**/pnpm-workspace.yaml", "{workspaceRoot}/**/package.json",
+      "{workspaceRoot}/**/project.json", "{workspaceRoot}/nx.json", "{workspaceRoot}/**/.nxignore", "{workspaceRoot}/**/.gitignore",
+      "{workspaceRoot}/**/tsconfig*.json", "{workspaceRoot}/**/vite.config.*", "{workspaceRoot}/**/vitest.config.*",
+      "{workspaceRoot}/**/jest.config.*", "{workspaceRoot}/**/eslint.config.*", "{workspaceRoot}/.github/**/*"
+    ],
+    "default": ["{projectRoot}/**/*", "sharedGlobals"]
+  },
+  "targetDefaults": {
+    "lint": { "dependsOn": ["^build"], "inputs": ["default", "^default"] },
+    "test": { "dependsOn": ["^build"], "inputs": ["default", "^default"] },
+    "build": { "dependsOn": ["^build"], "inputs": ["default", "^default"] }
+  }
+}
+```
+
+The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. Keep this checkout of the event merge commit: a checkout of another commit, such as the branch tip, fails the parent checks, but its full step tests that other tree and not the event commit, while on this checkout a failed check costs a full run, never a skipped suite. The checks compare the checkout with the event values, so they do not find a base that moved after the event. Only the gitlink step continues on error, into the full branch. The version step runs only on the affected path and fails the job there on an ineligible selector: keep the unfiltered gate for that selector. A failed scan selects the full step without the version check; the full step still needs a configuration that the installed tool can read, and fails the gate when it cannot run. Keep the [Mode scan](#mode-scan) script in the repository, so that the ready review covers it:
+
+```yaml
+  test:
+    needs: request
+    if: github.run_attempt == '1' # a re-run reuses the first authorization
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7 # submodules at their recorded commits; drop the input without submodules
+        with: { fetch-depth: 2, submodules: recursive, persist-credentials: false } # the test merge commit and both parents
+      - shell: bash # before the install and the graph: a missing or moved submodule fails the job
+        run: |
+          s=$(git submodule status --recursive)
+          awk '/^[-+U]/ { print "submodule missing or not at its recorded commit: " $2; bad = 1 } END { exit bad + 0 }' <<<"$s"
+      - uses: pnpm/setup@v3 # pnpm 11 or later; pnpm 10 needs pnpm/action-setup
+        with: { runtime: "node@<major>", require-lockfile: true } # no install without pnpm-lock.yaml
+      - id: gitlinks
+        continue-on-error: true # only a successful scan that finds no gitlink takes the affected branch
+        env: { BASE_SHA: "${{ github.event.pull_request.base.sha }}", HEAD_SHA: "${{ github.event.pull_request.head.sha }}" }
+        run: bash .github/scripts/mode-scan.sh # it sets -eo pipefail: a failed diff or scan fails the step
+      - if: steps.gitlinks.outcome == 'success'
+        shell: bash # Nx 24 or later, a stable release: any other version fails the job
+        run: |
+          v=$(jq -r .version node_modules/nx/package.json) # the installed Nx
+          grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a prerelease such as 24.0.0-beta.1 fails
+          test "${v%%.*}" -ge 24 # Nx 23 and earlier select by project
+      - if: steps.gitlinks.outcome == 'success'
+        env: { NX_LEGACY_AFFECTED: "false", NX_CLOUD_ULTRACACHE_MODE: "off" } # declared task inputs, not whole projects or recorded reads
+        run: pnpm exec nx affected -t lint test build --base=HEAD^1 --head=HEAD
+      - if: steps.gitlinks.outcome != 'success'
+        run: pnpm exec nx run-many -t lint test build --skip-nx-cache
+```
+
+Turborepo: the full-run triggers and dependency edges in the root `turbo.json`, for a pnpm workspace, and the same job with these last three steps. Set `outputs` to the paths that each build writes and later tasks read, so that a cache hit restores them. On the affected path, the version step fails the job on a failed version command, on a prerelease, on Turborepo before 2.11.12, or without the flag:
+
+```json
+{
+  "futureFlags": { "affectedUsingTaskInputs": true },
+  "globalDependencies": [
+    "**/pnpm-lock.yaml", "**/pnpm-workspace.yaml", "**/package.json", "**/turbo.json", "**/turbo.jsonc",
+    "**/tsconfig*.json", "**/vite.config.*", "**/vitest.config.*", "**/eslint.config.*", ".github/**"
+  ],
+  "tasks": {
+    "lint": { "dependsOn": ["^build"], "inputs": ["$TURBO_DEFAULT$"] },
+    "test": { "dependsOn": ["^build"], "inputs": ["$TURBO_DEFAULT$"] },
+    "build": { "dependsOn": ["^build"], "inputs": ["$TURBO_DEFAULT$"], "outputs": ["dist/**"] }
+  }
+}
+```
+
+```yaml
+      - if: steps.gitlinks.outcome == 'success'
+        shell: bash # Turborepo 2.11.12 or later, a stable release, with the flag: anything else fails the job
+        run: |
+          v=$(pnpm exec turbo --version) # a failed version command fails the step
+          grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a prerelease such as 2.11.12-canary.1 fails
+          printf '%s\n' 2.11.12 "$v" | sort -C -V   # Turborepo 2.11.12 or later
+          jq -e '.futureFlags.affectedUsingTaskInputs == true' turbo.json
+      - if: steps.gitlinks.outcome == 'success'
+        env: { TURBO_SCM_BASE: "HEAD^1", TURBO_SCM_HEAD: HEAD }
+        run: pnpm exec turbo run lint test build --affected
+      - if: steps.gitlinks.outcome != 'success'
+        run: pnpm exec turbo run lint test build --force
+```
+
+### Full-suite workflow
+
+The full run of condition 4, as `.github/workflows/full-suite.yml`. Create this file at adoption, and never filter it later. Do not reuse a workflow file that ever ran a smoke or partial suite on a push to the default branch: the release check selects runs by workflow file, and the runs of all revisions of a file stay under that one workflow, so a reused file can hold an older partial push run of the release commit that reads `completed success`. If a revision of this file ever runs less than the full suite on a push, move the full run and the release check to a new workflow file. The push trigger is required in both variants and has no `paths`, `paths-ignore`, or `branches-ignore` filter, because a filtered push leaves a commit without a run, and the release check then blocks it. The file name is the `--workflow` value of the [release check](#release-check): GitHub finds the workflow by that file name ([Get a workflow](https://docs.github.com/en/rest/actions/workflows#get-a-workflow)), so a rename without the same change in each release check leaves the check without runs.
+
+GitHub can still suppress the push run of a landed commit, although the workflow has no filter: a CI-skip directive in its message (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, or `[actions skip]`, or a `skip-checks:true` or `skip-checks: true` trailer in a trailer section at the end of the message, after two empty lines, as the last trailer; [skipping workflow runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)), or a landing made with `GITHUB_TOKEN`, whose push starts no workflow run ([triggering a workflow from a workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)). That commit then has no push run of its own. A queue head that GitHub fast-forwards onto the branch can already have a full-suite `merge_group` run, but the release check reads only push runs. So the release check fails closed: it blocks each publish attempt of that SHA, and while that commit is the branch tip, each publish attempt, because the check also reads the tip. The next push run that GitHub starts tests its own whole tree, which contains each change of the skipped commit that remains in it. It does not test or certify the skipped commit, and a change that a later commit reverts before that run gets no push run. In the queue variant, the `merge_group` run of its entry may have tested that change, but the release check reads only push runs. To release, release a later SHA that has a passing push run of its own.
+
+```yaml
+on:
+  push:
+    branches: [main] # required in both variants, with no paths, paths-ignore, or branches-ignore filter
+  merge_group: # the queue variant adds this run; it never replaces the push run
+permissions: { contents: read }
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { submodules: recursive, persist-credentials: false }
+      - shell: bash # the submodule check of the test job
+        run: |
+          s=$(git submodule status --recursive)
+          awk '/^[-+U]/ { print "submodule missing or not at its recorded commit: " $2; bad = 1 } END { exit bad + 0 }' <<<"$s"
+      - uses: pnpm/setup@v3
+        with: { runtime: "node@<major>", require-lockfile: true }
+      - run: pnpm exec nx run-many --targets=lint,test,build --skip-nx-cache # Turborepo: pnpm exec turbo run lint test build --force
+  aggregate:
+    name: Full CI # the required context, also in the merge queue
+    needs: full
+    if: always() # a failed or skipped full job still reports Full CI, as a failure
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.full.result }}" = success
+```
+
+### Release check
+
+The release rule of condition 4. Release triggers stay; the release workflow only adds this step and its condition on each write step. With an affected-only gate, every publish path, each job that writes a release, including the paths that older or re-run workflow revisions still offer, runs the step itself, as the last step before its write, so each publish attempt, a publish-only re-run included, runs a fresh check. A check in a separate prerequisite job does not count: a re-run of the publish job reuses the result of each job that it does not re-run ([re-run workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). Each write step runs only when the check step succeeded in the same attempt: the check step has the `id` `release-check`, the `if:` of each write step includes `steps.release-check.outcome == 'success'` and no other status function (`always()`, `failure()`, `cancelled()`, or `!cancelled()`), and neither the check nor any later step up to the write sets `continue-on-error`. An `if:` without a status function also gets the default `success()`, and a status function in it replaces that default ([status check functions](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)). `outcome` is the result before `continue-on-error` is applied, and a skipped check has the outcome `skipped` ([`steps` context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context)). If you cannot enforce that for every path, keep the gate unfiltered. How to enforce it is outside this reference. The step reads only the push runs of the dedicated [full-suite workflow](#full-suite-workflow); the release step reads their result and runs no tests. The job that runs the step needs at least `contents: read` for the branch lookup and `actions: read` for the run list ([permissions per endpoint](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)); a publish job that needs `contents: write` keeps it, because write includes read, and a job that declares permissions sets each one that it omits to `none` ([`permissions`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)). `<release commit>` is the full SHA of the commit that the job publishes; an empty or unresolved value stops the step before any query, and the step tests the whole value, so a value with a second line also stops it. `gh api` fills `{owner}` and `{repo}` from `GH_REPO` ([`gh api`](https://cli.github.com/manual/gh_api)), the branch endpoint returns the tip as `commit.sha` ([Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)), and `gh run list` returns `headSha`, `status`, and `conclusion`, so the step also checks that the run belongs to the commit that it asked for ([`gh run list`](https://cli.github.com/manual/gh_run_list)):
+
+```yaml
+      - id: release-check # the last step before the publish write, in each job that publishes
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", SHA: "<release commit>" }
+        run: |
+          test -n "$SHA" # an empty release commit stops the attempt before any query
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "the release commit is not a full commit SHA" >&2; exit 1; } # the whole value: a ref, an unresolved value, or a second line fails; the message never prints it
+          head=$(gh api "repos/{owner}/{repo}/branches/main" --jq .commit.sha) # the branch tip that this attempt samples
+          for c in "$SHA" "$head"; do # the release commit, then the branch tip
+            r=$(gh run list --workflow full-suite.yml --branch main --event push --commit "$c" --limit 1 --json headSha,status,conclusion --jq '.[0] // {} | "\(.headSha // "none") \(.status // "missing") \(.conclusion)"')
+            test "$r" = "$c completed success" || { echo "the latest push full run on main for $c: $r" >&2; exit 1; }
+          done
+          again=$(gh api "repos/{owner}/{repo}/branches/main" --jq .commit.sha) # the tip after the run lookups
+          test "$again" = "$head" || { echo "main moved from $head to $again during the check" >&2; exit 1; }
+      - if: steps.release-check.outcome == 'success' # each write step: this condition and no other status function
+        run: <publish command> # the first write of the release
+```
+
+The guarantee is sampled. Each publish attempt, a re-run included, checks the release commit and the branch tip that it samples: a failed, pending, or missing result for either blocks the writes of that attempt, and so does a tip that moves during the check. The check says nothing about a commit that it does not read.
+
+### Mode scan
+
+The script of the gitlink step, for Bash 3.2 or later. Exit 0 lets the affected selection run; any other status, a failed diff or a parent that is not the event's included, selects the unfiltered command:
+
+```bash
+#!/usr/bin/env bash
+# .github/scripts/mode-scan.sh; needs BASE_SHA and HEAD_SHA from the pull request event
+set -eo pipefail
+p1=$(git rev-parse --verify HEAD^1) # a failed lookup exits here, before any comparison
+p2=$(git rev-parse --verify HEAD^2) # a checkout without a second parent exits here
+test "$p1" = "$BASE_SHA" # parent 1 is the base of the event
+test "$p2" = "$HEAD_SHA" # parent 2 is the head of the event
+d=$(git diff --raw --no-renames --ignore-submodules=none HEAD^1 HEAD)
+n=$(awk '$1 == ":160000" || $2 == "160000" { n++ } END { print n + 0 }' <<<"$d")
+test "$n" = 0
+```
+
+## Split a growing repository into projects
+
+Affected selection needs explicit project boundaries. Without them, split the repository first:
+
+- Make each area a workspace package (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) with its own `package.json`, tests, and test task.
+- Name each dependency between areas in the depending `package.json` (`"workspace:*"` with pnpm; with npm, the version range of the package, because npm rejects the `workspace:` protocol), so the graph has the edge. An import without an edge stays outside the selection: the canaries of a shared dependency find a missing edge that they plant, and an unfiltered full run catches a failure in a suite that the selector missed when it runs on a tree that still has that failure.
+- Keep each shared config in one root file that the tool lists as a global input.
+- Move one area at a time, and prove each move with check 2 of the [proof checklist](tests.md#proof-checklist), the passed, skipped, and todo counts of the unfiltered full suite, on the commit before the move and on the commit of the move.
+
 ## Changed-file test modes
 
 These modes give fast local feedback. Never use them in the required gate.
@@ -88,22 +279,25 @@ These modes give fast local feedback. Never use them in the required gate.
 
 A skip that hides a real change gives a false green. Test the selector like other code.
 
-- Warning: a job that `if:` skips reports "Success" to a required check. So a selector never feeds the required gate. The full gate has no skippable job.
+- Warning: a job that `if:` skips reports "Success" to a required check. So a selector never skips a job of the required gate; under the affected-only gate rule it selects work inside the job.
 - A selected run in a diagnostics workflow fails closed: when the selector fails, the run fails.
-- The full gate catches what the selector missed, so request it before each merge.
+- The full gate, or under the rule each unfiltered push or queue run of the dedicated [full-suite workflow](#full-suite-workflow), catches, in the tree that it tests, each failure that the selector missed and a test of the full suite detects. A tree without such a run is not checked this way; the release check reads only push runs and blocks a SHA without a passing push run of its own.
 
 Add a canary check for the selector. Run it by hand, or as a test in the full gate:
 
-1. For each required suite, pick a file whose change must select that suite.
+1. For each required suite, pick a file whose change must select that suite. For each shared dependency, pick a file whose change must select the suite of every dependent area. With type-aware lint, that change must also select the lint task of every dependent area.
 2. Make a throwaway commit that changes that file.
-3. Read the selection for that commit into a variable, with the list or dry-run command above.
-4. Fail the canary when the list command fails or when the suite is not in the selection.
+3. Read the selection for that commit into a variable, with the list or dry-run command above. For an affected-only required gate, use the gate's own task-level selector, settings, and commit range, with the planted change as one commit on the base. Nx: `NX_CLOUD_ULTRACACHE_MODE=off NX_LEGACY_AFFECTED=false pnpm exec nx affected -t <targets> --base=HEAD^1 --head=HEAD --graph=stdout` (task IDs under `.tasks.tasks`). Turborepo, at the gate's version and flags: `TURBO_SCM_BASE=HEAD^1 TURBO_SCM_HEAD=HEAD pnpm exec turbo run <tasks> --affected --dry=json`, with only the tasks that have a command: `jq -r '.tasks[] | select(.command != "<NONEXISTENT>") | .taskId'`. Turborepo lists a task of a package without that script with the command `<NONEXISTENT>`, and such a task runs nothing.
+4. Fail the canary when the list command fails or a suite that the change must select is missing.
+5. Prove the canary itself: in a throwaway commit, remove the script of one required task. The canary must fail.
 
 Warning: do not pipe the list command into `grep -q` inside a test. Under `pipefail`, the list command can die of SIGPIPE and flip the result.
 
 ```bash
 selection=$(<list command>) || { echo "the selector failed" >&2; exit 2; }   # one name per line
-grep -qxF -- '<suite>' <<<"$selection" || { echo "<suite> is not selected" >&2; exit 1; }
+for suite in <suite>...; do   # every suite that the planted change must select
+  grep -qxF -- "$suite" <<<"$selection" || { echo "$suite is not selected" >&2; exit 1; }
+done
 ```
 
 ## Pre-push hooks
@@ -122,7 +316,7 @@ Hooks never replace the full gate:
 - A check of changed files misses breakage in the files that import them. So the type check runs on the whole project.
 
 ```yaml
-# lefthook.yml: fast checks before a push. Use the project's own tools. The full gate runs every check again.
+# lefthook.yml: fast checks before a push. Use the project's own tools. The full gate, or under an affected-only gate each unfiltered push run of its full-suite workflow, repeats a hook check on the tree that it tests only when its command runs that check: add format, lint, and type check to that command.
 pre-push:
   parallel: true
   commands:
@@ -135,7 +329,7 @@ pre-push:
     types:
       run: bun x --no-install tsc --noEmit   # whole project: a changed file can break its importers
     tests:
-      run: bun x --no-install vitest run --changed origin/main   # import graph only; the gate runs the full suite
+      run: bun x --no-install vitest run --changed origin/main   # import graph only; the full gate or the full-suite workflow runs the full suite
 ```
 
 ## Sources
@@ -144,6 +338,7 @@ pre-push:
 - Nx: https://nx.dev/docs/features/ci-features/affected
 - Turborepo: https://turborepo.com/docs/reference/run
 - pnpm: https://pnpm.io/filtering, https://pnpm.io/cli/list
+- Affected gate: https://nx.dev/docs/reference/inputs, https://turborepo.com/docs/reference/configuration, https://github.com/vercel/turborepo/pull/15007, https://bazel.build/concepts/build-files, https://git-scm.com/docs/git-diff, https://cli.github.com/manual/gh_run_list
 - Changed-file modes: https://vitest.dev/guide/recipes/affected-tests, https://vitest.dev/guide/cli#since-last-run, https://vitest.dev/config/changed, https://vitest.dev/config/forcereruntriggers, https://vitest.dev/config/experimental#experimental-recorddependencies, https://bun.com/docs/test, https://jestjs.io/docs/cli, https://playwright.dev/docs/test-cli
 - Required checks: https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks, https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions
 - Hooks: https://lefthook.dev/configuration/run, https://lefthook.dev/configuration/parallel, https://typicode.github.io/husky/how-to.html, https://pre-commit.com/, https://git-scm.com/docs/git-push, https://git-scm.com/docs/githooks
