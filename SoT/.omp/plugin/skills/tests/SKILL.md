@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "0cc416bb6d78d1cec496835d267e20e26c6350794af7b6334f0233d5ddddfaba"
+  content_hash: "e2085ee30ed9265b751cae2a87de76a74042ee14796551f10f36ef817075f894"
 ---
 
 # Tests

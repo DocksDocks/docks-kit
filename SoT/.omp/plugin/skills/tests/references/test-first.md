@@ -35,7 +35,7 @@ These run in order. Each phase has an explicit yield point — do not silently s
 ### Phase 1 — Spec (write tests, no implementation)
 
 1. Confirm with the user the input/output pairs that define the feature. Push back on vague specs ("it should handle errors gracefully") until you have concrete examples.
-2. Write the tests. Use the project's existing test framework (check `package.json` / `Cargo.toml` / `pyproject.toml`). Each test meets the [test-purpose rule](test-purpose.md): name the defect that it catches, and put the input and output pairs of one behavior in one data provider.
+2. Write the tests. Use the project's existing test framework (check `package.json` / `Cargo.toml` / `pyproject.toml`). Each test meets the [test-purpose rule](test-purpose.md); this guide does not restate it.
 3. **Do not write any production code yet.** If you find yourself adding a function stub "just so the test compiles," stop — the project may already have a stub or the test should test through public API.
 4. Imports in the test file may reference types/functions that don't exist yet. That's expected; it produces the failing baseline.
 

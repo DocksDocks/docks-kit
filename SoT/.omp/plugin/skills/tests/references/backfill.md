@@ -1,7 +1,7 @@
 # Backfill
 
 <constraint>
-Each generated test must exercise REAL behavior. A test that only verifies the calls of an internal mock (`expect(mockFn).toHaveBeenCalledWith(...)` on a mocked dependency) is a false-positive — it stays green even when the production code is broken. Every test needs at least one assertion against a value, an effect, or a callback argument that the code under test produced: an assertion on the arguments that the code passes to a callback that the caller supplies checks real behavior ([test-purpose.md](test-purpose.md)).
+What a test must assert, and which tests go, is defined once in [test-purpose.md](test-purpose.md). Apply that rule to each generated test; this guide does not restate it.
 </constraint>
 
 <constraint>
@@ -86,18 +86,18 @@ Verify every import path resolves (`Glob` or read the source) BEFORE filling in 
 
 ### Step 4 — Implementation pass (fill assertions)
 
-Now write the setup → act → assert per test. Use the inventory from Step 2 as the spec. A case of a behavior that a test already checks is a row of that test's data provider, not a new test ([test-purpose.md](test-purpose.md)). For every test, make sure:
+Now write the setup → act → assert per test. Use the inventory from Step 2 as the spec. For every test, make sure:
 
-- The assertion is on a value the code under test PRODUCED, not on whether an internal mock was called; the arguments that the code passes to a callback that the caller supplies are such a value
+- The test meets the rule in [test-purpose.md](test-purpose.md)
 - Mock return values match the real function's actual return shape (read the source if unsure — don't guess)
 - Async tests use the framework's async pattern (`await`, `.resolves`/`.rejects`, `tokio::test`, `pytest-asyncio`, `done` callback) — never mix patterns in one test
 - Cleanup happens (close files, reset mocks, restore env vars) — usually `afterEach` / `beforeEach` / `t.Cleanup` / pytest fixture teardown
 
-### Step 5 — Pre-run verification (catch false positives BEFORE running)
+### Step 5 — Pre-run verification
 
 Read the test file you just wrote. For each test, ask:
 
-- **Would this test fail if the production code returned the wrong value?** If a test asserts `expect(result).toBeDefined()` and the function returns anything non-null, the test is too loose — tighten it.
+- **Would this test fail if the behavior that it names broke?** Check it against [test-purpose.md](test-purpose.md). For example, when the function returns a value, a test that asserts `expect(result).toBeDefined()` passes for any non-null result — tighten it.
 - **Would this test fail if a critical branch were removed?** If you mock the dependency that contains the branch, the test no longer covers that branch. Redesign — either don't mock, or add a separate test that exercises the real code path.
 - **Are mocks set up to match reality?** Read the real implementation of the mocked function. If your mock returns `{ data: [] }` but the real function returns `[]`, the test passes against the mock but breaks against reality.
 - **Spot-check 5+ file:line references** — every `import` path, every `vi.mock("...")` path, every `from "..."`. Run `Glob` or `Read` on each to confirm.
@@ -119,7 +119,7 @@ After the suite passes, do NOT report "tests added" yet. Run the post-verificati
 | Trap | Wrong fix | Right fix |
 |---|---|---|
 | Test passes against mocks, fails against reality | Mock returns whatever shape makes the test green | Read the real function's return type/value; mock returns the same shape |
-| Assertion only checks that an internal mock was called, not actual output | `expect(fetchMock).toHaveBeenCalledTimes(1)` and call it done | Add an assertion on the function's actual return value, or on the arguments that it passes to a callback that the caller supplies |
+| A test stays green when the behavior that it names breaks | Keep it because it passes | Apply [test-purpose.md](test-purpose.md): fix the assertion, or delete the test |
 | Test imports broken; every test fails with same error | Add `// @ts-ignore` to silence import errors | Verify import paths in the structure pass (Step 3); fix the path, not the type system |
 | Coverage thresholds set to 90% so you mock everything to get there | Mock all deps to skip uncovered branches | Cover the branches with real code paths; if you must mock, mock at the boundary, not deep |
 | Async test never awaits; passes "instantly" without exercising the code | `it("async thing", () => { thing(); })` returns synchronously | `it("async thing", async () => { const r = await thing(); expect(r).toBe(...); })` |
