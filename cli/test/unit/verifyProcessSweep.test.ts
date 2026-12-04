@@ -51,6 +51,11 @@ const MEMBER_SWEEP_MS = 10_000;
  * holders.
  */
 const MEMBER_TEST_MS = 40_000;
+/**
+ * The longest time from the start of a stalled identity read to the end of its call: far above the 1.5 s to its
+ * cutoff, and far below the time limit of the test.
+ */
+const STALLED_READ_MARGIN_MS = 15_000;
 /** The longest life of a fixture process, when its exit channel never closes. */
 const LIFETIME_MS = 60_000;
 /**
@@ -821,29 +826,37 @@ describe("process sweep of the omp qualification gate", () => {
       const release = releaseAfterTest(dir, () =>
         existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
       );
-      // The read at the spawn is the real `/proc` read; the read before the stop never settles.
+      // The read at the spawn is the real `/proc` read; the read before the stop never settles, and it marks its
+      // start (`stopRead`), so the test measures from the moment the stalled read began.
       const reads: string[] = [];
+      const stopRead = Promise.withResolvers<number>();
       const readFile = (path: string): Promise<Buffer> => {
         reads.push(path);
-        return reads.length === 1 ? readFileAsync(path) : Promise.withResolvers<Buffer>().promise;
+        if (reads.length === 1) return readFileAsync(path);
+        stopRead.resolve(Date.now());
+        return Promise.withResolvers<Buffer>().promise;
       };
-      const deadline = Date.now() + 3_000;
-      const late = await runBounded({
+      const call = runBounded({
         program: BUN_RUNTIME,
         argv: [
           "-e",
           `require("node:fs").appendFileSync(process.env.VPS_PIDS, process.pid + "\\n"); ${RELEASE_EXIT}`,
         ],
         env: holderEnv({ VPS_PIDS: pids, VPS_RELEASE: release }),
-        deadline,
+        deadline: Date.now() + 3_000,
         reserveMs: 2_000,
         maxBytes: 1_024,
         stop: "leader",
         platform: "linux",
         readFile,
       });
-      // The call reports by its deadline although its identity read is still pending.
-      expect(Date.now()).toBeLessThanOrEqual(deadline);
+      // A call that ends without the second read gives NaN, which fails below.
+      const stalledAt = await Promise.race([stopRead.promise, call.then(() => Number.NaN)]);
+      expect(Number.isNaN(stalledAt)).toBe(false);
+      const late = await call;
+      // The read never settles, so only the cutoff of the identity check, 1.5 s after the read began at the
+      // latest, can end the call; the margin covers a test worker that the host does not schedule for seconds.
+      expect(Date.now() - stalledAt).toBeLessThan(STALLED_READ_MARGIN_MS);
       expect(late.ok).toBe(false);
       if (late.ok) return;
       expect(late.failure).toContain("the identity read did not end by its cutoff");

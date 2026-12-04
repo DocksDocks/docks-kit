@@ -174,17 +174,21 @@ export function sameFolder(a: string, b: string, stat: FolderStat = statSync): b
 }
 
 /**
- * Whether `path` exists, by `lstat`: `absent` only when the lookup fails with `ENOENT`, `present` when it succeeds,
- * and `unconfirmed` for any other failure (such as `EACCES` on a parent folder, with its error code) or for a lookup
- * that does not settle by its cutoff (`late`), so a path that cannot be looked up never counts as removed.
+ * Whether `path` exists, by `lstat`: `absent` only when the lookup fails with `ENOENT`, `present` when it succeeds
+ * (with whether it is a directory, not a link to one), and `unconfirmed` for any other failure (such as `EACCES` on a
+ * parent folder, with its error code) or for a lookup that does not settle by its cutoff (`late`), so a path that
+ * cannot be looked up never counts as removed.
  */
 export type PathState =
   | { readonly kind: "absent" }
-  | { readonly kind: "present" }
+  | { readonly kind: "present"; readonly directory: boolean }
   | { readonly kind: "unconfirmed"; readonly code: string; readonly late: boolean };
 
 /** The reason of a lookup that did not settle by its cutoff. */
 export const LATE_LOOKUP = "the lookup did not end by its cutoff";
+
+/** The longest wait for the check of a folder that a `scratch new` call printed (`folderProblem`). */
+export const FOLDER_CHECK_MS = 5_000;
 
 /**
  * The state of `path` by an asynchronous `lstat` that races `cutoff` (a `Date.now()` value). A lookup that cannot
@@ -194,14 +198,15 @@ export const LATE_LOOKUP = "the lookup did not end by its cutoff";
 export function pathState(
   path: string,
   cutoff: number,
-  lstat: (path: string) => Promise<unknown> = lstatAsync,
+  lstat: (path: string) => Promise<{ isDirectory(): boolean }> = lstatAsync,
 ): Promise<PathState> {
   const late: PathState = { kind: "unconfirmed", code: LATE_LOOKUP, late: true };
   if (Date.now() >= cutoff) return Promise.resolve(late);
   const { promise, resolve } = Promise.withResolvers<PathState>();
   const timer = setTimeout(() => resolve(late), cutoff - Date.now());
   void lstat(path).then(
-    () => resolve(Date.now() <= cutoff ? { kind: "present" } : late),
+    (stat) =>
+      resolve(Date.now() <= cutoff ? { kind: "present", directory: stat.isDirectory() } : late),
     (error: unknown) => {
       const code =
         error instanceof Error && "code" in error && typeof error.code === "string"
@@ -218,4 +223,16 @@ export function pathState(
   );
   void promise.then(() => clearTimeout(timer));
   return promise;
+}
+
+/**
+ * The problem of `path` as the folder that a `scratch new` call printed, or undefined when an `lstat` that settles
+ * by `cutoff` shows a directory (not a link). The settle of the call only records the path for the cleanup; this
+ * bounded check decides whether the folder can be used.
+ */
+export async function folderProblem(path: string, cutoff: number): Promise<string | undefined> {
+  const state = await pathState(path, cutoff);
+  if (state.kind === "absent") return `${path} does not exist`;
+  if (state.kind === "unconfirmed") return `${path} cannot be looked up (${state.code})`;
+  return state.directory ? undefined : `${path} is not a directory`;
 }

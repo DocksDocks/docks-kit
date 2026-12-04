@@ -829,6 +829,10 @@ describe.skipIf(WINDOWS)(
      * A copy of the checkout whose qualifier has the smoke deadline and grace time of `times` and, when `times.modes`
      * is given, only those smoke modes, and the V6 driver `driver`, or the real driver when `driver` is undefined.
      * With `times.registryPause`, the qualifier of the copy pauses before each registry folder (`registryPause`).
+     * With `times.rootsProbe`, the copy of `scratch.ts` appends the script path of its process (`process.argv[1]`)
+     * to that file each time `allowedRemovalRoots` starts, so a test sees which process looked up the removal roots.
+     * With `times.stallLookup`, the copy of `smokeFolders.ts` gives `pathState` a lookup that never settles for a
+     * path that holds `fragment`, in the process whose script path ends with `program`, once the file `marker` exists.
      */
     function smokeCopy(
       times: {
@@ -836,6 +840,12 @@ describe.skipIf(WINDOWS)(
         grace?: string;
         modes?: readonly string[];
         registryPause?: string;
+        rootsProbe?: string;
+        stallLookup?: {
+          readonly program: string;
+          readonly marker: string;
+          readonly fragment: string;
+        };
       },
       driver?: readonly string[],
     ): string {
@@ -865,8 +875,31 @@ describe.skipIf(WINDOWS)(
         expect(qualifier).toMatch(pattern);
         qualifier = qualifier.replace(pattern, (header) => `${header}${pause}`);
       }
+      const replaced: Record<string, string> = { "cli/scripts/omp-qualify.ts": qualifier };
+      if (times.rootsProbe !== undefined) {
+        const file = "cli/src/engine-native/scratch.ts";
+        const source = readFileSync(join(REPO_DIR, file), "utf8");
+        const pattern =
+          /export const allowedRemovalRoots = Effect\.fnUntraced\(function\* \(input: \{[^}]*\}\) \{\n/;
+        expect(source).toMatch(pattern);
+        const probe = `  require("node:fs").appendFileSync(${JSON.stringify(times.rootsProbe)}, \`\${process.argv[1]}\\n\`);\n`;
+        replaced[file] = source.replace(pattern, (header) => `${header}${probe}`);
+      }
+      if (times.stallLookup !== undefined) {
+        const { program, marker, fragment } = times.stallLookup;
+        const file = ".agents/skills/verify/scripts/smokeFolders.ts";
+        const source = readFileSync(join(REPO_DIR, file), "utf8");
+        const pattern = /export function pathState\([\s\S]*?\): Promise<PathState> \{\n/;
+        expect(source).toMatch(pattern);
+        const stall = [
+          `  if (process.argv[1]?.endsWith(${JSON.stringify(program)}) && require("node:fs").existsSync(${JSON.stringify(marker)}) && path.includes(${JSON.stringify(fragment)}))`,
+          "    lstat = () => Promise.withResolvers<never>().promise;",
+          "",
+        ].join("\n");
+        replaced[file] = source.replace(pattern, (header) => `${header}${stall}`);
+      }
       return checkoutCopy({
-        "cli/scripts/omp-qualify.ts": qualifier,
+        ...replaced,
         ...(driver === undefined
           ? {}
           : { ".agents/skills/verify/scripts/omp-smoke.ts": [...driver, ""].join("\n") }),
@@ -2064,7 +2097,8 @@ describe.skipIf(WINDOWS)(
       });
 
       // The signal comes at the start of the registry step of the first mode (a pause of the qualifier copy that
-      // waits for a release file in a private folder of the test). The step then reads nothing and makes no
+      // waits for a release file in a private folder of the test). The step then reads nothing: the qualifier never
+      // starts the lookup of the removal roots (a probe in the copy of `scratch.ts` records each start) and makes no
       // registry folder, neither the snapshot launcher call nor the driver starts, and the scratch folder of the mode
       // goes through the release.
       const pausedCalls = join(root, "interrupted-registry-launcher.txt");
@@ -2083,8 +2117,9 @@ describe.skipIf(WINDOWS)(
             : [],
         );
       const registriesBefore = new Set(registryEntries());
+      const rootsProbe = join(root, "interrupted-registry-roots.txt");
       const pausedCopy = smokeCopy(
-        { deadline: "60_000", registryPause: pauseDir },
+        { deadline: "60_000", registryPause: pauseDir, rootsProbe },
         stubDriver(pausedRecords),
       );
       wrapLauncher(pausedCopy, [`printf '%s\\n' "$*" >> ${shellQuote(pausedCalls)}`]);
@@ -2112,6 +2147,11 @@ describe.skipIf(WINDOWS)(
         "omp-smoke",
       ]);
       expect(registryEntries().filter((path) => !registriesBefore.has(path))).toEqual([]);
+      // The launcher runs of the copy start the lookup too, which shows the probe works; the qualifier never did.
+      expect(fileLines(rootsProbe).length).toBeGreaterThan(0);
+      expect(fileLines(rootsProbe).filter((script) => script.endsWith("omp-qualify.ts"))).toEqual(
+        [],
+      );
       expect(pausedRemoved.filter((path) => existsSync(path))).toEqual([]);
       expect(parseJson(readFileSync(pausedReport, "utf8"))).toMatchObject({
         exitCode: 130,
@@ -2126,6 +2166,178 @@ describe.skipIf(WINDOWS)(
           },
         },
       });
+    });
+
+    /**
+     * Launcher wrapper lines that make the folder of each `scratch new <label>` of `labels` with the real launcher of
+     * `copy`, remove it again, and print its path: the call exits 0, but the folder is gone when the caller resumes.
+     */
+    function goneFolderLines(copy: string, labels: readonly string[]): string[] {
+      const real = shellQuote(join(copy, "docks-kit.real"));
+      const cases = labels.map((label) => `"scratch new ${label}"`).join("|");
+      return [
+        `case "$1 $2 $3" in ${cases})`,
+        `  out=$(${real} "$@") || exit $?`,
+        `  rmdir "$(printf '%s\\n' "$out" | tail -n 1)"`,
+        `  printf '%s\\n' "$out"`,
+        "  exit 0 ;;",
+        "esac",
+      ];
+    }
+
+    /** The `dkt-` entries of the temporary root `tmp` and of the kit scratch root. */
+    function registryFolders(tmp: string): string[] {
+      return [tmp, join(home, ".cache", "docks-kit", "scratch")].flatMap((dir) =>
+        existsSync(dir)
+          ? readdirSync(dir)
+              .filter((name) => name.startsWith("dkt-"))
+              .map((name) => join(dir, name))
+          : [],
+      );
+    }
+
+    it("makes no home and no registry folder when a printed scratch folder is gone before provisioning resumes", () => {
+      const tmp = realpathSync(mkdtempSync(join(temporary, "gone-scratch-")));
+      const calls = join(root, "gone-scratch-launcher.txt");
+      const records = join(root, "gone-scratch-records.txt");
+      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
+      wrapLauncher(copy, [
+        `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
+        ...goneFolderLines(copy, ["omp-qualify-config", "omp-smoke"]),
+      ]);
+      const before = new Set(registryFolders(tmp));
+      const run = qualify(stubOmp({}), ["--checks", "config,smoke", "--no-talk"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        env: { TMPDIR: tmp },
+      });
+      expectSummary(run, "INVALID config", 1);
+      expectSummary(run, "INVALID smoke", 1);
+      // The home of the config check is not set up: the bounded check of the printed folder fails first.
+      expect(JSON.stringify(check(run, "config"))).toContain("does not exist");
+      const modes = smokeModes(run).filter((mode) => mode["status"] !== "unavailable");
+      expect(modes.length).toBeGreaterThan(0);
+      for (const mode of modes) {
+        expect(mode["status"]).toBe("invalid");
+        expect(JSON.stringify(mode["provision"])).toContain("does not exist");
+      }
+      // No mode made a registry folder or started its driver, and no folder was left to remove but the version home.
+      expect(registryFolders(tmp).filter((path) => !before.has(path))).toEqual([]);
+      expect(existsSync(records)).toBe(false);
+      const removals = fileLines(calls).filter((call) => call.startsWith("scratch remove "));
+      expect(
+        removals.map((call) =>
+          basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""),
+        ),
+      ).toEqual(["omp-qualify-version"]);
+    });
+
+    it("stops the standalone V6 driver before its registry folder when its printed scratch folder is gone", () => {
+      const tmp = realpathSync(mkdtempSync(join(temporary, "gone-standalone-")));
+      const copy = checkoutCopy({});
+      wrapLauncher(copy, goneFolderLines(copy, ["omp-smoke"]));
+      const result = spawnSync(
+        BUN_RUNTIME,
+        [
+          join(copy, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
+          "hooks",
+          "--repo",
+          copy,
+          "--omp",
+          stubOmp({}),
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HOME: home, TMPDIR: tmp },
+          timeout: CASE_TIMEOUT_MS,
+        },
+      );
+      expect(result.stdout).toMatch(
+        /^FAIL .*the scratch folder cannot be used: .* does not exist$/m,
+      );
+      expect(result.status).not.toBe(0);
+      expect(registryFolders(tmp)).toEqual([]);
+    });
+
+    it("starts no further removal of a release when the lookup before its first removal stalls", () => {
+      const calls = join(root, "stalled-release-launcher.txt");
+      const marker = join(root, "stalled-release-marker");
+      let kept: string[] = [];
+      removeAfterTest(() => kept);
+      // Once the plugin snapshot fails, the mode releases its scratch and registry folders; the lookup of the
+      // scratch folder in the qualifier then never settles.
+      const copy = smokeCopy(
+        {
+          deadline: "60_000",
+          modes: ["load"],
+          stallLookup: { program: "omp-qualify.ts", marker, fragment: `${sep}omp-smoke-` },
+        },
+        stubDriver(join(root, "stalled-release-records.txt")),
+      );
+      wrapLauncher(copy, [
+        `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
+        `if [ "$1 $2 $3" = "scratch new omp-qualify-plugin" ]; then : > ${shellQuote(marker)}; exit 1; fi`,
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const [load] = smokeModes(run);
+      const release = load?.["release"];
+      const problems = Array.isArray(release) ? release.filter(isObject) : [];
+      kept = problems.flatMap((problem) =>
+        typeof problem["folder"] === "string" ? [problem["folder"]] : [],
+      );
+      expect(kept.map((path) => basename(path).replace(/-[^-]+$/, ""))).toEqual([
+        "omp-smoke",
+        "dkt",
+      ]);
+      expect(problems.map((problem) => problem["kept"])).toEqual([
+        "the folder cannot be looked up (the lookup did not end by its cutoff)",
+        "an earlier lookup of the release did not end in time",
+      ]);
+      // Neither folder of the mode reached the launcher, and both stay.
+      const removals = fileLines(calls).filter((call) => call.startsWith("scratch remove "));
+      expect(removals.filter((call) => kept.some((path) => call.endsWith(path)))).toEqual([]);
+      expect(kept.filter(existsSync)).toEqual(kept);
+    });
+
+    it("starts no removal of the registry folder when the lookup after the scratch removal of the V6 driver stalls", () => {
+      const records = join(root, "stalled-driver-omp.txt");
+      const calls = join(root, "stalled-driver-launcher.txt");
+      const folders = (): string[] => [
+        ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
+      ];
+      removeAfterTest(folders);
+      // The real V6 driver in the load mode; once omp ran, its lookup of the scratch folder never settles.
+      const copy = smokeCopy({
+        modes: ["load"],
+        stallLookup: { program: "omp-smoke.ts", marker: records, fragment: `${sep}omp-smoke-` },
+      });
+      wrapLauncher(copy, [`printf '%s\\n' "$*" >> ${shellQuote(calls)}`]);
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const [load] = smokeModes(run);
+      expect(load?.["exit"]).toBe(3);
+      const recorded = recordedFolders(records)[0];
+      expect(recorded).toBeDefined();
+      if (recorded === undefined) return;
+      const stdout = String(load?.["stdout"] ?? "");
+      expect(stdout).toContain(
+        `cleanup: unconfirmed ${recorded.scratch}: the folder cannot be looked up (the lookup did not end by its cutoff)\n`,
+      );
+      expect(stdout).toContain(
+        `cleanup: retained ${recorded.registry}: the removal of ${recorded.scratch} did not complete\n`,
+      );
+      expect(stdout).toContain(
+        `FAIL registry-removed: the registry folder ${recorded.registry} is not confirmed gone`,
+      );
+      // The scratch removal ran; the registry removal never started, and the registry folder stays.
+      const removals = fileLines(calls).filter((call) => call.startsWith("scratch remove "));
+      expect(removals).toContain(`scratch remove ${recorded.scratch}`);
+      expect(removals).not.toContain(`scratch remove ${recorded.registry}`);
+      expect(existsSync(recorded.registry)).toBe(true);
     });
   },
 );

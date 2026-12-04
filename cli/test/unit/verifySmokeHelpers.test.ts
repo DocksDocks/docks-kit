@@ -167,7 +167,10 @@ describe("registry roots of the omp qualification gate", () => {
     expect(state).toEqual({ kind: "unconfirmed", code: LATE_LOOKUP, late: true });
     expect(existsSync(kept)).toBe(true);
     // A lookup that settles in time decides: present, or absent only on ENOENT.
-    expect(await pathState(kept, Date.now() + 10_000)).toEqual({ kind: "present" });
+    expect(await pathState(kept, Date.now() + 10_000)).toEqual({
+      kind: "present",
+      directory: true,
+    });
     expect(await pathState(join(base, "gone"), Date.now() + 10_000)).toEqual({ kind: "absent" });
   });
 });

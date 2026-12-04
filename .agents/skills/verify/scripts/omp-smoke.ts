@@ -82,7 +82,7 @@ import {
   stoppedUnitProblem,
   sweepRun,
 } from "./processSweep.ts";
-import { pathState, sameFolder } from "./smokeFolders.ts";
+import { FOLDER_CHECK_MS, folderProblem, pathState, sameFolder } from "./smokeFolders.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -569,10 +569,14 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
   return { stopped: stoppedUnits, daemon: daemon || stoppedUnits > 0 };
 }
 
-/** The lines of the cleanup, and whether it removed each folder of the run. */
+/**
+ * The lines of the cleanup, whether it removed each folder of the run, and each folder whose removal it confirmed in
+ * its slot (`removed`), which `registry-removed` reads without a second lookup.
+ */
 interface CleanupReport {
   readonly lines: string[];
   readonly complete: boolean;
+  readonly removed: readonly string[];
 }
 
 /**
@@ -671,6 +675,7 @@ async function cleanup(): Promise<CleanupReport> {
     );
   let blocked = problems.length === 0 ? undefined : problems.join("; ");
   let complete = true;
+  const removedFolders: string[] = [];
   const budget = started + CLEANUP_BUDGET_MS;
   for (const [index, folder] of folders.entries()) {
     if (blocked !== undefined) {
@@ -691,6 +696,7 @@ async function cleanup(): Promise<CleanupReport> {
     const state = await pathState(folder, slotEnd);
     if (removed.ok && removed.code === 0 && state.kind === "absent") {
       lines.push(`cleanup: removed ${folder}`);
+      removedFolders.push(folder);
       if (folder === scratch) scratch = null;
       if (folder === talkDir) talkDir = null;
       continue;
@@ -718,7 +724,7 @@ async function cleanup(): Promise<CleanupReport> {
     lines.push(`cleanup: incomplete: ${problems.join("; ")}`);
     complete = false;
   }
-  return { lines, complete };
+  return { lines, complete, removed: removedFolders };
 }
 
 /** The one cleanup of the run: the normal end and a signal both wait for it, and no second cleanup starts. */
@@ -820,27 +826,30 @@ function callFailure(result: BoundedResult): string {
 /**
  * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
  * `<repo>/docks-kit scratch new` (`shortCall`). A folder whose path the launcher printed is the scratch folder of the
- * run when the call settles, before the smoke or the cleanup handles a failed, late, or stopped call.
+ * run when the call settles, before the smoke or the cleanup handles a failed, late, or stopped call. Either folder
+ * is used only after a bounded lookup (`folderProblem`, `FOLDER_CHECK_MS`) shows a directory while the run goes on;
+ * otherwise the setup fails before the private registry folder is made, and the cleanup handles the recorded folder.
  */
 async function createScratch(): Promise<string> {
   assertRunning();
-  if (provided !== undefined) {
-    if (!existsSync(provided.scratch))
-      throw new Error(`the scratch folder ${provided.scratch} does not exist`);
-    return provided.scratch;
+  let printed: string | undefined = provided?.scratch;
+  if (printed === undefined) {
+    const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL], {}, (settled) => {
+      const path = settled.stdout.trim().split("\n").pop();
+      // The printed path is recorded without a lookup, so the settle of the call, which the cleanup waits for, reads
+      // no metadata.
+      if (path && isAbsolute(path)) {
+        scratch = path;
+        printed = path;
+      }
+    });
+    if (!result.ok || result.code !== 0 || printed === undefined)
+      throw new Error(`${launcher} scratch new ${callFailure(result)}`);
+    assertRunning();
   }
-  let printed: string | undefined;
-  const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL], {}, (settled) => {
-    const path = settled.stdout.trim().split("\n").pop();
-    // The printed path is recorded without a lookup, so the settle of the call, which the cleanup waits for, reads
-    // no metadata; a path that does not exist fails the setup and the removal of the cleanup.
-    if (path && isAbsolute(path)) {
-      scratch = path;
-      printed = path;
-    }
-  });
-  if (!result.ok || result.code !== 0 || printed === undefined)
-    throw new Error(`${launcher} scratch new ${callFailure(result)}`);
+  const problem = await folderProblem(printed, Date.now() + FOLDER_CHECK_MS);
+  assertRunning();
+  if (problem !== undefined) throw new Error(`the scratch folder cannot be used: ${problem}`);
   return printed;
 }
 
@@ -5067,15 +5076,15 @@ try {
             ? await talkUiMode()
             : await smoke();
   for (const line of outcome.lines) console.log(line);
-  // The registry folder lies outside the scratch folder, so the check runs after the cleanup.
+  // The registry folder lies outside the scratch folder, so the check runs after the cleanup. It reads the removal
+  // that the cleanup confirmed in the slot of the folder and starts no second lookup after the budget.
   const cleaned = await reportCleanup();
-  // The lookup gets one removal slot; one that does not settle by then leaves the folder not confirmed gone.
   const kept =
     outcome.registry === null
       ? "no registry folder was made"
-      : (await pathState(outcome.registry, Date.now() + REMOVAL_SLOT_MS)).kind !== "absent"
-        ? `the registry folder ${outcome.registry} is not confirmed gone`
-        : "";
+      : cleaned.removed.includes(outcome.registry)
+        ? ""
+        : `the registry folder ${outcome.registry} is not confirmed gone`;
   console.log(checkLine("registry-removed", kept));
   const failed =
     kept !== "" ||

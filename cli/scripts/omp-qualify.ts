@@ -95,7 +95,12 @@ import {
   stopLeader,
   sweepRun,
 } from "../../.agents/skills/verify/scripts/processSweep.ts";
-import { makeRegistryFolder, pathState } from "../../.agents/skills/verify/scripts/smokeFolders.ts";
+import {
+  FOLDER_CHECK_MS,
+  folderProblem,
+  makeRegistryFolder,
+  pathState,
+} from "../../.agents/skills/verify/scripts/smokeFolders.ts";
 
 // One absolute temporary root for the whole run: the V6 driver and each launcher run get it as TMPDIR, also when the
 // caller gave a relative one, which a program with another working folder would resolve elsewhere. omp in a
@@ -651,9 +656,10 @@ function launcherCall(
  * Makes one folder with `./docks-kit scratch new <label>` (`launcherCall`). The folder goes into `shutdown.folders`
  * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call; when the call
  * is held, the folder goes into `shutdown.held` too. The printed absolute path is taken without a lookup, so the
- * settle of the call, which an interruption waits for, reads no metadata; a release confirms later whether it
- * exists. Returns the folder that the launcher printed, if any, and the failure of the launcher, if any; a held call
- * is a failure.
+ * settle of the call, which an interruption waits for, reads no metadata. The folder counts as made only after a
+ * bounded lookup in the main flow (`folderProblem`, `FOLDER_CHECK_MS`) shows a directory, and only while the run is
+ * not interrupted; otherwise the result is a failure and the caller releases the folder. Returns the folder that the
+ * launcher printed, if any, and the failure, if any; a held call is a failure.
  */
 async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
   let folder: string | undefined;
@@ -669,11 +675,17 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
       if (call.held) hold(path, `the launcher call that made it is held: ${call.reason}`);
     }
   });
+  if (folder === undefined || !created.ok || created.code !== 0 || held)
+    return { ...(folder === undefined ? {} : { folder }), failure: launcherFailure(created) };
+  const problem = shutdown.cancelled
+    ? "the run was interrupted before the folder was checked"
+    : ((await folderProblem(folder, Date.now() + FOLDER_CHECK_MS)) ??
+      (shutdown.cancelled ? "the run was interrupted while the folder was checked" : undefined));
+  if (problem === undefined) return { folder };
+  const record = launcherFailure(created);
   return {
-    ...(folder === undefined ? {} : { folder }),
-    ...(folder !== undefined && created.ok && created.code === 0 && !held
-      ? {}
-      : { failure: launcherFailure(created) }),
+    folder,
+    failure: { ...record, stderr: `${record.stderr}the printed folder cannot be used: ${problem}` },
   };
 }
 
