@@ -50,6 +50,7 @@ const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
   "GIT_LITERAL_PATHSPECS",
   "GIT_CONFIG_PARAMETERS",
   "GIT_CONFIG_COUNT",
+  "GIT_GRAFT_FILE",
 ];
 
 // A private HOME and XDG_CONFIG_HOME for every fixture process, so no user config or attribute file of the caller
@@ -1038,11 +1039,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         git(repo, "config", "--unset", key);
       }
       expect(existsSync(marker), "no call contacts the remote").toBe(false);
-      // A graft of the checkout makes the head a child of the default-branch tip, which the branch never merged. The
-      // checkout then reports the tip as an ancestor, but the isolated repository reads no graft and refuses.
-      const graft = join(root, "graft");
-      mkdirSync(graft);
-      git(graft, "init", "-q", "-b", "main");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A graft of the checkout makes the head a child of the default-branch tip, which the branch never merged. The
+  // checkout then reports the tip as an ancestor, but the isolated repository reads no graft and refuses. Only this
+  // case depends on a git that still reads info/grafts.
+  it(
+    "a graft of the checkout cannot make the isolated ancestry check pass",
+    (context) => {
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
+      const { repo: graft, env } = newRepo();
       put(graft, "a.txt", "base\n");
       git(graft, "add", "-A");
       git(graft, "commit", "-q", "-m", "base");
@@ -1131,7 +1139,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
       // A failed fetch stops the first block, also when an earlier fetch left a base tip that still resolves.
       git(fixture.repo, "branch", "-f", "trunk", fixture.base);
-      const fetched = sh(fixture.repo, firstBlock, fixture.env);
+      // The block runs under pipefail too: the helper probe expects the usage status 2 of source-snapshot.
+      const fetched = sh(fixture.repo, `set -o pipefail\n${firstBlock}`, fixture.env);
       expect(fetched.status, fetched.stderr).toBe(0);
       git(fixture.repo, "config", "remote.origin.url", join(fixture.root, "missing-remote"));
       const unfetched = sh(fixture.repo, firstBlock, fixture.env);

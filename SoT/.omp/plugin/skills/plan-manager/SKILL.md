@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "adc736a9f8e278890e5df18953767468a29210b590ff56e4695904a50202d37e"
+  content_hash: "6bb220b6f72aa2490e15e805f50fcc2ed7696a4343bf73790037271cdec669ec"
 ---
 
 # Plan Manager
@@ -221,8 +221,10 @@ case ${version#git version } in
 esac &&
   scratch=$(git rev-parse --path-format=absolute --git-path docks-review) &&
   mkdir -p "$scratch" && chmod 700 "$scratch" &&
-  { (cd "$scratch" && test "$(docks-kit plan quote-path probe)" = probe &&
-      docks-kit plan source-snapshot 2>&1 | grep -qF 'usage: docks-kit plan source-snapshot') ||
+  { (cd "$scratch" &&
+      probe=$(docks-kit plan quote-path probe) && test "$probe" = probe &&
+      { usage=$(docks-kit plan source-snapshot 2>&1); test "$?" = 2; } &&
+      case $usage in *'usage: docks-kit plan source-snapshot <commit> <folder>'*) ;; *) false ;; esac) ||
     { echo "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.9 or later" >&2; false; }; } &&
   { git fetch origin <default> &&
       head=$(git rev-parse HEAD) &&

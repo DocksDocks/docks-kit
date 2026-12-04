@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "d5f9df8a8317a84ad04f5b024900bb876dfe915a700a175e4a13a57c9ebc0d6e"
+  content_hash: "767b8e04bc2963e356d4dd18edf31ad28ae287b7904f7c542d6bac4c487d3a7d"
 ---
 
 # Ultra-yolo
@@ -118,8 +118,11 @@ with evidence against the finding itself, never because fixes failed.
    that the run creates gets its Startup post under the parent Grant check.
    An adopted `code=pass` counts as done only as the contract's Code pass
    says: with the `Landing:` line for the current reviewed head and the
-   round's `Reviewed head:` line with that head and a base tip. When a record
-   is missing, dispatch a fresh round on the current head.
+   round's `Reviewed head:` line with that head and a base tip. When that
+   `Reviewed head:` line names the current head and a base tip but the
+   `Landing:` line is missing, resume that round: apply the contract's Code
+   pass, which posts the `Landing:` line. Dispatch a fresh round on the current
+   head only when that `Reviewed head:` line is missing or names another head.
 
 ## Grant events
 
