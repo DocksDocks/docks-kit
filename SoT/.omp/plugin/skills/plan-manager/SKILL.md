@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "d03c12b1a247330958a8a2bd647fbcb2fd9336925f1cad7d830678d57dd2f50a"
+  content_hash: "08209691d850710aa1b711fa17f206c0e721cdb959f0a28d2ccb72f018417f69"
 ---
 
 # Plan Manager
@@ -159,12 +159,12 @@ so no setting of the checkout, of the user, or of the system can change what
 the reviewer sees. The first block checks that git is 2.45 or later before any
 other git command, then checks that the docks-kit on `PATH` has
 `plan source-snapshot` and `plan quote-path` (docks-kit 0.33.9 or later, the
-first release with both; phase 6 needs them). Then it runs in the checkout,
-because it needs the refs and the remote of the checkout: it fetches, and it
+first release with both; phase 6 needs them). Then, in the checkout (its refs,
+remote, and git directory), it finds the review scratch directory, fetches, and
 resolves the reviewed head and the base tip as full object IDs, with
-replacement objects off. The second block reads two facts of the checkout, its
-object format and its object folder, to set up the isolated repository. From
-then on, the merge base, the ancestry check, and every read that builds a
+replacement objects off. The second block reads the checkout's object format
+and object folder to set up the isolated repository. From then on, the merge
+base, the ancestry check, and every git and `docks-kit plan` read that builds a
 review artifact run in the isolated repository, from those object IDs, so no
 `info/grafts` file, shallow file, commit-graph file, or replace ref of the
 checkout can change the commit graph. Only the final head check before the

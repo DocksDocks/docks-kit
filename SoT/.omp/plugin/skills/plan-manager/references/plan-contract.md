@@ -443,10 +443,11 @@ an isolated review repository, a new bare repository that reads the objects of
 the checkout through `objects/info/alternates`, with an empty environment that
 turns off system, user, and repository settings, attribute files, grafts,
 replacement objects, pathspec magic, and lazy fetches, as the `plan-manager`
-skill (phase 6) says. The git version check runs first. The fetch and the
-resolution of the head and the base tip to object IDs run in the checkout,
-because they need its refs and remote; so do the reads of the checkout's
-object format and object folder that set up the isolated repository, and the
+skill (phase 6) says. The git version check runs first. The lookup of the
+review scratch directory, the fetch, and the resolution of the head and the
+base tip to object IDs run in the checkout, because they need its git
+directory, refs, and remote; so do the reads of the checkout's object format
+and object folder that set up the isolated repository, and the
 final check, right before the dispatch, that the checkout head is still the
 reviewed head. The merge base, the ancestry check, and each git command and
 `docks-kit plan` helper that builds a review artifact run in the isolated
