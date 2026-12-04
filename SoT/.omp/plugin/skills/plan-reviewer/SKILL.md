@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "1f966bbb7b12426e5a37ef3a225a6d029599f9b9a9ca7e7f56f50b5fdab8b1b3"
+  content_hash: "7427fed0ec8482bc4e9916272788d432e3b6e7535fcb1018b40c303244d2bfaa"
 ---
 
 # Plan Reviewer
@@ -97,7 +97,7 @@ A finding qualifies only when all of these hold:
 
 List every qualifying finding in one pass. Do not stop at the first finding.
 There is no limit on the number of findings. An empty review is a valid
-result: a plan that achieves its Goal and whose Research holds passes.
+result. The verdict table below decides the verdict.
 
 ## Evidence
 

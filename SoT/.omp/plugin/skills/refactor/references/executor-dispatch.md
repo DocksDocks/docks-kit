@@ -48,7 +48,8 @@ Check all before dispatching:
   section of the plan contract says, for a fresh export of the plan made right
   before the dispatch. Otherwise follow Plan pass: resume that round or run a
   fresh plan-review round, as it says, and dispatch only after plan review is
-  done.
+  done. Record `<digest>`, the `sha256sum` of that export file, the file whose
+  path `docks-kit plan export <n>` prints.
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
   of the Steps `Files` cells.
@@ -67,12 +68,14 @@ executor (for example, a cheaper one), they set that key before the dispatch.
 The subagent gets no conversation history and no `AGENTS.md`, so the item must
 contain:
 
-1. The canonical plan issue reference (`<owner>/<repo>#<n>`), the union of its Steps
-   `Files` cells, and the Steps `Id` values the executor must complete. The
-   executor first runs `docks-kit plan show <n>` and checks that the issue URL
-   at the end of its first output line names `<owner>/<repo>`, and stops
-   otherwise. Then it reads the record with `docks-kit plan show <n> --body`;
-   do not inline a second copy.
+1. The canonical plan issue reference (`<owner>/<repo>#<n>`), `<digest>`, the
+   union of its Steps `Files` cells, and the Steps `Id` values the executor must
+   complete. The executor first runs `docks-kit plan show <n>` and checks that
+   the issue URL at the end of its first output line names `<owner>/<repo>`, and
+   stops otherwise. Then it runs `docks-kit plan export <n>`, checks that the
+   `sha256sum` of the file whose path the command prints equals `<digest>`, and
+   stops otherwise, because a changed body did not pass review. It reads the
+   plan only from that file; do not inline a second copy.
 2. An executor preamble: *before the first edit, read the root `AGENTS.md` and
    every `AGENTS.md` in a directory on the path to each file in the Steps
    `Files` union; follow the plan step by step; run every verification command

@@ -443,15 +443,17 @@ none. There is no body verdict fallback.
 A plan pass derives as `repair` unless each finding record above the manager
 response, fenced lines too, starts with `[LOW]` and a kind other than
 `security_risk`, and, when the comment holds a finding record, its first line
-names round 3 or later as `Plan review round <k>`. The helper reads each line
-through emphasis, code marks, quote markers, and list markers, and reads the
-rating and the kind only from the start of the line. A finding record is a line
-that starts with `[`, with `goal_fit`, `research_gap`, or `security_risk`, or
-with `critical:`, `high:`, `medium:`, `low:`, or `severity:`, in any case. A
-record that does not start with `[CRITICAL]`, `[HIGH]`, `[MEDIUM]`, or `[LOW]`
-and then a kind reads as `repair`. So a wrong pass costs a round and never ends
-plan review early. `show <n>` reports the reviewer's verdict; Plan pass decides
-whether a plan pass completes.
+names round 3 or later as `Plan review round <k>`, with a whole round number.
+The helper reads each line through emphasis, code marks, and quote and list
+markers in any nesting order, and reads the rating and the kind only from the
+start of the line. A kind is a whole token: white space, `:`, or the line end
+follows it. A finding record is a line that starts with `[`, with `goal_fit`,
+`research_gap`, or `security_risk`, or with `critical:`, `high:`, `medium:`,
+`low:`, or `severity:`, in any case. A record that does not start with
+`[CRITICAL]`, `[HIGH]`, `[MEDIUM]`, or `[LOW]` and then a kind reads as
+`repair`. So a wrong pass costs a round and never ends plan review early.
+`show <n>` reports the verdict that the helper derives, so a reviewer `pass`
+can read as `plan=repair`; Plan pass decides whether a plan pass completes.
 
 ### Repairs
 
@@ -663,8 +665,11 @@ others, and no known defect escaped.
 Create at most one follow-up issue for each review loop, plan or code, and only
 for a pass that ends the loop: a code pass that lands or a plan pass that
 completes. Create it right before the pass response. `<phase>` is `plan` or
-`code`, `<k>` is the round of that pass, and the title is exactly
-`Follow-up review findings (#<n>, <phase> round <k>)`:
+`code`. `<s>` is the first round of the review loop: round 1, or the first
+round after the latest earlier pass of that phase whose trusted pass response
+holds its `Plan pass:` or `Landing:` line. Every round of one loop has the same
+`<s>`, and the title is exactly
+`Follow-up review findings (#<n>, <phase> review from round <s>)`:
 
 1. On a resume, find the trusted comment that holds the manager response to
    the round of the pass: its author is the sole assignee of the issue, as the
@@ -672,28 +677,36 @@ completes. Create it right before the pass response. `<phase>` is `plan` or
    reuse the URL and create nothing. A comment by any other author is no
    record, also when its text looks the same. A failed read of the comments
    proves nothing: create nothing, and read again or stop.
-2. Then look for an earlier attempt. List every issue of the plan repository
-   that the acting login created:
+2. Then look for an earlier attempt of the loop, also one that an earlier
+   round of the loop left. List every issue of the plan repository that the
+   acting login created:
    `gh api --paginate 'repos/<owner>/<repo>/issues?creator=<login>&state=all&per_page=100'`.
    An entry without a `pull_request` field whose title is exactly the title
-   above is an earlier attempt: post the pass response with the URL of the
-   oldest one, and create nothing. A failed read proves nothing: create
-   nothing, and read again or stop.
+   above is an earlier attempt: edit the body of the oldest one with
+   `gh issue edit <url> --repo <owner/repo> --body-file <file>` so that it
+   lists the open findings of the current pass, then post the pass response
+   with its URL, and create nothing. An earlier attempt is a filing record,
+   not review evidence: Plan pass and Code pass still decide whether the
+   current pass ends the loop. A failed read proves nothing: create nothing,
+   and read again or stop.
 3. Create the issue only after both reads succeed and find nothing. Then run
    the comment check, and create the issue only when it passes. Create it in
    the plan repository with `gh issue create --repo <owner/repo>` and the title
    above. The body links the plan issue and lists each finding with its round,
-   its locator, and its rating. In the next tool call, run the comment check
-   again and post the pass response with the line `Follow-up issue: <url>`.
+   its locator, and its rating. Then list the issues again as item 2 says.
+   When more than one issue has the title, as when another session of the
+   same login filed one at the same time, `<url>` is the URL of the oldest
+   one. In the next tool call, run the comment check again and post the pass
+   response with the line `Follow-up issue: <url>`.
 4. Close no issue. Item 2 finds an issue that a stop between the create and
    the post left. Before the in-session final report, read the
    cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
    timeline). In that report only, name each issue of the plan repository
-   whose title holds `(#<n>, <phase> round <k>)` and whose URL differs from
-   the recorded one, so that the user can check it. Ignore cross-references
-   from other repositories. Never name such an issue in the run summary or the
-   pull request body: the run summary is the pull request description, and
-   such an issue can be private.
+   whose title holds `(#<n>, <phase> review from round <s>)` and whose URL
+   differs from the recorded one, so that the user can check it. Ignore
+   cross-references from other repositories. Never name such an issue in the
+   run summary or the pull request body: the run summary is the pull request
+   description, and such an issue can be private.
 
 ## Helper commands and output
 

@@ -15,24 +15,40 @@ const MAX_OUTPUT = 256 * 1024 * 1024;
 const REVIEW = /^#{1,6}\s+(code|plan) review\b(.*)$/i;
 const FINDING =
   /^-\s+(?:\[(critical|high|medium|low|goal_fit|research_gap|security_risk)\]\s*|(goal_fit|research_gap|security_risk)\s*[-:]\s*)(.+)$/i;
-// A copy of `RATED_PLAN_FINDING`, `AFTER_KIND`, `PLAN_KINDS`, and `ratedPlanFinding` of cli/src/plan/reviews.ts, the
-// source: the provenance check of the draw covers only escapes.mjs and outcomes.mjs (`DRAW_CODE`), so the draw code
-// imports nothing else. A rated plan finding, `- [SEVERITY] <kind> - <rest>`: the severity and the kind read through
-// `*`, `_`, backticks, quote markers, and list markers; `rest` is the raw text after the prefix.
-const RATED_PLAN_FINDING =
-  /^\s*(?:>\s*)*(?:(?:[-+]|\d+[.)])\s+)?\[(critical|high|medium|low)\]\s*(goalfit|researchgap|securityrisk)\b/i;
-// After the kind: its closing marks, the separator, and the closing marks right after the separator that end a marked
-// prefix, as in `- **[LOW] goal_fit -** Goal`. A mark after white space opens the locator and stays, as in
+// A copy of `PLAN_KIND`, `RATED_PLAN_FINDING`, `BEFORE_RATING`, `KIND_SPAN`, `AFTER_KIND`, `PLAN_KINDS`, and
+// `ratedPlanFinding` of cli/src/plan/reviews.ts, the source: the provenance check of the draw covers only escapes.mjs
+// and outcomes.mjs (`DRAW_CODE`), so the draw code imports nothing else. A rated plan finding,
+// `- [SEVERITY] <kind> - <rest>`: the severity and the kind read through `*`, `_`, backticks, and quote and list
+// markers in any nesting order; a kind is a whole token; `rest` is the raw text after the prefix.
+const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
+const RATED_PLAN_FINDING = new RegExp(
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  'i',
+);
+// Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.
+const BEFORE_RATING = /^[\s>*_`+\-\d.)]*$/;
+// The prefix ends within the longest kind and the character after it, counted without white space after the `]`.
+const KIND_SPAN = 'securityrisk'.length + 1;
+// After the kind: its closing marks, the separator (`-`, an en or em dash, or `:`) with the marks around it, and the
+// closing marks right after the separator that end a marked prefix, as in `- **[LOW] goal_fit -** Goal` or
+// `` - [LOW] goal_fit `-` Goal ``. A mark after white space opens the locator and stays, as in
 // `` - [LOW] goal_fit - `_config.ts:9` ``.
-const AFTER_KIND = /^[*_`]*\s*(?:[-:](?:[*_`]+(?=\s))?\s*)?/;
+const AFTER_KIND = /^[*_`]*\s*(?:[*_`]*[-–—:](?:[*_`]+(?=\s))?\s*)?/;
 const PLAN_KINDS = { goalfit: 'goal_fit', researchgap: 'research_gap', securityrisk: 'security_risk' };
 function ratedPlanFinding(rawLine) {
+  const open = rawLine.indexOf('[');
+  if (open < 0 || !BEFORE_RATING.test(rawLine.slice(0, open))) return undefined;
+  const close = rawLine.indexOf(']', open);
+  if (close < 0) return undefined;
   const at = [];
   let plain = '';
-  for (let index = 0; index < rawLine.length; index += 1) {
-    if ('*_`'.includes(rawLine[index])) continue;
+  let kindChars = 0;
+  for (let index = 0; index < rawLine.length && kindChars < KIND_SPAN; index += 1) {
+    const char = rawLine[index];
+    if ('*_`'.includes(char)) continue;
     at.push(index);
-    plain += rawLine[index];
+    plain += char;
+    if (index > close && !/\s/.test(char)) kindChars += 1;
   }
   const match = RATED_PLAN_FINDING.exec(plain);
   if (!match) return undefined;
@@ -49,7 +65,9 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const normalized = (text) => text.toLowerCase().replaceAll('`', '').replace(/\s+/g, ' ').trim();
+// Matching reads finding text through code marks and `*` emphasis, so a bold report and its plain repeat match. The
+// frozen record keeps the raw text.
+const normalized = (text) => text.toLowerCase().replace(/[`*]/g, '').replace(/\s+/g, ' ').trim();
 
 // Canonical JSON, including its final newline, is the byte format of the frozen record and its hash.
 export function frozenJson(value) {
@@ -178,28 +196,22 @@ function reviewRounds(comments, cutoff) {
         });
         continue;
       }
-      // A rated plan finding gives its kind and its locator through the marks of its prefix.
-      const rated = ratedPlanFinding(line);
-      if (rated) {
-        block.findings.push({
-          text: line,
-          locator: rated.rest.split(/\s+-\s+/)[0].trim(),
-          category: rated.kind,
-          class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
-          source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
-        });
-        continue;
-      }
-      const finding = line.match(FINDING);
-      if (!finding) continue;
-      const rest = finding[3].replace(/^(?:Bug|Spec|Security|Performance|Maintainability)\s+-\s+/i, '');
-      block.findings.push({
+      // In a plan review, a rated plan finding gives its kind and its locator through the marks of its prefix.
+      const rated = block.kind.startsWith('plan') ? ratedPlanFinding(line) : undefined;
+      const finding = rated ? undefined : line.match(FINDING);
+      if (!rated && !finding) continue;
+      const rest = rated
+        ? rated.rest
+        : finding[3].replace(/^(?:Bug|Spec|Security|Performance|Maintainability)\s+-\s+/i, '');
+      const item = {
         text: line,
-        locator: rest.split(/\s+-\s+/)[0].trim(),
-        category: (finding[1] ?? finding[2]).toLowerCase(),
+        locator: rest.split(rated ? /\s+[-–—]\s+/ : /\s+-\s+/)[0].trim(),
+        category: rated ? rated.kind : (finding[1] ?? finding[2]).toLowerCase(),
         class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
         source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
-      });
+      };
+      cores.set(item, normalized(rated ? rated.rest : finding[3]));
+      block.findings.push(item);
     }
   }
   return rounds;
@@ -239,10 +251,11 @@ function newFindings(round, earlier) {
   );
 }
 
-// The text of a finding without its list marker and its severity or kind tag. A rated plan finding and the same
-// finding in the old format share one core.
-const findingCore = (finding) =>
-  normalized(ratedPlanFinding(finding.text)?.rest ?? finding.text.match(FINDING)?.[3] ?? finding.text);
+// The text of each finding without its list marker and its severity or kind tag, its comparison key across rounds. A
+// rated plan finding and the same finding in the old format share one core. `reviewRounds` computes each core once
+// and keeps it out of the frozen record.
+const cores = new WeakMap();
+const findingCore = (finding) => cores.get(finding);
 
 // A later round confirms the fix of `finding` of `round`. In the format with Previous findings, a later round of the
 // same cycle marks it fixed or resolved. In the old format, a later old-format review no longer reports it: its text

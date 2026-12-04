@@ -9,12 +9,14 @@
   plan-review pass whose open findings all stay `LOW` after the manager's
   check completes plan review, and those findings go to one follow-up issue,
   as code review does. A `security_risk` finding, and a finding that a stated
-  requirement or an Acceptance proof depends on, keeps the plan in repair.
-  Each round records the sha256 of the export that it reviewed; a changed body
-  needs a new review, and the refactor executor checks the same.
-- Follow-up issues of plan and code review: before it creates one, the run
-  looks for an earlier issue with the same title, so a resumed run does not
-  create a second one.
+  requirement or an Acceptance proof depends on, keeps plan review from
+  completing. Each round records the sha256 of the export that it reviewed; a
+  body edit that the contract does not exempt needs a new review, and the
+  refactor executor checks the sha256 of the plan that it reads.
+- Follow-up issues of plan and code review: one issue per review loop, whose
+  title names the first round of the loop. Before it creates one, the run
+  looks for an earlier issue with the same title, also from an earlier round
+  of the loop, so a resumed run does not create a second one.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.

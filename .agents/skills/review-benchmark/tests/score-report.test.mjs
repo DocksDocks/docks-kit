@@ -216,20 +216,57 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '- **[LOW]** `research_gap` - Research (plan.md:10-14) - The cited interface was removed - cite the current interface.',
       '- [LOW] goal_fit - `_config.ts:9` - The default is wrong - fix it.',
       '- **[LOW] goal_fit -** Goal - The output is missing - add it.',
+      '- [HIGH] goal_fit – Steps s1 – The step is missing – add it.',
+      '- **[MEDIUM] research_gap** **-** Research - The claim is stale - update it.',
+      '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
+      '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
       '',
     ].join('\n'),
   );
+  // A code review that quotes a rated plan line gets no finding from it.
+  put(
+    ws,
+    'code-7/C3/run-2/blocks/text-and-safety.md',
+    '### Code review round 1, lens text-and-safety\n\nCode-review: pass\n\n> - [LOW] goal_fit - Goal - quoted - fix it.\n',
+  );
   const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
   assert.equal(findings.status, 0, findings.stderr);
+  const written = readJson(path.join(ws, 'findings.json')).findings;
   assert.deepEqual(
-    readJson(path.join(ws, 'findings.json'))
-      .findings.filter((finding) => finding.case === 'plan-3')
-      .map(({ type, severity, category, locator }) => ({ type, severity, category, locator })),
+    written
+      .filter((finding) => finding.case === 'plan-3')
+      .map(({ type, severity, category, locator, files }) => ({ type, severity, category, locator, files })),
     [
-      { type: 'plan', severity: 'LOW', category: 'research_gap', locator: 'Research (plan.md:10-14)' },
-      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: '`_config.ts:9`' },
-      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Goal' },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'research_gap',
+        locator: 'Research (plan.md:10-14)',
+        files: [{ file: 'plan.md', start: 10, end: 14 }],
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: '`_config.ts:9`',
+        files: [{ file: '_config.ts', start: 9, end: 9 }],
+      },
+      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Goal', files: [] },
+      { type: 'plan', severity: 'HIGH', category: 'goal_fit', locator: 'Steps s1', files: [] },
+      { type: 'plan', severity: 'MEDIUM', category: 'research_gap', locator: 'Research', files: [] },
+      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Steps s2', files: [] },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'src/a.ts:9**',
+        files: [{ file: 'src/a.ts', start: 9, end: 9 }],
+      },
     ],
+  );
+  assert.deepEqual(
+    written.filter((finding) => finding.id.startsWith('code-7/C3/run-2/text-and-safety#')),
+    [],
   );
 });
 test('pairs keep code pairs that share a file and always keep plan pairs and pairs without a file', () => {

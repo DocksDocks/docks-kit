@@ -371,7 +371,8 @@ function isFilePath(value) {
 export function parseLocator(locator) {
   const files = new Map();
   for (const raw of String(locator ?? '').split(/[\s,;()[\]]+/)) {
-    const token = raw.replace(/^[`'"<]+/, '').replace(/[`'".:>]+$/, '');
+    // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path.
+    const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
     if (!token || token.includes('://')) continue;
     const [, candidate, start, end] = LOCATION.exec(token);
     const file = normalizeFile(candidate);
@@ -398,10 +399,11 @@ function splitFields(text, separators) {
 
 // `- [SEVERITY] goal_fit|research_gap|security_risk - locator - defect - fix`, `- [SEVERITY] Category - locator - defect
 // - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
-// The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash.
-export function parseFindingLine(line) {
+// The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. Only a
+// plan block (`family`) reads the rated plan form, so a code review that quotes a plan finding gets no plan finding.
+export function parseFindingLine(line, family) {
   // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
-  const rated = ratedPlanFinding(line);
+  const rated = family === 'plan' ? ratedPlanFinding(line) : undefined;
   if (rated) {
     const fields = splitFields(rated.rest, 1);
     const [locator, text] = fields.length === 1 ? ['', fields[0]] : fields;
@@ -431,11 +433,11 @@ export function parseFindingLine(line) {
 }
 
 // Indented lines under a finding, such as a list of more instances of one defect class, belong to that finding.
-export function parseFindings(text) {
+export function parseFindings(text, family) {
   const findings = [];
   let current;
   for (const line of text.split(/\r?\n/)) {
-    const finding = parseFindingLine(line);
+    const finding = parseFindingLine(line, family);
     if (finding) {
       findings.push(finding);
       current = finding;
@@ -765,7 +767,10 @@ export function parseBlock(text, family, reviewer) {
   if (isBundledReviewer(reviewer)) return parseStructuredBlock(text, reviewer);
   const block = unwrapBlock(text);
   const review = parseReviewComment(block);
-  return { verdict: review?.kind === family ? review.verdict : 'unreadable', findings: parseFindings(block) };
+  return {
+    verdict: review?.kind === family ? review.verdict : 'unreadable',
+    findings: parseFindings(block, family),
+  };
 }
 
 export function roundVerdict(verdicts) {

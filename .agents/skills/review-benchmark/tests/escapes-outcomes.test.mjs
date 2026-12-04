@@ -334,28 +334,38 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports two rated findings through marks; round 3 repeats them in the old format, round 4 as plain rated
-  // lines, and round 5 passes.
+  // Round 2 reports three rated findings through marks, one in bold with en dashes; round 3 repeats them in the old
+  // format, round 4 as plain rated lines, and round 5 passes. A code review that quotes a rated plan line gets no
+  // finding from it.
   fixture.comments[20] = [
-    ...fixture.comments[20].filter((comment) => !comment.body.startsWith('### Plan review')),
+    ...fixture.comments[20]
+      .filter((comment) => !comment.body.startsWith('### Plan review'))
+      .map((comment) =>
+        comment.id === 205
+          ? { ...comment, body: `${comment.body}\n> - [LOW] goal_fit - src/dev.mjs:1 - QUOTED_PLAN - add it.` }
+          : comment,
+      ),
     review(211, 1, 'Plan-review: pass', 'None.'),
     review(
       212,
       2,
       '- **[LOW]** `goal_fit` - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- **[LOW] goal_fit -** Goal - WRAPPED_FINDING - add the missing step.',
+      '- **[LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.**',
     ),
     review(
       213,
       3,
       '- [goal_fit] `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [goal_fit] Goal - WRAPPED_FINDING - add the missing step.',
+      '- [goal_fit] Steps s2 – BOLD_FINDING – add it.',
     ),
     review(
       214,
       4,
       '- [LOW] goal_fit - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [LOW] goal_fit - Goal - WRAPPED_FINDING - add the missing step.',
+      '- [LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.',
     ),
     review(215, 5, 'Plan-review: pass', 'None.'),
   ];
@@ -376,9 +386,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
     { cwd: REPO_ROOT, encoding: 'utf8' },
   );
   assert.equal(draw.status, 0, draw.stderr);
+  const units = readJson(record).frozen.units.filter((unit) => unit.issue === 20);
   assert.deepEqual(
-    readJson(record)
-      .frozen.units.filter((unit) => unit.issue === 20 && unit.reviewer === 'plan')
+    units
+      .filter((unit) => unit.reviewer === 'plan')
       .map((unit) => [
         unit.missed_round,
         unit.findings.map((finding) => [finding.found_round, finding.category, finding.locator]),
@@ -389,9 +400,16 @@ test('escape draw command reads a marked rated plan finding as its first report 
         [
           [2, 'goal_fit', '`_config.ts:9`'],
           [2, 'goal_fit', 'Goal'],
+          [2, 'goal_fit', 'Steps s2'],
         ],
       ],
     ],
+  );
+  assert.deepEqual(
+    units
+      .filter((unit) => unit.reviewer === 'code')
+      .map((unit) => [unit.missed_round, unit.findings.map((finding) => finding.locator)]),
+    [[1, ['src/dev.mjs:1']]],
   );
 });
 test('escape snapshot captures complete input and all plan comments once, with cutoff and script commit', () => {

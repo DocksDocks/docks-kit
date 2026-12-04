@@ -484,10 +484,14 @@ describe("plan reviews", () => {
         pass,
       ],
       [round("### Plan review round 1", "None."), pass],
+      // Quote and list markers in any nesting order still show a LOW finding (code round 1).
+      [round("### Plan review round 3", low.replace("- ", "- > ")), pass],
       // Before round 3, or without a round, a LOW finding keeps the plan in repair.
       [round("### Plan review round 2", low), repair],
       [round("### Plan review", low), repair],
       [round("## Plan review (round 3)", low), repair],
+      // A round number is whole, so round 3.5 names no round (code round 1).
+      [round("### Plan review round 3.5", low), repair],
       // A rating other than LOW, or a security_risk kind, keeps the plan in repair.
       ...["MEDIUM", "HIGH", "CRITICAL"].map((rating): ReviewCase => [
         round("### Plan review round 3", low.replace("[LOW]", `[${rating}]`)),
@@ -507,6 +511,25 @@ describe("plan reviews", () => {
         repair,
       ],
       [round("### Plan review round 3", low, "Severity: low"), repair],
+      // A kind is a whole token, so a longer word that starts with a kind keeps the plan in repair (code round 1).
+      [round("### Plan review round 3", low.replace("research_gap", "research_gap-extra")), repair],
+      // A blocking finding in a quote inside a list item still counts (code round 1).
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "- > [HIGH] security_risk - Steps s1 - the token reaches the log - Redact it.",
+        ),
+        repair,
+      ],
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "1. > - [MEDIUM] goal_fit - Steps s1 - no step - Add one.",
+        ),
+        repair,
+      ],
       [
         round(
           "### Plan review round 3",

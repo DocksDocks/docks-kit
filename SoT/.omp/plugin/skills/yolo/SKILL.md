@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "a2c65ae206814d6271e84ff1907b5ef3c3a76b410a0075065e34964a07f86d71"
+  content_hash: "e8094f31a0cacfe7209dc66345e4399f4dfd50d09376e80e4234ab606f21cdaa"
 ---
 
 # Yolo
@@ -105,11 +105,13 @@ To adopt a plan:
    another login owns the plan, stop and report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then get a plan pass that covers the current parent body: when
-   plan review is not done (the contract's Plan pass), run Research and Plan
-   review on the parent; when, after `plan=pass`, step 2 replaced a delegation
-   line or step 4 changed the parent, run the re-review round that the step
-   names, and wait for its pass. The earlier pass does not cover the edited
-   body.
+   plan review is not done (the contract's Plan pass), follow Plan pass: resume
+   the round whose pass response is missing, or run a fresh plan-review round
+   when its review evidence is missing, invalid, or stale. Run Research first
+   only when `show <n>` does not read planned or ongoing. When, after
+   `plan=pass`, step 2 replaced a delegation line or step 4 changed the parent,
+   run the re-review round that the step names, and wait for its pass. The
+   earlier pass does not cover the edited body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
