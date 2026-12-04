@@ -21,11 +21,15 @@ against the commit it was written at.
 
 | Artifact | Class | Anchor form |
 |---|---|---|
-| Every AGENTS.md node, every SKILL.md and `references/` file, knowledge-bundle concepts, README-style docs a skill writes into a user repo | **durable** | rules B and C; bare `path:NN` forbidden unless the path is fictional (teaching example) |
+| Every AGENTS.md node, every SKILL.md and `references/` file, knowledge-bundle concepts, README-style docs a skill writes into a user repo | **durable** | rules B and C; bare `path:NN` forbidden unless the path is fictional (teaching example) and has no `.` or `..` part |
 | Plan issues (every section, including `## Research`), review/security/refactor findings, pipeline working notes, incident notes, release evidence, dated audit records | **point-in-time** (EXEMPT) | `file:line` REQUIRED (precision at creation is the job) |
 
 The test: *will anyone read this after the cited code has changed?* Yes → durable.
 A fenced code block that teaches a BAD example is exempt inside a durable doc.
+The exemption does not cover line anchors: a `path:NN` whose path has a `.` or `..` part, or
+names a file, is a live line anchor inside or outside a fence. The anchor scan of the
+Self-check block reads fenced text too, and the repository gate does the same for the files
+it covers.
 
 ## B. One fact, one home
 
@@ -54,7 +58,7 @@ GOOD — (in api/AGENTS.md) Lint and release commands: `AGENTS.md` (root) owns t
 
 NEVER write in a durable doc:
 
-- a line number (`file.ts:42`), even if it is accurate today;
+- a line number or a line range (`file.ts:42`, a `lines` range in `metadata.source_files`), even if it is accurate today;
 - a live version, count, size, score, or date that changes when code changes ("9 tabs",
   "floor 14" as a bare number without its source, "v2.3");
 - "currently", "as of today", "now has", "recently";
@@ -131,17 +135,29 @@ Pointers here name concepts, not coordinates — if a path or symbol moved, trus
 
 ## Self-check (inline, no tooling required)
 
-Before shipping a durable doc, scan it. A `path:NN` whose path exists is a live line anchor;
-a fictional example path is fine. Time words flag point-in-time phrasing:
+Before shipping a durable doc, run the block below from the repository root with the doc path as its argument (`bash -c "$block" _ <doc.md>`). It refuses a doc whose path has a symbolic link in any component and scans nothing then. A `path:NN` whose path has a `.` or `..` part, or names a file from the root or from the folder of the doc, is a live line anchor;
+a fictional example path without a `.` or `..` part is fine. Time words flag point-in-time phrasing:
 
 ```bash
-grep -nE '[A-Za-z0-9_./-]+\.[a-z]{1,5}:[0-9]+' <doc.md> | while read -r hit; do
-  p=$(echo "$hit" | grep -oE '[A-Za-z0-9_./-]+\.[a-z]{1,5}:[0-9]+' | head -1 | cut -d: -f1)
-  [ -e "$p" ] && echo "live line anchor (convert to durable grammar): $hit"
+f="$1"; x="${f%/}"; case "$f" in */*) d="${f%/*}" ;; *) d=. ;; esac
+while :; do
+  if [ -L "$x" ]; then echo "refused: $x is a symbolic link; skill folders hold regular files only"; exit 1; fi
+  case "$x" in */*) x="${x%/*}" ;; *) break ;; esac
+  if [ -z "$x" ]; then break; fi
 done
-grep -niE '\b(currently|as of|now has|recently)\b' <doc.md>   # rewrite each hit (rule C)
+LC_ALL=C grep -anoE '[A-Za-z0-9_./-]+:[0-9]+' < "$f" | while IFS=: read -r n p l; do
+  case "/$p/" in
+    */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" ;;
+    *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l"; fi ;;
+  esac
+done
+grep -niE '\b(currently|as of|now has|recently)\b' < "$f"   # rewrite each hit (rule C)
 ```
+
+To run the block, save it to a file such as `anchor-check.sh`, load it with
+`block=$(cat anchor-check.sh)`, and pass the doc path as one quoted argument:
+`bash -c "$block" _ 'docs/guide.md'`. The `<doc.md>` above names that argument; it is not shell syntax.
 
 Then read each number, version, and list in the doc: it needs a `verify:` cue, a rule that
 produces it, an owning file it points to, or a check that compares it with disk. Leave
-fictional teaching paths (`src/api/users.ts:87`) alone — they do not resolve and cannot drift.
+fictional teaching paths without a `.` or `..` part (`src/api/users.ts:87`) alone — they do not resolve and cannot drift.

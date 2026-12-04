@@ -5,38 +5,22 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: cli/src/engine-native/ompSync.ts
-      lines: "1-147"
-    - path: cli/src/engine-native/ompFileDeploy.ts
-      lines: "1-126"
-    - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-413"
-    - path: cli/src/engine-native/ompKitPlugin.ts
-      lines: "1-158"
-    - path: cli/src/engine-native/ompRemovals.ts
-      lines: "1-460"
-    - path: cli/src/engine-native/failures.ts
-      lines: "1-19"
-    - path: cli/src/engine-native/ompPaths.ts
-      lines: "1-128"
-    - path: cli/src/engine-native/ompYaml.ts
-      lines: "1-255"
-    - path: cli/src/engine-native/home.ts
-      lines: "1-15"
-    - path: cli/src/engine-native/kitDb.ts
-      lines: "1-177"
-    - path: cli/src/commands/root.ts
-      lines: "1-150"
-    - path: cli/src/engine-native/syncDispatch.ts
-      lines: "1-215"
-    - path: cli/src/engine-native/atomicWrite.ts
-      lines: "1-123"
-    - path: cli/src/engine-native/ompFastMode.ts
-      lines: "1-63"
-    - path: cli/src/engine-native/ompChild.ts
-      lines: "1-35"
-    - path: cli/src/engine-native/fileText.ts
-      lines: "1-65"
+    - cli/src/engine-native/ompSync.ts
+    - cli/src/engine-native/ompFileDeploy.ts
+    - cli/src/engine-native/ompPlugins.ts
+    - cli/src/engine-native/ompKitPlugin.ts
+    - cli/src/engine-native/ompRemovals.ts
+    - cli/src/engine-native/failures.ts
+    - cli/src/engine-native/ompPaths.ts
+    - cli/src/engine-native/ompYaml.ts
+    - cli/src/engine-native/home.ts
+    - cli/src/engine-native/kitDb.ts
+    - cli/src/commands/root.ts
+    - cli/src/engine-native/syncDispatch.ts
+    - cli/src/engine-native/atomicWrite.ts
+    - cli/src/engine-native/ompFastMode.ts
+    - cli/src/engine-native/ompChild.ts
+    - cli/src/engine-native/fileText.ts
   updated: "2026-12-02"
 ---
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-04 - docks-kit 0.33.10: skills cite source files by path, never by line number
+
+### Changed
+
+- `skill-maintenance`: the drift table finds a line-number citation; cite the
+  path and a named anchor instead. `metadata.source_files` lists paths only.
+- `write-skill` and `skill-agent-pipeline`: a line range in
+  `metadata.source_files` is an authoring trap. Each anchor self-check finds a
+  path with or without an extension, every anchor of a line, and a path that
+  resolves from the folder of the checked file.
+
 ## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
 
 ### Fixed
