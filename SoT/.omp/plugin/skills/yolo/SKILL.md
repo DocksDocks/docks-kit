@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "e51649bbc004c4ba1f794545624167ba6dc338a58ddac01a3c84d6c2a81eb2aa"
+  content_hash: "6fc71a954cf39f8280db043ab9537ad965c32095ef00b1a0ce9ef45c8e712e88"
 ---
 
 # Yolo
@@ -73,9 +73,9 @@ practice.
 | Decide | Apply Existing plans and incomplete requests below. Otherwise the path is a new plan with Mode `plan-and-implement`. Ask nothing. | The run adopted a plan, or the goal fits in one sentence |
 | Draft | Skip when the run adopted a plan. Run the preflight, create the issue, and set up the linked branch, or for a parent create its children, as Draft below says | The run adopted a plan, or `show <n>` reads drafting and the branch is listed, or for a parent each child is listed |
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
-| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says: `plan=pass`, verified and current review evidence of that round, and its `Plan pass:` line. On adoption or recovery, follow Plan pass: a current `plan=pass` without that line resumes that round; missing, invalid, or stale evidence, or a new grant, starts a fresh round. A `Plan pass: item 3` needs its follow-up filing resolved (the contract's Follow-up issues); an unresolved one stops the run before any write |
+| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says: `plan=pass`, verified and current review evidence of that round, and its `Plan pass:` line. On adoption or recovery, follow Plan pass: a current `plan=pass` without that line resumes that round; missing, invalid, or stale evidence, or a new grant, starts a fresh round. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues decides; when it stops, the run stops |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round. A `Landing: Code pass item 4` needs its follow-up filing resolved (the contract's Follow-up issues); an unresolved one stops the run before any write |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says. On adoption or recovery, a raw `code=pass` without that pass continues Review loops at that round once the filing check of the contract's Follow-up issues passes; when it stops, the run stops |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -102,9 +102,9 @@ To adopt a plan:
 
 1. Run `show <n>`, and confirm the plan target as the contract's Plan target
    says. Adopt only an open plan. When the helper reports that
-   another login owns the plan, stop and report. When a pass response of the
-   plan holds an unresolved follow-up filing (the contract's Follow-up
-   issues), stop before any write and report. When the plan is a parent
+   another login owns the plan, stop and report. Then run the filing check of
+   the contract's Follow-up issues; when it stops, stop before any write and
+   report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then, after the edits of steps 2 and 4, get a plan pass that covers
    the current parent body: when plan review is not done (the contract's Plan

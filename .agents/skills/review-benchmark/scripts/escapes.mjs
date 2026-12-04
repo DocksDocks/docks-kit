@@ -67,21 +67,76 @@ const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // Matching reads finding text through code marks and `*` emphasis, so a bold report and its plain repeat match. The
 // reviewer output uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as
-// `research_gap`. A code span opens and closes with backtick runs of equal length, as in CommonMark, and keeps its text
-// as written, so `src/*/a.ts` and `src/**/a.ts`, or `a - b` and `a – b`, stay distinct. Outside code spans, a spaced
-// hyphen, en dash, or em dash between fields reads as one separator, so a repeat that changes only the separator glyph
-// matches. The frozen record keeps the raw text.
-const CODE_SPAN = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
-const plainText = (text) => text.replace(/[`*]+/g, '').replace(/\s+[-–—]\s+/g, ' - ');
+// `research_gap`. A code span keeps its text exactly, so `src/*/a.ts` and `src/**/a.ts`, `a - b` and `a – b`, `BUILD`
+// and `build`, or `a  b` and `a b` stay distinct. Only prose is lowercased, loses its `*` and backticks, reads a spaced
+// hyphen, en dash, or em dash between fields as one separator, and collapses its white space, so a repeat that changes
+// only the separator glyph or the case of prose matches. The frozen record keeps the raw text.
+
+// The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
+// before the run escapes its first tick. Each character is read once.
+function backtickRuns(text) {
+  const runs = [];
+  let slashes = 0;
+  for (let i = 0; i < text.length; ) {
+    if (text[i] !== '`') {
+      slashes = text[i] === '\\' ? slashes + 1 : 0;
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (text[end] === '`') end += 1;
+    runs.push({ start: i, length: end - i, escaped: slashes % 2 === 1 });
+    slashes = 0;
+    i = end;
+  }
+  return runs;
+}
+
+// The code spans of a line, as in CommonMark: a run opens a span with the ticks that no backslash escapes, and the next
+// run of the same length closes it; a backslash inside a span is literal. One pass over the runs, with one cursor into
+// the runs of each length, finds every span.
+function codeSpans(text) {
+  const runs = backtickRuns(text);
+  const byLength = new Map();
+  runs.forEach((run, index) => {
+    if (!byLength.has(run.length)) byLength.set(run.length, []);
+    byLength.get(run.length).push(index);
+  });
+  const cursors = new Map();
+  const spans = [];
+  for (let index = 0; index < runs.length; ) {
+    const run = runs[index];
+    const length = run.escaped ? run.length - 1 : run.length;
+    const closers = byLength.get(length) ?? [];
+    let cursor = cursors.get(length) ?? 0;
+    while (cursor < closers.length && closers[cursor] <= index) cursor += 1;
+    cursors.set(length, cursor);
+    if (length === 0 || cursor === closers.length) {
+      index += 1;
+      continue;
+    }
+    const close = runs[closers[cursor]];
+    const start = run.start + run.length - length;
+    spans.push({ start, end: close.start + close.length, text: text.slice(start + length, close.start) });
+    index = closers[cursor] + 1;
+  }
+  return spans;
+}
+
+const prose = (text) =>
+  text
+    .toLowerCase()
+    .replace(/[`*]+/g, '')
+    .replace(/\s+[-–—]\s+/g, ' - ')
+    .replace(/\s+/g, ' ');
 const normalized = (text) => {
-  const lower = text.toLowerCase();
   let out = '';
   let last = 0;
-  for (const span of lower.matchAll(CODE_SPAN)) {
-    out += plainText(lower.slice(last, span.index)) + span[2];
-    last = span.index + span[0].length;
+  for (const span of codeSpans(text)) {
+    out += prose(text.slice(last, span.start)) + span.text;
+    last = span.end;
   }
-  return (out + plainText(lower.slice(last))).replace(/\s+/g, ' ').trim();
+  return (out + prose(text.slice(last))).trim();
 };
 
 // Canonical JSON, including its final newline, is the byte format of the frozen record and its hash.

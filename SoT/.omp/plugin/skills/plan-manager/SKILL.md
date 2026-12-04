@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "735b0439c5123306d815a4e2b35e2cc367818ee021dedf1d777c3faa28d51dd5"
+  content_hash: "da43124029cf678db401776dd103388c391d24c2ab796b1d72e826dfa070339e"
 ---
 
 # Plan Manager
@@ -120,9 +120,9 @@ rating and the follow-up issue URL. Do not create a branch or pull request, or
 implement, without a new instruction.
 
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
-plan review done for verified and current review evidence. On a resume, an
-unresolved follow-up filing (the contract's Follow-up issues) stops the run
-before any write.
+plan review done for verified and current review evidence. On a resume, the
+filing check of the contract's Follow-up issues runs before any write; when it
+stops, the run stops.
 
 ### 5. Implement
 
@@ -268,10 +268,9 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`, and the trusted pass response of
-that round holds the `Landing:` line of the contract's Code pass for the
-current reviewed head, with its follow-up filing resolved for
-`Landing: Code pass item 4`; an unresolved one stops the run before any write.
+Done when: the contract's Code pass finds code review done for the current
+reviewed head. On a resume, the filing check of the contract's Follow-up
+issues runs before any write; when it stops, the run stops.
 
 ## Landing and reporting
 

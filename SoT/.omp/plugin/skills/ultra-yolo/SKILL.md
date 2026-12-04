@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-02"
-  content_hash: "5efd1d1bf3eb82f0fe672a4f9cfe3c6c1af836716d3742fadc518a0ab2d84a85"
+  updated: "2026-12-04"
+  content_hash: "1eaad3c225e5de40852b35b6fb470773211b3705209f4b848ff5498c9a0ad984"
 ---
 
 # Ultra-yolo
@@ -94,12 +94,11 @@ with evidence against the finding itself, never because fixes failed.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
-   sequence once: the Continuation eligibility rules, the Plan target check,
-   the Goal and Mode edit of yolo adoption step 2 with the ultra-yolo line,
-   the prior event from the `authority:` line, one grant post, and the Grant
-   check. A plan that Continuation skips gets no Goal edit and no post. For a
-   plan that the run creates, run the Goal, prior event, post, and Grant check
-   steps right after `new`.
+   sequence once, in its order: it runs the filing check of the contract's
+   Follow-up issues before the Goal edit and the grant post, and a stop there
+   stops the run before any write. A plan that Continuation skips gets no Goal
+   edit and no post. For a plan that the run creates, run the steps that
+   Startup names right after `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
 6. Make no delegated decision before every startup grant reads
@@ -109,9 +108,8 @@ with evidence against the finding itself, never because fixes failed.
    the step 3 event is the startup event. For a named parent, replace the
    child adoption of yolo adoption step 1 with the child selection of the
    contract's Continuation: make no Goal edit and no post on a child that it
-   does not select. An adopted `code=pass` counts as done only with the
-   `Landing:` line of the contract's Code pass for the current reviewed head,
-   as the yolo Run order says.
+   does not select. An adopted `code=pass` counts as done only when the
+   contract's Code pass finds code review done, as the yolo Run order says.
 
 ## Grant events
 

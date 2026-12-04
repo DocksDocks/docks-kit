@@ -628,14 +628,14 @@ an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, the trusted pass response to round `<k>` holds its `Plan pass:`
 line, and, for `Plan pass: item 3`, its filing is resolved (Follow-up issues).
-An unresolved filing stops the run before any write. A current `plan=pass`
-whose evidence is verified and current but whose pass response is missing
-resumes round `<k>`: apply Plan pass to it, and file its open findings as
-Follow-up issues says. A `repair` or `blocked` verdict
-keeps its route (review loop item 4). Dispatch a fresh plan-review round on the
-current export when that evidence is missing, invalid, or stale (no
-`Reviewed export:` line, no stored blob, or another body), or
-when a new grant needs a plan-review round (Ultra-yolo runs). A
+On an adoption or a recovery, run the filing check of Follow-up issues before
+any write; when it stops, stop. A current `plan=pass` whose evidence is
+verified and current but whose pass response is missing resumes round `<k>`
+only when that check passes: apply Plan pass to it. A `repair` or `blocked`
+verdict keeps its route (review loop item 4). Dispatch a fresh plan-review
+round on the current export when that evidence is missing, invalid, or stale
+(no `Reviewed export:` line, no stored blob, or another body), or when a new
+grant needs a plan-review round (Ultra-yolo runs). A
 `security_risk` finding never goes to a follow-up issue, because the helper
 reads a pass that holds one as `repair`.
 
@@ -683,10 +683,11 @@ reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round holds
 the `Landing:` line for the current reviewed head, and, for
-`Landing: Code pass item 4`, its filing is resolved (Follow-up issues). An
-unresolved filing stops the run before any write. A raw `code=pass`
-without that line continues the loop. Apply Code pass to that round only when
-that round reviewed the current head. When the head changed after that round,
+`Landing: Code pass item 4`, its filing is resolved (Follow-up issues). On an
+adoption or a recovery, run the filing check of Follow-up issues before any
+write; when it stops, stop. A raw `code=pass` without that line continues the
+loop once that check passes. Apply Code pass to that round only when that
+round reviewed the current head. When the head changed after that round,
 or the run cannot establish which head the round reviewed, dispatch a fresh
 round on the current head as Code-review rounds says.
 
@@ -700,48 +701,62 @@ Only a plan pass that completes under Plan pass item 3 (`Plan pass: item 3`)
 or a code pass that lands under Code pass item 4 (`Landing: Code pass item 4`)
 files a follow-up issue: one issue that lists its open findings. Every other
 pass files nothing and holds no `Follow-up issue:` line. The run decides only
-from its own trusted comments and the timeline of the plan issue; a trusted
-comment's author is the sole assignee as the comment check says. It never
-searches issues, never reads the body of another issue, and never edits,
-closes, or retitles an issue. The one-session rule (Status, ownership, and
-frozen state) keeps a second session from filing for the same pass.
+from its own trusted comments, the review blocks, and the timeline of the plan
+issue; a trusted comment's author is the sole assignee as the comment check
+says. It never searches issues, never reads the body of another issue, and
+never edits, closes, or retitles an issue. The one-session rule (Status,
+ownership, and frozen state) keeps a second session from filing for the same
+pass.
 
-1. Read the comment deletions of the plan issue, with `-f` for the owner and
-   the repository and `-F` for the issue number:
+A filing runs only in the session that posted the passing review block of the
+round, directly after Plan pass or Code pass decides that the pass files:
 
-   ```sh
-   gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on CommentDeletedEvent { createdAt } } } } } }'
-   ```
-
-   When the read fails, or it shows a deletion whose `createdAt` is later
-   than the round comment of the pass, post nothing, create nothing, stop,
-   and report the plan, so that the user can check whether an issue exists:
-   the deleted comment can be the pending response of an earlier attempt.
-2. Run the comment check, then post the pass response with the rating of each
+1. Run the comment check, then post the pass response with the rating of each
    open finding and the line `Follow-up issue: pending`. `gh issue comment`
    prints its URL; `<c>` is the number after `#issuecomment-`.
-3. Run the comment check again, then create the issue in the plan repository:
+2. Run the comment check again, then create the issue in the plan repository:
    `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
    where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
    body links the plan issue and lists each open finding with its round, its
    locator, and its rating.
-4. In the next tool call, run the comment check and post the receipt: a
+3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
    `gh issue create` printed, and whose second line is `For: <c>`.
 
 A filing is resolved when its trusted pending response, comment `<c>`, has a
 later trusted receipt whose second line is `For: <c>`; any other receipt is
 not its receipt. A pass response that itself holds `Follow-up issue: <url>`,
-as earlier docks-kit versions wrote it, is resolved too. A pass response with
-`Plan pass: item 3` or `Landing: Code pass item 4` and
-`Follow-up issue: pending` but no such receipt is unresolved: the run stopped
-between items 2 and 4. Every reader that treats such a pass as complete (Plan
-pass, Code pass, the yolo skill's phase table and adoption, the plan-manager
-phases, and Startup of Ultra-yolo runs) needs its filing resolved. On an
-unresolved filing, post nothing, create nothing, stop before any write, and
-report the plan, so that the user can check whether the issue exists. On a
-resolved filing, report its URL and create nothing. A pass of item 3 or 4
-whose pass response is missing starts at item 1. A failed read of the
+as earlier docks-kit versions wrote it, is resolved too.
+
+Filing check: every later reader runs it before its first write, and it
+decides for them whether a filing may have started. The later readers are a
+resume, an adoption, Startup of Ultra-yolo runs before its Goal write and
+grant post, the landing replay of a plan's dispositions, and recovery after
+compaction. The check stops the reader, with no post, no edit, and no issue,
+and reports the plan so that the user can check whether an issue exists,
+when:
+
+- the latest passing review block of a phase is from round 3 or later, holds
+  a finding line, and has no trusted pass response: a filing can have started
+  and lost its record, as under docks-kit 0.33.14 or earlier, which created
+  the issue before its pass response;
+- a trusted pass response with `Plan pass: item 3` or
+  `Landing: Code pass item 4` holds `Follow-up issue: pending` without its
+  receipt;
+- the read of the comment deletions fails, or it shows a deletion whose
+  `createdAt` is later than the first review round comment of the plan issue,
+  because the deleted comment can have been a pass response or a receipt.
+
+Read the deletions with `-f` for the owner and the repository and `-F` for the
+issue number:
+
+```sh
+gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on CommentDeletedEvent { createdAt } } } } } }'
+```
+
+Plan pass and Code pass count a `Plan pass: item 3` or
+`Landing: Code pass item 4` as complete only with a resolved filing. On a
+resolved filing, report its URL and create nothing. A failed read of the
 comments proves nothing: create nothing, and read again or stop. Report a stop
 in the in-session final report only.
 
@@ -1957,8 +1972,8 @@ that the request names directly, parents first, it runs this sequence once:
 1. Apply the eligibility rules of Continuation. A plan that Continuation skips
    gets no Goal edit and no post.
 2. Confirm the plan target, as yolo adoption step 1 says.
-3. Read the plan's trusted comments. When a pass response holds an unresolved
-   filing (Follow-up issues), stop before any write: no Goal edit and no post.
+3. Run the filing check of Follow-up issues. When it stops, stop before any
+   write: no Goal edit and no post.
 4. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
    step 2 says, so that the line replaces any live delegation line, and
    publish the edit.
