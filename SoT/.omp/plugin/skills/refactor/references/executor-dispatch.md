@@ -44,7 +44,11 @@ Check all before dispatching:
 - The main working tree is clean (`git status --porcelain` prints nothing).
   omp captures the run against the main tree as it is at dispatch, so a clean
   tree makes the dispatch commit the exact base of the patch.
-- The canonical plan is ongoing and its latest trusted plan review passed.
+- The canonical plan is ongoing, and its plan review is done as the Plan pass
+  section of the plan contract says, for a fresh export of the plan made right
+  before the dispatch. Otherwise follow Plan pass: resume that round or run a
+  fresh plan-review round, as it says, and dispatch only after plan review is
+  done.
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
   of the Steps `Files` cells.

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "14761f608fd315831494047b7a41eb559d82c82611099199db7a1cedd34f5f13"
+  content_hash: "4f68116f3ad754d0c8cf09c7dea10832e68eee18c0df718eae5f14a14e3ab961"
 ---
 
 # Plan Manager
@@ -110,10 +110,14 @@ questions and `ask`, unless a grant answers it (the contract's Delegated
 decisions; its Grant check reads the `grant:` line of `show <n>`).
 Never implement a repaired plan that has not passed review.
 
+After each plan pass, apply the contract's Plan pass: it checks the rating of
+each open finding and completes the pass only when all stay `LOW`.
+
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
 Do not create a branch or implement without a new instruction.
 
-Done when: `show <n>` reports `plan=pass`.
+Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
+plan review done for verified and current review evidence.
 
 ### 5. Implement
 

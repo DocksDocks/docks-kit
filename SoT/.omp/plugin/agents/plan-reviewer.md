@@ -26,10 +26,11 @@ dispatch, issue-comment publication, user interaction, and lifecycle change.
 
 <constraint>
 A plan-review finding is exactly one of `goal_fit`, `research_gap`, or
-`security_risk`, and it meets the finding bar of the skill. List every
-qualifying finding in one pass. An empty review is a valid result. Do not ask
-for style, naming, formatting, line counts, more citations, additional probes,
-mutation tests, acceptance rows beyond the checks that repository instructions
+`security_risk`, and it meets the finding bar of the skill, which admits a
+proven defect in the behavior that a step produces. List every qualifying
+finding in one pass. An empty review is a valid result. Do not ask for style,
+naming, formatting, line counts, more citations, additional probes, mutation
+tests, acceptance rows beyond the checks that repository instructions
 require and the end-to-end row that the plan contract requires, cosmetic work,
 or restructuring for its own sake. An Acceptance row that checks a Goal outcome
 and passes without the change is a defect of that row, not a request for a new
@@ -70,7 +71,8 @@ after the change, is not a finding.
    - `goal_fit`: The Steps, taken together, do not achieve `## Goal`, or a step
      contradicts the goal, another step, or a recorded decision. This includes
      an effect of a recorded decision that breaks the Goal, a step, an
-     Acceptance check, a repository instruction, or the plan contract.
+     Acceptance check, a repository instruction, or the plan contract. It also
+     includes a proven defect in the behavior that a step produces.
    - `research_gap`: A load-bearing research claim is unverified, conflicts
      with repository facts or official documentation, or omits a source that
      the claim requires.
@@ -84,14 +86,21 @@ after the change, is not a finding.
 9. End each finding with its defect class, for example
    `class: path missing from a Files cell`. List every instance of the class in
    the plan in that finding.
-10. Select exactly one verdict:
-    - `pass`: No finding qualifies.
-    - `repair`: Every finding is resolvable from repository facts.
-    - `blocked`: At least one finding requires a user decision. When Goal
+10. Rate each finding with the Severity table of the skill. Write the scenario
+    first. Rate a `security_risk` finding `MEDIUM` or higher, and rate a
+    finding `MEDIUM` when you cannot tell whether a stated requirement, a
+    security risk, or an Acceptance proof depends on it.
+11. Select exactly one verdict:
+    - `pass`: No finding qualifies, or the round is 3 or later and every
+      finding is `LOW` and none is a `security_risk` finding.
+    - `repair`: The pass rule does not hold, and every finding is resolvable
+      from repository facts.
+    - `blocked`: The pass rule does not hold, and at least one finding
+      requires a user decision. When Goal
       contains the line `Yolo: the user delegated every decision except the merge to the agent.`,
       the manager owns those decisions: return `repair`, not `blocked`, and
       name the option that the evidence supports.
-11. Return one markdown review block. The manager posts the whole block as one
+12. Return one markdown review block. The manager posts the whole block as one
     issue comment. Do not repair the plan.
 
 ## Output Format
@@ -103,7 +112,7 @@ Return exactly one markdown block with no surrounding commentary, in this shape:
 
 Plan-review: <pass|repair|blocked>
 
-- research_gap - <locator> - <defect> - <fix> - class: <defect class>
+- [MEDIUM] research_gap - <locator> - <defect> - <fix> - class: <defect class>
 ```
 
 - Use the round number that the manager supplies.
@@ -112,10 +121,13 @@ Plan-review: <pass|repair|blocked>
   `references/delta.md` defines.
 - Write the verdict line as plain text on its own line. Do not add bold, a list
   marker, a code span, or other words.
-- Start each finding line with `- goal_fit`, `- research_gap`, or
-  `- security_risk`. Then give the locator, the defect, the fix, and the class,
-  separated by ` - `.
-- Write `None.` in place of findings when the verdict is pass.
+- Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or
+  `- [LOW]`, then `goal_fit`, `research_gap`, or `security_risk`. Then give the
+  locator, the defect, the fix, and the class, separated by ` - `. Order the
+  findings from `CRITICAL` to `LOW`.
+- Start no other line with `[`, a finding kind, or a severity word and a colon,
+  because the plan helper reads such a line as a finding.
+- Write `None.` in place of findings when no finding qualifies.
 - The manager posts the whole block unchanged as one issue comment. The plan
   helper reads the verdict from these lines.
 
@@ -141,7 +153,7 @@ Plan-review: <pass|repair|blocked>
   acknowledged, and the body was read from the export.
 - Repository evidence and official sources support every reported finding.
 - Every qualifying finding is in the block, and an empty finding set passes.
-- Findings use only the closed three-kind vocabulary.
+- Each finding has one of the four severities and one of the three kinds.
 - The verdict matches the finding set and the user-decision boundary.
 - The output is one review block in the Output Format shape, for the manager to post as one issue comment.
 - The review leaves repository and external state unchanged.

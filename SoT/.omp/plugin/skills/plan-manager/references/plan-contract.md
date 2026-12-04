@@ -215,15 +215,19 @@ risk. The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 Run this review loop for plan review and for code review:
 
 1. Give each round fresh input: a fresh export, the issue number, and the round
-   number. Code review also gets the fresh diffs that Code-review rounds names.
+   number. For plan review, also keep that export as
+   `plan-review-<n>-round-<k>-export.md` in the review scratch directory. Code
+   review also gets the fresh diffs that Code-review rounds names.
 2. Post the blocks that the round returned unchanged in one issue comment. Put
    the lens blocks of a panel round in the lens order of Code-review rounds.
-   From round 2, put the manager response to the previous round after the
-   blocks. Never store a review in the body. Run the comment check below
-   right before the post.
-3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
-   pass ends the loop only when it lands, as Code pass says; otherwise
-   continue with item 4.
+   For plan review, put the line
+   `Reviewed export: plan-review round <k> sha256 <hex>` of the kept export
+   after the blocks. From round 2, put the manager response to the previous
+   round after the blocks and that line. Never store a review in the body. Run
+   the comment check below right before the post.
+3. Run `show <n>` and read the verdict. A plan pass ends the loop only when it
+   completes, as Plan pass says, and a code pass only when it lands, as Code
+   pass says; otherwise continue with item 4.
 4. Otherwise, in plan review, first apply the practices Split by area
    (`practices.md`) when a plan that is not a parent holds more than one
    independent area: split it from round 3 when that practice allows, and
@@ -300,10 +304,11 @@ response line reads as a severity or as a review kind. When a run stops between
 rounds, at a block or before the question of item 5 or of the Round ceiling,
 first post the pending response as its own comment. When a loop ends on a
 pass, post the manager response to that round as its own comment right after
-the pass: the pass response. When a code pass lands with open findings, its
-pass response also holds the rating of each open finding and, when Code pass
-creates one, the follow-up issue URL. A v4 plan can keep the separate repair
-and rejection comments of contract v4.
+the pass: the pass response. When a plan pass completes with open findings, or
+a code pass lands with open findings, its pass response also holds the rating
+of each open finding and, when Follow-up issues creates one, the follow-up
+issue URL. A v4 plan can keep the separate repair and rejection comments of
+contract v4.
 
 Comment check: the helper counts a review or another record only when its
 author is the sole assignee of the issue. So right before each issue comment
@@ -435,6 +440,19 @@ equal to that assignee. The latest trusted eligible comment per kind wins,
 ordered by `createdAt`; API order breaks ties. Missing trusted reviews derive as
 none. There is no body verdict fallback.
 
+A plan pass derives as `repair` unless each finding record above the manager
+response, fenced lines too, starts with `[LOW]` and a kind other than
+`security_risk`, and, when the comment holds a finding record, its first line
+names round 3 or later as `Plan review round <k>`. The helper reads each line
+through emphasis, code marks, quote markers, and list markers, and reads the
+rating and the kind only from the start of the line. A finding record is a line
+that starts with `[`, with `goal_fit`, `research_gap`, or `security_risk`, or
+with `critical:`, `high:`, `medium:`, `low:`, or `severity:`, in any case. A
+record that does not start with `[CRITICAL]`, `[HIGH]`, `[MEDIUM]`, or `[LOW]`
+and then a kind reads as `repair`. So a wrong pass costs a round and never ends
+plan review early. `show <n>` reports the reviewer's verdict; Plan pass decides
+whether a plan pass completes.
+
 ### Repairs
 
 Complete each repair before you commit a code repair or publish a plan repair.
@@ -457,8 +475,9 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    both its `Repaired` and its `Rejected` line (`Redesigned`). Each moved
    locator has one owner: the one sibling whose `Transferred` line lists it.
    Repair or reject each finding or locator that has none of these. A code pass
-   that lands needs no repair and no rejection; Code pass says what its pass
-   response records.
+   that lands, or a plan pass that completes, needs no repair and no rejection
+   for its open findings; Code pass and Plan pass say what its pass response
+   records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.
@@ -545,6 +564,47 @@ Dispatch every lens and every delta round as the `code-reviewer` agent. A
 per-agent model setting, such as omp `task.agentModelOverrides.code-reviewer`,
 then applies to each of them.
 
+### Plan pass
+
+Apply this rule to every plan-review pass, with or without a grant. An open
+finding is a finding of the pass that the manager does not reject with
+evidence. Before round 3, the helper reads a pass with a finding record as
+`repair`, as the verdict rules in Phases and review comments say.
+
+1. A pass with no open finding completes.
+2. Before a pass with open findings completes, reproduce each open finding and
+   check its rating with the Severity table of the `plan-reviewer` skill: a
+   finding that a stated requirement, a security risk, or an Acceptance proof
+   depends on is not `LOW`. Record the rating and its evidence for each open
+   finding in the manager response to that round.
+3. From round 3, a pass completes when every open finding stays `LOW` after
+   the check. Do not edit the plan for these findings. List them in one
+   follow-up issue, as Follow-up issues says, and under Open findings in the
+   run summary.
+4. Every other pass does not complete. Repair each reproduced finding as
+   Repairs says, reject the others with evidence, and start the next round as
+   review loop item 4 says.
+
+The pass response of a pass that completes holds the line
+`Plan pass: item <i>, round <k>`, where `<i>` is the item that completes it
+and `<k>` is the round of the pass. The review evidence of round `<k>` is
+verified and current when the trusted round comment of round `<k>` holds
+`Reviewed export: plan-review round <k> sha256 <hex>`, the kept export of that
+round has that sha256, and a fresh export differs from it only by the edits
+that need no round (Phases and review comments). Plan review is done, also on
+an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
+`<k>` is the latest trusted plan review, its review evidence is verified and
+current, and the trusted pass response to round `<k>` holds its `Plan pass:`
+line. A current `plan=pass` whose evidence is verified and current but whose
+pass response is missing resumes round `<k>`: apply Plan pass to it, and reuse
+its follow-up issue as Follow-up issues says. A `repair` or `blocked` verdict
+keeps its route (review loop item 4). Dispatch a fresh plan-review round on the
+current export when that evidence is missing, invalid, or stale (no
+`Reviewed export:` line, no kept export, another sha256, or another body), or
+when a new grant needs a plan-review round (Ultra-yolo runs). A
+`security_risk` finding never goes to a follow-up issue, because the helper
+reads a pass that holds one as `repair`.
+
 ### Code pass
 
 Apply this rule to every code-review pass, with or without a grant. An open
@@ -569,7 +629,7 @@ evidence.
 4. From round 3, a pass without an open `Security` finding lands when every
    open finding is still `LOW` after the check of item 2, with or without
    `Unreached:`. Do not change reviewed bytes for these findings. List them in
-   one follow-up issue, as the rules below say, and under Open findings in the
+   one follow-up issue, as Follow-up issues says, and under Open findings in the
    run summary.
 5. At the last round of the phase's ceiling in a yolo run (Round ceiling), a
    pass without an open `Security` finding also lands with open `MEDIUM`
@@ -598,32 +658,42 @@ A replay on the plugin's benchmark that applied the rule of item 4 to every
 LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
 others, and no known defect escaped.
 
-Create at most one follow-up issue for each code-review loop, right before the
-pass response:
+### Follow-up issues
+
+Create at most one follow-up issue for each review loop, plan or code, and only
+for a pass that ends the loop: a code pass that lands or a plan pass that
+completes. Create it right before the pass response. `<phase>` is `plan` or
+`code`, `<k>` is the round of that pass, and the title is exactly
+`Follow-up review findings (#<n>, <phase> round <k>)`:
 
 1. On a resume, find the trusted comment that holds the manager response to
-   the landing round: its author is the sole assignee of the issue, as the
+   the round of the pass: its author is the sole assignee of the issue, as the
    comment check says. When that response records a follow-up issue URL,
    reuse the URL and create nothing. A comment by any other author is no
    record, also when its text looks the same. A failed read of the comments
    proves nothing: create nothing, and read again or stop.
-2. Create the issue only after a successful read of the plan comments finds no
-   trusted follow-up URL for the round. Then run the comment check, and create
-   the issue only when it passes. Create it in the plan repository with
-   `gh issue create --repo <owner/repo>`.
-   The title is `Follow-up review findings (#<n>, code round <k>)`. The body
-   links the plan issue and lists each finding with its round, its locator,
-   and its rating. In the next tool call, run the comment check again and post
-   the pass response with the line `Follow-up issue: <url>`.
-3. Close no issue. A stop between the create and the post leaves one issue
-   that no response records. Before the in-session final report, read the
+2. Then look for an earlier attempt. List every issue of the plan repository
+   that the acting login created:
+   `gh api --paginate 'repos/<owner>/<repo>/issues?creator=<login>&state=all&per_page=100'`.
+   An entry without a `pull_request` field whose title is exactly the title
+   above is an earlier attempt: post the pass response with the URL of the
+   oldest one, and create nothing. A failed read proves nothing: create
+   nothing, and read again or stop.
+3. Create the issue only after both reads succeed and find nothing. Then run
+   the comment check, and create the issue only when it passes. Create it in
+   the plan repository with `gh issue create --repo <owner/repo>` and the title
+   above. The body links the plan issue and lists each finding with its round,
+   its locator, and its rating. In the next tool call, run the comment check
+   again and post the pass response with the line `Follow-up issue: <url>`.
+4. Close no issue. Item 2 finds an issue that a stop between the create and
+   the post left. Before the in-session final report, read the
    cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
    timeline). In that report only, name each issue of the plan repository
-   whose title holds `(#<n>, code round <k>)` and whose URL differs from the
-   recorded one, so that the user can check it. Ignore cross-references from
-   other repositories. Never name such an issue in the run summary or the pull
-   request body: the run summary is the pull request description, and such an
-   issue can be private.
+   whose title holds `(#<n>, <phase> round <k>)` and whose URL differs from
+   the recorded one, so that the user can check it. Ignore cross-references
+   from other repositories. Never name such an issue in the run summary or the
+   pull request body: the run summary is the pull request description, and
+   such an issue can be private.
 
 ## Helper commands and output
 
@@ -1641,7 +1711,7 @@ adds. All other contract rules stay in force.
 |---|---|
 | Path and Mode | Plan with `Mode: plan-and-implement` |
 | Request that names an existing plan, or an incomplete request | The yolo skill's Existing plans and incomplete requests rule |
-| Work that needs more than one landing pull request | A parent and its children (Record and mode). The run creates no linked branch for the parent and reviews it first, also an adopted parent without a trusted `plan=pass`. After that pass, it runs one child: the first open child in Steps order whose Depends are finished. A later yolo run that names the parent runs the next child |
+| Work that needs more than one landing pull request | A parent and its children (Record and mode). The run creates no linked branch for the parent and reviews it first, also an adopted parent whose plan review is not done (Plan pass). After that pass, it runs one child: the first open child in Steps order whose Depends are finished. A later yolo run that names the parent runs the next child |
 | New scope or split advice after work starts | Move the work into a new child plan, as Status, ownership, and frozen state says, and list the child in the run summary |
 | Non-local Effect step before the landing merge | The effect table below |
 | Linked-branch timing | Right after `new`, while the plan is drafting; a parent gets no linked branch, and a child gets its branch when the run starts it |

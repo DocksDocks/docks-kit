@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "c65d9b2ded0da32ba616ab91f7998bd84e770e8dc2ec91becacc8f7d12bc3f4a"
+  content_hash: "a2c65ae206814d6271e84ff1907b5ef3c3a76b410a0075065e34964a07f86d71"
 ---
 
 # Yolo
@@ -73,7 +73,7 @@ practice.
 | Decide | Apply Existing plans and incomplete requests below. Otherwise the path is a new plan with Mode `plan-and-implement`. Ask nothing. | The run adopted a plan, or the goal fits in one sentence |
 | Draft | Skip when the run adopted a plan. Run the preflight, create the issue, and set up the linked branch, or for a parent create its children, as Draft below says | The run adopted a plan, or `show <n>` reads drafting and the branch is listed, or for a parent each child is listed |
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
-| Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
+| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says: `plan=pass`, verified and current review evidence of that round, and its `Plan pass:` line. On adoption or recovery, follow Plan pass: a current `plan=pass` without that line resumes that round; missing, invalid, or stale evidence, or a new grant, starts a fresh round |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
 | Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops at that round |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
@@ -105,10 +105,11 @@ To adopt a plan:
    another login owns the plan, stop and report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then get a plan pass that covers the current parent body: when
-   `show <n>` does not read `plan=pass`, run Research and Plan review on the
-   parent; when, after `plan=pass`, step 2 replaced a delegation line or
-   step 4 changed the parent, run the re-review round that the step names,
-   and wait for its pass. The earlier pass does not cover the edited body.
+   plan review is not done (the contract's Plan pass), run Research and Plan
+   review on the parent; when, after `plan=pass`, step 2 replaced a delegation
+   line or step 4 changed the parent, run the re-review round that the step
+   names, and wait for its pass. The earlier pass does not cover the edited
+   body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
@@ -208,6 +209,7 @@ comments says. The helper advises when an edit needs that round.
 |---|---|
 | Plan `repair` | Run item 4 of the contract's review loop: apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
+| Plan `pass` | Apply the contract's Plan pass; it decides whether the pass completes and what follows |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |

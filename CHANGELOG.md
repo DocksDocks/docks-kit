@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-04 - docks-kit 0.33.14: plan review passes from round 3 with only LOW findings open
+
+### Changed
+
+- Plan review rates each finding `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW`, and
+  each finding line starts with its rating and its kind. From round 3, a
+  plan-review pass whose open findings all stay `LOW` after the manager's
+  check completes plan review, and those findings go to one follow-up issue,
+  as code review does. A `security_risk` finding, and a finding that a stated
+  requirement or an Acceptance proof depends on, keeps the plan in repair.
+  Each round records the sha256 of the export that it reviewed; a changed body
+  needs a new review, and the refactor executor checks the same.
+- Follow-up issues of plan and code review: before it creates one, the run
+  looks for an earlier issue with the same title, so a resumed run does not
+  create a second one.
+- `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
+  finding line does not start with `[LOW]` and a kind other than
+  `security_risk`, or when a `LOW` finding stands before round 3.
+
 ## 2026-12-04 - docks-kit 0.33.12: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
 
 ### Changed
