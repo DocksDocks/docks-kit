@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "efe98b0f5202bec2813382b2bcc27e28eab4ece1b0832e4c64f8967631948031"
+  content_hash: "4d45f33f000ef706f7bf53b55c5e14707f16578dfef3013e065e6984a26a77fa"
 ---
 
 # Plan Manager
@@ -168,7 +168,8 @@ the round's `Reviewed head:` line. The inputs hold only when
 `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
 from the default branch, commit, and build them again. Right before the
-dispatch, read
+dispatch, after the default branch name passes the name rule of the
+contract's Branch check (only `[A-Za-z0-9._/-]`; otherwise stop), read
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`,
 with the host of the plan target; when it differs from `$tip`, fetch and build
 the inputs again.
@@ -180,12 +181,13 @@ paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
 only. Set `prev` to the head of the record of the previous round's trusted
 round comment, read by the one rule of the contract's Code-review rounds: the
-one `Reviewed head:` line outside code fences and quotes, after the last
-reviewer block and before the manager response heading. Leave it empty in
-round 1, and also when no trusted round comment establishes the previous
-reviewed head, as when that comment has no such line or two; then the round
-builds no delta diff, runs as a `full` or `panel` round, and keeps its round
-number. The
+one `Reviewed head:` line as a standalone paragraph outside any Markdown
+container (no fence, no `>` line, no lazy continuation of a quote), at the end
+of the review text, with the manager response heading as the boundary when
+the comment has one. Leave it empty in round 1, and also when no trusted round
+comment establishes the previous reviewed head, as when that comment has no
+such line or two; then the round builds no delta diff, runs as a `full` or
+`panel` round, and keeps its round number. The
 `docks-kit plan base-blob` command reads each file. A symlink,
 also a folder link on the path, gives the text of its target in the merge-base
 tree, under the path of the link. A path is absent when it is missing or names a

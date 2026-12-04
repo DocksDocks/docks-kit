@@ -450,15 +450,23 @@ test('renderAgent keeps a merge-key entry and refuses a copy whose merged mappin
 // line fallback of omp would read it as an empty text.
 test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
   const root = neutralScratch();
-  // An inherited object store reaches no fixture git and no git of the CLI: the sentinel folder stays empty. Finished
+  // An inherited object store, template, or trace file reaches no fixture git and no git of the CLI: the sentinel
+  // object folder stays empty, the template's failing pre-commit hook never runs, and no trace file appears. Finished
   // hooks run in reverse order, so this restore runs after the one of isolateGit.
   const sentinel = path.join(root, 'sentinel-objects');
   fs.mkdirSync(sentinel);
-  const inheritedObjects = process.env.GIT_OBJECT_DIRECTORY;
-  process.env.GIT_OBJECT_DIRECTORY = sentinel;
+  const template = path.join(root, 'failing-template');
+  put(template, 'hooks/pre-commit', '#!/bin/sh\nexit 1\n');
+  fs.chmodSync(path.join(template, 'hooks/pre-commit'), 0o755);
+  const trace = path.join(root, 'git-trace');
+  const planted = { GIT_OBJECT_DIRECTORY: sentinel, GIT_TEMPLATE_DIR: template, GIT_TRACE: trace };
+  const inheritedGit = Object.fromEntries(Object.keys(planted).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, planted);
   onTestFinished(() => {
-    if (inheritedObjects === undefined) delete process.env.GIT_OBJECT_DIRECTORY;
-    else process.env.GIT_OBJECT_DIRECTORY = inheritedObjects;
+    for (const [key, value] of Object.entries(inheritedGit)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   isolateGit();
   const repo = path.join(root, 'repo');
@@ -503,6 +511,7 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fs.readdirSync(sentinel), [], 'no git wrote to the inherited object store');
+  assert.equal(fs.existsSync(trace), false, 'no git wrote the inherited trace file');
   const agentDir = path.join(project, '.omp', 'agents');
   const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
   assert.ok(configs.length > 0);

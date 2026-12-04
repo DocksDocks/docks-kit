@@ -259,6 +259,9 @@ const PARENT_EVENT = /^Parent event:(.*)$/;
 const ULTRA_YOLO_PARENT_EVENT = /^Parent event: (\d+)$/;
 const PRIOR_EVENT = /^Prior event: (\d+|none)$/;
 const RUN_START = /^Run start: (.*)$/;
+// The run token of an ultra-yolo event: 128 random bits as 32 lowercase hexadecimal digits. The helper reads an event
+// without it, as older runs posted it; the Verified-grant check of the contract compares it with the run's own token.
+const RUN_TOKEN = /^Run token: [0-9a-f]{32}$/;
 
 type GrantEvent = {
   readonly id: string;
@@ -276,7 +279,10 @@ export type AuthorityEvent =
       readonly priorEvent: string | null | undefined;
       /** The `Run start:` time in milliseconds, `undefined` when the line is missing or malformed. */
       readonly runStart: number | undefined;
-      /** Whether the event has no line after `Run start:` other than one exact `Parent event: <digits>` line. */
+      /**
+       * Whether the event has no line after `Run start:` other than one exact `Run token:` line and then one exact
+       * `Parent event: <digits>` line, each optional.
+       */
       readonly exactForm: boolean;
     });
 
@@ -301,12 +307,14 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
   if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
-  // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
-  // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
-  // removed: padding or a blank line after the metadata is another line, and it refuses the event.
+  // An ultra-yolo event is exactly three lines, then an optional exact `Run token:` line and an optional exact
+  // `Parent event:` line. Any other line refuses it, so a displaced or malformed link never turns a linked event into
+  // a direct grant. Only one terminal line ending is removed: padding or a blank line after the metadata is another
+  // line, and it refuses the event.
   const ultra = ULTRA_YOLO_GRANT_EVENT.exec(body.split(/\r?\n/)[0]);
   if (ultra) {
-    const [, second = "", third = "", ...rest] = body.replace(/\r?\n$/, "").split(/\r?\n/);
+    const [, second = "", third = "", ...more] = body.replace(/\r?\n$/, "").split(/\r?\n/);
+    const rest = RUN_TOKEN.test(more[0] ?? "") ? more.slice(1) : more;
     const prior = PRIOR_EVENT.exec(second)?.[1];
     const parentEvent = rest.length === 1 ? ULTRA_YOLO_PARENT_EVENT.exec(rest[0])?.[1] : undefined;
     return {
@@ -348,7 +356,7 @@ function priorEventFailure(
   if (priorEvent === undefined) return `comment ${id} has no valid Prior event line`;
   if (runStart === undefined) return `comment ${id} has no valid Run start line`;
   if (!grant.exactForm)
-    return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+    return `comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`;
   const earlier = events.slice(0, events.indexOf(grant));
   const before = earlier.at(-1);
   if (priorEvent === null && before)

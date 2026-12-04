@@ -599,7 +599,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         const started = post(context, plan, "The ultra-yolo run started.");
         const event = ultraEvent(QUOTE, "none", runStart(Number(started)));
         const id = post(context, plan, `${event}\n\nParent event: 6982300228`);
-        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+        return `comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`;
       },
     ],
     [
@@ -608,7 +608,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         const started = post(context, plan, "The ultra-yolo run started.");
         const event = ultraEvent(QUOTE, "none", runStart(Number(started)), "#6982300228");
         const id = post(context, plan, event);
-        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+        return `comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`;
       },
     ],
     // Only one terminal line ending is removed, so padding or a blank line after the metadata refuses the grant.
@@ -618,7 +618,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         const started = post(context, plan, "The ultra-yolo run started.");
         const event = ultraEvent(QUOTE, "none", runStart(Number(started)), "6982300228");
         const id = post(context, plan, `${event} \n`);
-        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+        return `comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`;
       },
     ],
     [
@@ -638,7 +638,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
           plan,
           `${ultraEvent(QUOTE, "none", runStart(Number(started)))}\n\n`,
         );
-        return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
+        return `comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`;
       },
     ],
   ];
@@ -666,6 +666,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         expect(grantLine(context, plan), JSON.stringify(ending)).toBe(
           `grant: in force (ultra-yolo) by comment ${prior}`,
         );
+      }
+      // A run token line after the Run start line keeps the event in force; a token that is not 32 lowercase
+      // hexadecimal digits refuses it.
+      const token = "0123456789abcdef".repeat(2);
+      for (const [line, inForce] of [
+        [`Run token: ${token}`, true],
+        [`Run token: ${token.slice(1)}`, false],
+        [`Run token: ${token.toUpperCase()}`, false],
+      ] as const) {
+        const started = post(context, plan, "The ultra-yolo run started.");
+        const id = post(
+          context,
+          plan,
+          `${ultraEvent(QUOTE, prior, runStart(Number(started)))}\n${line}`,
+        );
+        expect(grantLine(context, plan), line).toBe(
+          inForce
+            ? `grant: in force (ultra-yolo) by comment ${id}`
+            : `grant: none; comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`,
+        );
+        if (inForce) prior = id;
       }
     },
     SPAWN_TIMEOUT_MS,
@@ -707,7 +728,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const event = ultraEvent(QUOTE, "none", runStart(Number(started)));
       const id = post(context, child, `${event}\n\nParent event: ${parentGrant}`);
       expect(grantLine(context, child)).toBe(
-        `grant: none; comment ${id} has a line after its Run start line that is not one exact Parent event line`,
+        `grant: none; comment ${id} has a line after its Run start line that is not one exact Run token line or one exact Parent event line`,
       );
     },
     SPAWN_TIMEOUT_MS,

@@ -658,7 +658,8 @@ None.
 `;
 export const LOOP_PASS_3 = '### Code review round 3\n\nCode-review: pass\n\nNone.\n';
 // The settings that a git fixture sets, and the inherited variables that it removes: each would point a child git at
-// another repository, index, or object store, or add config, so a fixture commit could write outside its folder.
+// another repository, index, object store, template, trace file, or program folder, or add config, so a fixture git
+// could read or write outside its folder.
 const GIT_ISOLATION = {
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_SYSTEM: os.devNull,
@@ -667,7 +668,7 @@ const GIT_ISOLATION = {
   GIT_TERMINAL_PROMPT: '0',
 };
 const INHERITED_GIT =
-  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|CONFIG\w*)$/;
+  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|CONFIG\w*|TEMPLATE_DIR|EXEC_PATH|TRACE\w*)$/;
 // The environment `env` without the inherited git variables, with the fixture settings.
 export const isolatedGitEnv = (env = process.env) => ({
   ...Object.fromEntries(Object.entries(env).filter(([key]) => !INHERITED_GIT.test(key))),
@@ -687,9 +688,17 @@ export function isolateGit() {
     }
   });
 }
+// A fixture `git init` copies an empty template folder of the fixture, so no hook or other template file reaches the
+// fixture repository.
 export function gitIn(repo, ...args) {
   const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
-  const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8', env: isolatedGitEnv() });
+  let command = args;
+  if (args[0] === 'init') {
+    const template = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-template-'));
+    onTestFinished(() => fs.rmSync(template, { recursive: true, force: true }));
+    command = ['init', `--template=${template}`, ...args.slice(1)];
+  }
+  const result = spawnSync('git', [...identity, ...command], { cwd: repo, encoding: 'utf8', env: isolatedGitEnv() });
   assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
   return result.stdout;
 }
