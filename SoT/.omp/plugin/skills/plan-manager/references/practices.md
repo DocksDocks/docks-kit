@@ -318,24 +318,26 @@ reviewer checks in the configuration: the run executes the tests (no report
 merge or replay), and the configuration sets its error policy and its project
 selection as fixed values that depend on no condition, such as an environment
 variable, a process argument, the terminal state, or another runtime input. It
-exports `VITEST`, `TEST`, `NODE_ENV`, and `FORCE_COLOR` once, for its
-configuration check and its run. It writes the report into a new private folder
-from `docks-kit scratch new` and removes that folder when it exits. It runs
-`node_modules/.bin/vitest` and refuses when it is absent, because a package
-runner such as `bun x` can pick a cached or global copy. Its check refuses
-`dangerouslyIgnoreUnhandledErrors`, `onUnhandledError`, `mergeReports`, a blob
-reporter, browser mode, and a run that does not resolve to exactly one project;
-a project name must match `[A-Za-z0-9._-]+` and name exactly one project. It
-reads the report only when `jq --slurp` finds exactly one JSON object, because
-jq 1.6 exits 0 on empty input. The JSON report names a test file by its absolute
-path and a test by its `describe` titles and its own title, joined by spaces.
+runs in its own subshell, so that its exports and its `EXIT` trap end with the
+row and do not change the caller's shell. It exports `VITEST`, `TEST`,
+`NODE_ENV`, and `FORCE_COLOR` once, for its configuration check and its run. It
+writes the report into a new private folder from `docks-kit scratch new` and
+removes that folder when the subshell exits. It runs `node_modules/.bin/vitest`
+and refuses when it is absent, because a package runner such as `bun x` can pick
+a cached or global copy. Its check refuses `dangerouslyIgnoreUnhandledErrors`,
+`onUnhandledError`, `mergeReports`, a blob reporter, browser mode, and a run
+that does not resolve to exactly one project; a project name must match
+`[A-Za-z0-9._-]+` and name exactly one project. It reads the report only when
+`jq --slurp` finds exactly one JSON object, because jq 1.6 exits 0 on empty
+input. The JSON report names a test file by its absolute path and a test by its
+`describe` titles and its own title, joined by spaces.
 
 Example row for two tests of `test/parse.test.ts`, run from the project root
 with the configuration file `vitest.config.ts`, which has one project. It prints
 `vitest exit 0` and `named tests passed: 2`, and exits 0:
 
 ```sh
-export VITEST=true TEST=true NODE_ENV="${NODE_ENV:-test}" FORCE_COLOR=0 && t=$(docks-kit scratch new test-row) && trap 'docks-kit scratch remove "$t" > /dev/null' EXIT && j="$t/report.json" && if test -x node_modules/.bin/vitest; then :; else echo 'refused: no node_modules/.bin/vitest; install the locked dependencies'; false; fi && node --input-type=module -e 'const { createVitest } = await import("vitest/node"); const [config, name] = process.argv.slice(1); const any = (...xs) => xs.some(Boolean); const v = await createVitest("test", { config, watch: false }); const c = v.config; const names = v.projects.map((p) => p.name); const bad = []; if (any(c.dangerouslyIgnoreUnhandledErrors, c.onUnhandledError)) bad.push("an option that ignores unhandled errors"); if (any(c.mergeReports, ...(c.reporters ?? []).map((r) => [r].flat()[0] === "blob"))) bad.push("report replay"); if (any(c.browser?.enabled, c.browser?.instances?.length, ...v.projects.map((p) => p.config.browser?.enabled))) bad.push("browser mode"); if (name ? any(!/^[A-Za-z0-9._-]+$/.test(name), names.filter((n) => n.toLowerCase() === name.toLowerCase()).length !== 1, !names.includes(name)) : names.length !== 1) bad.push("no single project " + JSON.stringify(name) + " in " + JSON.stringify(names)); await v.close(); if (bad.length) { console.log("refused: " + config + ": " + bad.join(", ")); process.exit(1); }' vitest.config.ts '' && { node_modules/.bin/vitest run --config vitest.config.ts test/parse.test.ts --reporter=json --outputFile="$j" > /dev/null; s=$?; echo "vitest exit $s"; } && if jq --slurp --exit-status 'map(type) == ["object"]' < "$j" > /dev/null; then :; else echo 'refused: the report is not one JSON object'; false; fi && jq --raw-output --exit-status --arg root "$(pwd -P)" --args 'def n: reduce $ARGS.positional[] as $x (0; . + 1); def statuses($doc; $f; $t): reduce $doc.testResults[] as $r ([]; if $r.name == $root + "/" + $f then reduce $r.assertionResults[] as $a (.; if $a.fullName == $t then . + [$a.status] else . end) else . end); def bad($doc): reduce range(0; n; 2) as $i ([]; if statuses($doc; $ARGS.positional[$i]; $ARGS.positional[$i + 1]) == ["passed"] then . else . + [$ARGS.positional[$i + 1]] end); if .success and .numFailedTests == 0 and .numFailedTestSuites == 0 and n > 0 and bad(.) == [] then "named tests passed: \(n / 2)" else "failed tests: \(.numFailedTests), failed suites: \(.numFailedTestSuites), named tests not passed once: \(bad(.))", false end' test/parse.test.ts 'parse reads a date' test/parse.test.ts 'parse refuses an empty date' < "$j" && test "$s" = 0
+( export VITEST=true TEST=true NODE_ENV="${NODE_ENV:-test}" FORCE_COLOR=0 && t=$(docks-kit scratch new test-row) && trap 'docks-kit scratch remove "$t" > /dev/null' EXIT && j="$t/report.json" && if test -x node_modules/.bin/vitest; then :; else echo 'refused: no node_modules/.bin/vitest; install the locked dependencies'; false; fi && node --input-type=module -e 'const { createVitest } = await import("vitest/node"); const [config, name] = process.argv.slice(1); const any = (...xs) => xs.some(Boolean); const v = await createVitest("test", { config, watch: false }); const c = v.config; const names = v.projects.map((p) => p.name); const bad = []; if (any(c.dangerouslyIgnoreUnhandledErrors, c.onUnhandledError)) bad.push("an option that ignores unhandled errors"); if (any(c.mergeReports, ...(c.reporters ?? []).map((r) => [r].flat()[0] === "blob"))) bad.push("report replay"); if (any(c.browser?.enabled, c.browser?.instances?.length, ...v.projects.map((p) => p.config.browser?.enabled))) bad.push("browser mode"); if (name ? any(!/^[A-Za-z0-9._-]+$/.test(name), names.filter((n) => n.toLowerCase() === name.toLowerCase()).length !== 1, !names.includes(name)) : names.length !== 1) bad.push("no single project " + JSON.stringify(name) + " in " + JSON.stringify(names)); await v.close(); if (bad.length) { console.log("refused: " + config + ": " + bad.join(", ")); process.exit(1); }' vitest.config.ts '' && { node_modules/.bin/vitest run --config vitest.config.ts test/parse.test.ts --reporter=json --outputFile="$j" > /dev/null; s=$?; echo "vitest exit $s"; } && if jq --slurp --exit-status 'map(type) == ["object"]' < "$j" > /dev/null; then :; else echo 'refused: the report is not one JSON object'; false; fi && jq --raw-output --exit-status --arg root "$(pwd -P)" --args 'def n: reduce $ARGS.positional[] as $x (0; . + 1); def statuses($doc; $f; $t): reduce $doc.testResults[] as $r ([]; if $r.name == $root + "/" + $f then reduce $r.assertionResults[] as $a (.; if $a.fullName == $t then . + [$a.status] else . end) else . end); def bad($doc): reduce range(0; n; 2) as $i ([]; if statuses($doc; $ARGS.positional[$i]; $ARGS.positional[$i + 1]) == ["passed"] then . else . + [$ARGS.positional[$i + 1]] end); if .success and .numFailedTests == 0 and .numFailedTestSuites == 0 and n > 0 and bad(.) == [] then "named tests passed: \(n / 2)" else "failed tests: \(.numFailedTests), failed suites: \(.numFailedTestSuites), named tests not passed once: \(bad(.))", false end' test/parse.test.ts 'parse reads a date' test/parse.test.ts 'parse refuses an empty date' < "$j" && test "$s" = 0 )
 ```
 
 ## Commits

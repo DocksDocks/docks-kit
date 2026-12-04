@@ -16,12 +16,13 @@
   processes, FIFOs, and signals), then a rejection with evidence of the part
   beyond the requirement, and last a more complete model. A later option
   applies only when each earlier option cannot meet the stated requirement.
-- plan-manager, Split by area: areas that share no changed file and no
+- - plan-manager, Split by area: areas that share no changed file and no
   Acceptance row become children of one parent at drafting; from plan review
-  round 3, a child splits into siblings only when no existing child depends
-  on an area that moves, and any other split becomes a proposal in the
-  manager response. A finding that moves gets a `Transferred` line, the child
-  gets a full plan review, and a parent that passed review gets a new review.
+  round 3, a child splits into siblings only when no existing child depends on
+  an area that moves, and any other split becomes a proposal in the manager
+  response. A finding that moves gets a `Transferred` line, the child gets a
+  full plan review, and a parent that passed review gets a new review. The yolo
+  `Plan repair` row follows the same review loop.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
