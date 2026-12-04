@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
@@ -342,6 +342,8 @@ function merge(base: (repo: string) => void, change: (repo: string) => void): Me
   const repo = join(root, "repo");
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  // A case-insensitive volume makes `git init` set core.ignoreCase; the scan sets its own value.
+  git(repo, "config", "core.ignoreCase", "false");
   write(repo, "src/a.ts", "a\n");
   write(repo, ".gitignore", "dist/\n");
   write(repo, "src/.nxignore", "*.snap\n");
@@ -372,10 +374,11 @@ function scan({ root, base, head }: Merge, cwd: string): number | null {
 const AFFECTED = 0;
 const noBase = () => undefined;
 const addSubmodule = (repo: string) => git(repo, "submodule", "add", "-q", "../sub", "vendor/sub");
+const editSource = (repo: string) => write(repo, "src/a.ts", "b\n");
 
 describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan", () => {
   it("takes the affected branch for a clean source diff", () => {
-    const pr = merge(noBase, (repo) => write(repo, "src/a.ts", "b\n"));
+    const pr = merge(noBase, editSource);
     expect(scan(pr, pr.repo)).toBe(AFFECTED);
   });
 
@@ -390,10 +393,18 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
   });
 
   it("runs every target when the diff cannot read the base", () => {
-    const pr = merge(noBase, (repo) => write(repo, "src/a.ts", "b\n"));
+    const pr = merge(noBase, editSource);
     const shallow = join(pr.root, "shallow");
     git(pr.root, "clone", "-q", "--depth", "1", `file://${pr.repo}`, shallow);
     expect(scan(pr, shallow)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when the diff fails although both parents resolve", () => {
+    const pr = merge(noBase, editSource);
+    const tree = git(pr.repo, "rev-parse", "HEAD^1:src"); // only the base holds this tree
+    unlinkSync(join(pr.repo, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
 
   it("runs every target when the pull request deletes a tracked file that a base ignore rule matches", () => {
@@ -416,6 +427,7 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
       (repo) => {
         write(repo, ".gitignore", "dist/\nGen/\n");
         write(repo, "gen/y.ts", "y\n");
+        git(repo, "add", "--force", "gen/y.ts");
       },
       (repo) => write(repo, "gen/y.ts", "z\n"),
     );
@@ -428,9 +440,23 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
         write(repo, ".gitignore", "dist/\n*.gen.ts\n");
         write(repo, "src/.gitignore", "!keep.gen.ts\n"); // git re-includes the file; Nx reads no nested file
         write(repo, "src/keep.gen.ts", "k\n");
+        git(repo, "add", "--force", "src/keep.gen.ts");
       },
       (repo) => write(repo, "src/keep.gen.ts", "l\n"),
     );
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when a root ignore file is a symbolic link", () => {
+    const pr = merge((repo) => {
+      write(repo, "rules/nx-ignore.txt", "src/\n"); // Nx reads this target; the probe reads the link text
+      symlinkSync("rules/nx-ignore.txt", join(repo, ".nxignore"));
+    }, editSource);
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when a changed path holds a byte outside printable ASCII", () => {
+    const pr = merge(noBase, (repo) => write(repo, "src/\u00e9.ts", "e\n"));
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
 });
@@ -438,8 +464,9 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
 /**
  * A `pnpm` stub for the canary scripts: `pnpm exec nx ...` and `pnpm exec turbo ...` answer from the
  * fixture. A full task list comes from `graph.json` (Nx) or `dry.json` (Turborepo) in the current
- * folder, so the base copy of the script answers with the base list. A dry run of a throwaway commit
- * answers with the tasks that `select.json` maps to the one file that the commit changes.
+ * folder, plus the same file in each folder that `parts.txt` names, when it is there; so the base
+ * copy answers with the base list. `turbo ls` answers from `ls.json` in the current folder. A dry run
+ * of a throwaway commit answers with the tasks that `select.json` maps to the one changed file.
  */
 const PNPM_STUB = `#!/usr/bin/env bash
 set -eo pipefail
@@ -447,9 +474,17 @@ test "$1" = exec
 shift
 d=$STUB_DATA
 echo "$*" >>"$d/calls"
-case " $* " in *"$STUB_FAIL"*) test -z "$STUB_FAIL" || { echo "stub failure" >&2; exit 1; } ;; esac
+if test -n "$STUB_FAIL"; then case " $* " in *"$STUB_FAIL"*) echo "stub failure" >&2; exit 1 ;; esac; fi
+list() {
+  files=$1
+  if test -f parts.txt; then
+    while IFS= read -r part; do if test -f "$part/$1"; then files="$files $part/$1"; fi; done <parts.txt
+  fi
+  jq -s "$2" $files
+}
 case "$1 $2" in
-  "nx run-many") cat graph.json ;;
+  "nx run-many")
+    list graph.json 'reduce .[1:][] as $p (.[0]; .graph.nodes += $p.graph.nodes | .graph.dependencies += $p.graph.dependencies | .tasks.tasks += $p.tasks.tasks)' ;;
   "nx affected")
     for a in "$@"; do case "$a" in --head=*) h=\${a#--head=} ;; esac; done
     f=$(git diff --name-only HEAD "$h")
@@ -461,146 +496,213 @@ case "$1 $2" in
       f=$(git diff --name-only "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD")
       jq --arg f "$f" '{tasks: ((.[$f] // []) | map({taskId: ., package: split("#")[0], task: split("#")[1], command: "run"}))}' "$d/select.json"
     else
-      cat dry.json
+      list dry.json 'reduce .[1:][] as $p (.[0]; .tasks += $p.tasks)'
     fi ;;
   "turbo ls")
-    if test "$3" = --output=json; then jq '{packages: {items: [.[] | {name, path}]}}' "$d/ls.json"; else jq --arg p "$3" '{packages: [.[$p]]}' "$d/ls.json"; fi ;;
+    if test "$3" = --output=json; then jq '{packages: {items: [.[] | {name, path}]}}' ls.json; else jq --arg p "$3" '{packages: [.[$p]]}' ls.json; fi ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 `;
 
 const GATED = ["lint", "test", "build"] as const;
-const ROOTS: Readonly<Record<string, string>> = { core: "libs/core", web: "apps/web" };
-const CORE_SOURCE = "libs/core/src/index.ts";
-const WEB_SOURCE = "apps/web/src/main.ts";
-const SOURCES: Readonly<Record<string, string>> = { core: CORE_SOURCE, web: WEB_SOURCE };
+const ROOTS: Readonly<Record<string, string>> = {
+  core: "libs/core",
+  web: "apps/web",
+  app: "apps/app",
+  vendored: "vendor/sub",
+};
+const source = (project: string) => `${ROOTS[project] ?? project}/src/index.ts`;
+const CORE_SOURCE = source("core");
 
+type Tool = "nx" | "turbo";
 type Selection = Readonly<Record<string, ReadonlyArray<string>>>;
 
+/** The selector settings of one revision: global inputs, `[dependent, dependency]` edges, and task IDs. */
+interface Model {
+  readonly triggers: ReadonlyArray<string>;
+  readonly edges: ReadonlyArray<readonly [string, string]>;
+  readonly tasks: ReadonlyArray<string>;
+  readonly parts: ReadonlyArray<string>;
+}
+
+const sepOf = (tool: Tool) => (tool === "nx" ? ":" : "#");
+const tasksOf = (tool: Tool, projects: ReadonlyArray<string>) =>
+  projects.flatMap((p) => GATED.map((t) => `${p}${sepOf(tool)}${t}`));
+
+/** The task list file of `tool` for these task IDs and edges. */
+function listing(tool: Tool, tasks: ReadonlyArray<string>, edges: Model["edges"]): string {
+  const split = (id: string) => id.split(sepOf(tool)) as [string, string];
+  const projects = [...new Set(tasks.map((id) => split(id)[0]))];
+  if (tool === "nx") {
+    return JSON.stringify({
+      graph: {
+        nodes: Object.fromEntries(projects.map((p) => [p, { data: { root: ROOTS[p] } }])),
+        dependencies: Object.fromEntries(
+          projects.map((p) => [
+            p,
+            edges
+              .filter(([from]) => from === p)
+              .map(([from, to]) => ({ source: from, target: to, type: "static" })),
+          ]),
+        ),
+      },
+      tasks: {
+        tasks: Object.fromEntries(
+          tasks.map((id) => [id, { id, target: { project: split(id)[0], target: split(id)[1] } }]),
+        ),
+      },
+    });
+  }
+  return JSON.stringify({
+    tasks: tasks.map((id) => {
+      const [pkg, task] = split(id);
+      return {
+        taskId: id,
+        task,
+        package: pkg,
+        command: `echo ${task}`,
+        directory: ROOTS[pkg],
+        inputs: { "src/index.ts": "0" },
+      };
+    }),
+  });
+}
+
+/** Writes the selector settings of `model` into `repo`. */
+function writeModel(repo: string, tool: Tool, model: Model): void {
+  const list = tool === "nx" ? "graph.json" : "dry.json";
+  write(repo, list, listing(tool, model.tasks, model.edges));
+  write(repo, "parts.txt", model.parts.map((part) => `${part}\n`).join(""));
+  if (tool === "nx") {
+    const sharedGlobals = model.triggers.map((file) => `{workspaceRoot}/${file}`);
+    write(repo, "nx.json", JSON.stringify({ namedInputs: { sharedGlobals } }));
+    return;
+  }
+  write(
+    repo,
+    "turbo.json",
+    JSON.stringify({
+      futureFlags: { affectedUsingTaskInputs: true },
+      globalDependencies: model.triggers,
+    }),
+  );
+  const projects = ["core", "web", "app"];
+  write(
+    repo,
+    "ls.json",
+    JSON.stringify(
+      Object.fromEntries(
+        projects.map((p) => [
+          p,
+          {
+            name: p,
+            path: ROOTS[p],
+            dependents: model.edges.filter(([, to]) => to === p).map(([from]) => from),
+          },
+        ]),
+      ),
+    ),
+  );
+}
+
 interface CanaryCase {
-  readonly tool: "nx" | "turbo";
+  readonly tool: Tool;
+  readonly mode: "inventory" | "canaries";
   /** The installed version: Nx in `node_modules/nx/package.json`, Turborepo from `turbo --version`. */
   readonly version?: string;
   /** Maps the complete selection to the one that the stub answers with. */
   readonly select?: (complete: Selection) => Selection;
-  /** A gated task that the candidate drops from its full task list. */
-  readonly drop?: string;
+  /** Maps the base settings to the candidate settings. */
+  readonly candidate?: (base: Model) => Model;
+  /** Whether the pull request holds the retirement label. */
+  readonly retire?: boolean;
   /** A word of the stub arguments that makes the stub fail. */
   readonly fail?: string;
+  /** Whether the base keeps a fourth package, `vendored`, in an unchanged submodule. */
+  readonly submodule?: boolean;
 }
 
 interface CanaryRun {
   readonly status: number | null;
   readonly stderr: string;
   readonly calls: string;
+  readonly output: string;
 }
 
 /**
- * Runs the extracted canary script of `tool` on a two-commit repository: `web` depends on `core`,
- * `global.json` is the one global input, and each project has the lint, test, and build tasks.
+ * Runs the extracted script of `tool` on a two-commit repository: `app` depends on `web`, `web` on
+ * `core`, `global.json` is the one global input, and each project has the lint, test, and build tasks.
  */
-function canary({
-  tool,
-  version,
-  select = (complete) => complete,
-  drop,
-  fail = "",
-}: CanaryCase): CanaryRun {
+function canary(c: CanaryCase): CanaryRun {
+  const { tool, mode, select = (complete) => complete, candidate = (base) => base } = c;
   const root = tempDir("ci-speed-canary-");
   const repo = join(root, "repo");
   const data = join(root, "data");
   const bin = join(root, "bin");
   for (const dir of [repo, data, bin]) mkdirSync(dir);
-  const sep = tool === "nx" ? ":" : "#";
-  const tasksOf = (projects: ReadonlyArray<string>) =>
-    projects.flatMap((p) => GATED.map((t) => `${p}${sep}${t}`));
-  const every = tasksOf(["core", "web"]);
-  const listing = (ids: ReadonlyArray<string>) =>
-    tool === "nx"
-      ? {
-          graph: {
-            nodes: {
-              core: { data: { root: ROOTS["core"] } },
-              web: { data: { root: ROOTS["web"] } },
-            },
-            dependencies: { core: [], web: [{ source: "web", target: "core", type: "static" }] },
-          },
-          tasks: {
-            tasks: Object.fromEntries(
-              ids.map((id) => {
-                const [project, target] = id.split(":");
-                return [id, { id, target: { project, target } }];
-              }),
-            ),
-          },
-        }
-      : {
-          tasks: ids.map((id) => {
-            const [pkg = "", task] = id.split("#");
-            const dir = ROOTS[pkg] ?? "";
-            const source = (SOURCES[pkg] ?? "").slice(dir.length + 1);
-            return {
-              taskId: id,
-              task,
-              package: pkg,
-              command: `echo ${task}`,
-              directory: dir,
-              inputs: { [source]: "0" },
-            };
-          }),
-        };
-  const list = tool === "nx" ? "graph.json" : "dry.json";
+  const every = tasksOf(tool, ["core", "web", "app"]);
+  const base: Model = {
+    triggers: ["global.json"],
+    edges: [
+      ["web", "core"],
+      ["app", "web"],
+    ],
+    tasks: every,
+    parts: c.submodule === true ? [ROOTS["vendored"] ?? ""] : [],
+  };
   git(repo, "init", "-q", "-b", "main");
   write(repo, ".gitignore", "node_modules/\n");
   write(repo, "global.json", "{}\n");
-  write(repo, CORE_SOURCE, "a\n");
-  write(repo, WEB_SOURCE, "b\n");
-  write(
-    repo,
-    tool === "nx" ? "nx.json" : "turbo.json",
-    tool === "nx"
-      ? '{ "namedInputs": { "sharedGlobals": ["{workspaceRoot}/global.json"] } }\n'
-      : '{ "futureFlags": { "affectedUsingTaskInputs": true }, "globalDependencies": ["global.json"] }\n',
-  );
-  write(repo, list, JSON.stringify(listing(every)));
+  for (const project of ["core", "web", "app"]) write(repo, source(project), `${project}\n`);
+  if (c.submodule === true) {
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    git(sub, "init", "-q", "-b", "main");
+    write(sub, "src/index.ts", "vendored\n");
+    write(
+      sub,
+      tool === "nx" ? "graph.json" : "dry.json",
+      listing(tool, tasksOf(tool, ["vendored"]), []),
+    );
+    git(sub, "add", "-A");
+    git(sub, "commit", "-q", "-m", "sub");
+    git(repo, "submodule", "add", "-q", "../sub", ROOTS["vendored"] ?? "");
+  }
+  writeModel(repo, tool, base);
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "base");
-  write(repo, list, JSON.stringify(listing(every.filter((id) => id !== drop))));
+  writeModel(repo, tool, candidate(base));
   write(repo, "README.md", "candidate\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "candidate");
   if (tool === "nx") {
-    write(repo, "node_modules/nx/package.json", JSON.stringify({ version: version ?? "24.1.1" }));
+    write(repo, "node_modules/nx/package.json", JSON.stringify({ version: c.version ?? "24.1.1" }));
   } else {
-    write(data, "version", `${version ?? "2.11.13"}\n`);
+    write(data, "version", `${c.version ?? "2.11.13"}\n`);
   }
   const complete: Selection = {
     "global.json": every,
     [CORE_SOURCE]: every,
-    [WEB_SOURCE]: tasksOf(["web"]),
+    [source("web")]: tasksOf(tool, ["web", "app"]),
+    [source("app")]: tasksOf(tool, ["app"]),
   };
   write(data, "select.json", JSON.stringify(select(complete)));
   write(
     data,
     "inputs.json",
-    JSON.stringify(Object.fromEntries(every.map((id) => [id, [CORE_SOURCE, WEB_SOURCE]]))),
-  );
-  write(
-    data,
-    "ls.json",
-    JSON.stringify({
-      core: { name: "core", path: ROOTS["core"], dependents: ["web"] },
-      web: { name: "web", path: ROOTS["web"], dependents: [] },
-    }),
+    JSON.stringify(
+      Object.fromEntries(every.map((id) => [id, [source(id.split(sepOf(tool))[0] ?? "")]])),
+    ),
   );
   write(data, "calls", "");
+  write(root, "output", "");
   writeFileSync(join(bin, "pnpm"), PNPM_STUB, { mode: 0o755 });
   const script = bashBlock(
     "affected-and-hooks.md",
     "### Canaries on every gate run",
     tool === "nx" ? 0 : 1,
   );
-  const run = spawnSync("bash", ["-c", script], {
+  const run = spawnSync("bash", ["-c", script, tool, mode], {
     cwd: repo,
     encoding: "utf8",
     env: {
@@ -608,7 +710,9 @@ function canary({
       ...GIT_ENV,
       PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
       STUB_DATA: data,
-      STUB_FAIL: fail,
+      STUB_FAIL: c.fail ?? "",
+      RETIRE: c.retire === true ? "true" : "false",
+      GITHUB_OUTPUT: join(root, "output"),
       TMPDIR: root,
     },
   });
@@ -617,61 +721,121 @@ function canary({
     status: run.status,
     stderr: run.stderr,
     calls: readFileSync(join(data, "calls"), "utf8"),
+    output: readFileSync(join(root, "output"), "utf8"),
   };
 }
-
-const without = (selection: Selection, file: string, keep: (id: string) => boolean): Selection => ({
-  ...selection,
-  [file]: (selection[file] ?? []).filter(keep),
-});
 
 describe.skipIf(process.platform === "win32")("affected-and-hooks.md canary step", () => {
   for (const [tool, name, old] of [
     ["nx", "Nx", "23.4.0"],
     ["turbo", "Turborepo", "2.11.11"],
   ] as const) {
-    const web = tool === "nx" ? "web:" : "web#";
+    const id = (project: string, task: string) => `${project}${sepOf(tool)}${task}`;
 
-    it(`${name}: passes a complete selection`, () => {
-      const run = canary({ tool });
-      expect(run.stderr).toBe("");
-      expect(run.status).toBe(0);
+    it(`${name}: passes a complete selection and inventory`, () => {
+      for (const mode of ["inventory", "canaries"] as const) {
+        const run = canary({ tool, mode });
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+      }
     });
 
     it(`${name}: runs every target when a global input does not select a gated task`, () => {
       const run = canary({
         tool,
-        select: (s) => without(s, "global.json", (id) => id !== `${web}build`),
+        mode: "canaries",
+        select: (s) => ({
+          ...s,
+          "global.json": (s["global.json"] ?? []).filter((t) => t !== id("web", "build")),
+        }),
       });
       expect(run.status).not.toBe(0);
       expect(run.stderr).toContain("a change to global.json does not select");
     });
 
-    it(`${name}: runs every target when a shared dependency does not select a direct dependent`, () => {
+    it(`${name}: runs every target when a shared dependency does not select a transitive dependent`, () => {
       const run = canary({
         tool,
-        select: (s) => without(s, CORE_SOURCE, (id) => !id.startsWith(web)),
+        mode: "canaries",
+        select: (s) => ({ ...s, [CORE_SOURCE]: tasksOf(tool, ["core", "web"]) }),
       });
       expect(run.status).not.toBe(0);
       expect(run.stderr).toContain(`a change to ${CORE_SOURCE} does not select`);
+      expect(run.stderr).toContain(id("app", "test"));
     });
 
-    it(`${name}: runs every target when the candidate drops a gated task of the base`, () => {
-      const run = canary({ tool, drop: `${web}build` });
+    it(`${name}: runs every target when the candidate drops a trigger that the base declares`, () => {
+      const run = canary({
+        tool,
+        mode: "canaries",
+        candidate: (base) => ({ ...base, triggers: [] }),
+        select: (s) => ({ ...s, "global.json": tasksOf(tool, ["web"]) }),
+      });
       expect(run.status).not.toBe(0);
-      expect(run.stderr).toContain("the candidate drops gated tasks of the base");
+      expect(run.stderr).toContain("a change to global.json does not select");
+    });
+
+    it(`${name}: runs every target when the candidate drops a dependency edge of the base`, () => {
+      const run = canary({
+        tool,
+        mode: "canaries",
+        candidate: (base) => ({ ...base, edges: [["web", "core"]] }),
+        select: (s) => ({
+          ...s,
+          [CORE_SOURCE]: tasksOf(tool, ["core", "web"]),
+          [source("web")]: tasksOf(tool, ["web"]),
+        }),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(`a change to ${CORE_SOURCE} does not select`);
+      expect(run.stderr).toContain(id("app", "test"));
     });
 
     it(`${name}: runs every target with an unsupported version`, () => {
-      const run = canary({ tool, version: old });
+      const run = canary({ tool, mode: "canaries", version: old });
       expect(run.status).not.toBe(0);
       expect(run.calls).not.toContain("affected");
     });
 
     it(`${name}: runs every target when a selector command fails`, () => {
-      const run = canary({ tool, fail: "affected" });
+      const run = canary({ tool, mode: "canaries", fail: "affected" });
       expect(run.status).not.toBe(0);
       expect(run.stderr).toContain("stub failure");
+    });
+
+    it(`${name}: fails the gate when the candidate drops a gated task of the base`, () => {
+      const drop = id("web", "build");
+      const run = canary({
+        tool,
+        mode: "inventory",
+        candidate: (base) => ({ ...base, tasks: base.tasks.filter((t) => t !== drop) }),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("the candidate drops gated tasks of the base");
+      expect(run.output).toBe(`blocked=${drop}\n`);
+    });
+
+    it(`${name}: runs every target for a dropped task with the retirement label`, () => {
+      const drop = id("web", "build");
+      const run = canary({
+        tool,
+        mode: "inventory",
+        retire: true,
+        candidate: (base) => ({ ...base, tasks: base.tasks.filter((t) => t !== drop) }),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.output).toBe("");
+    });
+
+    it(`${name}: keeps the tasks of an unchanged submodule package in the base inventory`, () => {
+      const run = canary({
+        tool,
+        mode: "inventory",
+        submodule: true,
+        candidate: (base) => ({ ...base, parts: [] }),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.output).toBe(`blocked=${tasksOf(tool, ["vendored"]).sort().join(" ")}\n`);
     });
   }
 });
