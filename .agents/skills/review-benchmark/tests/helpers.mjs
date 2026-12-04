@@ -114,7 +114,7 @@ export const tierOverrides = (project) => projectConfig(project).task.agentServi
 // `names`, links cli/src of this checkout, and copies SoT/toolchain.json. The link and the pins stay untracked
 // (`.git/info/exclude`), so the commits, the snapshots, and the diffs of `repo` hold only the scripts. Bun resolves the
 // link, so the CLI source finds the packages of this checkout. The result is the path of the copy of prepare.mjs.
-export const COPIED_SCRIPTS = ['prepare.mjs', 'score.mjs', 'omp.mjs'];
+export const COPIED_SCRIPTS = ['prepare.mjs', 'score.mjs', 'locator.mjs', 'omp.mjs'];
 export function copyScripts(repo, names = COPIED_SCRIPTS) {
   const scripts = path.join(repo, '.agents/skills/review-benchmark/scripts');
   fs.mkdirSync(scripts, { recursive: true });

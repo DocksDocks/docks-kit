@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { codeSpans, fieldSeparators, locatorItems, quotedPath, unwrapEmphasis } from './locator.mjs';
 import { cites, fetchRepository, landedPulls, planOutcomes } from './outcomes.mjs';
 
 const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
@@ -73,107 +74,29 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // dash, or em dash as one separator, so a repeat that changes only the separator glyph or the case of prose matches;
 // only the outer prose is trimmed. The locator is compared through `locatorKey`. The frozen record keeps the raw text.
 
-// The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
-// before the run escapes its first tick. Each character is read once.
-function backtickRuns(text) {
-  const runs = [];
-  let slashes = 0;
-  for (let i = 0; i < text.length; ) {
-    if (text[i] !== '`') {
-      slashes = text[i] === '\\' ? slashes + 1 : 0;
-      i += 1;
-      continue;
-    }
-    let end = i;
-    while (text[end] === '`') end += 1;
-    runs.push({ start: i, length: end - i, escaped: slashes % 2 === 1 });
-    slashes = 0;
-    i = end;
-  }
-  return runs;
-}
-
-// The code spans of a line, as in CommonMark: a run opens a span with the ticks that no backslash escapes, and the next
-// run of the same length closes it; a backslash inside a span is literal. One pass over the runs, with one cursor into
-// the runs of each length, finds every span.
-function codeSpans(text) {
-  const runs = backtickRuns(text);
-  const byLength = new Map();
-  runs.forEach((run, index) => {
-    if (!byLength.has(run.length)) byLength.set(run.length, []);
-    byLength.get(run.length).push(index);
-  });
-  const cursors = new Map();
-  const spans = [];
-  for (let index = 0; index < runs.length; ) {
-    const run = runs[index];
-    const length = run.escaped ? run.length - 1 : run.length;
-    const closers = byLength.get(length) ?? [];
-    let cursor = cursors.get(length) ?? 0;
-    while (cursor < closers.length && closers[cursor] <= index) cursor += 1;
-    cursors.set(length, cursor);
-    if (length === 0 || cursor === closers.length) {
-      index += 1;
-      continue;
-    }
-    const close = runs[closers[cursor]];
-    const start = run.start + run.length - length;
-    spans.push({ start, end: close.start + close.length, text: text.slice(start + length, close.start) });
-    index = closers[cursor] + 1;
-  }
-  return spans;
-}
-
-// The separators of a line that stand outside its code spans, in order: where a finding line splits into fields. A
-// separator is a dash with white space around it, so `plan-reviewer` and `12-30` stay whole; it starts at the start of
-// its run of white space, so each run is tried once.
-function fieldSeparators(text) {
-  const spans = codeSpans(text);
-  const separators = [];
-  let span = 0;
-  for (const match of text.matchAll(/(?<!\s)\s+[-–—]\s+/g)) {
-    while (span < spans.length && spans[span].end <= match.index) span += 1;
-    if (span < spans.length && spans[span].start < match.index + match[0].length) continue;
-    separators.push({ index: match.index, length: match[0].length });
-  }
-  return separators;
-}
-
 // The locator and the rest of a finding, split at its first field separator outside code spans.
 function splitLocator(text) {
   const [first] = fieldSeparators(text);
   return first ? [text.slice(0, first.index).trim(), text.slice(first.index + first.length)] : [text.trim(), ''];
 }
 
-// A locator keeps its text exactly, edges and code-span boundaries included, with two exceptions for each comma-separated
-// item outside code spans: a `**`, `*`, or `_` pair that wraps the whole item goes, and one backtick pair that wraps the
-// whole item goes when the item is a single path token, with an optional line range and no inner backtick. So
-// `**Research**, D4` equals `Research, D4` and `` `src/a.ts:9` `` equals `src/a.ts:9`, while `` `A ` `` and `` `A` ``,
+// A locator keeps its text exactly, edges, escaped marks, and code-span boundaries included, with two exceptions for
+// each comma-separated item outside code spans: emphasis that wraps the whole item goes (`unwrapEmphasis`), and so do
+// the backticks of a code span that is the whole item when the path grammar of locator.mjs reads it as one path with
+// its range (`quotedPath`). So `**Research**, D4` equals `Research, D4`, and `` `src/a.ts:9` `` equals `src/a.ts:9`, as
+// do the quoted and plain forms of `.github/ci.yml:9` and `c/d.md#L4-L9`; `*D4\*` and `D4\`, `` `A ` `` and `` `A` ``,
 // `` `src/A B.ts` `` and `` `src/A` `B.ts` ``, or `src/*/a.ts` and `src/**/a.ts` stay distinct.
-const PATH_TOKEN = /^(?:\.\/)?[\w@+~-][\w@.+~/-]*(?::\d+(?:[-–]\d+)?)?$/;
-function unwrapItem(item) {
-  const lead = item.length - item.trimStart().length;
-  const trail = item.length - item.trimEnd().length;
-  let core = item.slice(lead, item.length - trail);
-  core = core.match(/^(\*\*|\*|_)(.+)\1$/s)?.[2] ?? core;
-  const quoted = core.match(/^`([^`]+)`$/)?.[1];
-  if (quoted && PATH_TOKEN.test(quoted) && /[/.]/.test(quoted)) core = quoted;
-  return item.slice(0, lead) + core + item.slice(item.length - trail);
-}
 function locatorKey(text) {
-  const spans = codeSpans(text);
-  const items = [];
-  let start = 0;
-  let span = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    while (span < spans.length && spans[span].end <= i) span += 1;
-    if (text[i] === ',' && !(span < spans.length && spans[span].start <= i)) {
-      items.push(unwrapItem(text.slice(start, i)));
-      start = i + 1;
-    }
-  }
-  items.push(unwrapItem(text.slice(start)));
-  return items.join(',');
+  return locatorItems(text, ',')
+    .map(([start, end]) => {
+      const item = text.slice(start, end);
+      const core = item.trim();
+      if (core === '') return item;
+      const lead = item.length - item.trimStart().length;
+      const unwrapped = unwrapEmphasis(core);
+      return item.slice(0, lead) + (quotedPath(unwrapped) ?? unwrapped) + item.slice(lead + core.length);
+    })
+    .join(',');
 }
 
 const prose = (text) =>
@@ -337,15 +260,18 @@ function reviewRounds(comments, cutoff) {
         class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
         source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
       };
-      cores.set(item, JSON.stringify([locatorKey(locator), normalized(defect)]));
+      const key = locatorKey(locator);
+      cores.set(item, { key, core: JSON.stringify([key, normalized(defect)]) });
       block.findings.push(item);
     }
   }
   return rounds;
 }
 
+// A status line names a finding by its complete locator key, never by a part of it, so `src/a.ts:9` does not name
+// `src/a.ts:90`.
 function matchesStatus(finding, status) {
-  return locatorKey(finding.text).includes(status.locator) || locatorKey(finding.locator).includes(status.locator);
+  return cores.get(finding).key === status.locator;
 }
 
 // The findings of `round` that the round before it did not report. The format with Previous findings marks a repeat
@@ -378,12 +304,12 @@ function newFindings(round, earlier) {
   );
 }
 
-// The comparison key of each finding across rounds: its locator through `locatorKey` and its text after the locator
-// through `normalized`, kept as two fields, without its list marker and its severity or kind tag. A rated plan finding
-// and the same finding in the old format share one core. `reviewRounds` computes each core once and keeps it out of the
-// frozen record.
+// The comparison key of each finding across rounds: its locator through `locatorKey` (`key`) and, as `core`, that key
+// with its text after the locator through `normalized`, kept as two fields, without its list marker and its severity or
+// kind tag. A rated plan finding and the same finding in the old format share one core. `reviewRounds` computes each
+// key and core once and keeps them out of the frozen record.
 const cores = new WeakMap();
-const findingCore = (finding) => cores.get(finding);
+const findingCore = (finding) => cores.get(finding).core;
 
 // A later round of the same cycle confirms the fix of `finding` of `round`. In the format with Previous findings, it
 // marks the finding fixed or resolved. In the old format, a later old-format review no longer reports it: no finding of
@@ -829,7 +755,7 @@ export function main(argv) {
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 // The repository path of this folder, and the files of the draw code.
 const REPOSITORY_SCRIPTS = '.agents/skills/review-benchmark/scripts';
-const DRAW_CODE = ['escapes.mjs', 'outcomes.mjs'];
+const DRAW_CODE = ['escapes.mjs', 'locator.mjs', 'outcomes.mjs'];
 
 // The output of a git command in `cwd`, or null when it fails.
 function git(args, cwd = process.cwd()) {

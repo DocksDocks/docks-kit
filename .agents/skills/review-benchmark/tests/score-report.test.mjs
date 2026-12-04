@@ -151,24 +151,37 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('./src/y.mjs:8:4.'), [{ file: 'src/y.mjs', start: 8, end: 8 }]);
   assert.deepEqual(parseLocator('Research, Decision 1; Steps 2'), []);
   assert.deepEqual(parseLocator('https://example.com/guide.md'), []);
-  // A quoted whole item is one path, also a root file with spaces; a code span inside prose gives only its path words.
+  // A quoted whole item of a locator field is one path, also through bold, a root file with spaces or several dots, a
+  // dot-prefixed folder, or a `#L` range.
   assert.deepEqual(parseLocator('`A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
   assert.deepEqual(parseLocator('`./A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
-  assert.deepEqual(parseLocator('run `cat src/b.ts` first'), [{ file: 'src/b.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('`A - B.test.ts:9`'), [{ file: 'A - B.test.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('**`src/A - B.ts:9`**'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`.agents/skills/AGENTS.md:9`'), [{ file: '.agents/skills/AGENTS.md', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`src/cache.mjs#L7`'), [{ file: 'src/cache.mjs', start: 7, end: 7 }]);
+  // Continuation text is read word by word, the prose and each code span apart.
+  assert.deepEqual(parseLocator('`cat src/b.ts`', false), [{ file: 'src/b.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `src/b.ts`!', false), [{ file: 'src/b.ts', start: null, end: null }]);
 });
-test('the code-pair filter reads the path of a command span in a continuation line', () => {
-  const [finding] = score.parseFindings(
-    ['- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.', '  Reproduce with `cat src/b.ts` after the run.'].join(
-      '\n',
-    ),
+test('the code-pair filter reads the path of a command span or a quoted path in a continuation line', () => {
+  const findings = score.parseFindings(
+    [
+      '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
+      '  `cat src/b.ts`',
+      '- [HIGH] Bug - src/a.ts:2 - The flag stays set - clear it.',
+      '  See `src/b.ts`!',
+    ].join('\n'),
     'code',
   );
-  assert.deepEqual(
-    finding.files.map((file) => file.file),
-    ['src/a.ts', 'src/b.ts'],
-  );
-  assert.equal(score.pairWanted('code', finding, { locator: 'src/b.ts:4' }), true);
-  assert.equal(score.pairWanted('code', finding, { locator: 'src/c.ts:4' }), false);
+  assert.equal(findings.length, 2);
+  for (const finding of findings) {
+    assert.deepEqual(
+      finding.files.map((file) => file.file),
+      ['src/a.ts', 'src/b.ts'],
+    );
+    assert.equal(score.pairWanted('code', finding, { locator: 'src/b.ts:4' }), true);
+    assert.equal(score.pairWanted('code', finding, { locator: 'src/c.ts:4' }), false);
+  }
 });
 test('focus diffs classify test, prose, configuration, and production paths', () => {
   assert.deepEqual(focusesForPath('scripts/tests/unit/sync.test.mjs'), ['spec-and-tests']);

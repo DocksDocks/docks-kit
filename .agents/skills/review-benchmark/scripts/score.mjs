@@ -35,6 +35,15 @@ import {
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
+import {
+  codeSpans,
+  fieldSeparators,
+  locatorItems,
+  normalizeFile,
+  pathLocation,
+  quotedPath,
+  unwrapEmphasis,
+} from './locator.mjs';
 
 const USAGE =
   'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | names <ws>';
@@ -44,72 +53,6 @@ const RUN_DIR = /^run-(\d+)$/;
 const ROUND_DIR = /^round-([1-9]\d*)$/;
 const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
 const PLAN_FINDING = /^\s*[-*+]\s+(?:\*\*|`)?(goal_fit|research_gap|security_risk)(?:\*\*|`)?(?=[\s:]|$)\s*:?\s*(.*)$/i;
-// `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
-const LOCATION = /^(.*?)(?:(?::|#L)(\d+)(?:[-–]L?(\d+))?(?::\d+)?)?$/;
-
-// A copy of `backtickRuns`, `codeSpans`, and `fieldSeparators` of escapes.mjs, the source: score.mjs also runs where
-// only prepare.mjs, score.mjs, and omp.mjs are copied, so it imports no other script. The separators of a finding line
-// stand outside its code spans (CommonMark: a backslash-escaped tick opens no span, and a run closes on the next run of
-// the same length), so `Research, `A - B`` keeps its dash; a separator is a dash with white space around it, so
-// `plan-reviewer` and `12-30` stay whole.
-function backtickRuns(text) {
-  const runs = [];
-  let slashes = 0;
-  for (let i = 0; i < text.length; ) {
-    if (text[i] !== '`') {
-      slashes = text[i] === '\\' ? slashes + 1 : 0;
-      i += 1;
-      continue;
-    }
-    let end = i;
-    while (text[end] === '`') end += 1;
-    runs.push({ start: i, length: end - i, escaped: slashes % 2 === 1 });
-    slashes = 0;
-    i = end;
-  }
-  return runs;
-}
-
-function codeSpans(text) {
-  const runs = backtickRuns(text);
-  const byLength = new Map();
-  runs.forEach((run, index) => {
-    if (!byLength.has(run.length)) byLength.set(run.length, []);
-    byLength.get(run.length).push(index);
-  });
-  const cursors = new Map();
-  const spans = [];
-  for (let index = 0; index < runs.length; ) {
-    const run = runs[index];
-    const length = run.escaped ? run.length - 1 : run.length;
-    const closers = byLength.get(length) ?? [];
-    let cursor = cursors.get(length) ?? 0;
-    while (cursor < closers.length && closers[cursor] <= index) cursor += 1;
-    cursors.set(length, cursor);
-    if (length === 0 || cursor === closers.length) {
-      index += 1;
-      continue;
-    }
-    const close = runs[closers[cursor]];
-    const start = run.start + run.length - length;
-    spans.push({ start, end: close.start + close.length, text: text.slice(start + length, close.start) });
-    index = closers[cursor] + 1;
-  }
-  return spans;
-}
-
-function fieldSeparators(text) {
-  const spans = codeSpans(text);
-  const separators = [];
-  let span = 0;
-  for (const match of text.matchAll(/(?<!\s)\s+[-–—]\s+/g)) {
-    while (span < spans.length && spans[span].end <= match.index) span += 1;
-    if (span < spans.length && spans[span].start < match.index + match[0].length) continue;
-    separators.push({ index: match.index, length: match[0].length });
-  }
-  return separators;
-}
-
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const RATINGS = new Set(['valid', 'wrong', 'unknown']);
 // A round is as bad as its worst block, the rule that the plan helper applies to a comment with several blocks.
@@ -416,67 +359,44 @@ export function caseFamily(kind) {
   return kind.startsWith('plan') ? 'plan' : 'code';
 }
 
-// A reviewer may write a path relative to the snapshot root, a bare file name, or an absolute snapshot path.
-function normalizeFile(value) {
-  let file = value.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
-  const snapshot = file.lastIndexOf('/snapshot/');
-  if (file.startsWith('/') && snapshot !== -1) file = file.slice(snapshot + '/snapshot/'.length);
-  return file;
-}
-// A quoted path, the text of a code span that is a whole locator item, can hold spaces, such as `src/A - B.ts:9` or the
-// root file `A - B.ts:9`.
-function isFilePath(value, quoted = false) {
-  if (!(quoted ? /^[\w@.+~/ -]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
-  const base = value.split('/').filter(Boolean).at(-1) ?? '';
-  if (value.includes('/')) return base !== '';
-  return (quoted ? /^[\w@+~ -]*\.[A-Za-z][\w-]*$/ : /^[\w@+~-]*\.[A-Za-z][\w-]*$/).test(base);
-}
+// A path word of prose, without the quotes, emphasis, and punctuation around it. The reviewer output uses `**` for
+// emphasis; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
+const wordFile = (raw) => pathLocation(raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*!?]+$/, ''));
 
-// The file and line range of one locator token, or undefined when the token names no file.
-function locatedFile(raw, quoted) {
-  // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path. The reviewer
-  // output uses `**`; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
-  const token = quoted ? raw.trim() : raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
-  if (!token || token.includes('://')) return undefined;
-  const [, candidate, start, end] = LOCATION.exec(token);
-  const file = normalizeFile(candidate);
-  if (!isFilePath(file, quoted)) return undefined;
-  const startLine = start === undefined ? null : Number(start);
-  return { file, start: startLine, end: end === undefined ? startLine : Number(end) };
-}
-
-// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none. A locator
-// item, the text between commas and semicolons outside code spans, that is one code span naming one path with its line
-// range is one token, also when the path holds spaces. Other text splits at white space and punctuation, so a code
-// span inside prose, such as `cat src/b.ts` in a continuation line, gives only the paths among its words.
-export function parseLocator(locator) {
+// Every file of a locator with its line range; a locator without a file, such as a plan section, gives none. In an
+// explicit locator field (`field`), an item, the text between commas and semicolons outside code spans, that is one code
+// span, also inside emphasis, and that the path grammar of locator.mjs reads as one path is one file, also when the
+// path holds spaces. Other text, and all of a continuation line, is read word by word, the prose and the text of each
+// code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives `src/b.ts`.
+export function parseLocator(locator, field = true) {
   const text = String(locator ?? '');
   const files = new Map();
   const add = (found) => found && files.set(`${found.file}:${found.start}:${found.end}`, found);
   const addWords = (words) => {
-    for (const raw of words.split(/[\s,;()[\]]+/)) add(locatedFile(raw, false));
+    for (const raw of words.split(/[\s,;()[\]]+/)) add(wordFile(raw));
   };
   const spans = codeSpans(text);
-  const spanAt = new Map(spans.map((item) => [item.start, item]));
-  const addItem = (start, end) => {
-    const lead = text.slice(start, end).search(/\S/);
-    const span = spanAt.get(start + lead);
-    if (lead >= 0 && span && text.slice(span.end, end).trim() === '') {
-      const whole = locatedFile(span.text, true);
-      if (whole) return add(whole);
-    }
-    addWords(text.slice(start, end));
-  };
-  let start = 0;
   let span = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    while (span < spans.length && spans[span].end <= i) span += 1;
-    if ((text[i] === ',' || text[i] === ';') && !(span < spans.length && spans[span].start <= i)) {
-      addItem(start, i);
-      start = i + 1;
+  const read = (start, end) => {
+    let last = start;
+    for (; span < spans.length && spans[span].end <= end; span += 1) {
+      addWords(text.slice(last, spans[span].start));
+      addWords(spans[span].text);
+      last = spans[span].end;
+    }
+    addWords(text.slice(last, end));
+  };
+  if (!field) read(0, text.length);
+  else {
+    for (const [start, end] of locatorItems(text, ',;', spans)) {
+      const quoted = quotedPath(unwrapEmphasis(text.slice(start, end).trim()));
+      if (quoted === undefined) read(start, end);
+      else {
+        add(pathLocation(quoted, true));
+        while (span < spans.length && spans[span].end <= end) span += 1;
+      }
     }
   }
-  addItem(start, text.length);
   return [...files.values()];
 }
 
@@ -549,7 +469,7 @@ export function parseFindings(text, family) {
     } else if (current && /^\s+\S/.test(line)) {
       current.text = `${current.text} ${line.trim()}`.trim();
       const known = new Set(current.files.map((file) => `${file.file}:${file.start}:${file.end}`));
-      for (const file of parseLocator(line)) {
+      for (const file of parseLocator(line, false)) {
         if (!known.has(`${file.file}:${file.start}:${file.end}`)) current.files.push(file);
       }
     } else {

@@ -517,6 +517,7 @@ test('a case with show_benchmark gets the benchmark skill folder without its cas
     '.agents/skills/other/SKILL.md',
     `${skill}/SKILL.md`,
     `${skill}/results.md`,
+    `${skill}/scripts/locator.mjs`,
     `${skill}/scripts/omp.mjs`,
     `${skill}/scripts/prepare.mjs`,
     `${skill}/scripts/score.mjs`,

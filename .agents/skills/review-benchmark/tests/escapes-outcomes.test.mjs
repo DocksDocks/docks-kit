@@ -350,8 +350,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // reports `Steps s18` with one more sentence after every round of the first cycle repeated it, and confirms no fix of
   // the first cycle. A locator keeps its text: round 3 reports the locator `A` where round 2 reported `A `, and two
   // spans `src/A` `B.ts` where round 2 reported one span `src/A B.ts`, so both are new; `Research, D4` repeats
-  // `**Research**, D4`, because only a mark pair that wraps a whole locator item goes. A code review that holds or
-  // quotes a rated plan line gets no finding from it.
+  // `**Research**, D4`, because only a mark pair that wraps a whole locator item goes. Round 3 also reports `D4\`
+  // where round 2 reported `*D4\*`, whose closing mark is escaped, so it is new; the plain `.github/ci.yml:9` and
+  // `src/cache.mjs#L7` repeat their quoted forms, which the path grammar reads as one path. In the second cycle, round 3
+  // marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and round
+  // 4 confirms its fix. A code review that holds or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -389,6 +392,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - `A ` - edge locator - fix it.',
       '- [LOW] goal_fit - `src/A B.ts` - spaced path - fix it.',
       '- [LOW] goal_fit - **Research**, D4 - bold locator - fix it.',
+      '- [LOW] goal_fit - *D4\\* - escaped mark - fix it.',
+      '- [LOW] goal_fit - `.github/ci.yml:9` - dot path - fix it.',
+      '- [LOW] goal_fit - `src/cache.mjs#L7` - line anchor - fix it.',
     ),
     review(
       213,
@@ -414,6 +420,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `A` - edge locator - fix it.',
       '- [goal_fit] `src/A` `B.ts` - spaced path - fix it.',
       '- [goal_fit] Research, D4 - bold locator - fix it.',
+      '- [goal_fit] D4\\ - escaped mark - fix it.',
+      '- [goal_fit] .github/ci.yml:9 - dot path - fix it.',
+      '- [goal_fit] src/cache.mjs#L7 - line anchor - fix it.',
     ),
     review(
       214,
@@ -442,6 +451,34 @@ test('escape draw command reads a marked rated plan finding as its first report 
       createdAt: '2026-01-06T00:00:00Z',
       url: 'https://example.test/comments/216',
       body: '### Plan review round 1\n- [LOW] goal_fit - Steps s18 - stale claim - fix it. The claim also repeats.',
+    },
+    {
+      id: 217,
+      createdAt: '2026-01-07T00:00:00Z',
+      url: 'https://example.test/comments/217',
+      body: '### Plan review round 2\n- [LOW] goal_fit - src/a.ts:9 - NINE - fix it.',
+    },
+    {
+      id: 218,
+      createdAt: '2026-01-08T00:00:00Z',
+      url: 'https://example.test/comments/218',
+      body: [
+        '### Plan review round 3',
+        'Previous findings:',
+        '- Round-2 finding on src/a.ts:9: open - still there.',
+        '- [LOW] goal_fit - src/a.ts:90 - NINETY - fix it.',
+      ].join('\n'),
+    },
+    {
+      id: 219,
+      createdAt: '2026-01-09T00:00:00Z',
+      url: 'https://example.test/comments/219',
+      body: [
+        '### Plan review round 4',
+        'Previous findings:',
+        '- Round-2 finding on src/a.ts:9: open - still there.',
+        '- Round-3 finding on src/a.ts:90: fixed - done.',
+      ].join('\n'),
     },
   ];
   put(root, 'source.json', fixture);
@@ -493,6 +530,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', '`A `'],
           [2, 'goal_fit', '`src/A B.ts`'],
           [2, 'goal_fit', '**Research**, D4'],
+          [2, 'goal_fit', '*D4\\*'],
+          [2, 'goal_fit', '`.github/ci.yml:9`'],
+          [2, 'goal_fit', '`src/cache.mjs#L7`'],
         ],
       ],
       [
@@ -509,8 +549,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', '`p`'],
           [3, 'goal_fit', '`A`'],
           [3, 'goal_fit', '`src/A` `B.ts`'],
+          [3, 'goal_fit', 'D4\\'],
         ],
       ],
+      [2, [[3, 'goal_fit', 'src/a.ts:90']]],
     ],
   );
   assert.deepEqual(
@@ -1272,15 +1314,15 @@ test('escape outcomes refuse a case of another kind, round, or cycle, a case wit
     message: `case code-10-c2-r1 is named by units ${first.id} and ${twin.id}`,
   });
 });
-// `draw --commit` checks the blobs of the running escapes.mjs and outcomes.mjs against the commit, in the repository of
-// the current folder, so the scripts can also run from a `git archive` of that commit (acceptance A4).
+// `draw --commit` checks the blobs of the running escapes.mjs, locator.mjs, and outcomes.mjs against the commit, in the
+// repository of the current folder, so the scripts can also run from a `git archive` of that commit (acceptance A4).
 test('escape draw takes a --commit only when the running draw code is the code of that commit', () => {
   const root = scratch();
   const repo = path.join(root, 'repo');
   const scriptsPath = '.agents/skills/review-benchmark/scripts';
   const source = path.join(REPO_ROOT, scriptsPath);
   fs.mkdirSync(path.join(repo, scriptsPath), { recursive: true });
-  for (const name of ['escapes.mjs', 'outcomes.mjs']) {
+  for (const name of ['escapes.mjs', 'locator.mjs', 'outcomes.mjs']) {
     fs.copyFileSync(path.join(source, name), path.join(repo, scriptsPath, name));
   }
   const git = (...args) => {
