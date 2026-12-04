@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "2991bed84c15ecc9b25fc0def203f2b49a5871f4567c69fd796714ceb0eedfb2"
+  content_hash: "73664fd0b1a1f58a6c2625e6269af522d01ce5325f95a74715652e8113e9d533"
 ---
 
 # CI Speed
@@ -15,7 +15,7 @@ This skill makes continuous integration (CI) runs faster and cheaper. It targets
 Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 <constraint>
-Full CI is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows and to the commands that CI runs at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule, except the default-branch full run that an affected-only required gate needs, and its merge-queue run where a queue is used. A new head or a moved base makes the result stale. A re-run counts only in a repository whose owner opted in to re-runs of failed jobs; otherwise request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
+The manual pull-request workflow of the full CI gate is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows, to the commands that CI runs, and, for an affected-only required gate, to the selector configuration at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule, except the default-branch full run that an affected-only required gate needs, and its merge-queue run where a queue is used. A new head or a moved base makes the result stale. A re-run counts only in a repository whose owner opted in to re-runs of failed jobs; otherwise request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
 </constraint>
 
 <constraint>
@@ -80,11 +80,11 @@ A faster job off the critical path saves billed minutes only. It does not cut th
 
 ## Full CI gate
 
-The gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
+The manual gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Under the [affected-only gate rule](references/affected-and-hooks.md#affected-only-required-gate), a second workflow runs the full suite on each push to the default branch, and with a merge queue its queue run also reports `Full CI`. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
 
 1. Keep the pull request a draft while it changes. If it is ready, convert it back: `gh pr ready --undo <pr>`.
 2. Update the branch until it is up to date with the base.
-3. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs, at that head and base. Record both SHAs. The gate runs the workflow file of the test merge commit, so an unreviewed change runs as the gate. For a pull request from a fork, also check the [fork settings](references/github-actions.md#fork-pull-requests).
+3. Review the diff of `.github/workflows/`, composite actions, and each script or package script that CI runs, at that head and base. For an affected-only required gate, also review the selector configuration: ignore files, task-input declarations, and graph configuration. Record both SHAs. The gate runs the workflow file of the test merge commit, so an unreviewed change runs as the gate. For a pull request from a fork, also check the [fork settings](references/github-actions.md#fork-pull-requests).
 4. Confirm that the head and the base still match the review. Then a maintainer with push access marks the pull request ready: `gh pr ready <pr>`. This also requests code owner reviews.
 5. Verify before the merge: the ready event and its actor, the run event, attempt, and actors, each job result, the tested merge commit and its parents, and the `Full CI` check that GitHub evaluates. Follow [references/github-actions.md](references/github-actions.md#verify-a-gate-result).
 6. After a push or a base update, always start again at step 1. After a failure, start again at step 1 too, and never re-run the gate: a re-run keeps the first authorization and earlier job results, so the default `Full CI` fails on every attempt after the first. The one exception is a repository whose owner opted in, when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs).
