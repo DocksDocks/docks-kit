@@ -35,7 +35,7 @@ import {
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
-import { fieldSeparators, normalizeFile, parseLocator } from './locator.mjs';
+import { codeFindingFields, normalizeFile, parseLocator, splitFields } from './locator.mjs';
 
 export { parseLocator };
 
@@ -353,19 +353,6 @@ export function caseFamily(kind) {
   return kind.startsWith('plan') ? 'plan' : 'code';
 }
 
-// The first `separators` fields of a finding line and the rest. A separator inside a code span, such as the dash of
-// `A - B`, is part of its field (`fieldSeparators`).
-function splitFields(text, separators) {
-  const fields = [];
-  let start = 0;
-  for (const { index, length } of fieldSeparators(text).slice(0, separators)) {
-    fields.push(text.slice(start, index).trim());
-    start = index + length;
-  }
-  fields.push(text.slice(start).trim());
-  return fields;
-}
-
 // `- [SEVERITY] goal_fit|research_gap|security_risk - locator - defect - fix`, `- [SEVERITY] Category - locator - defect
 // - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
 // The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. `rated`
@@ -382,18 +369,8 @@ function findingOf(line, rated) {
   }
   const code = CODE_FINDING.exec(line);
   if (code) {
-    const fields = splitFields(code[2], 2);
-    let [category, locator, text] = fields;
-    if (fields.length === 1) [category, locator, text] = ['', '', fields[0]];
-    if (fields.length === 2 && parseLocator(locator).length === 0) [locator, text] = ['', locator];
-    return {
-      type: 'code',
-      severity: code[1].toUpperCase(),
-      category: category.replace(/[*`]/g, '').trim(),
-      locator,
-      files: parseLocator(locator),
-      text: text ?? '',
-    };
+    const { category, locator, text } = codeFindingFields(code[2]);
+    return { type: 'code', severity: code[1].toUpperCase(), category, locator, files: parseLocator(locator), text };
   }
   const plan = PLAN_FINDING.exec(line);
   if (!plan) return undefined;
@@ -408,11 +385,11 @@ export function parseFindings(text, family) {
   const findings = [];
   let current;
   for (const line of text.split(/\r?\n/)) {
-    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it. The line is
-    // classified once.
+    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it; an indented
+    // one, such as an example under a finding, keeps that finding open. The line is classified once.
     const rated = ratedPlanFinding(line);
     if (rated && family !== 'plan') {
-      current = undefined;
+      if (!/^\s/.test(line)) current = undefined;
       continue;
     }
     const finding = findingOf(line, rated);

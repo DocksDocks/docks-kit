@@ -624,7 +624,11 @@ then applies to each of them.
 Apply this rule to every plan-review pass, with or without a grant. An open
 finding is a finding of the pass that the manager does not reject with
 evidence. Before round 3, the helper reads a pass with a finding record as
-`repair`, as the verdict rules in Phases and review comments say.
+`repair`, as the verdict rules in Phases and review comments say. Items 1 and
+3 apply only when, right before the pass response, a fresh export has the
+reviewed bytes: `git --no-replace-objects hash-object --no-filters <fresh file>`
+prints the `<oid>` of the round's `Reviewed export:` line. Otherwise post no
+pass response and file nothing, and run a fresh round on the current export.
 
 1. A pass with no open finding completes.
 2. Before a pass with open findings completes, reproduce each open finding and
@@ -775,25 +779,33 @@ is resolved too.
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
 resume, an adoption, Startup of Ultra-yolo runs before its Goal write and
-grant post, the landing replay of a plan's dispositions, and recovery after
-compaction. The check decides only from the records of one paginated read of
-the plan issue's timeline, with `-f` for the owner and the repository and `-F`
-for the issue number:
+grant post, the landing replay of a plan's dispositions, recovery after
+compaction, and a child landing before the first write on its parent (the
+parent row, a Verification Results line, or the parent archive), which runs
+the check on the parent, also when the run reached the parent only through
+the child. The check decides only from the records of one paginated read of
+the plan issue's owners and timeline, with `-f` for the owner and the
+repository and `-F` for the issue number:
 
 ```sh
-gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } } } } } }'
+gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { assignees(first: 100) { totalCount nodes { login } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } } } } } }'
 ```
 
-Each comment record gives its ID (`fullDatabaseId`, a decimal string, which
-can exceed the 32-bit `databaseId`), its author, its creation time, its edit
-state, and its body. The round verdicts, the responses, the receipts, and
-their order come from those bodies and times, with no other read. The check
-stops the reader, with no post, no edit, and no issue, and reports the plan so
-that the user can check whether an issue exists, when:
+The issue's `assignees` of that read, the same on each page, decide which
+comments are trusted: a trusted comment's author is the sole assignee, as the
+comment check says. Each comment record gives its ID (`fullDatabaseId`, a
+decimal string, which can exceed the 32-bit `databaseId`), its author, its
+creation time, its edit state, and its body. The round verdicts, the
+responses, the receipts, and their order come from those bodies and times,
+with no other read. The check stops the reader, with no post, no edit, and no
+issue, and reports the plan so that the user can check whether an issue
+exists, when:
 
-- the read fails or does not reach its last page, the timeline holds any
-  `CommentDeletedEvent`, which does not name the deleted comment, or a trusted
-  comment was edited (its `lastEditedAt` is not `null`);
+- the read fails or does not reach its last page, ownership cannot be
+  established (not exactly one assignee, a `totalCount` other than 1, or pages
+  that name other owners), the timeline holds any `CommentDeletedEvent`,
+  which does not name the deleted comment, or a trusted comment was edited
+  (its `lastEditedAt` is not `null`);
 - a round of a phase from round 3 or later whose round comment reads as a
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round
@@ -815,6 +827,9 @@ in-session final report only.
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
+The plan-review verdict of `show` and the records that Follow-up issues
+checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
+checks `docks-kit --version` before its first write and stops when it is older.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 

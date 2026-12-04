@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { codeSpans, fieldSeparators, readLocator } from './locator.mjs';
+import { codeFindingFields, codeSpans, fieldSeparators, readLocator } from './locator.mjs';
 import { cites, fetchRepository, landedPulls, planOutcomes } from './outcomes.mjs';
 
 const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
@@ -92,22 +92,35 @@ function previousStatus(line) {
 // The findings of `named` that a status line names, and its state: the findings whose recorded locator, its exact text,
 // starts the status text and is followed by a complete state field (`STATE`). The longest such locator wins, so
 // `Research: open questions` beats `Research`, and `Research: fixed wording: open - ...` names no finding at `Research`;
-// findings that recorded the same locator all match. The explanation is never read for a state, so
-// `Research: resolved - Prior status: open.` is `resolved`. A status that matches no recorded locator names nothing.
+// findings that recorded the same locator all match, as one group that `locatorGroups` builds once per round. The
+// explanation is never read for a state, so `Research: resolved - Prior status: open.` is `resolved`. A status that
+// matches no recorded locator names nothing.
 function statusOf(status, named) {
+  if (!named) return undefined;
   let found;
-  for (const finding of named?.findings ?? []) {
-    const { locator } = finding;
-    if (!locator || !status.rest.startsWith(locator)) continue;
-    if (found && found.locator === locator) {
-      found.findings.push(finding);
-      continue;
-    }
-    if (found && found.locator.length > locator.length) continue;
+  for (const [locator, findings] of locatorGroups(named)) {
+    if (!status.rest.startsWith(locator) || (found && found.locator.length >= locator.length)) continue;
     const state = STATE.exec(status.rest.slice(locator.length));
-    if (state) found = { locator, findings: [finding], state: state[1].toLowerCase() };
+    if (state) found = { locator, findings, state: state[1].toLowerCase() };
   }
   return found;
+}
+
+// The findings of a round for each exact recorded locator, in order, built once per round; a finding without a locator
+// is in no group.
+const roundLocators = new WeakMap();
+function locatorGroups(round) {
+  if (!roundLocators.has(round)) {
+    const groups = new Map();
+    for (const finding of round.findings) {
+      if (!finding.locator) continue;
+      const group = groups.get(finding.locator);
+      if (group) group.push(finding);
+      else groups.set(finding.locator, [finding]);
+    }
+    roundLocators.set(round, groups);
+  }
+  return roundLocators.get(round);
 }
 
 // The draw key of a locator (D16). A locator that names files has the key that scoring reads from it (`readLocator` of
@@ -282,15 +295,16 @@ function reviewRounds(comments, cutoff) {
         continue;
       }
       // A rated plan finding is a finding of a plan review only. There it gives its kind and its locator through the
-      // marks of its prefix; a code review reads no finding from it, also not through `FINDING`.
+      // marks of its prefix; a code review reads no finding from it, also not through `FINDING`. A code finding gives
+      // the locator that scoring reads, through the same field reader (`codeFindingFields`), with any dash glyph and
+      // its category in any marks.
       const rated = ratedPlanFinding(line);
       if (rated && !block.kind.startsWith('plan')) continue;
       const finding = rated ? undefined : line.match(FINDING);
       if (!rated && !finding) continue;
-      const rest = rated
-        ? rated.rest
-        : finding[3].replace(/^(?:Bug|Spec|Security|Performance|Maintainability)\s+-\s+/i, '');
-      const [locator, defect] = splitLocator(rest);
+      const severity = !rated && /^(?:critical|high|medium|low)$/i.test(finding[1] ?? '');
+      const fields = severity ? codeFindingFields(finding[3]) : undefined;
+      const [locator, defect] = fields ? [fields.locator, fields.text] : splitLocator(rated ? rated.rest : finding[3]);
       const item = {
         text: line,
         locator,
@@ -824,9 +838,14 @@ const REPOSITORY_SCRIPTS = '.agents/skills/review-benchmark/scripts';
 const DRAW_CODE = ['escapes.mjs', 'locator.mjs', 'outcomes.mjs'];
 
 // The output of a git command in `cwd`, or null when it fails. The output is trimmed, unless `raw`: then only Git's
-// final newline goes, so a path that ends in a space keeps it.
+// final newline goes, so a path that ends in a space keeps it. Object replacement is off, so a replacement ref cannot
+// make a commit read as another tree.
 function git(args, cwd = process.cwd(), raw = false) {
-  const result = spawnSync('git', args, { encoding: 'utf8', cwd });
+  const result = spawnSync('git', args, {
+    encoding: 'utf8',
+    cwd,
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' },
+  });
   if (result.error || result.status !== 0) return null;
   return raw ? result.stdout.replace(/\n$/, '') : result.stdout.trim();
 }

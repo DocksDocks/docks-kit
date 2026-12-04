@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "2cd9740b64e47f36bb550bbdd1427cb58c699825e11b1d5954ed0f57f73852c8"
+  content_hash: "c91b819556462d60d4fd871298d6fa274dfce56f3239e13b3e3b072d7312d2b3"
 ---
 
 # Ultra-yolo
@@ -28,9 +28,10 @@ docks-kit kit plugin (`docks-kit-omp`):
 - The other files that the yolo skill lists.
 
 The ultra-yolo grant form and the body hashes of the `authority:` line need
-docks-kit 0.33.15 or
-later, and `docks-kit update` installs it. If these files are missing, stop
-and name the missing docks-kit kit plugin.
+docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
+of the contract's Follow-up issues need 0.33.16 or later, so this run needs
+0.33.16 or later; `docks-kit update` installs it. If these files are missing,
+stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes ultra-yolo: `/skill:ultra-yolo`
@@ -92,7 +93,7 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.15, stop before any write and tell the user to run `docks-kit update`.
+   0.33.16, stop before any write and tell the user to run `docks-kit update`.
    Then run the hash command check of the contract's Startup, and stop before
    any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
@@ -218,7 +219,8 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `git branch -d <branch>`. After a fresh `Merge now`, merge with the guarded
    merge of the contract's Checks and merge.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
-   the archive, and the parent row. Run the contract's Teardown for this run:
+   the archive, and the parent row, with the filing check on the parent before
+   the first parent write. Run the contract's Teardown for this run:
    remove only the local resources and the linked branch, and ask separately
    before each remote non-production cleanup and each production cleanup.
 6. Print the final report: the merge commit, `<d> delegated decisions`, each

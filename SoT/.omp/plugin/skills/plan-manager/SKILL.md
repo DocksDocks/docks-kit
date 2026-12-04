@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "3f62d39bc7ac0bf5c0fee6de3e9abefe86777a685f88191fd3b37f77c6c22793"
+  content_hash: "282dbd7cd5d3e6c3745e50fcd4de0a7d7364ddb95826595a6430ebe264ba11d5"
 ---
 
 # Plan Manager
@@ -47,7 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.26.0 or later; `docks-kit update` installs it. Never copy a helper into the
+0.33.16 or later, which reads the plan-review verdict and the records that the
+contract's Follow-up issues check: before the first write of a run, run
+`docks-kit --version`, and when it is older, stop and tell the user to run
+`docks-kit update`. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -333,7 +336,9 @@ lists. A v5 plan has no partial merge; each part lands as a child
 plan. Only a v4 plan whose work started runs `reopen <n> --pr <pr>` after a
 partial merge, as the contract states. After the landing merge, run each step that
 runs after the merge. Once every step is terminal, run `archive <n> --pr <pr>`
-with the landing pull request. For a child, then set its parent row done; when
+with the landing pull request. For a child, run the filing check of the
+contract's Follow-up issues on its parent before the first write on the parent,
+and stop when it stops; then set its parent row done; when
 `show <parent>` lists no open child, run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
 Teardown's exit without a merge. Report Kept resources in both cases.

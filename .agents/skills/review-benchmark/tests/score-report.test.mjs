@@ -168,6 +168,13 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('See `_cache.ts_`', false), [{ file: '_cache.ts_', start: null, end: null }]);
   assert.deepEqual(parseLocator('See `src/cache*.ts`', false), [{ file: 'src/cache*.ts', start: null, end: null }]);
   assert.deepEqual(parseLocator('See `cache.ts*`', false), [{ file: 'cache.ts*', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `cache.*ts`', false), [{ file: 'cache.*ts', start: null, end: null }]);
+  // Parentheses or brackets around a whole quoted item keep its path whole.
+  assert.deepEqual(parseLocator('(`src/A - B.ts:9`)'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('[`src/A - B.ts:9`], x.ts'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'x.ts', start: null, end: null },
+  ]);
   // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
   assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
     { file: 'src/A', start: null, end: null },
@@ -307,7 +314,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
     ].join('\n'),
   );
   // A code review that holds, quotes, or fences a rated plan line gets no finding from it, and an indented rated plan
-  // line below a code finding is no part of that finding.
+  // line below a code finding is no part of that finding, but keeps it open for the indented line after it.
   put(
     ws,
     'code-7/C3/run-2/blocks/text-and-safety.md',
@@ -325,6 +332,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '',
       '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
       '  - [LOW] goal_fit - src/b.ts:4 - an example plan finding - fix it.',
+      '  Also at src/c.ts:7.',
       '',
     ].join('\n'),
   );
@@ -428,8 +436,11 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         severity: 'HIGH',
         category: 'Bug',
         locator: 'src/a.ts:1',
-        files: [{ file: 'src/a.ts', start: 1, end: 1 }],
-        text: 'The lock stays held - release it.',
+        files: [
+          { file: 'src/a.ts', start: 1, end: 1 },
+          { file: 'src/c.ts', start: 7, end: 7 },
+        ],
+        text: 'The lock stays held - release it. Also at src/c.ts:7.',
       },
     ],
   );

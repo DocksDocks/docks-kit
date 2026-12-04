@@ -1299,6 +1299,30 @@ test('escape draw confirms an old-format finding only when a later review no lon
     [[1, [2]]],
   );
 });
+// D16: the draw reads a code finding's locator with the field reader of scoring, so a repeat that only marks its
+// category, changes the dash glyph, or quotes its path before punctuation keeps the key of the first report.
+test('escape draw keys a code finding as scoring reads it, through category marks, dash glyphs, and quotes', () => {
+  const fixture = escapeFixture();
+  fixture.repository.issues = [];
+  const review = (id, round, body) => ({
+    id,
+    createdAt: `2026-01-0${id}T00:00:00Z`,
+    body: `### Code review round ${round}\n${body}`,
+  });
+  const first = ['- [HIGH] Bug - a.mjs:1 - broken - fix it.', '- [HIGH] Bug - b.mjs:2! - quoted - fix it.'];
+  const repeat = ['- [HIGH] **Bug** – a.mjs:1 – broken – fix it.', '- [HIGH] Bug - `b.mjs:2`! - quoted - fix it.'];
+  const units = (...later) => {
+    fixture.comments[10] = [review(1, 1, ''), review(2, 2, first.join('\n')), review(3, 3, repeat.join('\n')), ...later];
+    return escapes
+      .buildDraw(fixture, 'test', DRAW_OPTIONS)
+      .record.frozen.units.filter((unit) => unit.issue === 10)
+      .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
+  };
+  // Round 3 repeats both findings: no fix is confirmed and nothing is new.
+  assert.deepEqual(units(), []);
+  // Round 4 no longer reports them: round 1 missed both.
+  assert.deepEqual(units(review(4, 4, 'None.')), [[1, [2, 2]]]);
+});
 test('escape follow-ups check every landing pull request of a plan before the plan number', () => {
   const fixture = escapeFixture();
   const day = (n) => `2026-01-${String(n).padStart(2, '0')}T00:00:00Z`;
@@ -1462,7 +1486,7 @@ test('escape draw takes a --commit only when the running draw code is the code o
       cwd,
       encoding: 'utf8',
     });
-  for (const name of ['locator.mjs', 'outcomes.mjs']) {
+  for (const name of ['escapes.mjs', 'locator.mjs', 'outcomes.mjs']) {
     const file = path.join(repo, scriptsPath, name);
     const original = fs.readFileSync(file);
     fs.appendFileSync(file, '// changed\n');
@@ -1481,6 +1505,18 @@ test('escape draw takes a --commit only when the running draw code is the code o
   assert.equal(unknown.stdout, '');
   // With every file restored, the draw without `--commit` takes the clean commit.
   assert.ok(headDraw().stdout.includes(`- Draw script commit: ${commit}\n`));
+  // A replacement ref that points the commit at another commit with other draw code changes nothing: the comparison
+  // reads the objects of the commit itself.
+  fs.appendFileSync(path.join(repo, scriptsPath, 'locator.mjs'), '// replaced\n');
+  git('commit', '-q', '-am', 'other draw code');
+  const replacement = git('rev-parse', 'HEAD');
+  git('checkout', '-q', commit);
+  git('replace', commit, replacement);
+  const replaced = draw(checkout, commit);
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.equal(replaced.stdout, matched.stdout);
+  assert.ok(headDraw().stdout.includes(`- Draw script commit: ${commit}\n`));
+  git('replace', '-d', commit);
   // From a subfolder of the checkout, both modes compare the same root paths: `--commit` matches, and the draw without
   // it takes the clean commit.
   const subfolder = path.join(repo, 'cli');

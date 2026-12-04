@@ -69,6 +69,31 @@ export function fieldSeparators(text) {
   return separators;
 }
 
+// The first `separators` fields of a finding line and the rest. A separator inside a code span, such as the dash of
+// `A - B`, is part of its field (`fieldSeparators`).
+export function splitFields(text, separators) {
+  const fields = [];
+  let start = 0;
+  for (const { index, length } of fieldSeparators(text).slice(0, separators)) {
+    fields.push(text.slice(start, index).trim());
+    start = index + length;
+  }
+  fields.push(text.slice(start).trim());
+  return fields;
+}
+
+// The category, the locator, and the text of a code finding, `rest` being its line after the severity:
+// `Category - locator - defect`, with any dash glyph as the separator and the category in any marks, such as
+// `**Bug** – src/a.ts:9 – ...`. Two fields whose second names no file are a category and a text. Scoring and the draw
+// read code findings only through this function.
+export function codeFindingFields(rest) {
+  const fields = splitFields(rest, 2);
+  let [category, locator, text] = fields;
+  if (fields.length === 1) [category, locator, text] = ['', '', fields[0]];
+  if (fields.length === 2 && parseLocator(locator).length === 0) [locator, text] = ['', locator];
+  return { category: category.replace(/[*`]/g, '').trim(), locator, text: text ?? '' };
+}
+
 // The [start, end) ranges of the items of a locator: the text between the commas and semicolons that stand outside the
 // code spans `spans` of `text`.
 function locatorItems(text, spans = codeSpans(text)) {
@@ -91,6 +116,12 @@ function unwrapMarks(text) {
   return /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text)?.[2] ?? text;
 }
 
+// `text` without one pair of parentheses or square brackets around all of it, such as `` (`src/A - B.ts:9`) ``.
+function unwrapBrackets(text) {
+  const pair = text[0] === '(' ? ')' : text[0] === '[' ? ']' : '';
+  return pair && text.length > 1 && text.at(-1) === pair ? text.slice(1, -1).trim() : text;
+}
+
 // `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
 const LOCATION = /^(.*?)(?:(?::|#L)(\d+)(?:[-–]L?(\d+))?(?::\d+)?)?$/;
 
@@ -103,18 +134,18 @@ export function normalizeFile(value) {
 }
 
 // A path with a folder, or a root file name with an extension, such as `.env`, `a.test.ts`, or, quoted, `A - B.ts`,
-// `src/cache*.ts`, or `cache.ts*`: a quoted path can hold spaces and literal stars.
+// `src/cache*.ts`, `cache.ts*`, or `cache.*ts`: a quoted path can hold spaces and literal stars.
 function isFilePath(value, quoted) {
   if (!(quoted ? /^[\w@.+~/ *-]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
   const base = value.split('/').filter(Boolean).at(-1) ?? '';
   if (value.includes('/')) return base !== '';
-  return (quoted ? /^[\w@+~ .*-]*\.[A-Za-z][\w*-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
+  return (quoted ? /^[\w@+~ .*-]*\.\**[A-Za-z][\w*-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
 }
 
 // The file and line range that `token` names whole, or undefined when it names no file, also when `LOCATION` does not
 // match it (a line separator inside it). A quoted token, the text of a code span or one word of it, can hold spaces and
 // literal stars.
-export function pathLocation(token, quoted = false) {
+function pathLocation(token, quoted = false) {
   if (!token || token.includes('://')) return undefined;
   const match = LOCATION.exec(token);
   if (!match) return undefined;
@@ -131,25 +162,32 @@ function wholeSpan(item) {
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === item.length ? spans[0].text : undefined;
 }
 
+// `word` without the characters of `head` at its start and of `tail` at its end; each end is read once.
+function trimEdges(word, head, tail) {
+  let start = 0;
+  while (start < word.length && head.includes(word[start])) start += 1;
+  let end = word.length;
+  while (end > start && tail.includes(word[end - 1])) end -= 1;
+  return word.slice(start, end);
+}
+
 // A path word, without the quotes and punctuation around it. In prose (`prose`), emphasis goes too: the reviewer output
 // uses `**`, and an underscore pair goes only when both ends wrap a path, so `_src/cache_key.ts_` gives
 // `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs. A word of a code span keeps its
 // `*` and `_` and reads as a quoted path, so `_cache.ts_` and `src/cache*.ts` are files.
-const PROSE_EDGES = [/^[`'"<*]+/, /[`'".:>*!?]+$/];
-const CODE_EDGES = [/^[`'"<]+/, /[`'".:>!?]+$/];
+const PROSE_EDGES = ['`\'"<*', '`\'".:>*!?'];
+const CODE_EDGES = ['`\'"<', '`\'".:>!?'];
 function wordFile(raw, prose) {
-  if (!prose) return pathLocation(raw.replace(CODE_EDGES[0], '').replace(CODE_EDGES[1], ''), true);
-  const token = raw.replace(PROSE_EDGES[0], '').replace(PROSE_EDGES[1], '');
+  if (!prose) return pathLocation(trimEdges(raw, ...CODE_EDGES), true);
+  const token = trimEdges(raw, ...PROSE_EDGES);
   const inner = unwrapMarks(token);
   return (inner !== token && pathLocation(inner)) || pathLocation(token);
 }
 
-// A word that names no file, as the draw folds it: without backticks, `*`, `_`, and its final periods.
+// A word that names no file, as the draw folds it: without the quotes and punctuation that a path word loses
+// (`PROSE_EDGES`), so `!` after a quoted path is no word, and without backticks, `*`, and `_`.
 function foldWord(raw) {
-  const word = raw.replace(/[`*_]+/g, '');
-  let end = word.length;
-  while (end > 0 && word[end - 1] === '.') end -= 1;
-  return word.slice(0, end);
+  return trimEdges(raw, ...PROSE_EDGES).replace(/[`*_]+/g, '');
 }
 
 // What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded
@@ -185,7 +223,8 @@ export function readLocator(locator, field = true) {
   if (!field) read(0, text.length);
   else {
     for (const [start, end] of locatorItems(text, spans)) {
-      const found = pathLocation(wholeSpan(unwrapMarks(text.slice(start, end).trim()))?.trim(), true);
+      const item = unwrapMarks(unwrapBrackets(unwrapMarks(text.slice(start, end).trim())));
+      const found = pathLocation(wholeSpan(item)?.trim(), true);
       if (found === undefined) read(start, end);
       else {
         add(found);

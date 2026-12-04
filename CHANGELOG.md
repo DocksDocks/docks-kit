@@ -25,15 +25,21 @@
   only in the session that posted the passing review, right after it: the pass
   response with `Follow-up issue: pending`, then the issue, then a receipt with
   the URL and `For: <comment id>` of that response. Every later run reads the
-  plan issue's comments, with their bodies and edit state, and its deletion
-  events in one read, and before its first write stops for the user when an
-  owner's comment was edited, any comment was deleted, or that read fails or
-  is incomplete; when any round from round 3 that passes by its whole verdict
-  and holds findings has no manager response; or when a pass response that
-  files has neither its receipt nor its URL. That stop also covers a run that
-  stopped under docks-kit 0.33.15 or earlier, which created the issue before
-  its pass response. The run never searches issues, never reads another
-  issue's text, and never edits or closes an issue.
+  plan issue's assignees, comments, with their bodies and edit state, and its
+  deletion events in one read, and before its first write stops for the user
+  when that read shows no sole owner, an owner's comment was edited, any
+  comment was deleted, or that read fails or is incomplete; when any round
+  from round 3 that passes by its whole verdict and holds findings has no
+  manager response; or when a pass response that files has neither its
+  receipt nor its URL. That stop also covers a run that stopped under
+  docks-kit 0.33.15 or earlier, which created the issue before its pass
+  response. A child landing runs the same check on its parent before its first
+  write there. The run never searches issues, never reads another issue's
+  text, and never edits or closes an issue.
+- A plan-review pass posts its pass response and files only when a fresh
+  export still has the blob ID of the reviewed export.
+- The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.16 or
+  later and stop before their first write when `docks-kit --version` is older.
 - A plan-only run reports its open findings with the follow-up issue URL, and
   a refactor revision builds its assignment from the plan export it verified.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a

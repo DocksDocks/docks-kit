@@ -23,7 +23,7 @@ The skill is maintainer tooling of DocksDocks/docks-kit: `docks-kit sync` does n
 | `scripts/fixture-records.mjs` | The records that each fixture kind must have; `capture.mjs` and the fixture tests check them |
 | `scripts/outcomes.mjs` | Lists the reverts and follow-up defects of each landed plan (see Outcomes) |
 | `scripts/escapes.mjs` | Freezes production source data and builds the ordered escape draw without network reads |
-| `scripts/locator.mjs` | The locator grammar of `escapes.mjs` and `score.mjs`: code spans, field separators, the path grammar, and the one locator reader whose files scoring pairs and the draw keys |
+| `scripts/locator.mjs` | The locator grammar of `escapes.mjs` and `score.mjs`: code spans, field separators, the fields of a code finding, the path grammar, and the one locator reader whose files scoring pairs and the draw keys |
 | `scripts/keys.mjs` | Makes, restores, and checks the encrypted copy of the keys folder off this machine (see Cases, Key backup) |
 | `tests/` | The vitest suite of the scripts, with redacted real omp transcripts in `tests/fixtures/omp/` (see Tests) |
 | [references/judge.md](references/judge.md) | The judge's instructions: match pass, decision pass, and adjudication pass |

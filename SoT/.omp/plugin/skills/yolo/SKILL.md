@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "6502dff9692b788abe007043ccf58c2ab8e9693c5880766407bafc2c760c1055"
+  content_hash: "87bad7a60a4ea21598add08a2d50bf7d5d43fbf556f8bd20ad9343dbd9472935"
 ---
 
 # Yolo
@@ -28,7 +28,10 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   answers in them.
 
 Run the helper as `docks-kit plan` from the target
-repository root. If these files are missing, stop and name the missing
+repository root. Before the first write of the run, run `docks-kit --version`;
+when it is older than 0.33.16, which reads the plan-review verdict and the
+records that the contract's Follow-up issues check, stop and tell the user to
+run `docks-kit update`. If these files are missing, stop and name the missing
 docks-kit kit plugin.
 
 <constraint>
@@ -198,11 +201,12 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round, as the contract's review loop says:
-the blocks of the round, then, for a code round, the `Reviewed head:` footer
-of the contract's Code-review rounds, then the manager response to the
-previous round. A plan round has no footer. That comment counts as one round
-of the ceiling.
+instructions. Post one comment per round, with the blocks of the round, its
+footer line, and the manager response to the previous round in the formats and
+the order that the contract's review loop item 2 and Code-review rounds give:
+a plan round's `Reviewed export:` line, which Plan pass needs, and a code
+round's `Reviewed head:` line. That comment counts as one round of the
+ceiling.
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of
@@ -305,7 +309,9 @@ trigger, follow the repository's documented request procedure instead.
    contract's Checks and merge says, including `git branch -d <branch>`.
 9. On `Merge now`, merge as the contract says. Ask separately before each plan
    step that runs after the merge, and run it. Then archive with
-   `archive <n> --pr <pr>`. For a child, set its parent row done; when
+   `archive <n> --pr <pr>`. For a child, before the first write on its parent,
+   run the filing check of the contract's Follow-up issues on the parent; when
+   it stops, stop. Then set the parent row done; when
    `show <parent>` lists no open child, run `archive <parent>`. Run the
    contract's Teardown, and report Kept resources. Ask separately before each
    production cleanup.
