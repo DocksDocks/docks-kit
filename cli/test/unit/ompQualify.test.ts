@@ -258,19 +258,22 @@ function releaseAfterTest(...files: string[]): string {
 }
 
 /**
- * Starts the command (`script`, by default the qualifier of the checkout), waits until `ready` holds, then sends
- * SIGINT to the command process alone, as a terminal interrupt reaches it but not the process groups of its programs.
- * Returns the exit code and standard error. Each wait is bounded, and the command gets SIGKILL after the test when it
- * still runs.
+ * Starts the command (`script`, by default the qualifier of the checkout, with the extra variables `env`), waits until
+ * `ready` holds, then sends SIGINT to the command process alone, as a terminal interrupt reaches it but not the
+ * process groups of its programs. `afterInterrupt` runs once the command has printed that it stops on SIGINT, so it
+ * runs after the interruption began. Returns the exit code and standard error. Each wait is bounded, and the command
+ * gets SIGKILL after the test when it still runs.
  */
 async function interruptWhen(options: {
   readonly omp: string;
   readonly extra: readonly string[];
   readonly version: string;
   readonly script?: string;
+  readonly env?: Readonly<Record<string, string>>;
   readonly pathFirst?: string;
   readonly reportPath?: string;
   readonly ready: () => boolean;
+  readonly afterInterrupt?: () => void;
 }): Promise<{ code: number | null; stderr: string }> {
   const path = [options.pathFirst, process.env["PATH"]].filter(Boolean).join(delimiter);
   const report = options.reportPath === undefined ? [] : ["--report", options.reportPath];
@@ -287,7 +290,7 @@ async function interruptWhen(options: {
     ],
     {
       cwd: REPO_DIR,
-      env: { ...process.env, HOME: home, TMPDIR: temporary, PATH: path },
+      env: { ...process.env, ...options.env, HOME: home, TMPDIR: temporary, PATH: path },
       stdio: ["ignore", "ignore", "pipe"],
     },
   );
@@ -307,6 +310,14 @@ async function interruptWhen(options: {
     await new Promise((done) => setTimeout(done, 50));
   }
   child.kill("SIGINT");
+  if (options.afterInterrupt !== undefined) {
+    // The command reports through its standard error, so the poll waits for that line.
+    while (!stderr.includes("SIGINT: stopping")) {
+      if (Date.now() > limit) throw new Error(`the command did not report SIGINT: ${stderr}`);
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    options.afterInterrupt();
+  }
   const code = await Promise.race([
     closed,
     new Promise<"running">((done) => setTimeout(() => done("running"), CASE_TIMEOUT_MS / 3)),
@@ -1958,7 +1969,7 @@ describe.skipIf(WINDOWS)(
       ).toEqual(["omp-qualify-version"]);
     });
 
-    it("on SIGINT while the plugin snapshot is made, starts no launcher call after the signal and releases the folders of the mode", async () => {
+    it("on SIGINT during the setup of a smoke mode, starts no new setup call or driver, and releases the folders of the mode", async () => {
       const calls = join(root, "interrupted-snapshot-launcher.txt");
       const pids = join(root, "interrupted-snapshot-pids.txt");
       const reportPath = join(root, "interrupted-snapshot-report.json");
@@ -1985,7 +1996,7 @@ describe.skipIf(WINDOWS)(
       const lines = fileLines(calls);
       const snapshotCall = lines.indexOf("scratch new omp-qualify-plugin");
       expect(snapshotCall).toBeGreaterThan(0);
-      // After the signal, the only launcher calls are the removals of the release.
+      // After the signal no setup call starts; the only launcher calls are the removals of the release.
       expect(
         lines.slice(snapshotCall + 1).filter((call) => !call.startsWith("scratch remove ")),
       ).toEqual([]);
@@ -2015,6 +2026,55 @@ describe.skipIf(WINDOWS)(
               folder: "not known: the call printed no folder path",
             },
           ],
+        },
+      });
+
+      // The signal comes while the registry folder of the first mode is being made (a test-only pause of the
+      // qualifier): once the provisioning ends, neither the snapshot launcher call nor the driver starts, and the
+      // scratch folder and the registry folder of the mode go through the release.
+      const pausedCalls = join(root, "interrupted-registry-launcher.txt");
+      const pausedRecords = join(root, "interrupted-registry-records.txt");
+      const pausedReport = join(root, "interrupted-registry-report.json");
+      const pause = join(root, "interrupted-registry-pause");
+      writeFileSync(pause, "");
+      const pausedCopy = smokeCopy({ deadline: "60_000" }, stubDriver(pausedRecords));
+      wrapLauncher(pausedCopy, [`printf '%s\\n' "$*" >> ${shellQuote(pausedCalls)}`]);
+      const paused = await interruptWhen({
+        omp: stubOmp({}),
+        extra: ["--checks", "smoke", "--no-talk"],
+        version: "9.9.9",
+        script: join(pausedCopy, "cli", "scripts", "omp-qualify.ts"),
+        env: { OMP_QUALIFY_TEST_PAUSE_REGISTRY: pause },
+        reportPath: pausedReport,
+        ready: () => existsSync(`${pause}.paused`),
+        afterInterrupt: () => renameSync(pause, `${pause}.released`),
+      });
+      expect(paused.code).toBe(130);
+      const pausedLines = fileLines(pausedCalls);
+      expect(pausedLines.filter((call) => call.startsWith("scratch new "))).toEqual([
+        "scratch new omp-qualify-version",
+        "scratch new omp-smoke",
+      ]);
+      expect(existsSync(pausedRecords)).toBe(false);
+      const pausedRemoved = pausedLines
+        .slice(pausedLines.indexOf("scratch new omp-smoke") + 1)
+        .map((call) => call.slice("scratch remove ".length));
+      expect(pausedRemoved.map((path) => basename(path).replace(/-[^-]+$/, "")).sort()).toEqual([
+        "dkt",
+        "omp-smoke",
+      ]);
+      expect(pausedRemoved.filter((path) => existsSync(path))).toEqual([]);
+      expect(parseJson(readFileSync(pausedReport, "utf8"))).toMatchObject({
+        exitCode: 130,
+        interrupted: { signal: "SIGINT", problems: [] },
+        checks: {
+          smoke: {
+            details: {
+              modes: [
+                { mode: "load", provision: "the run was interrupted before the driver started" },
+              ],
+            },
+          },
         },
       });
     });

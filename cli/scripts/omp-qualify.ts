@@ -569,10 +569,11 @@ function releaseFolders(
 }
 
 /**
- * Runs one launcher call (`scratch new`, `--version`) through `startBounded` until `LAUNCHER_TIMEOUT_MS`. The call is
- * in `shutdown.calls` from before its start until `onSettle` has recorded its result, and after that while it is
- * held, so an interruption stops it (`abort`) and waits for it before it releases the folders of the run. Once an
- * interruption began (`shutdown.cancelled`), no launcher call starts: the call fails at once and makes nothing.
+ * Runs one setup call of the launcher (`scratch new`, `--version`) through `startBounded` until `LAUNCHER_TIMEOUT_MS`.
+ * The call is in `shutdown.calls` from before its start until `onSettle` has recorded its result, and after that while
+ * it is held, so an interruption stops it (`abort`) and waits for it before it releases the folders of the run. Once
+ * an interruption began (`shutdown.cancelled`), no setup call starts: the call fails at once and makes nothing. The
+ * removals of the cleanup (`removeScratch`, `scratch remove`) do not run through this function and still run.
  */
 function launcherCall(
   argv: readonly string[],
@@ -643,6 +644,13 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
 }
 
 /**
+ * Test only: the file named by this variable makes `provisionRegistry` pause before it makes the registry folder. It
+ * writes `<file>.paused` and waits until the file is gone, so a test can interrupt the run during the registry
+ * provisioning of a smoke mode. A run without the variable never pauses.
+ */
+const TEST_PAUSE_REGISTRY = "OMP_QUALIFY_TEST_PAUSE_REGISTRY";
+
+/**
  * Makes the private talk registry folder of a smoke mode (mode 0700) as `<root>/dkt-XXXXXX` (`makeRegistryFolder`).
  * It reads the removal roots of the launcher for this HOME again for each mode: the temporary root, `/tmp`, and
  * `/var/tmp` first, the kit scratch root last. The root is the first one in which the longest talk socket path fits
@@ -650,6 +658,15 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
  * the folder can be made. When no root holds it, the mode is invalid. The folder goes into `shutdown.folders` at once.
  */
 async function provisionRegistry(): Promise<{ folder?: string; failure?: string }> {
+  const pause = process.env[TEST_PAUSE_REGISTRY];
+  if (pause !== undefined && pause !== "") {
+    writeFileSync(`${pause}.paused`, "");
+    while (existsSync(pause)) {
+      const step = Promise.withResolvers<void>();
+      setTimeout(step.resolve, 50);
+      await step.promise;
+    }
+  }
   const home = engineHome();
   const made = await makeRegistryFolder({
     home,
@@ -1839,11 +1856,8 @@ async function smokeCheck(): Promise<CheckOutcome> {
   const input = pluginInput();
   if (!("plugin" in input)) return input;
   const snapshot: { made?: Promise<Snapshot | CheckOutcome> } = {};
-  // After an interruption the snapshot is not made: no launcher call starts then.
   const snapshotOnce = (): Promise<Snapshot | CheckOutcome> =>
-    (snapshot.made ??= shutdown.cancelled
-      ? Promise.resolve(invalid("the run was interrupted before the plugin snapshot was made"))
-      : pluginSnapshot(input.plugin));
+    (snapshot.made ??= pluginSnapshot(input.plugin));
   const modes: SmokeMode[] = [];
   for (const mode of SMOKE_MODES) {
     if (shutdown.cancelled) break;

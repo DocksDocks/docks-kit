@@ -161,10 +161,12 @@ each folder. The sweep scans every 100 ms, and back to back in its last
 of a `ps` list that still runs then takes its time from the removal slots,
 and the scan waits for that stop and reports it. A removal that has
 no time left keeps its folder. A folder counts as removed only when a lookup
-of its path fails with `ENOENT`. The deadlines bound each wait on a child
-process and on its process group; a local metadata read, such as the `lstat`
-of a folder or the read of a process identity below `/proc`, is synchronous
-and is not bounded by them. The V6 driver stops the units of the omp worker daemon with
+of its path fails with `ENOENT`. The deadlines are cutoffs for accepting a
+subprocess result or a process group observation: one that comes later counts
+as a failure and keeps the folders. They do not guarantee that a wait or the
+cleanup ends by that time, as a synchronous metadata read, such as the
+`lstat` of a folder or the Linux identity read below `/proc`, can delay their
+enforcement. The V6 driver stops the units of the omp worker daemon with
 `omp ps stop`, so that the daemon exits by itself, only after each omp
 session of the run has ended; once its cleanup starts, it starts no new
 session. It stops a unit only while the most recent listing still shows it
@@ -180,10 +182,11 @@ that the V6 driver did not remove also makes its mode `invalid`. A launcher
 call (`scratch new`) that ends with a process group that is not confirmed
 empty keeps the folder that it made. The `rules` and `discovery`
 checks start no new case after 20 minutes, and the cases that did not start
-make the check `invalid`. On SIGINT or SIGTERM, the gate starts no new
-program and no new launcher call, stops each running program through its own
-process in the same
-way, keeps each folder that a launcher call still running may have made (the
+make the check `invalid`. On SIGINT or SIGTERM, the gate starts no new check,
+program, or setup call (`scratch new`, `--version`), while its cleanup can
+still sweep and run `scratch remove` through the launcher; it stops each
+running program through its own process in the same
+way, keeps each folder that a setup call still running may have made (the
 stop of that call also shortens its group wait, and the report names the
 call), keeps or removes the other folders of the run in the same way, waits for the
 stopped result of the active check (a smoke check that did not run each mode
