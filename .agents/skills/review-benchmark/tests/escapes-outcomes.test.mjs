@@ -1338,6 +1338,27 @@ test('escape draw keys a code finding as scoring reads it, through marks, bullet
   // Round 4 no longer reports them: round 1 missed all of them.
   assert.deepEqual(units(review(4, 4, 'None.')), [[1, [2, 2, 2, 2, 2, 2]]]);
 });
+// D16: a locator list that one old-format round wraps in emphasis keeps its key, so plain, marked, then plain again is
+// one finding repeated, neither new nor fixed.
+test('escape draw keys a list in any enclosing emphasis like the plain list', () => {
+  const fixture = escapeFixture();
+  fixture.repository.issues = [];
+  const list = '(`A - B.ts:9`, `C - D.ts:10`)';
+  const round = (id, locator) => ({
+    id,
+    createdAt: `2026-01-0${id}T00:00:00Z`,
+    body: `### Code review round ${id}\n${locator ? `- [HIGH] Bug - ${locator} - listed - fix it.` : 'None.'}`,
+  });
+  const units = (...later) => {
+    fixture.comments[10] = [round(1), round(2, list), round(3, `***${list}***`), round(4, `__${list}__`), round(5, list), ...later];
+    return escapes
+      .buildDraw(fixture, 'test', DRAW_OPTIONS)
+      .record.frozen.units.filter((unit) => unit.issue === 10)
+      .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
+  };
+  assert.deepEqual(units(), []);
+  assert.deepEqual(units(round(6)), [[1, [2]]]);
+});
 // A bare severity bullet is no finding, for the draw as for scoring, so its absence in a later old-format round
 // confirms no fix.
 test('escape draw reads no finding from a severity bullet without text', () => {

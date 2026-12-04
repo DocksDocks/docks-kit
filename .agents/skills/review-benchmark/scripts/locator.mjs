@@ -125,6 +125,14 @@ function unwrapMarks(text) {
   return /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text)?.[2] ?? text;
 }
 
+// `text` without every matched emphasis around all of it: `*`, `**`, `***`, `_`, `__`, or `___` at both ends, also
+// nested, such as `***x***` or `**_x_**`. Marks inside the text, also in code spans, stay.
+function unwrapEmphasis(text) {
+  let inner = text;
+  for (let match; (match = /^(\*{1,3}|_{1,3})(?=\S)([\s\S]*\S)\1$/.exec(inner)); ) inner = match[2];
+  return inner;
+}
+
 // `text` without one pair of parentheses or square brackets around all of it, such as `` (`src/A - B.ts:9`) ``.
 function unwrapBrackets(text) {
   const pair = text[0] === '(' ? ')' : text[0] === '[' ? ']' : '';
@@ -201,10 +209,11 @@ function foldWord(raw) {
 }
 
 // `text` without one balanced pair of parentheses or square brackets around all of it, outside code spans, also inside
-// emphasis that wraps the pair, such as `` (`src/A - B.ts:9`, `src/C - D.ts:10`) `` or the same list in bold. Without
-// such a pair, `text` stays as it is, its emphasis included; `(a) and (b)` keeps its parentheses.
+// the complete emphasis that wraps the pair (`unwrapEmphasis`), such as `` (`src/A - B.ts:9`, `src/C - D.ts:10`) `` or
+// the same list in `__` or `***`. Without such a pair, `text` stays as it is, its emphasis included; `(a) and (b)`
+// keeps its parentheses.
 function unwrapList(text) {
-  const marked = unwrapMarks(text.trim());
+  const marked = unwrapEmphasis(text.trim());
   const open = marked[0];
   const close = open === '(' ? ')' : open === '[' ? ']' : '';
   if (!close || marked.length < 2 || marked.at(-1) !== close) return text;
@@ -254,7 +263,7 @@ export function readLocator(locator, field = true) {
   if (!field) read(0, text.length);
   else {
     for (const [start, end] of locatorItems(text, spans)) {
-      const item = unwrapMarks(unwrapBrackets(unwrapMarks(text.slice(start, end).trim())));
+      const item = unwrapEmphasis(unwrapBrackets(unwrapEmphasis(text.slice(start, end).trim())));
       const found = pathLocation(wholeSpan(item)?.trim(), true);
       if (found === undefined) read(start, end);
       else {

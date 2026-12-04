@@ -175,8 +175,9 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
     { file: 'src/A - B.ts', start: 9, end: 9 },
     { file: 'x.ts', start: null, end: null },
   ]);
-  // A balanced wrapper around a whole list, also inside emphasis, goes before the list splits.
-  for (const locator of ['(`src/A - B.ts:9`, `src/C - D.ts:10`)', '**(`src/A - B.ts:9`, `src/C - D.ts:10`)**']) {
+  // A balanced wrapper around a whole list, also inside its complete emphasis, goes before the list splits.
+  const list = '(`src/A - B.ts:9`, `src/C - D.ts:10`)';
+  for (const locator of [list, `**${list}**`, `__${list}__`, `***${list}***`, `**_${list}_**`]) {
     assert.deepEqual(parseLocator(locator), [
       { file: 'src/A - B.ts', start: 9, end: 9 },
       { file: 'src/C - D.ts', start: 10, end: 10 },
