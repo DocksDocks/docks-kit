@@ -442,11 +442,14 @@ run without replacement objects, lazy fetches, external diff drivers, text
 conversion, relative paths, ignored submodules, a local submodule format, or
 system attributes, as the `plan-manager` skill (phase 6) says. Only the
 committed `.gitattributes` files of the reviewed head may decide how a patch
-shows a file, and they are part of the reviewed head: a set
-`core.attributesFile` or a non-empty default global attributes file, a
-non-empty `info/attributes` of the repository, a `.gitattributes` file of the
-working tree that differs from the head, and a partial clone each stop the
-round before any input is built. The source folder
+shows a file, and they are part of the reviewed head: each block reads them
+from the reviewed head (`GIT_ATTR_SOURCE`), and a git without `--attr-source`,
+a set `attr.tree`, a set `core.attributesFile` or a non-empty default global
+attributes file, a non-empty `info/attributes` of the repository, a tracked
+`.gitattributes` file marked assume-unchanged or skip-worktree, a
+`.gitattributes` file of the working tree that differs from the head, and a
+partial clone each stop the round before any input is built. The source
+folder
 holds the committed blobs of the reviewed head, read from its raw git objects
 as that skill says, with each symbolic link as a file of its target text, and
 the reviewer reads source files only there. Name one mode in each dispatch:

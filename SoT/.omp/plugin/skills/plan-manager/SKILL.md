@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "432b5040ba4a370e89e5342ef120c375b2b8b8093a30649dbfc2ada6f807c4cf"
+  content_hash: "97791890b1c8591adefa8d533a7de6544cd607972f295b4c4bc30aecae094188"
 ---
 
 # Plan Manager
@@ -168,23 +168,39 @@ relative setting, submodule ignore setting, or submodule format
 shows as `Subproject commit <full id>` lines. Git attributes decide whether a
 patch shows a file as text or as binary, so only the committed
 `.gitattributes` files of the reviewed head may apply; they are part of the
-reviewed head. Run this check first. It stops the round, and you build no
-input, when the checkout is a partial clone, which fetches missing objects on
-demand; when `core.attributesFile` is set in any scope, or the default global
-attributes file (`$XDG_CONFIG_HOME/git/attributes`, else
-`~/.config/git/attributes`) is not empty; when the repository's
-`info/attributes` file is not empty; or when a `.gitattributes` file of the
-working tree differs from the head or is not tracked. No other rule of a round
-checks that the checkout is clean, so this check covers the attribute files:
+reviewed head. Each block exports `GIT_ATTR_SOURCE="$head"` once `head` is
+known, so git reads the `.gitattributes` files from the reviewed head, not
+from the working tree, and the `attr.tree` setting has no effect (git 2.53:
+`git --attr-source`, `attr.tree`). `GIT_ATTR_SOURCE` does not turn off
+`info/attributes` or the global attributes file, so the check covers those.
+Run this check first. It stops the round, and you build no input, when git
+cannot read an attribute source; when the checkout is a partial clone, which
+fetches missing objects on demand; when git does not support
+`--attr-source` (older than 2.40); when `attr.tree` is set in any scope; when
+`core.attributesFile` is set in any scope, or the default global attributes
+file (`$XDG_CONFIG_HOME/git/attributes`, else `~/.config/git/attributes`) is
+not empty; when the repository's `info/attributes` file is not empty; when a
+tracked `.gitattributes` file is marked assume-unchanged or skip-worktree, so
+that `git status` cannot show a change to it; or when a `.gitattributes` file
+of the working tree differs from the head or is not tracked. No other rule of
+a round checks that the checkout is clean, so this check covers the attribute
+files:
 
 ```bash
 if ! attributes=$(git rev-parse --git-path info/attributes) ||
-  ! changed=$(git status --porcelain --untracked-files=all --ignored -- ':(glob)**/.gitattributes'); then
+  ! changed=$(git status --porcelain --untracked-files=all --ignored -- ':(glob)**/.gitattributes') ||
+  ! hidden=$(git ls-files -v -- ':(glob)**/.gitattributes'); then
   echo "code review: git cannot read the attribute sources" >&2
   false
 elif git config --get extensions.partialClone > /dev/null ||
   git config --type=bool --get-regexp '^remote\..*\.promisor$' | grep -q ' true$'; then
   echo "code review: this checkout is a partial clone; a round needs a full clone" >&2
+  false
+elif ! git --attr-source=HEAD rev-parse HEAD > /dev/null 2>&1; then
+  echo "code review: this git cannot read attributes from a commit (--attr-source); use git 2.40 or later" >&2
+  false
+elif git config --get attr.tree > /dev/null; then
+  echo "code review: attr.tree is set; it can change the review patch" >&2
   false
 elif git config --get core.attributesFile > /dev/null ||
   [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/git/attributes" ]; then
@@ -192,6 +208,9 @@ elif git config --get core.attributesFile > /dev/null ||
   false
 elif [ -s "$attributes" ]; then
   echo "code review: $attributes is not empty; it can change the review patch" >&2
+  false
+elif printf '%s\n' "$hidden" | grep -q '^[a-zS] '; then
+  echo "code review: a .gitattributes file is marked assume-unchanged or skip-worktree; git status cannot show its changes" >&2
   false
 elif [ -n "$changed" ]; then
   echo "code review: a .gitattributes file differs from the head; commit or restore it" >&2
@@ -207,6 +226,7 @@ scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 head=$(git rev-parse HEAD)
+export GIT_ATTR_SOURCE="$head"
 tip=$(git rev-parse origin/<default>)
 base=$(git merge-base "$tip" HEAD)
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
@@ -250,7 +270,7 @@ normalizes names fails the snapshot. The last write is the folder's
 dispatch the round:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head"
 src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX")/snapshot &&
   docks-kit plan source-snapshot "$head" "$src" ||
   { echo "source snapshot: a check, a read, or a write failed; ${src:-the folder} has no MANIFEST" >&2; false; }
@@ -290,7 +310,7 @@ folder without `MANIFEST`, which Teardown's worktree removal clears, so name
 the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head"
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
@@ -333,7 +353,7 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head"
 review_patch() {
   git diff --binary --no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none \
     --submodule=short "$@"

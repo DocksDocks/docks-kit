@@ -37,14 +37,16 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 type Env = Readonly<Record<string, string>>;
 
-// A git hook exports the first three, and they would point every command at the caller's repository. The last two set
-// a replacement and fetch policy; each tested block and helper sets its own.
+// A git hook exports the first three, and they would point every command at the caller's repository. The others set a
+// replacement, fetch, and attribute policy; each tested block and helper sets its own.
 const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
   "GIT_DIR",
   "GIT_WORK_TREE",
   "GIT_INDEX_FILE",
   "GIT_NO_REPLACE_OBJECTS",
   "GIT_NO_LAZY_FETCH",
+  "GIT_ATTR_NOSYSTEM",
+  "GIT_ATTR_SOURCE",
 ];
 
 const GIT_ENV: Env = {
@@ -515,7 +517,8 @@ function buildFullPatch({ repo, base, env }: Repo): {
   readonly patch: string;
 } {
   git(repo, "branch", "-f", "trunk", base);
-  git(repo, "remote", "add", "origin", repo);
+  git(repo, "config", "remote.origin.url", repo);
+  git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
   const block = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
     "<default>",
     "trunk",
@@ -691,6 +694,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(full.result.status, full.result.stderr).toBe(0);
       expect(full.patch).toContain("+export const b = 1;\n");
       expect(full.patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
+      // `attr.tree` names a tree whose .gitattributes marks *.mjs binary. Plain git then shows b.mjs as binary, but each
+      // block reads attributes from the reviewed head (GIT_ATTR_SOURCE), so all three patches keep the source lines.
+      writeFileSync(join(repo, ".git", "info", "attributes"), "");
+      const binaryRules = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+        cwd: repo,
+        env: GIT_ENV,
+        input: "*.mjs binary\n",
+        encoding: "utf8",
+      });
+      expect(binaryRules.status, binaryRules.stderr).toBe(0);
+      const binaryTree = spawnSync("git", ["mktree"], {
+        cwd: repo,
+        env: GIT_ENV,
+        input: `100644 blob ${binaryRules.stdout.trim()}\t.gitattributes\n`,
+        encoding: "utf8",
+      });
+      expect(binaryTree.status, binaryTree.stderr).toBe(0);
+      git(repo, "config", "attr.tree", binaryTree.stdout.trim());
+      expect(git(repo, "diff", "--no-ext-diff", base, "HEAD", "--", "src/lib/b.mjs")).toContain(
+        "Binary files",
+      );
+      const headPatches = buildPatches(fixture, "src/lib/b.mjs sub/mod");
+      const headFull = buildFullPatch(fixture);
+      for (const patch of [headPatches.focus, headPatches.delta, headFull.patch])
+        expect(patch).toContain("+export const b = 1;\n");
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       const tree = join(snapshot.folder, "tree");
@@ -768,8 +796,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const { root, repo, env } = newRepo();
       put(repo, "big.txt", "0123456789");
       put(repo, "small.txt", "ab");
+      put(repo, ".gitattributes", "*.c text\n");
       git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "two files");
+      git(repo, "commit", "-q", "-m", "three files");
       const snapshot = (name: string, commit = "HEAD") => {
         const folder = join(root, name);
         const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, env);
@@ -802,9 +831,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       git(repo, "config", "core.attributesFile", join(root, "attributes"));
       refused("core.attributesFile", /a global git attributes file applies/);
       git(repo, "config", "--unset", "core.attributesFile");
-      put(repo, ".gitattributes", "*.txt binary\n");
+      put(join(root, "xdg"), "git/attributes", "*.mjs binary\n");
+      refused("a default global attributes file", /a global git attributes file applies/);
+      writeFileSync(join(root, "xdg", "git", "attributes"), "");
+      git(repo, "config", "attr.tree", "HEAD");
+      refused("attr.tree", /attr\.tree is set; it can change the review patch/);
+      git(repo, "config", "--unset", "attr.tree");
+      git(repo, "update-index", "--skip-worktree", ".gitattributes");
+      refused(
+        "a skip-worktree .gitattributes",
+        /a \.gitattributes file is marked assume-unchanged or skip-worktree/,
+      );
+      git(repo, "update-index", "--no-skip-worktree", ".gitattributes");
+      put(repo, ".gitattributes", "*.c binary\n");
+      refused("a changed .gitattributes", /a \.gitattributes file differs from the head/);
+      git(repo, "checkout", "--", ".gitattributes");
+      put(repo, "nested/.gitattributes", "*.txt binary\n");
       refused("an untracked .gitattributes", /a \.gitattributes file differs from the head/);
-      rmSync(join(repo, ".gitattributes"));
+      rmSync(join(repo, "nested"), { recursive: true });
+      const unreadable = sh(repo, check, { ...checkEnv, GIT_DIR: join(root, "missing") });
+      expect(unreadable.status, "the check refuses an unreadable repository").not.toBe(0);
+      expect(unreadable.stderr).toMatch(/git cannot read the attribute sources/);
       expect(sh(repo, check, checkEnv).status, "the check passes again").toBe(0);
       const blob = git(repo, "rev-parse", "HEAD:big.txt").trim();
       const unsafeTree = spawnSync("git", ["mktree"], {
@@ -843,7 +890,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const plain = snapshot("plain");
       expect(plain.result.status, plain.result.stderr).toBe(0);
       expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe(
-        "100644 file big.txt\n100644 file small.txt\n",
+        "100644 file .gitattributes\n100644 file big.txt\n100644 file small.txt\n",
       );
     },
     SPAWN_TIMEOUT_MS,
