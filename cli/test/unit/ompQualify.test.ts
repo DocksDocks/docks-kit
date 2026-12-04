@@ -928,14 +928,36 @@ describe.skipIf(WINDOWS)(
      * A stub omp for the real V6 driver that ends each command at once: `--version` prints `omp/9.9.9`, `ps list
      * --all --json` prints an empty daemon listing, `ps stop` exits 0, and each other command appends its HOME and its
      * talk registry folder to `records` as two NUL-terminated fields (so a path with spaces stays whole) and exits 0,
-     * so each check of the mode fails and the driver reaches its cleanup by itself.
+     * so each check of the mode fails and the driver reaches its cleanup by itself. `daemon` replaces the answers of
+     * `ps list` and `ps stop`: the files of its `lists`, in order (the last one for each later call, counted for each
+     * HOME), and the file of its `stop` reply.
      */
-    function recordingOmp(records: string): string {
+    function recordingOmp(
+      records: string,
+      daemon?: { readonly lists: readonly string[]; readonly stop: string },
+    ): string {
+      const lists = daemon?.lists ?? [];
+      const listAnswer =
+        daemon === undefined
+          ? `echo '{"daemon":null,"reports":[]}'`
+          : [
+              'count="$HOME/.ps-list-count"; n=$(cat "$count" 2>/dev/null || echo 0); echo $((n + 1)) > "$count"',
+              ...lists.map(
+                (file, index) =>
+                  `${index === 0 ? "if" : "elif"} [ "$n" -le ${String(index)} ]; then cat ${shellQuote(file)}`,
+              ),
+              `else cat ${shellQuote(lists.at(-1)!)}; fi`,
+            ].join("\n");
+      const stopAnswer = daemon === undefined ? ":" : `cat ${shellQuote(daemon.stop)}`;
       return writeExecutable(
         "omp",
         [
           'case "$1" in --version) echo omp/9.9.9; exit 0 ;; esac',
-          `case "$1 $2" in "ps list") echo '{"daemon":null,"reports":[]}'; exit 0 ;; "ps stop") exit 0 ;; esac`,
+          `if [ "$1 $2" = "ps list" ]; then`,
+          listAnswer,
+          "exit 0",
+          "fi",
+          `if [ "$1 $2" = "ps stop" ]; then ${stopAnswer}; exit 0; fi`,
           `printf '%s\\000%s\\000' "$HOME" "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records)}`,
           "exit 0",
         ].join("\n"),
@@ -1131,10 +1153,6 @@ describe.skipIf(WINDOWS)(
     });
 
     it("keeps the folders of a smoke mode and makes it invalid when ps fails during its sweep", () => {
-      const records = join(root, "unswept-omp.txt");
-      const folders = (): string[] =>
-        recordedFolders(records).flatMap((record) => [record.scratch, record.registry]);
-      removeAfterTest(() => [...new Set(folders())]);
       const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
       // `ps` fails only in the real driver, whose processes carry a run marker; the scans of the qualifier carry none.
       const bin = dirname(
@@ -1146,31 +1164,82 @@ describe.skipIf(WINDOWS)(
           ].join("\n"),
         ),
       );
+      // The daemon cleanup of the driver keeps both folders too when a stop reaches another unit than the listed one:
+      // a stub `ps stop` that reports the detached unit, which it stopped by name, and a stub whose listing after the
+      // stop shows that the detached unit ended beside the listed one.
+      const live = "4f2b5c6d-8e9f-4a0b-9c1d-3e4f5a6b7c8d";
+      const detached = "5a3c6d7e-9f0a-4b1c-8d2e-4f5a6b7c8d9e";
+      const json = (name: string, value: unknown): string => {
+        const path = join(root, `daemon-${name}.json`);
+        writeFileSync(path, JSON.stringify(value));
+        return path;
+      };
+      const listing = (state: string): unknown => ({
+        daemon: { pid: 1 },
+        reports: [
+          {
+            units: [
+              { id: live, state, policy: { hold: "leases" } },
+              { id: detached, state, policy: { hold: "detached" } },
+            ],
+          },
+        ],
+      });
+      const first = json("first", listing("ready"));
+      const stoppedDetached = json("stopped-detached", listing("exited"));
+      const wrongReply = json("wrong-reply", {
+        id: detached,
+        state: "exited",
+        policy: { hold: "detached" },
+      });
+      const rightReply = json("right-reply", {
+        id: live,
+        state: "exited",
+        policy: { hold: "leases" },
+      });
       // The load mode alone, with no smoke deadline that ends the driver before its own cleanup.
       const copy = smokeCopy({ modes: ["load"] });
-      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-        pathFirst: bin,
-      });
-      expectSummary(run, "INVALID smoke", 1);
-      const [load] = smokeModes(run);
-      expect(load?.["exit"]).toBe(3);
-      const used = [...new Set(folders())];
-      expect(used).toHaveLength(2);
-      const retained = String(load?.["stdout"] ?? "")
-        .split("\n")
-        .filter((line) => line.startsWith("cleanup: retained "));
-      expect(retained).toHaveLength(2);
-      for (const folder of used)
-        expect(
-          retained.filter((line) =>
-            line.startsWith(`cleanup: retained ${folder}: the processes could not be listed`),
-          ),
-        ).toHaveLength(1);
-      expect([...presentLines(run)].sort()).toEqual(
-        used.map((folder) => `present after driver exit ${folder}`).sort(),
-      );
-      expect(used.filter((folder) => !existsSync(folder))).toEqual([]);
+      for (const [name, daemon, pathFirst, reason] of [
+        ["ps-refused", undefined, bin, "the processes could not be listed"],
+        [
+          "stop-reply",
+          { lists: [first], stop: wrongReply },
+          undefined,
+          `the daemon cleanup failed: omp ps stop ${live} --json reported the unit ${detached}, not ${live}`,
+        ],
+        [
+          "stop-listing",
+          { lists: [first, stoppedDetached], stop: rightReply },
+          undefined,
+          `the daemon cleanup failed: after omp ps stop ${live}, the unit ${detached}, detached and ready in the first listing, is exited`,
+        ],
+      ] as const) {
+        const records = join(root, `unswept-${name}-omp.txt`);
+        const folders = (): string[] =>
+          recordedFolders(records).flatMap((record) => [record.scratch, record.registry]);
+        removeAfterTest(() => [...new Set(folders())]);
+        const run = qualify(recordingOmp(records, daemon), ["--checks", "smoke"], "9.9.9", {
+          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+          ...(pathFirst === undefined ? {} : { pathFirst }),
+        });
+        expectSummary(run, "INVALID smoke", 1);
+        const [load] = smokeModes(run);
+        expect([name, load?.["exit"]]).toEqual([name, 3]);
+        const used = [...new Set(folders())];
+        expect(used).toHaveLength(2);
+        const retained = String(load?.["stdout"] ?? "")
+          .split("\n")
+          .filter((line) => line.startsWith("cleanup: retained "));
+        expect(retained).toHaveLength(2);
+        for (const folder of used)
+          expect(
+            retained.find((line) => line.startsWith(`cleanup: retained ${folder}: `)),
+          ).toContain(`cleanup: retained ${folder}: ${reason}`);
+        expect([...presentLines(run)].sort()).toEqual(
+          used.map((folder) => `present after driver exit ${folder}`).sort(),
+        );
+        expect(used.filter((folder) => !existsSync(folder))).toEqual([]);
+      }
     });
 
     it.each([

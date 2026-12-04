@@ -21,6 +21,7 @@ import {
   runBounded,
   startBounded,
   scanRun,
+  stopDecision,
   stopLeader,
   stopProblem,
   stoppedUnitProblem,
@@ -450,17 +451,32 @@ describe("process sweep of the omp qualification gate", () => {
       expect(
         daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [{ units: [unit] }] })),
       ).toEqual({ failure: expect.stringContaining(problem) });
-    // The pinned `omp ps stop <id>` takes a unit with that key or label when the id is gone, so each stop is checked
-    // twice. Its JSON output must report the listed unit in an ended state: a stub stop that stopped the detached unit
-    // by name reports that unit instead. Then a second listing: the stop of the listed unit passes, also when the
-    // daemon dropped the settled unit from its list. A stub stop that stopped the detached unit by name, beside the
-    // listed unit or in its place, fails, and so does one that stopped a unit that the first listing did not name.
-    const report = (unit: Readonly<Record<string, string>>): string =>
+    // The pinned `omp ps stop <id>` takes a unit with that key or label when the id is gone, so the cleanup decides
+    // each stop on the most recent listing: a live unit is stopped, a unit that ended or left the list is skipped, and
+    // a unit that became detached fails the cleanup.
+    expect(stopDecision(units, ids.live)).toBe("stop");
+    expect(stopDecision(units, ids.ended)).toBe("skip");
+    expect(stopDecision([units[1]!, units[2]!], ids.live)).toBe("skip");
+    expect(stopDecision([{ ...units[0]!, hold: "detached" }], ids.live)).toEqual({
+      failure: expect.stringContaining(`the unit ${ids.live} became detached`),
+    });
+    // Each stop is then checked twice. Its JSON output must report the listed unit, ended and not detached: a stub
+    // stop that stopped the detached unit by name reports that unit instead, and a field that is not a string fails
+    // before its value is formatted. Then a second listing: the stop of the listed unit passes, also when the daemon
+    // dropped the settled unit from its list. A stub stop that stopped the detached unit by name, beside the listed
+    // unit or in its place, fails, and so does one that stopped a unit that the first listing did not name.
+    const report = (unit: Readonly<Record<string, unknown>>): string =>
       JSON.stringify(unit, null, 2);
     expect(stoppedUnitProblem(report({ id: ids.live, state: "exited" }), ids.live)).toBeUndefined();
     for (const [output, problem] of [
       [report({ id: ids.kept, state: "exited" }), `reported the unit ${ids.kept}`],
       [report({ id: ids.live, state: "ready" }), "reported the state ready"],
+      [
+        report({ id: ids.live, state: "exited", policy: { hold: "detached" } }),
+        "reported a detached unit",
+      ],
+      [report({ id: { toString: null }, state: "exited" }), "reported no string unit id"],
+      [report({ id: ids.live, state: ["exited"] }), "reported no string state"],
       ["Stopped predict", "printed no unit"],
     ] as const)
       expect(stoppedUnitProblem(output, ids.live)).toContain(problem);
@@ -470,6 +486,10 @@ describe("process sweep of the omp qualification gate", () => {
     expect(stopProblem(units, [units[1]!, units[2]!], ids.live)).toBeUndefined();
     for (const [after, problem] of [
       [[units[0]!, units[1]!, { ...units[2]!, state: "exited" }], "ready, not ended"],
+      [
+        [{ ...stoppedLive, hold: "detached" }, units[1]!, units[2]!],
+        "the stopped unit is detached",
+      ],
       [
         [stoppedLive, units[1]!, { ...units[2]!, state: "exited" }],
         `the unit ${ids.kept}, detached`,
@@ -551,9 +571,15 @@ describe("process sweep of the omp qualification gate", () => {
       const dir = folder();
       const calls = join(dir, "calls.log");
       const pids = join(dir, "pids.log");
-      // Each program records its id and ends at the release, which the teardown makes, even when no stop reaches it.
+      const hungPid = join(dir, "hung.pid");
+      // Each program, and the identity program that waits, records its id and ends at the release, which the
+      // teardown makes and keeps until they end or its wait expires, even when no stop reaches them.
       const release = releaseAfterTest(dir, () =>
-        existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
+        [pids, hungPid].flatMap((file) =>
+          existsSync(file)
+            ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number)
+            : [],
+        ),
       );
       const program = [
         "-e",
@@ -613,10 +639,10 @@ describe("process sweep of the omp qualification gate", () => {
       expect(unverified.failure).toContain("stop not verified");
       expect(alive(child)).toBe(true);
 
-      // A third identity program answers at the spawn; its second call, the check before the stop, marks its start and
-      // then waits for the release. Once that query runs, the caller lowers the deadline of the call: the query must see
-      // the lowered deadline and end, so the call settles long before its first deadline, sends no signal, and has no
-      // proof of an empty group.
+      // A third identity program answers at the spawn; its second call, the check before the stop, records its id,
+      // marks its start, and then waits for the release, at most `LIFETIME_MS`. Once that query runs, the caller
+      // lowers the deadline of the call: the query must see the lowered deadline and end, so the call settles long
+      // before its first deadline, sends no signal, and has no proof of an empty group.
       const hungCount = join(dir, "hung-count");
       const hungStarted = join(dir, "hung-started");
       const hung = script(
@@ -624,8 +650,13 @@ describe("process sweep of the omp qualification gate", () => {
         "hung-ps",
         [
           `if [ -f ${shellQuote(hungCount)} ]; then`,
+          `  echo "$$" > ${shellQuote(hungPid)}`,
           `  : > ${shellQuote(hungStarted)}`,
-          `  while [ ! -f ${shellQuote(release)} ]; do sleep 0.05; done`,
+          "  polls=0",
+          `  while [ ! -f ${shellQuote(release)} ] && [ "$polls" -lt ${String(LIFETIME_MS / 50)} ]; do`,
+          "    sleep 0.05",
+          "    polls=$((polls + 1))",
+          "  done",
           "  exit 0",
           "fi",
           `: > ${shellQuote(hungCount)}`,

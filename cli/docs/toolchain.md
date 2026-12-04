@@ -157,11 +157,14 @@ of a `ps` list that still runs then takes its time from the removal slots,
 and the scan waits for that stop and reports it. A removal that has
 no time left keeps its folder. A folder counts as removed only when a lookup
 of its path fails with `ENOENT`. The V6 driver stops the units of the omp worker daemon with
-`omp ps stop`, so that the daemon exits by itself. As the pinned `omp ps stop`
-can take a unit by its key or label when the id is gone, the driver checks
-that each stop reports the listed unit as ended and lists the units again; a
-stop that reached a detached unit or another unit than the listed one fails
-its cleanup and keeps its folders. When
+`omp ps stop`, so that the daemon exits by itself, only after each omp
+session of the run has ended; once its cleanup starts, it starts no new
+session. It stops a unit only while the most recent listing still shows it
+live and not detached. As the pinned `omp ps stop` can take a unit by its key
+or label when the id is gone, the driver also checks that each stop reports
+the listed unit as ended and lists the units again; a stop that reached a
+detached unit or another unit than the listed one, or a unit that became
+detached, fails its cleanup and keeps its folders. When
 `ps` fails, does not end in time, or prints a line without a process id, or
 when a process does not end, the check is `invalid`, also when no folder is
 left, and each folder that is left stays and the report names it. A folder

@@ -88,6 +88,7 @@ import {
   RUN_MARKER,
   runBounded,
   startBounded,
+  stopDecision,
   stopLeader,
   stopProblem,
   stoppedUnitProblem,
@@ -483,12 +484,14 @@ type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { rea
 /**
  * Stops the units that keep the omp worker daemon alive, for each HOME of the omp processes of the run:
  * `omp ps list --all --json`, decoded once (`daemonUnitsToStop`), then `omp ps stop <unit> --json` for each unit to
- * stop, each through `runBounded` until `deadline`. The pinned `omp ps stop` can resolve its target by key or label,
- * so the cleanup proves which unit each stop reached: the stop must report that unit id in an ended state
- * (`stoppedUnitProblem`), and a new listing must show no detached or ended unit that changed and no new unit that
- * stopped (`stopProblem`). The daemon then exits by itself after its idle time. The calls run also after a signal,
- * as they start no omp session. A call that fails, times out, or leaves a process in its group is a failure, which
- * keeps both folders.
+ * stop, each through `runBounded` until `deadline`. Each stop goes only to a unit that the most recent listing (the
+ * first one, or the one after the previous stop) still shows live and not `detached` (`stopDecision`); a unit that
+ * ended meanwhile is skipped, and one that became `detached` fails the daemon cleanup. The pinned `omp ps stop` can
+ * resolve its target by key or label, so the cleanup also proves which unit each stop reached: the stop must report
+ * that unit id, ended and not detached (`stoppedUnitProblem`), and a new listing must show no detached or ended unit
+ * that changed and no new unit that stopped (`stopProblem`). The daemon then exits by itself after its idle time. The
+ * cleanup runs this only after each omp session of the run has ended, and no new session starts then. A call that
+ * fails, times out, or leaves a process in its group is a failure, which keeps both folders.
  */
 async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
   let stopped = 0;
@@ -517,7 +520,11 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
     const units = await list();
     if ("failure" in units) return units;
     if (units.daemon) daemon = true;
+    let current = units;
     for (const id of units.ids) {
+      const decision = stopDecision(current.units, id);
+      if (decision === "skip") continue;
+      if (decision !== "stop") return decision;
       const stop = await call(["ps", "stop", id, "--json"]);
       if (!stop.ok) return { failure: `omp ps stop ${id} ${stop.failure}` };
       if (stop.code !== 0)
@@ -530,6 +537,7 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
       if ("failure" in after) return { failure: `after omp ps stop ${id}: ${after.failure}` };
       const problem = stopProblem(units.units, after.units, id);
       if (problem !== undefined) return { failure: problem };
+      current = after;
       stopped += 1;
     }
   }
@@ -545,7 +553,8 @@ interface CleanupReport {
 /**
  * The cleanup of the run, under one budget of `CLEANUP_BUDGET_MS` from its start. It closes the fake model, stops
  * each child that it started through the child's own process (`stopChild` with SIGKILL), and waits for each process
- * group to be empty. Then it stops the units of the omp worker daemon (`stopDaemonUnits`) and waits, without a
+ * group to be empty. Then, when each child of the run (each omp session, RPC peer, and scan child) is confirmed ended,
+ * it stops the units of the omp worker daemon (`stopDaemonUnits`) and waits, without a
  * signal, until no process with the run marker or with a HOME in the scratch folder or the registry folder is left
  * (`sweepRun`, up to the sweep cutoff; the stop of a late `ps` list takes its time from the removal slots). Only then
  * does it remove the folders with the checkout launcher, each in its slot of `REMOVAL_SLOT_MS`. Each folder gets one
@@ -558,6 +567,8 @@ interface CleanupReport {
  */
 async function cleanup(): Promise<CleanupReport> {
   const started = Date.now();
+  // From now on no omp session or scan starts (`assertRunning`).
+  cleanupStarted = true;
   const lines: string[] = [];
   server?.closeAllConnections();
   server?.close();
@@ -610,7 +621,14 @@ async function cleanup(): Promise<CleanupReport> {
     );
   problems.push(...liveScanGroups);
   const folders = [scratch, talkDir].filter((path) => path !== null);
-  const daemon = await stopDaemonUnits(started + DAEMON_PHASE_MS);
+  // The daemon calls run only once no child of the run is left, so no omp session can change a unit meanwhile.
+  const daemon: DaemonStop =
+    owned.size === 0
+      ? await stopDaemonUnits(started + DAEMON_PHASE_MS)
+      : {
+          failure:
+            "it did not start, as a child of the run (an omp session, an RPC peer, or a scan child) was not confirmed ended",
+        };
   if ("failure" in daemon) problems.push(`the daemon cleanup failed: ${daemon.failure}`);
   const sweep =
     problems.length === 0
@@ -693,9 +711,12 @@ function reportCleanup(): Promise<CleanupReport> {
  * process of the run, so it exits at once.
  */
 let stopped: Promise<never> | undefined;
+/** Set when the cleanup starts; after that, no omp session or scan starts either (`assertRunning`). */
+let cleanupStarted = false;
 
 function assertRunning(): void {
   if (stopped !== undefined) throw new Error("the smoke is stopping on a signal");
+  if (cleanupStarted) throw new Error("the smoke cleanup has started");
 }
 
 for (const [signal, code] of [

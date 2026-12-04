@@ -906,29 +906,54 @@ export function daemonUnitsToStop(listJson: string): DaemonUnits {
 }
 
 /**
+ * Whether the cleanup may run `omp ps stop <id>` now, by the most recent listing `current` (the first listing, or the
+ * listing that followed the previous stop): `stop` when it shows the unit live and not `detached`; `skip` when it
+ * shows the unit ended or no longer lists it (the pinned daemon drops a settled module unit from its list); a failure
+ * when the unit became `detached`, which the cleanup never stops.
+ */
+export function stopDecision(
+  current: readonly DaemonUnit[],
+  id: string,
+): "stop" | "skip" | { readonly failure: string } {
+  const unit = current.find((each) => each.id === id);
+  if (unit === undefined || ENDED_UNIT_STATES.includes(unit.state)) return "skip";
+  if (unit.hold === "detached")
+    return {
+      failure: `the unit ${id} became detached after the first listing, and the cleanup never stops a detached unit`,
+    };
+  return "stop";
+}
+
+/**
  * The problem of the output of `omp ps stop <stopped> --json`, or undefined. The pinned command prints the unit that
  * the daemon stopped (`printUnitResult` in `src/cli/ps-cli.ts`), so a stop that resolved its target by key or label
- * shows another id: the output must be one unit with the id `stopped` in an ended state.
+ * shows another id: the output must be one unit with the id `stopped`, in an ended state, and not `detached`. A field
+ * that is not a string fails before its value is formatted.
  */
 export function stoppedUnitProblem(stopJson: string, stopped: string): string | undefined {
   const unit = parseJson(stopJson);
   if (unit === undefined || !isObject(unit))
     return `omp ps stop ${stopped} --json printed no unit`;
-  if (unit["id"] !== stopped)
-    return `omp ps stop ${stopped} --json reported the unit ${String(unit["id"])}, not ${stopped}`;
+  const id = unit["id"];
+  if (typeof id !== "string") return `omp ps stop ${stopped} --json reported no string unit id`;
+  if (id !== stopped) return `omp ps stop ${stopped} --json reported the unit ${id}, not ${stopped}`;
   const state = unit["state"];
-  if (typeof state !== "string" || !ENDED_UNIT_STATES.includes(state))
-    return `omp ps stop ${stopped} --json reported the state ${String(state)}, not an ended state`;
+  if (typeof state !== "string") return `omp ps stop ${stopped} --json reported no string state`;
+  if (!ENDED_UNIT_STATES.includes(state))
+    return `omp ps stop ${stopped} --json reported the state ${state}, not an ended state`;
+  const policy = unit["policy"];
+  const hold = policy !== undefined && isObject(policy) ? policy["hold"] : undefined;
+  if (hold === "detached") return `omp ps stop ${stopped} --json reported a detached unit`;
   return undefined;
 }
 
 /**
  * The problem of the listing `after`, read right after `omp ps stop <stopped>`, against the first listing `before`
  * of the cleanup, or undefined. As the pinned stop can resolve its target by key or label, the cleanup proves after
- * the fact which unit it stopped: `stopped` must be ended or no longer listed (the pinned daemon drops a module
- * unit, such as `predict`, from its list once it settles: `#settleModule` in `src/daemon/units.ts`); each unit that
- * was `detached` or ended in `before` must be listed with the same state; and no unit that `before` did not list may
- * be stopping or ended. Any difference fails the daemon cleanup, which keeps both folders.
+ * the fact which unit it stopped: `stopped` must be ended and not `detached`, or no longer listed (the pinned daemon
+ * drops a module unit, such as `predict`, from its list once it settles: `#settleModule` in `src/daemon/units.ts`);
+ * each unit that was `detached` or ended in `before` must be listed with the same state; and no unit that `before`
+ * did not list may be stopping or ended. Any difference fails the daemon cleanup, which keeps both folders.
  */
 export function stopProblem(
   before: readonly DaemonUnit[],
@@ -939,6 +964,8 @@ export function stopProblem(
   const target = now.get(stopped);
   if (target !== undefined && !ENDED_UNIT_STATES.includes(target.state))
     return `after omp ps stop ${stopped}, the unit is ${target.state}, not ended`;
+  if (target?.hold === "detached")
+    return `after omp ps stop ${stopped}, the stopped unit is detached`;
   for (const unit of before) {
     if (unit.hold !== "detached" && !ENDED_UNIT_STATES.includes(unit.state)) continue;
     const later = now.get(unit.id);
