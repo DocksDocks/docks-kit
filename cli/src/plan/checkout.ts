@@ -405,12 +405,14 @@ const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
  * no environment variable reaches them. `git` gives the folder and the environment of every git call. `blobLimit`
  * and `batchBytes` can only lower SNAPSHOT_BLOB_BYTES and SNAPSHOT_BATCH_BYTES. `extraFile` writes one empty file
  * that the listing does not hold, as a volume that merges two names gives one name that the commit does not hold.
+ * `platform` replaces `process.platform` for the path rules of the host (windowsNameProblem).
  */
 export interface SnapshotTestInputs {
   readonly git?: ProcessOptions;
   readonly blobLimit?: number;
   readonly batchBytes?: number;
   readonly extraFile?: string;
+  readonly platform?: NodeJS.Platform;
 }
 
 /** The kind that the snapshot manifest names for each tree entry mode. */
@@ -547,14 +549,44 @@ const batchBlobs = Effect.fn("plan.batchBlobs")(function* (
   return blobs;
 });
 
+// A name part that Windows does not write as the same name: a device name (also with an extension or before a
+// space), a character that a Windows name cannot hold, or a final dot or space, which Windows drops. The part is a
+// byte string, so the superscript digits of COM and LPT are their UTF-8 bytes.
+const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|\xc2[\xb9\xb2\xb3]))(?:[ .].*)?$/i;
+const WINDOWS_FORBIDDEN = /[<>:"\\|?*]/;
+// Bytes below 0x20 are control characters, which a Windows name cannot hold either.
+const FIRST_PRINTABLE = 0x20;
+
+/** Why Windows cannot write the name part `part` as the same name, or undefined when it can. */
+const windowsNameProblem = (part: string): string | undefined => {
+  if (WINDOWS_FORBIDDEN.test(part) || [...part].some((c) => c.charCodeAt(0) < FIRST_PRINTABLE))
+    return 'a character from <>:"\\|?* or a control character';
+  if (part.endsWith(".") || part.endsWith(" ")) return "a final dot or space";
+  if (WINDOWS_DEVICE.test(part)) return "a device name";
+  return undefined;
+};
+
 /**
- * Why the tree path `file` cannot be written under the snapshot root `tree`, or undefined when it can: a path part
- * that is empty, `.`, or `..` (an absolute path has an empty first part), or a destination that resolves outside
- * `tree`. The paths are byte strings, so they resolve without the working folder.
+ * Why the tree path `file` cannot be written under the snapshot root `tree` as the same literal path, or undefined
+ * when it can: a path part that is empty, `.`, or `..` (an absolute path has an empty first part), a destination that
+ * resolves outside `tree`, or, on Windows, a part that Windows would write under another name or as a path
+ * separator, drive, or device (windowsNameProblem). The paths are byte strings, so they resolve without the working
+ * folder.
  */
-const unsafeDestination = (tree: string, file: string): string | undefined => {
-  if (file.split("/").some((part) => part === "" || part === "." || part === ".."))
+const unsafeDestination = (
+  tree: string,
+  file: string,
+  platform: NodeJS.Platform,
+): string | undefined => {
+  const parts = file.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === ".."))
     return `the tree path ${cQuotedPath(file)} has an empty, \`.\`, or \`..\` part`;
+  if (platform === "win32")
+    for (const part of parts) {
+      const problem = windowsNameProblem(part);
+      if (problem !== undefined)
+        return `the tree path ${cQuotedPath(file)} has a part that Windows cannot write as the same name: ${problem}`;
+    }
   const root = path.posix.normalize(tree);
   return path.posix.normalize(`${root}/${file}`).startsWith(`${root}/`)
     ? undefined
@@ -596,7 +628,7 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
     const file = record.slice(tab + 1);
     if (tab < 0 || SNAPSHOT_KINDS[mode] === undefined)
       return yield* snapshotFailure(`the tree entry ${cQuotedPath(file)} has the mode ${mode}`);
-    const unsafe = unsafeDestination(tree, file);
+    const unsafe = unsafeDestination(tree, file, inputs.platform ?? process.platform);
     if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
     const blobBytes = mode === "160000" ? 0 : Number(size);
     if (blobBytes > blobLimit)
@@ -679,7 +711,8 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
  * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a commit that
  * is not UTF-8 text, a git older than 2.45 or one whose version cannot be read, a partial clone, an existing
  * `<folder>`, a failed git read (a missing object is not fetched), an unknown entry
- * mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, a blob larger than the output limit of a
+ * mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, on Windows a tree path that Windows
+ * cannot write as the same literal path (unsafeDestination), a blob larger than the output limit of a
  * child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a failed write. A
  * failed call publishes no new `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed
  * before the call.

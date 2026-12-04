@@ -52,6 +52,7 @@ const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG",
   "GIT_GRAFT_FILE",
+  "GIT_DEFAULT_HASH",
 ];
 
 // A private HOME and XDG_CONFIG_HOME for every fixture process, so no user config or attribute file of the caller
@@ -116,6 +117,8 @@ type Repo = {
 // untracked untracked/new.mjs; both folders hold their own base rules, which the block must not copy, because it reads
 // changed paths from commits only.
 // deep/ holds a chain of 8 links and a chain of 9 links, which both resolve; no changed path is in deep/.
+// The head blob bin.dat: a NUL, the byte 0xff, which is not UTF-8, and text.
+const BINARY_BLOB = Buffer.from([0x00, 0xff, 0x0a, 0x41, 0x00]);
 const SHARED = "# Shared rules\n";
 const EXPECTED = new Map<string, string | null>([
   [":(exclude)src/AGENTS.md", null],
@@ -175,6 +178,7 @@ function instructionRepo(): Repo {
   link(repo, "src/lib/CLAUDE.md", "/etc/hosts");
   link(repo, "src/lib/REVIEW.md", "REVIEW.md");
   put(repo, "deep/rules.md", "# Deep rules\n");
+  put(repo, "flags.dat", "off\n");
   for (let hop = 1; hop <= 8; hop += 1) {
     link(repo, `deep/a${hop}`, hop === 8 ? "rules.md" : `a${hop + 1}`);
   }
@@ -191,9 +195,11 @@ function instructionRepo(): Repo {
   put(repo, "src/a.mjs", "export const a = 3;\n");
   put(repo, "src/lib/b.mjs", "export const b = 1;\n");
   // The committed attributes select the diff driver `mjs` for src/lib/, which no isolated setting defines, and mark
-  // flags.dat binary, which every patch must follow.
+  // the text file flags.dat binary, which no patch may follow: each patch shows both sides of its change as text.
   put(repo, ".gitattributes", "src/lib/*.mjs diff=mjs\nflags.dat binary\n");
   put(repo, "flags.dat", "on\n");
+  // A blob with a NUL and a byte that is not UTF-8, which the snapshot writes byte for byte.
+  writeFileSync(join(repo, "bin.dat"), BINARY_BLOB);
   // A folder whose name is pathspec magic: as a pathspec, `:(exclude)src/a.mjs` would drop src/a.mjs from a focus diff.
   put(repo, ":(exclude)src/a.mjs", "export const excluded = 1;\n");
   // An executable script and a name with a line break, for the source snapshot.
@@ -528,32 +534,43 @@ function helperlessCliEnv(root: string, env: Env): Env {
 
 // The block that makes the isolated review repository, after the variables that the first block of phase 6 sets. The
 // block computes the merge base of `tip` and the head; with the fixture base as `tip`, that is the base. A failed block
-// stops the script with status 3, as it stops the round.
+// stops the script with status 3, as it stops the round. The script then writes the private folder `$run` of the
+// dispatch attempt to `<scratch>/last-run` (lastRun).
 function isolatedPrelude(scratch: string, tip: string, prev = ""): string {
   const isolate = skillSnippet("plan-manager", "objects/info/alternates");
-  return `scratch='${scratch}'\ntip='${tip}'\nprev='${prev}'\nhead=$(git rev-parse HEAD)\n${isolate}\n[ $? = 0 ] || exit 3\n`;
+  return `scratch='${scratch}'\ntip='${tip}'\nprev='${prev}'\nhead=$(git rev-parse HEAD)\n${isolate}\n[ $? = 0 ] || exit 3\nprintf '%s' "$run" > '${scratch}/last-run'\n`;
+}
+
+/** The private folder `$run` of the last dispatch attempt whose prelude ran with the scratch folder `scratch`. */
+function lastRun(scratch: string): string {
+  const run = readFileSync(join(scratch, "last-run"), "utf8");
+  expect(basename(run)).toMatch(/^code-review-<n>-round-<k>\.\w{6}$/);
+  expect(dirname(run)).toBe(scratch);
+  expect(lstatSync(run).mode & 0o777, "the attempt folder is private").toBe(0o700);
+  return run;
 }
 
 // The first two blocks of phase 6, with the branch `trunk` as the default branch and `repo` itself as `origin`. A
-// failed block stops the script with status 3.
+// failed block stops the script with status 3. The script then writes `$run` to the review scratch folder
+// `.git/docks-review` of `repo` (lastRun) and the base tip to `.git/docks-review/last-tip`.
 function roundSetup(repo: string): string {
   git(repo, "config", "remote.origin.url", repo);
   git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
-  const resolve = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
+  const resolve = skillSnippet("plan-manager", "git fetch --porcelain").replaceAll(
     "<default>",
     "trunk",
   );
   const isolate = skillSnippet("plan-manager", "objects/info/alternates");
-  return `${resolve}\n[ $? = 0 ] || exit 3\n${isolate}\n[ $? = 0 ] || exit 3\n`;
+  return `${resolve}\n[ $? = 0 ] || exit 3\n${isolate}\n[ $? = 0 ] || exit 3\nprintf '%s' "$run" > "$scratch/last-run"\nprintf '%s' "$tip" > "$scratch/last-tip"\n`;
 }
 
 // Runs the plan-manager base-instructions block in `repo` for round 1. The block makes a new folder with
-// `mktemp -d` in the review scratch folder, which the first block of phase 6 makes.
+// `mktemp -d` in the private folder of the dispatch attempt, which the second block of phase 6 makes.
 function buildFolder(
   { root, repo, base, env }: Repo,
   extraEnv: Env = {},
 ): { readonly result: SpawnSyncReturns<string>; readonly folder: string } {
-  const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX");
+  const block = skillSnippet("plan-manager", "base-instructions.XXXXXX");
   const scratch = join(repo, ".git", "docks-review");
   mkdirSync(scratch, { recursive: true });
   const instFile = join(root, "inst-path");
@@ -561,8 +578,8 @@ function buildFolder(
   const result = sh(repo, script, { ...env, ...extraEnv });
   expect(result.status, `the isolated repository: ${result.stderr}`).not.toBe(3);
   const folder = readFileSync(instFile, "utf8");
-  expect(basename(folder)).toMatch(/^code-review-<n>-round-<k>-base-instructions\.\w{6}$/);
-  expect(dirname(folder)).toBe(scratch);
+  expect(basename(folder)).toMatch(/^base-instructions\.\w{6}$/);
+  expect(dirname(folder)).toBe(lastRun(scratch));
   return { result, folder };
 }
 
@@ -570,35 +587,57 @@ function buildFolder(
 // JSON quoting gives the same text as git's C quoting for them.
 const manifestPath = (file: string): string => (file.includes("\n") ? JSON.stringify(file) : file);
 
-// Runs the plan-manager focus diff block and the delta diff block of `repo`, each on its own after the block that
-// defines review_patch, for the paths `paths` and round 2, whose previous reviewed head is the base. `scratchName`
-// names the review scratch folder under the fixture root. A patch that was not written reads as undefined.
+// Runs, in one shell after the block that defines review_patch, the plan-manager focus diff block, the delta diff
+// block, and the delta diff block again, each in a subshell of its own, for the paths `paths` and round 2, whose
+// previous reviewed head is the base. `beforeFocus` runs right before the focus block. `scratchName` names the review
+// scratch folder under the fixture root. A patch that was not written reads as undefined.
 function buildPatches(
   { root, repo, base, env }: Repo,
   paths: string,
   extraEnv: Env = {},
   scratchName = "patches",
+  beforeFocus = "",
 ): {
-  readonly focusResult: SpawnSyncReturns<string>;
-  readonly deltaResult: SpawnSyncReturns<string>;
+  readonly result: SpawnSyncReturns<string>;
+  readonly focusStatus: string;
+  readonly deltaStatus: string;
+  readonly againStatus: string;
   readonly focus: string | undefined;
   readonly delta: string | undefined;
 } {
   const define = skillSnippet("plan-manager", "review_patch() {");
-  const focusBlock = skillSnippet("plan-manager", "-<lens>.diff").replace("<paths>", paths);
-  const deltaBlock = skillSnippet("plan-manager", "-delta.diff");
+  const focusBlock = skillSnippet("plan-manager", "/<lens>.diff").replace("<paths>", paths);
+  const deltaBlock = skillSnippet("plan-manager", "/delta.diff");
   const scratch = join(root, scratchName);
   mkdirSync(scratch, { recursive: true });
-  const prelude = `${isolatedPrelude(scratch, base, base)}${define}\n`;
-  const run = (block: string): SpawnSyncReturns<string> =>
-    sh(repo, `${prelude}${block}`, { ...env, ...extraEnv });
+  const statuses = join(scratch, "statuses");
+  const script = [
+    `${isolatedPrelude(scratch, base, base)}${define}`,
+    beforeFocus,
+    `(\n${focusBlock}\n)\nfocus=$?`,
+    `(\n${deltaBlock}\n)\ndelta=$?`,
+    `(\n${deltaBlock}\n)\nagain=$?`,
+    `printf '%s %s %s' "$focus" "$delta" "$again" > '${statuses}'`,
+  ].join("\n");
+  const result = sh(repo, script, { ...env, ...extraEnv });
+  expect(result.status, `the isolated repository: ${result.stderr}`).not.toBe(3);
+  const [focusStatus = "", deltaStatus = "", againStatus = ""] = readFileSync(
+    statuses,
+    "utf8",
+  ).split(" ");
+  const run = lastRun(scratch);
   const read = (name: string): string | undefined => {
-    const file = join(scratch, `code-review-<n>-round-<k>-${name}.diff`);
+    const file = join(run, `${name}.diff`);
     return existsSync(file) && lstatSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
   };
-  const focusResult = run(focusBlock);
-  const deltaResult = run(deltaBlock);
-  return { focusResult, deltaResult, focus: read("<lens>"), delta: read("delta") };
+  return {
+    result,
+    focusStatus,
+    deltaStatus,
+    againStatus,
+    focus: read("<lens>"),
+    delta: read("delta"),
+  };
 }
 
 // Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base, and returns the full patch.
@@ -610,10 +649,11 @@ function buildFullPatch(
   readonly patch: string;
 } {
   git(repo, "branch", "-f", "trunk", base);
-  const full = skillSnippet("plan-manager", "review_diff=");
+  const full = skillSnippet("plan-manager", "/full.diff");
   const result = sh(repo, `${roundSetup(repo)}${full}`, { ...env, ...extraEnv });
-  const file = join(repo, ".git", "docks-review", "code-review-<n>-round-<k>.diff");
-  return { result, patch: existsSync(file) ? readFileSync(file, "utf8") : "" };
+  const scratch = join(repo, ".git", "docks-review");
+  if (result.status !== 0) return { result, patch: "" };
+  return { result, patch: readFileSync(join(lastRun(scratch), "full.diff"), "utf8") };
 }
 
 // Runs `writeSnapshot` in this process with the test-only inputs `inputs` and git in `repo`, and returns its status
@@ -622,6 +662,7 @@ function snapshotInProcess(
   repo: string,
   folder: string,
   inputs: SnapshotTestInputs,
+  commit = "HEAD",
 ): { readonly status: number; readonly stderr: string } {
   const printed: Array<string> = [];
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -630,7 +671,7 @@ function snapshotInProcess(
   });
   try {
     const status = Effect.runSync(
-      writeSnapshot("HEAD", folder, { ...inputs, git: { cwd: repo, env: GIT_ENV } }).pipe(
+      writeSnapshot(commit, folder, { ...inputs, git: { cwd: repo, env: GIT_ENV } }).pipe(
         Effect.provide(
           Layer.mergeAll(
             PlanProcess.layer,
@@ -650,12 +691,15 @@ function buildSnapshot({ root, repo, base, env }: Repo): {
   readonly result: SpawnSyncReturns<string>;
   readonly folder: string;
 } {
-  const block = skillSnippet("plan-manager", "-source.XXXXXX");
+  const block = skillSnippet("plan-manager", "source.XXXXXX");
   const scratch = join(repo, ".git", "docks-review");
   mkdirSync(scratch, { recursive: true });
   const srcFile = join(root, "src-path");
   const script = `${isolatedPrelude(scratch, base)}${block}\nstatus=$?\nprintf '%s' "$src" > '${srcFile}'\nexit $status`;
-  return { result: sh(repo, script, env), folder: readFileSync(srcFile, "utf8") };
+  const result = sh(repo, script, env);
+  const folder = readFileSync(srcFile, "utf8");
+  expect(dirname(dirname(folder)), "the snapshot is in the attempt folder").toBe(lastRun(scratch));
+  return { result, folder };
 }
 
 // Writes `text` as a blob of `repo` and makes it replace the object `oid`, as a local `git replace` does.
@@ -848,7 +892,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(existsSync(trace), "the control call reads the .env file and traces git").toBe(true);
       rmSync(trace);
       // The path list keeps sub/mod, the copy keeps the base text, and each patch holds the committed text, the removed
-      // line, and the new submodule commit, and follows the committed attribute that marks flags.dat binary.
+      // line, and the new submodule commit. The committed attribute marks flags.dat binary, but each patch shows both
+      // sides of its change as text.
       const second = buildFolder(fixture, callerEnv);
       expect(second.result.status, second.result.stderr).toBe(0);
       expect(second.folder).not.toBe(first.folder);
@@ -859,19 +904,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       // The focus paths hold the name `:(exclude)src/a.mjs`; git reads it as a literal path, not as pathspec magic.
       const patches = buildPatches(
         fixture,
-        "':(exclude)src/a.mjs' src/lib/b.mjs src/a.mjs sub/mod",
+        "':(exclude)src/a.mjs' src/lib/b.mjs src/a.mjs sub/mod flags.dat",
         callerEnv,
       );
-      expect(patches.focusResult.status, patches.focusResult.stderr).toBe(0);
-      expect(patches.deltaResult.status, patches.deltaResult.stderr).toBe(0);
+      expect(patches.focusStatus, patches.result.stderr).toBe("0");
+      expect(patches.deltaStatus, patches.result.stderr).toBe("0");
+      // A patch of the attempt folder is written once: a second write of it fails and keeps the first.
+      expect(patches.againStatus, "the second delta write fails").not.toBe("0");
+      expect(patches.result.stderr).toContain("code review: the delta diff failed\n");
       // A failed focus write fails its own block, and the delta block that follows cannot hide it.
-      mkdirSync(join(root, "broken-patches", "code-review-<n>-round-<k>-<lens>.diff"), {
-        recursive: true,
-      });
-      const broken = buildPatches(fixture, "src/a.mjs", {}, "broken-patches");
-      expect(broken.focusResult.status, "the focus block fails").not.toBe(0);
-      expect(broken.focusResult.stderr).toContain("code review: the <lens> focus diff failed\n");
-      expect(broken.deltaResult.status, broken.deltaResult.stderr).toBe(0);
+      const broken = buildPatches(
+        fixture,
+        "src/a.mjs",
+        {},
+        "broken-patches",
+        'mkdir "$run/<lens>.diff"',
+      );
+      expect(broken.focusStatus, "the focus block fails").not.toBe("0");
+      expect(broken.result.stderr).toContain("code review: the <lens> focus diff failed\n");
+      expect(broken.deltaStatus, broken.result.stderr).toBe("0");
       expect(broken.delta).toContain("-export const a = 1;\n+export const a = 3;\n");
       const full = buildFullPatch(fixture, callerEnv);
       expect(full.result.status, full.result.stderr).toBe(0);
@@ -880,17 +931,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         expect(patch).toContain("-export const a = 1;\n+export const a = 3;\n");
         expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
         expect(patch).toContain("diff --git a/:(exclude)src/a.mjs b/:(exclude)src/a.mjs\n");
-      }
-      for (const patch of [patches.delta, full.patch])
         expect(patch).toMatch(
-          /^diff --git a\/flags\.dat b\/flags\.dat\n(?:.+\n){1,3}GIT binary patch\n/m,
+          /^diff --git a\/flags\.dat b\/flags\.dat\n(?:.+\n){1,4}-off\n\+on\n/m,
         );
+        expect(patch).not.toContain("Binary files");
+      }
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       expect(existsSync(trace), "no helper of the blocks reads the .env file").toBe(false);
       rmSync(join(repo, ".env"));
       const tree = join(snapshot.folder, "tree");
       expect(readFileSync(join(tree, "src/lib/b.mjs"), "utf8")).toBe("export const b = 1;\n");
+      expect(
+        readFileSync(join(tree, "bin.dat")).equals(BINARY_BLOB),
+        "the blob byte for byte",
+      ).toBe(true);
       expect(readFileSync(join(tree, "CLAUDE.md"), "utf8"), "a link holds its target").toBe(
         "AGENTS.md",
       );
@@ -899,6 +954,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const lines = readFileSync(join(snapshot.folder, "MANIFEST"), "utf8").split("\n");
       for (const line of [
         "100644 file src/lib/b.mjs",
+        "100644 file bin.dat",
         "120000 link CLAUDE.md",
         "100755 file src/run.sh",
         '100644 file "src/x\\ny/z.mjs"',
@@ -1017,6 +1073,44 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(unsafe.result.status, unsafe.result.stderr).toBe(2);
       expect(unsafe.result.stderr).toMatch(/the tree path \.\. has an empty, `\.`, or `\.\.` part/);
       expect(existsSync(unsafe.folder)).toBe(false);
+      // On Windows, each name that Windows would write as another name, a separator, a drive, or a device stops the
+      // helper before any write; the same names pass on Linux. The platform reaches the helper as a test-only input.
+      const mktree = (input: string): string => {
+        const made = spawnSync("git", ["mktree"], {
+          cwd: repo,
+          env: GIT_ENV,
+          input,
+          encoding: "utf8",
+        });
+        expect(made.status, made.stderr).toBe(0);
+        return made.stdout.trim();
+      };
+      const inner = mktree(`100644 blob ${blob}\tx\n`);
+      for (const [index, entry] of [
+        `100644 blob ${blob}\tup\\..\\..\\escape`,
+        `100644 blob ${blob}\tc:drive`,
+        `100644 blob ${blob}\tdot.`,
+        `100644 blob ${blob}\tspace `,
+        `100644 blob ${blob}\tq?`,
+        `100644 blob ${blob}\tCON`,
+        `100644 blob ${blob}\tnul.txt`,
+        `100644 blob ${blob}\tCom1`,
+        `040000 tree ${inner}\tLPT9`,
+      ].entries()) {
+        const commit = git(repo, "commit-tree", mktree(`${entry}\n`), "-m", "windows").trim();
+        const folder = join(root, `windows-${index}`);
+        const windows = snapshotInProcess(repo, folder, { platform: "win32" }, commit);
+        expect(windows.status, `${entry}: ${windows.stderr}`).toBe(2);
+        expect(windows.stderr).toMatch(/has a part that Windows cannot write as the same name/);
+        expect(existsSync(folder), `${entry}: nothing is written`).toBe(false);
+        const linux = snapshotInProcess(
+          repo,
+          join(root, `linux-${index}`),
+          { platform: "linux" },
+          commit,
+        );
+        expect(linux.status, `${entry} on Linux: ${linux.stderr}`).toBe(0);
+      }
       // The blob limit, the batch size, and a merged name reach the helper only through test-only inputs in this
       // process; no environment variable reaches them.
       const oversized = snapshotInProcess(repo, join(root, "oversized"), { blobLimit: 9 });
@@ -1178,6 +1272,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       // The block runs under pipefail too: the helper probe expects the usage status 2 of source-snapshot.
       const fetched = sh(fixture.repo, `set -o pipefail\n${firstBlock}`, fixture.env);
       expect(fetched.status, fetched.stderr).toBe(0);
+      // The base tip comes from the fetch itself: a refspec that maps the default branch to another tracking ref and a
+      // stale origin/trunk do not change it.
+      git(fixture.repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/elsewhere/*");
+      git(fixture.repo, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+      const mapped = sh(fixture.repo, firstBlock, fixture.env);
+      expect(mapped.status, mapped.stderr).toBe(0);
+      expect(readFileSync(join(fixture.repo, ".git", "docks-review", "last-tip"), "utf8")).toBe(
+        fixture.base,
+      );
       git(fixture.repo, "config", "remote.origin.url", join(fixture.root, "missing-remote"));
       const unfetched = sh(fixture.repo, firstBlock, fixture.env);
       expect(unfetched.status, "the block refuses a failed fetch").toBe(3);

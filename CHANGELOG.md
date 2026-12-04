@@ -17,10 +17,12 @@
 - New `docks-kit plan source-snapshot <commit> <folder>` writes the committed
   files of a code round's reviewed head into a new folder, with a manifest of
   each path and its git mode, for the reviewers; it refuses a git older than
-  2.45 and a partial clone, so it never fetches an object. The rounds build
-  their inputs in an isolated review repository, so no local git setting
-  applies, and no round read fetches an object. Code review needs docks-kit
-  0.33.10 or later.
+  2.45 and a partial clone, so it never fetches an object, and on Windows it
+  refuses, before any write, a tree path that Windows cannot write as the same
+  name. The rounds build their inputs in an isolated review repository, in a
+  private folder for each dispatch, so no local git setting applies, no round
+  read fetches an object, and every patch shows each changed file as text.
+  Code review needs docks-kit 0.33.10 or later.
   New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
   for the manifests. The plan helpers ignore local replacement objects
   (`refs/replace/`).

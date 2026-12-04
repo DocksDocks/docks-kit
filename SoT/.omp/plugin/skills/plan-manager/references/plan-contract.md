@@ -443,16 +443,23 @@ an isolated review repository, a new bare repository that reads the objects of
 the checkout through `objects/info/alternates`, with an empty environment that
 turns off system, user, and repository settings, attribute files, grafts,
 replacement objects, pathspec magic, and lazy fetches, as the `plan-manager`
-skill (phase 6) says. The git version check runs first. The lookup of the
-review scratch directory, the fetch, and the resolution of the head and the
-base tip to object IDs run in the checkout, because they need its git
-directory, refs, and remote; so do the reads of the checkout's object format
-and object folder that set up the isolated repository, and the
-final check, right before the dispatch, that the checkout head is still the
-reviewed head. The merge base, the ancestry check, and each git command and
-`docks-kit plan` helper that builds a review artifact run in the isolated
-repository from a private empty folder, so no graft or `.env` file of the
-checkout reaches them. So no
+skill (phase 6) says. Every patch shows each changed file as text
+(`git diff --text`), so no committed attribute can hide the lines of either
+side of a change. The git version check runs first. The lookup of the
+review scratch directory, the fetch of the default branch by its full ref
+name, and the resolution of the head and of the base tip to object IDs run in
+the checkout, because they need its git directory, refs, and remote; the base
+tip comes from the output of that fetch, never from a tracking ref. So do the
+reads of the checkout's object format and object folder that set up the
+isolated repository, and the final check, right before the dispatch, that the
+checkout head is still the reviewed head. The merge base, the ancestry check,
+and each git command and `docks-kit plan` helper that builds a review artifact
+run in the isolated repository from a private empty folder, so no graft or
+`.env` file of the checkout reaches them. Each dispatch attempt builds every
+input in its own new private folder of the review scratch directory
+(`mktemp -d`, mode 0700), names that folder in the dispatch, and changes
+nothing in it after the dispatch, so another session that builds the same
+round cannot change those inputs. So no
 local git setting, attribute file, or working-tree file can change a round
 input; only the committed `.gitattributes` files of the reviewed head apply,
 because they are part of the reviewed head. A git older than 2.45, a
@@ -512,6 +519,8 @@ A later round k is a `delta` round only when all of these hold:
 
 - Round k-1 completed: every reviewer of that round returned a block with a
   verdict line for the round's reviewed head, and no block returned `blocked`.
+- The trusted round comment of round k-1 establishes its reviewed head, and
+  its base tip is the base tip of round k.
 - Every change since that head repairs a finding of round k-1.
 - The delta diff is at most half the size of the full diff.
 
@@ -579,15 +588,19 @@ reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round
 holds the `Landing:` line for the current reviewed head, and the trusted round
-comment of that round holds the `Reviewed head:` line with that head and a
-base tip. A raw `code=pass` without both lines continues the loop: when the
-round comment has no such line, dispatch a fresh round on the current head.
-Apply Code pass to that round only when
-that round reviewed the current head. The `Reviewed head:` line of the trusted
-round comment shows which head a round reviewed; a round comment without that
-line cannot establish it. When the head changed after that round, or the run
-cannot establish which head the round reviewed, dispatch a fresh round on the
-current head as Code-review rounds says.
+comment of that round holds the `Reviewed head:` line with that head and the
+current base tip, the default-branch tip of a new fetch. A raw `code=pass`
+without both lines continues the loop. Apply Code pass to that round only when
+that round reviewed the current head on the current base tip. The
+`Reviewed head:` line of the trusted round comment shows which head and base
+tip a round reviewed; a round comment without that line cannot establish them.
+When the round comment has no such line, when the head or the base tip changed
+after that round, also when an update from the default branch left the head
+unchanged, or when the run cannot establish which head the round reviewed,
+dispatch a fresh round on the current head as Code-review rounds says. When
+no trusted round comment establishes the previous reviewed head, that fresh
+round has no previous head: it gets no delta diff, runs as a `full` or `panel`
+round, and keeps the next round number.
 
 A replay on the plugin's benchmark that applied the rule of item 4 to every
 LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
@@ -1123,8 +1136,9 @@ merge commit is `.merge_commit_sha` of
 (`gh api repos/<owner>/<repo>/commits/<sha>`) must show the base tip of the
 `Reviewed head:` line, then the reviewed head. When its second parent is not
 the reviewed head, the poll is pending; when its first parent is not that base
-tip, the base moved: update the branch from the default branch, review it, and
-check it again. The job reads every page of
+tip, the base moved: update the branch from the default branch, review it in a
+fresh round on the new base tip, also when the update leaves the head
+unchanged, and check it again. The job reads every page of
 `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs` for the test
 merge commit and for the reviewed head, whose run count must equal
 `total_count`. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
@@ -1176,8 +1190,17 @@ wait to the 60-minute finish cutoff of the same clock, and polling goes on,
 unless the run has no yolo or ultra-yolo grant and a separate proof, each read
 successful and empty, shows no configured check source: no file under
 `.github/workflows` in `git ls-tree -r --name-only <ref>` for the default
-branch and the reviewed head; no `required_status_checks` or `workflows` rule
-in `gh api repos/<owner>/<repo>/rules/branches/<default> --paginate`; no
+branch and the reviewed head; every rule in
+`gh api repos/<owner>/<repo>/rules/branches/<default> --paginate` has a `type`
+from this list of rules that need no remote result: `creation`, `update`,
+`deletion`, `non_fast_forward`, `required_linear_history`,
+`required_signatures`, `pull_request`, `commit_message_pattern`,
+`commit_author_email_pattern`, `committer_email_pattern`,
+`branch_name_pattern`, `tag_name_pattern`, `file_path_restriction`,
+`max_file_path_length`, `file_extension_restriction`, and `max_file_size`; a
+rule of any other type, for example `required_status_checks`, `workflows`,
+`code_scanning`, `code_quality`, `merge_queue`, or `required_deployments`, or a
+rule without a readable `type` makes the fallback unavailable; no
 context and no check in `.protection.required_status_checks` of
 `gh api repos/<owner>/<repo>/branches/<default>`; and, in a fresh successful
 read right before the merge question, `total_count` 0 from
@@ -1250,8 +1273,9 @@ Teardown's exit without a merge. The tested base is the first parent of the
 test merge commit whose poll gave `done` or that the repository's own landing
 procedure verified; it must equal the base tip of the `Reviewed head:` line of
 the code round that reviewed that head, and its second parent must be the
-reviewed head; otherwise update the branch from the default branch, review it,
-and check it
+reviewed head; otherwise update the branch from the default branch, review it
+in a fresh round on the new base tip, also when the update leaves the head
+unchanged, and check it
 again. On the fallback, that base tip is the tested base. Name the tested base
 in the merge question. The read right before you ask and the read right before
 the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
@@ -1785,11 +1809,14 @@ Teardown's exit without a merge, and report.
 
 ### Ended grant
 
-When the Grant check of Delegated decisions finds that the grant has ended,
-the yolo run stops at once and decides nothing more. Run Work preservation
-first, when implementation changed files, as a stall does. Post one issue
-comment that names the ending event, keep the plan status unchanged, and
-report. Do not ask the merge question.
+When the Grant check of Delegated decisions finds that the grant has ended, or
+the Verified-grant check of Ultra-yolo runs fails, the run stops at once and
+decides nothing more. Run Work preservation first, when implementation changed
+files, as a stall does. Post one issue comment that names the failure that the
+check observed, for example a pending, missing, or second `Verified grant:`
+line, or a `grant:` line that names another comment, and that names the ending
+event only when one exists. Keep the plan status unchanged, and report. Do not
+ask the merge question.
 
 ### Merge question
 
@@ -1919,7 +1946,8 @@ Verification Results and `show <n>`. Act only when exactly one `Verified
 grant:` line has this run's start, that line names a comment, and the
 `grant:` line reads `in force (ultra-yolo) by comment <that id>`. A pending
 line, no line, more than one line, or another comment fails the check: the
-run stops for that plan as Ended grant says and never takes the newer
+run stops for that plan as Ended grant says, with the failed check as its
+reason, and never takes the newer
 comment. Startup steps 1 to 8 need no record of the plan's own: before the
 post, steps 3 and 4 write under the invoking message, as Grant check says,
 and for a child whose post copies a parent grant, each of these writes
@@ -2115,7 +2143,7 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Verified-grant check fails: no single `Verified grant:` line of this run names a comment, or the `grant:` line does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says |
+| The last Verified-grant check fails: no single `Verified grant:` line of this run names a comment, or the `grant:` line does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 
