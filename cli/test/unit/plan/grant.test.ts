@@ -878,6 +878,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         `advice: the Goal has 2 live delegation lines; keep only the line that matches the grant event comment ${grant}, "${YOLO_LINE}", and remove the others\n`,
       );
       expect(context.issue(plan).assignees).toStrictEqual(["plan-agent"]);
+      // A bot that GitHub assigns right before the write shows only in `assignedActors` of the write response, so the
+      // viewer is not the sole owner and no comment counts.
+      context.updateState((state) => {
+        state.beforeMutationOnce = { issue: plan, botAssignees: ["ci-bot"] };
+      });
+      const withBot = context.edit(plan, (text) =>
+        text.replace(`${ULTRA_LINE}\n${YOLO_LINE}\n`, `${YOLO_LINE}\n${ULTRA_LINE}\n`),
+      );
+      expectSuccess(withBot, "edit a plan that a bot also owns after the write");
+      expect(withBot.stdout).toContain(
+        "advice: the Goal has 2 live delegation lines, and no valid trusted grant event matches one of them; remove them\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

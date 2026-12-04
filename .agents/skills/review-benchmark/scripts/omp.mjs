@@ -56,10 +56,12 @@ export const COMMAND_TOOLS = ['bash', 'lsp'];
 // it, so a closing line can have trailing spaces or more dashes. The body is the text after those four characters,
 // trimmed; a text without a frontmatter is all body, untrimmed.
 const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
+// omp drops every HTML comment of the metadata before it parses the metadata (frontmatter.ts:170).
+const HTML_COMMENTS = /<!--[\s\S]*?-->/g;
 
-// The parts of `text` as omp reads them: `metadata`, the text between the opening line and the closing line;
-// `closing`, the normalized text from the closing line on; and `body`, the body that omp gives the agent. A text
-// without a frontmatter gives undefined.
+// The parts of `text` as omp reads them: `metadata`, the text between the opening line and the closing line without
+// its HTML comments, as omp parses it; `closing`, the normalized text from the closing line on; and `body`, the body
+// that omp gives the agent. A text without a frontmatter gives undefined.
 export function ompFrontmatterParts(text) {
   const lf = text.replace(/\r\n?/g, '\n');
   const comments = LEADING_HTML_COMMENTS.exec(lf);
@@ -68,7 +70,11 @@ export function ompFrontmatterParts(text) {
   if (!normalized.startsWith('---')) return undefined;
   const end = normalized.indexOf('\n---', 3);
   if (end === -1) return undefined;
-  return { metadata: normalized.slice(4, end), closing: normalized.slice(end + 1), body: normalized.slice(end + 4).trim() };
+  return {
+    metadata: normalized.slice(4, end).replace(HTML_COMMENTS, ''),
+    closing: normalized.slice(end + 1),
+    body: normalized.slice(end + 4).trim(),
+  };
 }
 
 // The camelCase spelling of a frontmatter key, as omp stores each key: `thinking-level` gives `thinkingLevel`.
@@ -104,9 +110,9 @@ function yamlRecord(metadata) {
 }
 
 // The line fallback of omp: each `key: value` line with a bare key, its value parsed alone when it is a scalar or a
-// list, else kept as its raw text.
+// list, else kept as its raw text. The record has no prototype, so a `__proto__` line stays a key that the caller sees.
 function lineRecord(metadata) {
-  const record = {};
+  const record = Object.create(null);
   for (const line of metadata.split('\n')) {
     const match = /^([\w-]+):\s*(.*)$/.exec(line);
     if (!match) continue;
@@ -130,7 +136,7 @@ function lineRecord(metadata) {
 // when that fails too, read line by line, as the lenient load of an agent does. Each key is in camelCase (ompKey), also
 // in nested mappings, unless `rawKeys`.
 export function ompFrontmatter(metadata, { rawKeys = false } = {}) {
-  const text = metadata.replace(/<!--[\s\S]*?-->/g, '');
+  const text = metadata.replace(HTML_COMMENTS, '');
   let record;
   try {
     record = yamlRecord(text);
@@ -143,6 +149,22 @@ export function ompFrontmatter(metadata, { rawKeys = false } = {}) {
     }
   }
   return rawKeys ? record : camelKeys(record);
+}
+
+// The keys that change the prototype or the constructor of an object. omp 19.4.1 copies each frontmatter key by
+// assignment (frontmatter.ts:45 in normalizeFrontmatterKeys, and :216 in the line fallback), so a `__proto__` key sets
+// the prototype of the record, and the agent loader then reads a field such as `autoloadSkills` by ordinary property
+// lookup (packages/coding-agent/src/discovery/helpers.ts:233-308), which finds an inherited value. A copied agent may
+// hold none of these keys at any depth.
+export const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// The path of each key of `value`, at any depth, that PROTOTYPE_KEYS holds.
+export function prototypeKeyPaths(value, path = []) {
+  if (value === null || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => {
+    const at = Array.isArray(value) ? [...path, `[${key}]`] : [...path, key];
+    return [...(PROTOTYPE_KEYS.has(key) ? [at.join('.')] : []), ...prototypeKeyPaths(item, at)];
+  });
 }
 
 // The service tiers per provider family (`tier.<family>`). omp applies an agent tier override only when the family of

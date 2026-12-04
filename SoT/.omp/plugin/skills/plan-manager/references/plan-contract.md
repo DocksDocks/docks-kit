@@ -432,8 +432,11 @@ commit is the round's reviewed head. Name it in the round comment: put one
 line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
 of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
-last block, so it changes no block and no verdict. Name one mode in each
-dispatch:
+last block, so it changes no block and no verdict. Read the head and the base
+tip once, and build every input of the round from those commits: the full
+diff, each focus diff, the delta diff, and the changed paths come from
+`git diff <merge base> <head>`, never from the working tree, so a working-tree
+change stays out of the round. Name one mode in each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
@@ -549,9 +552,12 @@ The pass response of a pass that lands holds the line
 that lands it and `<sha>` is the reviewed head of that round. `show <n>`
 reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
-`show <n>` reports `code=pass` and the trusted pass response of that round
-holds the `Landing:` line for the current reviewed head. A raw `code=pass`
-without that line continues the loop. Apply Code pass to that round only when
+`show <n>` reports `code=pass`, the trusted pass response of that round
+holds the `Landing:` line for the current reviewed head, and the trusted round
+comment of that round holds the `Reviewed head:` line with that head and a
+base tip. A raw `code=pass` without both lines continues the loop: when the
+round comment has no such line, dispatch a fresh round on the current head.
+Apply Code pass to that round only when
 that round reviewed the current head. The `Reviewed head:` line of the trusted
 round comment shows which head a round reviewed; a round comment without that
 line cannot establish it. When the head changed after that round, or the run
@@ -1080,30 +1086,40 @@ for checks, with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
 ### Checks and merge
 
 Wait up to five minutes for checks to appear. Then wait for every check to
-finish, with finite async jobs. A job polls the current candidate. Its test
+finish, with finite async jobs. Each `gh api` command of the poll and of the
+fallback proof below runs as `gh api --hostname <verified host> ...`, with the
+host of the verified pull request URL; the commands below leave that flag out
+only to stay short. A job polls the current candidate. Its test
 merge commit is `.merge_commit_sha` of
 `gh api repos/<owner>/<repo>/pulls/<pr>`, whose `.parents[].sha`
 (`gh api repos/<owner>/<repo>/commits/<sha>`) must show the base tip of the
 `Reviewed head:` line, then the reviewed head. When its second parent is not
 the reviewed head, the poll is pending; when its first parent is not that base
-tip, the base moved: update the branch from main, review it, and check it
-again. The job reads every page of
+tip, the base moved: update the branch from the default branch, review it, and
+check it again. The job reads every page of
 `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs` for the test
 merge commit and for the reviewed head, whose run count must equal
 `total_count`. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
 the test merge commit and for the reviewed head, where `total_count` 0 means no
-status, not a pending one. It classifies the results of both commits together:
+status, not a pending one. For a commit with a nonzero `total_count`, the poll
+uses the top-level `state` of that response, which covers every status
+context, and never the rows of `statuses`, which GitHub pages. It classifies
+the results of both commits together, in this order:
 failed when a run concluded `failure`, `cancelled`, `timed_out`, or
-`action_required`, or a status is `failure` or `error`; pending when a run is
-not completed or concluded `stale`, or a status is `pending`; done when at
-least one result exists and all finished without a failure; `none` when
-neither commit has a result. A null SHA, a short page set, or a failed read is
-a query failure, which proves nothing. It sleeps between polls and prints one
+`action_required`, or a top-level `state` is `failure` or `error`; otherwise
+pending when a run is not completed or concluded `stale`, or a top-level
+`state` is `pending`; otherwise unverified when a completed run has a null
+conclusion or a conclusion that this list does not name; done when at least
+one result exists, every run concluded `success`, `neutral`, or `skipped`, and
+every top-level `state` is `success`; `none` when neither commit has a
+result. An unverified result is never done. A null SHA, a short page set, or a
+failed read is a query failure, which proves nothing. It sleeps between polls
+and prints one
 line for each poll at once. The poll shows progress only and is never merge
 evidence. omp keeps
 the output that a job already printed when the job times out. Keep the latest
-classified result (`none`, pending, done, or failed) across jobs as the last
-known state. A later query failure or timeout does not replace it.
+classified result (`none`, pending, unverified, done, or failed) across jobs
+as the last known state. A later query failure or timeout does not replace it.
 
 One clock runs from the start of the wait, and nothing resets it: the
 five-minute wait for checks to appear and the 60-minute cutoff below both count
@@ -1114,13 +1130,15 @@ timeout after both clamps: first the lower of 3600 seconds and a positive
 left, start no job, because a `timeout` of `0` disables the deadline. A job
 that omp ends at its deadline is a tool timeout, not a progress result.
 
-At the 60-minute cutoff, when the last classified poll is pending or `none` and
+At the 60-minute cutoff, when the last classified poll is pending, unverified,
+or `none` and
 the fallback does not apply, or when no
 poll was classified because every query failed or timed out, report the last
 known state, or `unavailable` when no poll was classified. Then ask no merge
 question, and leave the pull request open. Every landing path, also a yolo or
 an ultra-yolo run, honors this stop before any later gate. Only when no poll
-was classified, never after a pending result, can the repository's own landing
+was classified, never after a pending or unverified result, can the
+repository's own landing
 procedure complete the wait first: when it establishes the coverage and the
 result of every applicable check and commit status, all finished with no
 failure. A partial read, such as the check runs of the head alone, is no
@@ -1204,7 +1222,8 @@ Teardown's exit without a merge. The tested base is the first parent of the
 test merge commit whose poll gave `done` or that the repository's own landing
 procedure verified; it must equal the base tip of the `Reviewed head:` line of
 the code round that reviewed that head, and its second parent must be the
-reviewed head; otherwise update the branch from main, review it, and check it
+reviewed head; otherwise update the branch from the default branch, review it,
+and check it
 again. On the fallback, that base tip is the tested base. Name the tested base
 in the merge question. The read right before you ask and the read right before
 the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
@@ -1838,9 +1857,14 @@ that the request names directly, parents first, it runs this sequence once:
 3. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
    step 2 says, so that the line replaces any live delegation line, and
    publish the edit.
-4. Read the prior event from the `authority:` line.
-5. Record a pending grant: an `edit` of the plan's Verification Results adds
+4. Record a pending grant: an `edit` of the plan's Verification Results adds
    the line `Verified grant: pending, run start <the Run start: value>`.
+5. Right before the post, read the prior event from the `authority:` line.
+   When it names a comment, read the time of that comment with
+   `gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .created_at`.
+   When that time is not strictly earlier than the run start, or the read
+   fails, an event has superseded this invocation or the order is not proven:
+   post nothing, and stop for that plan as Ended grant says.
 6. Post the one grant event of this plan.
 7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
    comment <id>` for that event.
@@ -1866,7 +1890,7 @@ grant:` line has this run's start, that line names a comment, and the
 line, no line, more than one line, or another comment fails the check: the
 run stops for that plan as Ended grant says and never takes the newer
 comment. Startup steps 1 to 8 need no record of the plan's own: before the
-post, steps 3 and 5 write under the invoking message, as Grant check says,
+post, steps 3 and 4 write under the invoking message, as Grant check says,
 and for a child whose post copies a parent grant, each of these writes
 follows a Grant check of that exact parent comment; between the post and
 step 8 the run writes nothing else; step 7 checks the comment that step 6
@@ -2050,7 +2074,8 @@ Known limits, accepted under the grant:
   that the reviewed head already contains, so the merged tree is the reviewed
   and tested tree.
 - A retarget of the pull request in the seconds after the last target read,
-  or a revocation in the seconds after the last Grant check, is not seen. No
+  or a revocation in the seconds after the last Verified-grant check, is not
+  seen. No
   GitHub merge operation checks issue comments or binds the base ref. The
   checks after the merge report a merge into another branch as a landing
   deviation.
@@ -2059,7 +2084,7 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Grant check does not read `in force (ultra-yolo)` by the same comment | Stop as Ended grant says |
+| The last Verified-grant check fails: no single `Verified grant:` line of this run names a comment, or the `grant:` line does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 

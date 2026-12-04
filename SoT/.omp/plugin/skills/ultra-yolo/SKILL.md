@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-03"
-  content_hash: "7654175babe6270e6d977900a75c4db99e0b7d69c8af6424418f31ee6eb6b200"
+  updated: "2026-12-04"
+  content_hash: "7799a7be322d6e914dc734b6dd5cb809ef95671d68ff68d6564afca01f5a54a0"
 ---
 
 # Ultra-yolo
@@ -43,8 +43,9 @@ the contract's Gates that differ.
 
 <constraint>
 Merge without the merge question only when every gate of the contract's Merge
-without the question holds, in its order, with the Grant check as the last
-read. For that unattended merge, use only the synchronous REST merge with
+without the question holds, in its order, with the contract's Verified-grant
+check as the last read. For that unattended merge, use only the synchronous
+REST merge with
 `sha=<reviewed-head>`, and never `gh pr merge`, `--auto`, or an admin bypass,
 because they can merge a head or a base that nobody reviewed. After a result
 other than 200, 405, or 409, send no other request about the merge. After a
@@ -68,7 +69,7 @@ with evidence against the finding itself, never because fixes failed.
 | Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
-| Grant check | Act only while the line reads `in force (ultra-yolo)` | Grant check |
+| Grant check | At Startup, act only while the line reads `in force (ultra-yolo)`; after Startup, and before the merge, act only while the Verified-grant check passes | Grant check, Verified-grant check |
 | Review loops | No stall question; block when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |
@@ -96,8 +97,9 @@ with evidence against the finding itself, never because fixes failed.
 4. For each of these plans, parents first, run the contract's Startup
    sequence once: the Continuation posting cases and parent rule, the Plan
    target check, the Goal and Mode edit of yolo adoption step 2 with the
-   ultra-yolo line, the prior event from the `authority:` line, the pending
-   record, one grant post, the Grant check, and the verified record. A plan
+   ultra-yolo line, the pending record, the prior event from the `authority:`
+   line right before the post, one grant post, the Grant check, and the
+   verified record. A plan
    that those rules skip gets no Goal edit and no post; a named child with
    unfinished Depends still gets its startup grant and waits to implement.
    For each plan that the run creates, a child included, run every Startup
@@ -120,11 +122,15 @@ with evidence against the finding itself, never because fixes failed.
 
 ## Grant events
 
-Right before each post, a new child's post included, run `show <n>` and read
-its `authority:` line. `authority: latest comment <id>` gives the prior event
-`<id>`, and `authority: none` gives `none`. Do not parse the comments
-yourself: the helper's parser decides which comment is an authority event.
-Then post the event, exactly these three lines:
+Write the pending record first. Then, right before each post, a new child's
+post included, run `show <n>` and read its `authority:` line.
+`authority: latest comment <id>` gives the prior event `<id>`, and
+`authority: none` gives `none`. Do not parse the comments yourself: the
+helper's parser decides which comment is an authority event. When the prior
+event is not strictly older than the run start, or its time cannot be read,
+another event has superseded this invocation: post nothing, and stop for that
+plan as the contract's Startup says. Otherwise post the event, exactly these
+three lines:
 
 ```text
 Ultra-yolo grant: <quote>
@@ -156,9 +162,11 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    question in their order: the Branch check and the target, positive check
    evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
    rebuild from the template and the plan, the strict status-check rule, and
-   its ruleset. Then read the pull request target again, and run the Grant
-   check as the last read, for the grant comment that Startup or Continuation
-   verified for this plan.
+   its ruleset. Then read the pull request target again, and run the
+   contract's Verified-grant check as the last read: the verified record of
+   this run names the grant comment that Startup or Continuation verified for
+   this plan, and `show <n>` still reads `in force (ultra-yolo)` by that
+   comment. When it fails, stop as the contract's Ended grant says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.
@@ -199,7 +207,7 @@ the merge.
 
 ```text
 BAD: Merge with `gh pr merge --auto` because the checks passed an hour ago.
-GOOD: Check every gate right before the merge, end with the Grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
+GOOD: Check every gate right before the merge, end with the Verified-grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
 ```
 
 ## Report a problem with this skill

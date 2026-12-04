@@ -674,16 +674,17 @@ test('agents refuses colliding plugin copies, bad variant options, and unusable 
 });
 // Plan #340: omp 19.4.1 ends the frontmatter at the first line that starts with `---`, also with trailing spaces, and
 // gives the reviewer only the text after it. A reviewer skill path in that frontmatter is not in the body, so the
-// preflight refuses the variant before it writes.
+// `agents --variants` command refuses the variant before it writes. The path is in quotes, so a path reader that also
+// read the frontmatter would see the whole path, also under a scratch folder whose path has a space.
 test('agents --variants refuses a variant whose reviewer skill path is only in frontmatter that a closing fence with trailing spaces ends (#316)', () => {
   const fixture = variantRepo();
-  const { root, repo } = fixture;
+  const { root, repo, project } = fixture;
   const agentFile = `${KIT_ROOT}/agents/plan-reviewer.md`;
   const agent = [
     '---',
     'name: plan-reviewer',
     'description: Reviews plans.',
-    'autoload-skills: skill://plan-reviewer/SKILL.md',
+    'autoload-skills: "skill://plan-reviewer/SKILL.md"',
     '---  ',
     '',
     '# Plan Reviewer',
@@ -694,11 +695,20 @@ test('agents --variants refuses a variant whose reviewer skill path is only in f
   gitIn(repo, 'commit', '-q', '-m', 'spaced closing fence');
   gitIn(repo, 'tag', 'spaced-fence');
   const message = `variant a: ${agentFile} at spaced-fence must name its reviewer skill as skill://plan-reviewer/SKILL.md, or at a ref before the native omp packages as ${LEGACY_PLUGIN_ROOT}/skills/[<folder>/]plan-reviewer/SKILL.md, and name no other plugin root`;
-  const state = treeState(root);
-  assert.throws(() => agentsOnBun({ ...variantOptions(fixture), variants: '16=v16,a=spaced-fence' }, repo), {
-    message,
+  const script = copyScripts(repo);
+  // The file state: the folders next to the repository, the project, and the work tree of the repository, whose
+  // scripts copy links the CLI source.
+  const files = () => ({
+    folders: fs.readdirSync(root).sort(),
+    project: treeState(project),
+    repo: gitIn(repo, 'status', '--porcelain', '--untracked-files=all'),
   });
-  assert.deepEqual(treeState(root), state);
+  const state = files();
+  const setup = ['--baseline-ref', 'v16', '--baseline-dir', path.join(root, 'baseline-plugin')];
+  const cli = agentsCommand(script, project, ...setup, '--variants', '16=v16,a=spaced-fence');
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.ok(cli.stderr.includes(message), cli.stderr);
+  assert.deepEqual(files(), state);
 });
 test('agents --variants takes an --out folder whose parent has a space and keeps the same-root check', () => {
   const fixture = variantRepo();

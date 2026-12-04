@@ -85,7 +85,8 @@ type Repo = {
 
 // The base commit holds a root AGENTS.md and a CLAUDE.md link to it, as the benchmark fixture does, and links that
 // resolve from the link's folder, a two-link chain, and links that are dangling, outside the tree, absolute, or a
-// loop. The working tree changes AGENTS.md and src/a.mjs, commits src/lib/b.mjs, and adds an untracked file.
+// loop. The head commit changes AGENTS.md and adds src/lib/b.mjs; the working tree changes src/a.mjs and adds an
+// untracked file, which the block reads from no commit.
 // deep/ holds a chain of 8 links and a chain of 9 links, which both resolve; no changed path is in deep/.
 const SHARED = "# Shared rules\n";
 const EXPECTED = new Map<string, string | null>([
@@ -112,6 +113,12 @@ function newRepo(): { readonly root: string; readonly repo: string; readonly env
 function commitBase(repo: string): string {
   git(repo, "commit", "-q", "-m", "base");
   return git(repo, "rev-parse", "HEAD").trim();
+}
+
+// Commits every change of the working tree as the reviewed head, which the plan-manager block reads.
+function commitHead(repo: string): void {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "head");
 }
 
 function instructionRepo(): Repo {
@@ -146,7 +153,7 @@ function instructionRepo(): Repo {
 
 // The base commit holds links whose targets test the path rules: a root link to `../outside.md`, a folder link to
 // `..` (the root folder, whose first entry is a regular AGENTS.md), an empty target, and targets with `./` and `..`
-// segments, also in a nested folder. The working tree adds a file in tools/ and in src/lib/.
+// segments, also in a nested folder. The head commit adds a file in tools/ and in src/lib/.
 const EDGE_REVIEW = "# Src review rules\n";
 const EDGE_EXPECTED = new Map<string, string | null>([
   ["AGENTS.md", "# Edge root rules\n"],
@@ -192,6 +199,7 @@ function edgeRepo(): Repo {
   const base = commitBase(repo);
   put(repo, "tools/x.mjs", "export const x = 1;\n");
   put(repo, "src/lib/x.mjs", "export const x = 1;\n");
+  commitHead(repo);
   return { root, repo, base, env };
 }
 
@@ -207,7 +215,7 @@ function linkChain(repo: string, first: string, prefix: string, count: number): 
 }
 
 // The base commit holds the folder links docs -> src and lnk -> src/lib, the folder links la -> lb and lb -> la (a
-// loop), the gitlink mod, and chains of 40 and 41 links. The working tree adds a file in tools/ and in chain/.
+// loop), the gitlink mod, and chains of 40 and 41 links. The head commit adds a file in tools/ and in chain/.
 const FOLDER_REVIEW = "# Src review rules\n";
 const FOLDER_LIB = "# Lib rules\n";
 const FOLDER_EXPECTED = new Map<string, string | null>([
@@ -254,12 +262,13 @@ function folderRepo(): Repo {
   const base = commitBase(repo);
   put(repo, "tools/x.mjs", "export const x = 1;\n");
   put(repo, "chain/n.mjs", "export const n = 1;\n");
+  commitHead(repo);
   return { root, repo, base, env };
 }
 
 // Names that end in a newline. Each pair of names, with and without the newline, holds different rules, so a read
 // that drops the newline gives the wrong rules. AGENTS.md links to `rules.md\n`, the folder link docs links to the
-// folder `src\n`, and CLAUDE.md links to docs/REVIEW.md. The working tree adds a file in the folder `lib\n`.
+// folder `src\n`, and CLAUDE.md links to docs/REVIEW.md. The head commit adds a file in the folder `lib\n`.
 const NEWLINE_RULES = "# Rules of the name that ends in a newline\n";
 const PLAIN_RULES = "# Rules of the name without the newline\n";
 const NEWLINE_EXPECTED = new Map<string, string | null>([
@@ -287,6 +296,7 @@ function newlineRepo(): Repo {
   git(repo, "add", "-A");
   const base = commitBase(repo);
   put(repo, "lib\n/x.mjs", "export const x = 1;\n");
+  commitHead(repo);
   return { root, repo, base, env };
 }
 
@@ -314,7 +324,7 @@ const NON_UTF8_SKIP = "the file system rejects a file name that is not UTF-8";
 
 // Names with the byte 0xff, which is no UTF-8 text. AGENTS.md links to `rules-\xff.md`, and `rules-\uFFFD.md` (the
 // name that a lossy decode gives) holds other rules, so a read that decodes the target reads the wrong file.
-// CLAUDE.md links to REVIEW.md in the folder `docs-\xff`. The working tree adds a root file.
+// CLAUDE.md links to REVIEW.md in the folder `docs-\xff`. The head commit adds a root file.
 const RAW_RULES = "# Rules of a name that is not UTF-8\n";
 const RAW_REVIEW = "# Review rules in a folder that is not UTF-8\n";
 const RAW_EXPECTED = new Map<string, string | null>([
@@ -340,6 +350,7 @@ function rawRepo(): Repo | undefined {
   git(repo, "add", "-A");
   const base = commitBase(repo);
   put(repo, "x.mjs", "export const x = 1;\n");
+  commitHead(repo);
   return { root, repo, base, env };
 }
 
@@ -440,7 +451,7 @@ function buildFolder(
   const scratch = join(root, "scratch");
   mkdirSync(scratch, { recursive: true });
   const instFile = join(root, "inst-path");
-  const script = `scratch='${scratch}'\nbase='${base}'\n${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
+  const script = `scratch='${scratch}'\nbase='${base}'\nhead=$(git rev-parse HEAD)\n${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
   const result = sh(repo, script, { ...env, ...extraEnv });
   const folder = readFileSync(instFile, "utf8");
   expect(basename(folder)).toMatch(/^code-review-<n>-round-<k>-base-instructions\.\w{6}$/);

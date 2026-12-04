@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-03"
-  content_hash: "01a0d5ec41c1f406b189ab0d23799db0953bc121b7acf38f387627d91e3a9343"
+  updated: "2026-12-04"
+  content_hash: "2df11e9cbbc82cafc382b59106d99917d1367ad8254ff7642402d9f4a755b6c0"
 ---
 
 # Plan Manager
@@ -146,31 +146,37 @@ rounds section picks the mode of each round and names its inputs. Before round
 1, run the practices Self-review in code review: it commits its fixes and
 posts the `Self-review` comment before you build the round 1 diffs. Before each
 round, commit the candidate on the linked branch, as that section says. Then
-build the full diff in the review scratch directory. It holds every change
-since the merge base with the default branch. Build it for every round, because
-the delta rule compares the delta diff with it:
+read the reviewed head and the base tip once, and build the full diff from
+those commits in the review scratch directory. It holds every committed change
+from the merge base with the default branch to the reviewed head, and no
+working-tree change. Build it for every round, because the delta rule compares
+the delta diff with it:
 
 ```bash
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
+head=$(git rev-parse HEAD)
 tip=$(git rev-parse origin/<default>)
 base=$(git merge-base "$tip" HEAD)
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
-git diff --binary "$base" > "$review_diff"
-git ls-files --others --exclude-standard -z |
-  while IFS= read -r -d '' file; do git diff --no-index --binary -- /dev/null "$file"; done >> "$review_diff"
+git diff --binary "$base" "$head" > "$review_diff"
 ```
 
-The inputs hold only when `git merge-base --is-ancestor "$tip" HEAD` succeeds;
-otherwise update the branch from the default branch, commit, and build them
-again. Write `$tip` as the base tip of the round's `Reviewed head:` line. Right
-before the dispatch, read `gh api repos/<owner>/<repo>/commits/<default> --jq .sha`;
-when it differs from `$tip`, fetch and build the inputs again.
+The inputs hold only when `git rev-parse HEAD` still prints `$head` and
+`git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
+from the default branch, commit, and build them again. Write `$tip` as the base
+tip and `$head` as the reviewed head of the round's `Reviewed head:` line. Right
+before the dispatch, read
+`gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`,
+with the host of the plan target; when it differs from `$tip`, fetch and build
+the inputs again. Every later diff and path list of the round reads `$base`,
+`$head`, and `$prev` only, never the working tree, and each dispatch names
+`$head` as the commit whose files the reviewer reads for context
+(`git show <head>:<path>`).
 
-`git diff --no-index` exits 1 when the files differ, so that exit status is
-expected here. Build the base-instructions folder for every round too. It holds
-the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
+Build the base-instructions folder for every round too. It holds the
+merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
 root and in each parent folder of a changed path. The changed paths are the
 paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
@@ -191,9 +197,8 @@ the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
-  { git diff --name-only --no-renames -z "$base" &&
-      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev"; } &&
-      git ls-files --others --exclude-standard -z; } |
+  { git diff --name-only --no-renames -z "$base" "$head" &&
+      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev" "$head"; }; } |
   while IFS= read -r -d '' path; do
     dir=$path
     while [ "$dir" != . ]; do
@@ -222,8 +227,8 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-git diff --binary "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
-git diff --binary <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
+git diff --binary "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
+git diff --binary "$prev" "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff"
 ```
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they

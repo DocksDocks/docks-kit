@@ -80,6 +80,7 @@ import {
   ompFrontmatterParts,
   ompKey,
   PROJECT_CONFIG,
+  prototypeKeyPaths,
   SELF_REVIEW_TOOLS,
   SERVICE_TIERS,
   SETTINGS,
@@ -783,12 +784,19 @@ function frontmatterEntries(lines) {
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
 const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 
-// Checks a copied frontmatter against its source as omp 19.4.1 reads both (ompFrontmatter): the copy holds no removed
-// key, also one that a merged mapping brings, its pins read as `pins`, and each other key has the value of the source.
-// The skill path rewrites of pluginRootText come after this check.
+// Checks a copied frontmatter against its source as omp 19.4.1 reads both (ompFrontmatter): the copy holds no key that
+// sets a prototype (PROTOTYPE_KEYS), no removed key, also one that a merged mapping brings, its pins read as `pins`, it
+// has the nonempty string description that omp needs to load an agent, also after a parse recovery, and each other key
+// has the value of the source. The skill path rewrites of pluginRootText come after this check.
 function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
   const source = ompFrontmatter(sourceText);
   const copy = ompFrontmatter(copyText);
+  const inherited = prototypeKeyPaths(copy);
+  if (inherited.length > 0) {
+    throw new Error(
+      `the agent copy holds the frontmatter key ${inherited.join(', ')}, which sets an object prototype when omp reads it`,
+    );
+  }
   const left = Object.keys(copy).filter((key) => removed(key) && !PINNED_KEYS.includes(key));
   if (left.length > 0) {
     throw new Error(
@@ -797,6 +805,9 @@ function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
   }
   const wrongPins = PINNED_KEYS.filter((key) => copy[key] !== pins[key]);
   if (wrongPins.length > 0) throw new Error(`the agent copy does not pin ${wrongPins.join(', ')}`);
+  if (typeof copy.description !== 'string' || copy.description === '') {
+    throw new Error('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
+  }
   const kept = (fields) => Object.entries(fields).filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key));
   const expected = Object.fromEntries(kept(source));
   const actual = Object.fromEntries(kept(copy));
@@ -821,7 +832,14 @@ export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const nameEntry = entries.find(({ key }) => key === 'name');
   if (!nameEntry) throw new Error('the agent frontmatter has no name');
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
-  nameEntry.lines.splice(0, 1, `name: ${name}`, `model: ${modelValue}`, `${EFFORT_KEY}: ${effort}`);
+  // The pins replace the whole name value, also the indented lines of a block scalar such as `name: >-`; the empty
+  // lines and the comments at the first column of the entry stay.
+  nameEntry.lines = [
+    `name: ${name}`,
+    `model: ${modelValue}`,
+    `${EFFORT_KEY}: ${effort}`,
+    ...nameEntry.lines.slice(1).filter((line) => /^(?:#|$)/.test(line)),
+  ];
   const lines = entries.flatMap((entry) => entry.lines);
   checkCopiedFrontmatter(parts.metadata, lines.join('\n'), removed, { name, model, [ompKey(EFFORT_KEY)]: effort });
   const text = `---\n${lines.join('\n')}\n${parts.closing}`;

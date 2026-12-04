@@ -481,8 +481,10 @@ export function adviceLines(
 }
 
 /**
- * Whether `line` is a line of indented code: its leading spaces and tabs reach column 4, where a tab moves to the next
- * multiple of 4, as CommonMark reads tabs for block structure.
+ * Whether the leading spaces and tabs of `line` reach column 4, where a tab moves to the next multiple of 4, as
+ * CommonMark counts tab stops. The plan readers skip each such line as example text. The rule does not classify
+ * Markdown blocks and is stricter than CommonMark: it also skips such a line right after a paragraph line, which
+ * CommonMark reads as paragraph text.
  */
 export function indentedCodeLine(line: string): boolean {
   let column = 0;
@@ -495,7 +497,8 @@ export function indentedCodeLine(line: string): boolean {
   return false;
 }
 
-// The trimmed live lines of Goal text with their indexes: a fenced or indented code line is example text.
+// The trimmed live lines of Goal text with their indexes: a fenced line or a line that indentedCodeLine skips is
+// example text.
 export const liveGoalLines = (
   goal: string,
 ): Array<{ readonly index: number; readonly text: string }> =>

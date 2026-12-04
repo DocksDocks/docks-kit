@@ -353,22 +353,32 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
   }
 });
 // Plan #340: renderAgent reads the key of each frontmatter entry as omp 19.4.1 reads it, so a removed key in a quoted
-// spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry.
+// spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry. The pins replace the whole name
+// value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry.
 test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
   const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
     .concat(['', 'Body.', ''])
     .join('\n');
   const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  const pins = ['name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high'];
   const { result } = onBun('prepare.mjs', 'renderAgent', [source, options]);
+  assert.equal(result, ['---', ...pins, 'description: Reviews.', '---'].concat(['', 'Body.', '']).join('\n'));
+  const folded = ['---', '"name": >-', '  plan-reviewer', 'description: Reviews.', '---', '', 'Body.', ''].join('\n');
   assert.equal(
-    result,
-    ['---', 'name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high', 'description: Reviews.', '---']
-      .concat(['', 'Body.', ''])
-      .join('\n'),
+    onBun('prepare.mjs', 'renderAgent', [folded, options]).result,
+    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+  );
+  const commented = ['---', '<!--', 'name: commented-reviewer', '-->', 'name: plan-reviewer', 'description: Reviews.']
+    .concat(['---', '', 'Body.', ''])
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [commented, options]).result,
+    ['---', '', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
   );
 });
 // Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy
-// refuses a copy whose merged mapping brings back a removed key.
+// refuses a copy whose merged mapping brings back a removed key, a copy with a key that sets a prototype when omp
+// assigns it, and a copy without a description that omp reads, also after a parse recovery.
 test('renderAgent keeps a merge-key entry and refuses a copy whose merged mapping brings back a removed key (#316)', () => {
   const agent = (base) =>
     ['---', 'name: plan-reviewer', `x-base: &b ${base}`, '<<: *b', '---', '', 'Body.', ''].join('\n');
@@ -384,10 +394,25 @@ test('renderAgent keeps a merge-key entry and refuses a copy whose merged mappin
     () => onBun('prepare.mjs', 'renderAgent', [agent('{autoloadSkills: plan-reviewer}'), options]),
     /the agent copy still holds the removed frontmatter key autoloadSkills/,
   );
+  const inherited = ['---', 'name: plan-reviewer', 'description: Reviews.', '__proto__:', '  autoloadSkills: plan-reviewer']
+    .concat(['---', '', 'Body.', ''])
+    .join('\n');
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [inherited, options]),
+    /the agent copy holds the frontmatter key __proto__, which sets an object prototype/,
+  );
+  const undescribed = ['---', 'name: plan-reviewer', '"description": Review: API changes', '---', '', 'Body.', '']
+    .join('\n');
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [undescribed, options]),
+    /the agent copy has no description that omp reads as nonempty text/,
+  );
 });
-// Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it reads each tab as two spaces,
-// quotes a plain value that holds `: `, and ends the frontmatter at the first line that starts with `---`. The copy
-// keeps the closing line and the body of the source, and loses each removed key, also one in an escaped spelling.
+// Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it quotes a plain value that holds
+// `: ` (the code reviewer), reads each tab as two spaces (the plan reviewer), and ends the frontmatter at the first line
+// that starts with `---`. The copy keeps the closing line and the body of the source, and loses each removed key, also
+// one in an escaped spelling. Each copy keeps a block list, which only the repaired YAML parse reads as a list: the
+// line fallback of omp would read it as an empty text.
 test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
   isolateGit();
   const root = neutralScratch();
@@ -397,17 +422,23 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   fs.mkdirSync(project);
   gitIn(root, 'init', '-q', '-b', 'main', repo);
   const roles = ['code', 'plan'];
+  // The repair that each reviewer needs: its description and its kept block list.
+  const repairs = {
+    code: { description: 'Review: API changes', lenses: ['x-lenses:', '  - correctness', '  - spec'] },
+    plan: { description: 'Reviews plans.', lenses: ['x-lenses:', '\t- correctness', '\t- spec'] },
+  };
   for (const role of roles) {
     const skill = `${role}-reviewer`;
     const text = [
       '---',
       `"\\x6eame": ${skill}`,
-      'description: Review: API changes',
+      `description: ${repairs[role].description}`,
       `x-skill: &s ${skill}`,
       '"\\x61utoloadSkills": *s',
       'autoload-skills:',
       `\t- ${skill}`,
       '"\\x6dodel": old/model',
+      ...repairs[role].lenses,
       'tools: read, glob, grep',
       '---  ',
       '',
@@ -439,15 +470,27 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
           `name: ${agent}`,
           `model: ${MODEL}`,
           'thinking-level: high',
-          'description: Review: API changes',
+          `description: ${repairs[role].description}`,
           `x-skill: &s ${role}-reviewer`,
+          ...repairs[role].lenses,
           'tools: read, glob, grep',
           '---  ',
           '',
           `Follow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.`,
           '',
         ].join('\n');
-        assert.equal(readText(path.join(agentDir, `${agent}.md`)), expected);
+        const text = readText(path.join(agentDir, `${agent}.md`));
+        assert.equal(text, expected);
+        const metadata = text.slice(4, text.indexOf('\n---', 3));
+        assert.deepEqual(onBun('omp.mjs', 'ompFrontmatter', [metadata]).result, {
+          name: agent,
+          model: MODEL,
+          thinkingLevel: 'high',
+          description: repairs[role].description,
+          xSkill: `${role}-reviewer`,
+          xLenses: ['correctness', 'spec'],
+          tools: 'read, glob, grep',
+        });
       }
     }
   }
