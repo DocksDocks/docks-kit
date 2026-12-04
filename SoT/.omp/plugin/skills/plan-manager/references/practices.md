@@ -132,6 +132,12 @@ plan without a parent, do not split: record a split proposal, with the areas and
 the reason, in the manager response, and continue the current plan. Do the same
 when the user does not approve the split.
 
+A plan review can show independent areas in any round. When they cannot split,
+because the round is before round 3 or for a reason above, record the split
+proposal in the manager response to the round that shows them, as soon as it
+shows them, and continue the current plan. A proposal moves no scope and
+changes no other plan; only a split as above, or the user, moves an area.
+
 Example (hypothetical): a child of a parent holds a date parser (`parse.ts`, row
 `parse_test`) and a log rotation (`rotate.ts`, row `rotate_test`), with no
 shared file or row outside the landing work, and no other row of the parent

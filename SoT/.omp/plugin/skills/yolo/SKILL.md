@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "c1085998773e617f8a8b1e4b450047811fd8bff5788355894cdaba4f053fa2c2"
+  content_hash: "c65d9b2ded0da32ba616ab91f7998bd84e770e8dc2ec91becacc8f7d12bc3f4a"
 ---
 
 # Yolo
@@ -206,7 +206,7 @@ comments says. The helper advises when an edit needs that round.
 
 | Verdict | Yolo action |
 |---|---|
-| Plan `repair` | Run item 4 of the contract's review loop: from round 3, apply the practices Split by area first; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
+| Plan `repair` | Run item 4 of the contract's review loop: apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |

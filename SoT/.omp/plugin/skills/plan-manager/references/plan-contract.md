@@ -34,10 +34,10 @@ Choose the path before any other work:
 Work that needs more than one landing pull request uses one parent plan and one
 child plan per pull request. Independent areas of a plan, as the practices Split
 by area defines them (`practices.md`), land in separate pull requests. The only
-exceptions are the cases in which that practice records a split proposal and
-continues the plan: there, the areas stay in one plan. `new --parent <n>`
-creates each child as a GitHub sub-issue of parent `<n>`; a parent holds at most
-100 children
+exception is a split proposal that the practice records, in any plan-review
+round, for areas that cannot split: there, the areas stay in one plan.
+`new --parent <n>` creates each child as a GitHub sub-issue of parent `<n>`; a
+parent holds at most 100 children
 (<https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues>).
 The parent holds the Goal, the shared Research and decisions, the Acceptance for
 the whole goal, and one Steps row per child, with Files `-`, Effect `local`, and
@@ -224,11 +224,13 @@ Run this review loop for plan review and for code review:
 3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
    pass ends the loop only when it lands, as Code pass says; otherwise
    continue with item 4.
-4. Otherwise, in plan review from round 3, first apply the practices Split by
-   area (`practices.md`) when a plan that is not a parent holds more than one
-   independent area. Then reproduce each finding that stays in the plan. Fix
-   confirmed defects as Repairs says, and reject the others with evidence. Write
-   the manager response to round k. Then start the next round.
+4. Otherwise, in plan review, first apply the practices Split by area
+   (`practices.md`) when a plan that is not a parent holds more than one
+   independent area: split it from round 3 when that practice allows, and
+   otherwise record its split proposal in the manager response to round k.
+   Then reproduce each finding that stays in the plan. Fix confirmed defects as
+   Repairs says, and reject the others with evidence. Write the manager
+   response to round k. Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
    `Redesigned`. When the same finding returns after two different approaches,
