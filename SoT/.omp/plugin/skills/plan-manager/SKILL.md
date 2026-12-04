@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "538679013a1547a069e97983af69c90554b8a0c22ce284edb0639175b5fb187e"
+  content_hash: "14dadf7f403b4dea2559e948adb6fc334a9a8ab8e6b264b8ba7919c4666d9476"
 ---
 
 # Plan Manager
@@ -157,20 +157,24 @@ scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
-base=$(git merge-base "$tip" HEAD)
+base=$(git merge-base "$tip" "$head")
+review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --src-prefix=a/ --dst-prefix=b/ "$@"; }
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
-git diff --binary "$base" > "$review_diff"
+review_patch "$base" > "$review_diff"
 git ls-files --others --exclude-standard -z |
-  while IFS= read -r -d '' file; do git diff --no-index --binary -- /dev/null "$file"; done >> "$review_diff"
+  while IFS= read -r -d '' file; do review_patch --no-index -- /dev/null "$file"; done >> "$review_diff"
 ```
 
 `git diff --no-index` exits 1 when the files differ, so that exit status is
-expected here. Write `$tip` as the base tip and `$head` as the reviewed head of
-the round's `Reviewed head:` line. The inputs hold only when
-`git status --porcelain` prints nothing, untracked files included, before the
+expected here. Every patch of the round comes from `review_patch`, so each
+build has the same `a/` and `b/` prefixes whatever the Git configuration says.
+Write `$tip` as the base tip and `$head` as the reviewed head of
+the round's `Reviewed head:` line; `$base` comes from those two commits only,
+and the patches and the base-instructions folder use it. The inputs hold only when
+`git status --porcelain --untracked-files=all` prints nothing before the
 diff is built and again right before the round comment is posted, so the
 inputs are the bytes of `$head`; otherwise stop, and post no round comment.
-Right before the post, also build `git diff --binary "$base" "$head"` and each
+Right before the post, also build `review_patch "$base" "$head"` and each
 focus patch and delta patch again from the commits, with `"$head"` in place of
 the working tree, and compare each with the file that the reviewers got by
 `cmp`; any difference stops the round: post no round comment. They
@@ -245,13 +249,13 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-git diff --binary "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
-git diff --binary <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
+review_patch "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
+review_patch <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
 ```
 
 The commit form of the comparison before the post is
-`git diff --binary "$base" "$head" -- <paths>` for a focus patch and
-`git diff --binary <previous-reviewed-head> "$head"` for the delta patch.
+`review_patch "$base" "$head" -- <paths>` for a focus patch and
+`review_patch <previous-reviewed-head> "$head"` for the delta patch.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is

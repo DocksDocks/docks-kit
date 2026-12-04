@@ -461,24 +461,26 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
   return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
 }
 
-// What changed on plan `issue` since the read that `show` decided on: the body, the owners, or the latest trusted
-// authority event, as a second read of the issue gives them.
-const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
-  issue: PlanIssue,
-  latest: AuthorityEvent | undefined,
-) {
-  const { issue: again } = yield* readSnapshot(issue.number, { comments: true });
+// What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
+// trusted authority events, IDs and bodies, from a read with every comment page, then the body, the owners, and the
+// parent link from a last read after those pages.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (issue: PlanIssue) {
+  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true });
+  const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
   const owners = (source: PlanIssue): string =>
     source.assignees
       .map((owner) => owner.login)
       .sort()
       .join(" ");
-  const now = authorityEvents(again).at(-1);
+  const parent = (source: PlanIssue): string =>
+    source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
+  const events = (source: PlanIssue): string =>
+    JSON.stringify(authorityEvents(source).map((event) => [event.id, event.body]));
   const changes: Array<string> = [];
-  if (again.body !== issue.body) changes.push("the body");
-  if (owners(again) !== owners(issue)) changes.push("the owners");
-  if (now?.id !== latest?.id || now?.body !== latest?.body)
-    changes.push("the latest trusted authority event");
+  if (last.body !== issue.body) changes.push("the body");
+  if (owners(last) !== owners(issue) || owners(paged) !== owners(issue)) changes.push("the owners");
+  if (parent(last) !== parent(issue)) changes.push("the parent link");
+  if (events(paged) !== events(issue)) changes.push("the trusted authority events");
   return changes;
 });
 
@@ -506,8 +508,8 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   ].join("\n");
   if (flags.length) {
     // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
-    // print only when its body, its owners, and its latest trusted authority event did not change in between.
-    const changes = yield* changesSinceRead(issue, latest);
+    // print only when its body, owners, parent link, and trusted authority events did not change in between.
+    const changes = yield* changesSinceRead(issue);
     if (changes.length)
       return yield* refuse(
         `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,

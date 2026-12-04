@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "8ff6a08be00d9efde989837abafb7624869483725e24368f1e4eca04464eee2e"
+  content_hash: "436b4385f60c7740a12e6fceddc567fd53e2257f0a512a5648d51dc9573cd163"
 ---
 
 # Ultra-yolo
@@ -99,8 +99,9 @@ with evidence against the finding itself, never because fixes failed.
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
    sequence once: the Continuation posting cases and parent rule, the Plan
-   target check, one export that holds no `Verified grant:` line, one edit of
-   that export with the ultra-yolo line, the Mode line, and the pending
+   target check, one private copy of an export, checked against its
+   sidecar, that holds no `Verified grant:` line, one edit of that copy with
+   the ultra-yolo line, the Mode line, and the pending
    record, the prior event from the `authority:`
    line right before the post, one grant post, the Grant check, and the
    verified record. A plan

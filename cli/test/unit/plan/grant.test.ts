@@ -755,8 +755,94 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const ended = showBody();
       expect(ended.status).toBe(1);
       expect(ended.stderr).toContain(
-        `plan #${child} changed while show read it (the latest trusted authority event)`,
+        `plan #${child} changed while show read it (the trusted authority events)`,
       );
+      // A new linked grant names that revocation as its prior event. An edit of its own body under the same ID, a
+      // removed parent link, and a removed prior event each land at the parent read and are refused.
+      const prior = String(context.issue(child).comments?.at(-1)?.id);
+      const restart = post(context, child, "The ultra-yolo run started.");
+      const relinked = post(
+        context,
+        child,
+        ultraEvent(QUOTE, prior, runStart(Number(restart)), again),
+      );
+      expect(show(context, child).grant).toBe(
+        `grant: in force (ultra-yolo) by comment ${relinked}`,
+      );
+      const refusedFor = (what: string): void => {
+        const result = showBody();
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr).toContain(`plan #${child} changed while show read it (${what})`);
+        expect(result.stdout).toBe("");
+      };
+      const current = context.issue(child).comments ?? [];
+      atParentRead({
+        comments: current.map((comment) =>
+          String(comment.id) === relinked
+            ? { ...comment, body: comment.body.replace(QUOTE, "decide it yourself") }
+            : comment,
+        ),
+      });
+      refusedFor("the trusted authority events");
+      context.updateIssue(child, (entry) => {
+        entry.comments = current;
+      });
+      context.updateIssue(plan, (entry) => {
+        entry.pendingChanges = [
+          {
+            afterReads: entry.graphqlReads ?? 0,
+            subIssues: (entry.subIssues ?? []).filter((number) => number !== child),
+          },
+        ];
+      });
+      refusedFor("the parent link");
+      context.updateIssue(plan, (entry) => {
+        entry.subIssues = [...(entry.subIssues ?? []), child];
+      });
+      expect(show(context, child).grant).toBe(
+        `grant: in force (ultra-yolo) by comment ${relinked}`,
+      );
+      atParentRead({
+        comments: (context.issue(child).comments ?? []).filter(
+          (comment) => String(comment.id) !== prior,
+        ),
+      });
+      refusedFor("the trusted authority events");
+      // A plan with more than one comment page: a record removed while the second read pages the comments is seen by
+      // the last read of the body. A plan with no trusted event refuses a change of its owners alone.
+      const paged = context.createPlan("paged plan", withGoal(ULTRA_LINE));
+      const pagedBody = context.issue(paged).body;
+      context.updateIssue(paged, (entry) => {
+        entry.body = `${pagedBody}- Verified grant: comment 1, run start Wed, 02 Dec 2026 10:00:00 GMT\n`;
+        entry.comments = Array.from({ length: 120 }, (_, index) => ({
+          id: 900000 + index,
+          body: `note ${index}`,
+          author: "foreign-agent",
+          createdAt: "2026-08-20T20:00:00Z",
+        }));
+      });
+      const pagedShow = () => context.run("show", String(paged), "--body");
+      expectSuccess(pagedShow(), "show --body of a plan with two comment pages");
+      // The first read and its second page, then the second read: the change lands at its second page.
+      context.updateIssue(paged, (entry) => {
+        entry.pendingChanges = [{ afterReads: (entry.graphqlReads ?? 0) + 3, body: pagedBody }];
+      });
+      const pagedResult = pagedShow();
+      expect(pagedResult.status).toBe(1);
+      expect(pagedResult.stderr).toContain(`plan #${paged} changed while show read it (the body)`);
+      expect(pagedResult.stdout).toBe("");
+      const owned = context.createPlan("owned plan", withGoal(ULTRA_LINE));
+      context.updateIssue(owned, (entry) => {
+        entry.pendingChanges = [
+          { afterReads: (entry.graphqlReads ?? 0) + 1, assignees: ["plan-agent", "foreign-agent"] },
+        ];
+      });
+      const ownedResult = context.run("show", String(owned), "--body");
+      expect(ownedResult.status).toBe(1);
+      expect(ownedResult.stderr).toContain(
+        `plan #${owned} changed while show read it (the owners)`,
+      );
+      expect(ownedResult.stdout).toBe("");
       // A child event without `Parent event:` names no parent comment on the line.
       const direct = childWithGoal(context, plan, ULTRA_LINE);
       const directStart = post(context, direct, "The ultra-yolo run started.");
