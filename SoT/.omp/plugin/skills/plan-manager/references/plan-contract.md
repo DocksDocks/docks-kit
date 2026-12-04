@@ -33,9 +33,11 @@ Choose the path before any other work:
 
 Work that needs more than one landing pull request uses one parent plan and one
 child plan per pull request. Independent areas of a plan, as the practices Split
-by area defines them (`practices.md`), land in separate pull requests.
-`new --parent <n>` creates each child as a GitHub sub-issue of parent `<n>`; a
-parent holds at most 100 children
+by area defines them (`practices.md`), land in separate pull requests. The only
+exceptions are the cases in which that practice records a split proposal and
+continues the plan: there, the areas stay in one plan. `new --parent <n>`
+creates each child as a GitHub sub-issue of parent `<n>`; a parent holds at most
+100 children
 (<https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues>).
 The parent holds the Goal, the shared Research and decisions, the Acceptance for
 the whole goal, and one Steps row per child, with Files `-`, Effect `local`, and
@@ -257,11 +259,17 @@ these lists:
   class instance that the repair fixed (Repairs).
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
+- `Transferred`: only when a split moves a finding to a sibling (practices Split
+  by area), one line per moved finding, `Transferred: <finding> to #<sibling>`,
+  with the finding named by its round and locator. The next round of the plan
+  then reviews the whole export, not a `delta`.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
   fixed, and its `Rejected` line for the part that the redesign rejects with
-  evidence (practices Redesign order).
+  evidence (practices Redesign order). A finding that the redesign rejects whole
+  keeps its `Redesigned` entry and its `Rejected` line, and gets no `Repaired`
+  line.
 - `Models`: the models of round k. For each dispatch of the round, write
   `Reviewer model: <provider/model>, <agent>, lens <lens>` and
   `Effort: <level>` from the runtime record of that dispatch. In omp, that
@@ -434,9 +442,10 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    that you repaired. The delta reviewer of the next round checks the repair
    record file that you write from that list.
 3. Before round k+1, account for every finding of round k: fixed in the
-   `Repaired` list, or rejected in the `Rejected` list. Repair or reject each
-   finding that has neither. A code pass that lands needs no repair and no
-   rejection; Code pass says what its pass response records.
+   `Repaired` list, rejected in the `Rejected` list, or moved to a sibling in
+   the `Transferred` list. Repair or reject each finding that has none of these.
+   A code pass that lands needs no repair and no rejection; Code pass says what
+   its pass response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.

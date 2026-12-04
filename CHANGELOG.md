@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-03 - docks-kit 0.33.9: plan test rows name their tests, a returning finding gets a fail-closed redesign, and independent areas split
+## 2026-12-03 - docks-kit 0.33.9: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
 
 ### Changed
 
@@ -9,17 +9,19 @@
   exits 0 and a report file with exactly one report in which each named test
   passed once. It no longer asserts the total count. A required gate such as
   `bun run check` is not such a row. A Vitest example row comes with its
-  preconditions.
+  preconditions and writes its report into a new private folder for each run.
 - plan-manager, Redesign order: when the same finding returns after two
-  approaches, the next approach takes a fail-closed rule first, then a
-  narrower scope (in tests, in-process seams in place of real processes,
-  FIFOs, and signals), then a rejection with evidence of the part beyond the
-  requirement, and only then a more complete model.
+  different approaches, the next approach follows a fixed order: a fail-closed
+  rule, then a narrower scope (in tests, in-process seams in place of real
+  processes, FIFOs, and signals), then a rejection with evidence of the part
+  beyond the requirement, and last a more complete model. A later option
+  applies only when each earlier option cannot meet the stated requirement.
 - plan-manager, Split by area: areas that share no changed file and no
   Acceptance row become children of one parent at drafting; from plan review
   round 3, a child splits into siblings only when no existing child depends
   on an area that moves, and any other split becomes a proposal in the
-  manager response.
+  manager response. A finding that moves gets a `Transferred` line, the child
+  gets a full plan review, and a parent that passed review gets a new review.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
