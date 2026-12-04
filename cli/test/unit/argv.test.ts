@@ -23,6 +23,7 @@ const REGISTERED_SUBCOMMANDS = [
   "plan",
   "agent-docs",
   "skill",
+  "tests",
 ] as const;
 
 describe("argument validation", () => {
@@ -304,9 +305,9 @@ describe("registered subcommands", () => {
   it.each(REGISTERED_SUBCOMMANDS)("resolves every registered subcommand: %s", (name) => {
     expect(COMMANDS.map((command) => command.name)).toEqual(REGISTERED_SUBCOMMANDS);
     expect(subcommandName([name])).toBe(name);
-    // Every word after `plan`, `agent-docs`, or `skill` reaches its dispatcher unparsed, so its own usage line answers
-    // `--help`.
-    const raw = name === "plan" || name === "agent-docs" || name === "skill";
+    // Every word after `plan`, `agent-docs`, `skill`, or `tests` reaches its dispatcher unparsed, so its own usage line
+    // answers `--help`.
+    const raw = ["plan", "agent-docs", "skill", "tests"].includes(name);
     const args = raw ? [name, "--", "--help"] : [name, "--help"];
     expect(prepareArgv([name, "--help"])).toEqual({ kind: "accept", args });
   });

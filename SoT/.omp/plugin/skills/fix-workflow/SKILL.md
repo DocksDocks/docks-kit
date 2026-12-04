@@ -4,8 +4,8 @@ description: Use when fixing a specific bug, security finding, performance regre
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "012c56bdf5d80f6566cfc7a4f3711e5d6961512a965302b7a36e7bdbbdbf8016"
+  updated: "2026-12-03"
+  content_hash: "141179f1e2e44de17d9f143d50c638d9d3400911803e8384ab9d9c7e077293e4"
 ---
 
 # Fix Workflow
@@ -37,7 +37,7 @@ Tier fixes by blast radius. Tier 1 = local change, single file, has a test (low 
 NOT for:
 - Full adversarial security audits — see the `security` skill (sequential 5-phase OWASP pipeline with adversarial hunt + synthesis)
 - Architectural refactors with SOLID and per-principle analysis — see the `refactor` skill
-- Adding new features (use `tdd-workflow` for test-first or just write the code)
+- Adding new features (use `tests` for test-first or just write the code)
 
 ## When to Load Per-Finding-Type Templates
 
@@ -190,7 +190,7 @@ After all approved fixes land, run the full verification sweep (tests + lint + t
 
 ## References
 
-- Companion skills: `dep-vuln-workflow`, `lint-no-suppressions`, `code-review`, `tdd-workflow`
+- Companion skills: `dep-vuln-workflow`, `lint-no-suppressions`, `code-review`, `tests`
 - Companion pipeline skills: `security`, `refactor` (user-invocable pipeline skills)
 - Per-finding-type templates: `references/security-fix-templates.md`, `references/perf-fix-templates.md`, `references/bug-fix-templates.md`
 - Feedback-loop construction (Step 0): `references/feedback-loops.md`

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "fd70c38938e09dff35b6ad86f7926f837839644d1613b65bb8e162fd715f163c"
+  content_hash: "efe98b0f5202bec2813382b2bcc27e28eab4ece1b0832e4c64f8967631948031"
 ---
 
 # Plan Manager
@@ -258,13 +258,15 @@ names.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
-a test that fails when that branch is removed. When a repair changes a parser
-or a matcher, list its input forms, such as delimiters, white space, quotes,
-`--`, aliases, and nested fields, and test each form before the commit. Prefer
-a property test with generated inputs for those forms, for example with
-fast-check, Hypothesis, or proptest. Test round-trip and idempotency first. In
-recorded plans, more than half of the later code findings were faults in the
-repair of an earlier finding.
+a case that fails when that branch is removed: a row in the data provider of
+the test of that behavior, or a new test for a new behavior. Each case meets
+the test-purpose rule of the `tests` skill (`references/test-purpose.md`).
+When a repair changes a parser or a matcher, list its input forms, such as
+delimiters, white space, quotes, `--`, aliases, and nested fields, and test
+each form before the commit. Prefer a property test with generated inputs for
+those forms, for example with fast-check, Hypothesis, or proptest. Test
+round-trip and idempotency first. In recorded plans, more than half of the
+later code findings were faults in the repair of an earlier finding.
 
 When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before

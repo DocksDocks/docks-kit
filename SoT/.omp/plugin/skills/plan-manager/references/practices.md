@@ -55,8 +55,10 @@ or another program drives, such as a CLI command, a hook, a service, or a UI,
 add at least one Acceptance row that runs that surface end to end and names
 the observable result. A test file that starts the real surface counts; a
 unit-test command that only calls internal functions does not. A change to
-prose or skill text alone needs no such row. The contract's Steps, acceptance,
-and effects states the rule.
+prose or skill text alone needs no such row. Each test that an Acceptance row
+names meets the test-purpose rule of the `tests` skill
+(`references/test-purpose.md`). The contract's Steps, acceptance, and effects
+states the rule.
 
 When the plan has such a row, run
 `docks-kit agent-docs verify-skill detect` from the
@@ -175,8 +177,8 @@ installed, the rules at the end of this section replace the docks skills,
 
 | Work in a step | docks skill |
 |---|---|
-| New behavior specified by inputs and outputs | `tdd-workflow` |
-| Tests for code that already exists | `test-coverage` |
+| New behavior specified by inputs and outputs | `tests`. The Red baseline below sets the order. |
+| Tests for code that already exists | `tests` (`references/backfill.md`) |
 | A bug, regression, or review finding | `fix-workflow` |
 | Module, class, or service boundaries | `solid` |
 | Every change to code, tests, comments, or error messages | `code-clarity` |
@@ -198,8 +200,8 @@ When the docks skills are not installed, apply these rules:
 
 - Write a test only for behavior that a consumer sees: results, boundaries,
   errors, and transitions.
-- Do not test wiring, copies, forwarding, mock echoes, or source text. Do not
-  add a second test for the same path.
+- Do not test wiring, copies, forwarding, mock echoes, or source text. Put a
+  second case of the same path into the data provider of its test.
 - Fix each lint or type error. Do not add a suppression comment.
 - Reuse the pattern that the repository has. Do not add a second convention.
 - Leave no dead code, compatibility alias, or shim.
@@ -210,10 +212,13 @@ When the docks skills are not installed, apply these rules:
 ## Red baseline
 
 The main context owns the red baseline of each step that adds new behavior
-specified by inputs and outputs (the `tdd-workflow` row above), also when the docks skills
+specified by inputs and outputs (the first `tests` row above), also when the docks skills
 are not installed. A subagent can write the spec tests.
 
-1. Write the spec tests before the production code of the step.
+1. Write the spec tests before the production code of the step. Each spec test
+   meets the test-purpose rule of the `tests` skill
+   (`references/test-purpose.md`): name the defect that it catches, and add a
+   case of a tested behavior as a row of that test's data provider.
 2. Run them. Each new test must fail because the behavior is missing: on an
    assertion, or on an export or symbol that this step adds. A failure from any
    other import, setup, or syntax error is not a red baseline. Do not add an
@@ -224,13 +229,13 @@ are not installed. A subagent can write the spec tests.
    the counts for that file.
 4. Keep the staged spec tests unchanged while you write production code:
    `git diff -- <spec files>` prints nothing. When a spec test is wrong, stop
-   and ask the user, as `tdd-workflow` also says. Record the answer and the
+   and ask the user, as the `tests` skill also says. Record the answer and the
    reason in Verification Results, fix the test, and run the baseline again.
    When a grant is in force (the contract's Delegated decisions), do not
    ask: write the full deliberation record in a Verification Results entry,
    fix the test, run the baseline again, and list the decision under
    Delegated decisions in the run summary. That record replaces the user
-   escalation that `tdd-workflow` asks for.
+   escalation that the `tests` skill asks for.
 5. A review fix that changes a spec assertion follows item 4. Run the changed
    test against the code before the fix. It must fail on the changed assertion.
    Add this line to Verification Results:
