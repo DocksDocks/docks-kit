@@ -437,17 +437,19 @@ function missingHelperEnv(): Env {
   return { PATH: path.join(delimiter) };
 }
 
-// Runs the plan-manager base-instructions block in `repo` for round 1. The block makes a new folder with
-// `mktemp -d` in the review scratch folder, which the first block of phase 6 makes.
+// Runs the plan-manager base-instructions block in `repo`, for round 1 when `prev` is empty and for a later round
+// otherwise. The block makes a new folder with `mktemp -d` in the review scratch folder, which the first block of
+// phase 6 makes.
 function buildFolder(
   { root, repo, base, env }: Repo,
   extraEnv: Env = {},
+  prev = "",
 ): { readonly result: SpawnSyncReturns<string>; readonly folder: string } {
   const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX").replace(
     'prev="<previous-reviewed-head or empty>"',
-    'prev=""',
+    `prev="${prev}"`,
   );
-  expect(block.includes('prev=""'), "the block sets prev").toBe(true);
+  expect(block.includes(`prev="${prev}"`), "the block sets prev").toBe(true);
   const scratch = join(root, "scratch");
   mkdirSync(scratch, { recursive: true });
   const instFile = join(root, "inst-path");
@@ -537,6 +539,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
       expect(manifest).toMatch(/^copied AGENTS\.md$/m);
       expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A later round: the previous reviewed head added deep/gone.mjs, and the head deletes it again, so only the delta
+  // from the previous head names deep/. The working tree changes docs/rules.md and adds extra/new.mjs.
+  it(
+    "a later round lists the paths deleted since the previous reviewed head and no path of the checkout alone",
+    () => {
+      const fixture = instructionRepo();
+      const { repo } = fixture;
+      put(repo, "deep/gone.mjs", "export const gone = 1;\n");
+      git(repo, "add", "deep/gone.mjs");
+      git(repo, "commit", "-q", "-m", "previous round");
+      const prev = git(repo, "rev-parse", "HEAD").trim();
+      git(repo, "rm", "-q", "deep/gone.mjs");
+      git(repo, "commit", "-q", "-m", "this round");
+      put(repo, "docs/rules.md", "# Rules of the checkout\n");
+      const { result, folder } = buildFolder(fixture, {}, prev);
+      expect(result.status, result.stderr).toBe(0);
+      const manifest = readFileSync(join(folder, "MANIFEST"), "utf8");
+      expect(manifest).toMatch(/^copied deep\/AGENTS\.md$/m);
+      expect(readFileSync(join(folder, "deep", "AGENTS.md"), "utf8")).toBe("# Deep rules\n");
+      expect(manifest, "no checkout-only path").not.toMatch(/ (docs|extra)\//);
     },
     SPAWN_TIMEOUT_MS,
   );

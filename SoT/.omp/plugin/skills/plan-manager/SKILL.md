@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "a574e2a3ecde5211a7a10d4ae9126d12cdc9088e773380fe3536b78064b1e7e3"
+  content_hash: "a26ed38da2eacfd4642f43e6a75896d56ee2f73d9caad549e6d18f07526f3d8d"
 ---
 
 # Plan Manager
@@ -158,7 +158,7 @@ mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
-review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
+review_patch() { git --attr-source="$head" -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
 status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
   untracked=$(git ls-files --others --exclude-standard) && [ -z "$untracked" ] &&
@@ -173,8 +173,9 @@ status read and the untracked listing are only stop checks: each must exit 0
 and print nothing, and their output feeds no input. The patch must exit 0 too.
 When the block fails, stop: dispatch nothing and post no round comment. Every patch
 of the round comes from `review_patch`, so each build has the same `a/` and
-`b/` prefixes and runs no external diff driver or text conversion, whatever the
-Git configuration says.
+`b/` prefixes, reads the `.gitattributes` files of `$head`, not of the
+checkout (`--attr-source` needs Git 2.41 or later), and runs no external diff
+driver or text conversion, whatever the Git configuration says.
 Write `$tip` as the base tip and `$head` as the reviewed head of
 the round's `Reviewed head:` line; `$base` comes from those two commits only,
 and the patches and the base-instructions folder use it.
