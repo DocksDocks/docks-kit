@@ -416,8 +416,10 @@ holds the `Landing:` line for the current reviewed head and the
 `Reviewed head:` line of the trusted round comment names that head and a base
 tip (the contract's Code pass). Otherwise resume that round only when the
 `Reviewed head:` line of its trusted round comment names the current head and
-a base tip; when that line is missing, or the head changed or cannot be
-established, run a fresh round on the current head.
+a base tip: apply Code pass to it, and post the `Landing:` line only when that
+pass lands under Code pass; otherwise its findings follow Repairs and the next
+round. Run a fresh round on the current head only when that `Reviewed head:`
+line is missing or names another head, or when the head cannot be established.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head

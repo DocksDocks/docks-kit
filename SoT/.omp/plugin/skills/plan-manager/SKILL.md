@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "6bb220b6f72aa2490e15e805f50fcc2ed7696a4343bf73790037271cdec669ec"
+  content_hash: "5bc2b854e46ef2626b4c0782540841e8d37257fd00987bc0daa94f68e42151e4"
 ---
 
 # Plan Manager
@@ -440,9 +440,11 @@ reports `code=pass`, the trusted pass response of that round holds the
 holds the `Reviewed head:` line with that head and a base tip. When the
 trusted round comment of a passing round holds the `Reviewed head:` line with
 the current head and a base tip, but the pass response has no `Landing:` line,
-for example after a stop, resume that round: apply Code pass to it, which
-posts the `Landing:` line. Dispatch a fresh round on the current head only
-when that `Reviewed head:` line is missing or names another head.
+for example after a stop, resume that round: apply Code pass to it, and post
+the `Landing:` line only when that pass lands under Code pass; otherwise its
+findings follow Repairs and the next round. Dispatch a fresh round on the
+current head only when that `Reviewed head:` line is missing or names another
+head.
 
 ## Landing and reporting
 
