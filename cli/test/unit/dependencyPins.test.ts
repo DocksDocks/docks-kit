@@ -402,6 +402,35 @@ describe("root dependency pins", () => {
       `a prerelease package at two versions loads two halves of one release: ${split.join(", ")}`,
     ).toEqual([]);
   });
+
+  // Only the CLI bundle uses the parser: `build:bundle` inlines it, so a published install needs none of these packages.
+  it("pins @babel/parser and each of its runtime dependencies exactly as root devDependencies", () => {
+    const devDependencies = (rootManifest.devDependencies ?? {}) as Dependencies;
+    const parser = installedPackage("@babel/parser", undefined);
+    expect(parser, "@babel/parser is not installed under node_modules").toBeDefined();
+    const names = [
+      "@babel/parser",
+      ...Object.keys(dependenciesOf(readManifest((parser as Installed).path))),
+    ];
+    const pins = names.map((name) => {
+      const installed = installedPackage(name, undefined);
+      return {
+        name,
+        dependency: rootDependencies[name],
+        devDependency: devDependencies[name],
+        exact: EXACT_VERSION.test(devDependencies[name] ?? ""),
+        installed: installed === undefined ? undefined : readManifest(installed.path).version,
+      };
+    });
+    expect(pins).toEqual(
+      pins.map((pin) => ({
+        ...pin,
+        dependency: undefined,
+        exact: true,
+        installed: pin.devDependency,
+      })),
+    );
+  });
 });
 
 /**

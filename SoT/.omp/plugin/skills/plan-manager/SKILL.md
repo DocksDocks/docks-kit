@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "47764e2006127e88ba6fd4486f6afe2c8caac0add40652d9bc8bead0a0dc30e0"
+  updated: "2026-12-03"
+  content_hash: "e12c8e6436ac1fa6aab22706df766af5e4a9539158b57473581e30030ace9168"
 ---
 
 # Plan Manager
@@ -239,13 +239,15 @@ names.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
-a test that fails when that branch is removed. When a repair changes a parser
-or a matcher, list its input forms, such as delimiters, white space, quotes,
-`--`, aliases, and nested fields, and test each form before the commit. Prefer
-a property test with generated inputs for those forms, for example with
-fast-check, Hypothesis, or proptest. Test round-trip and idempotency first. In
-recorded plans, more than half of the later code findings were faults in the
-repair of an earlier finding.
+a case that fails when that branch is removed: a row in the data provider of
+the test of that behavior, or a new test for a new behavior. Each case meets
+the test-purpose rule of the `tests` skill (`references/test-purpose.md`).
+When a repair changes a parser or a matcher, list its input forms, such as
+delimiters, white space, quotes, `--`, aliases, and nested fields, and test
+each form before the commit. Prefer a property test with generated inputs for
+those forms, for example with fast-check, Hypothesis, or proptest. Test
+round-trip and idempotency first. In recorded plans, more than half of the
+later code findings were faults in the repair of an earlier finding.
 
 When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before
