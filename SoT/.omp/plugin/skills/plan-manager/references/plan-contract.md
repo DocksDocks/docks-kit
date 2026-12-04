@@ -222,8 +222,9 @@ risk. The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 Run this review loop for plan review and for code review:
 
 1. Give each round fresh input: a fresh export, the issue number, and the round
-   number. For plan review, copy the export to `plan-review-<n>-round-<k>.md`
-   in the review scratch directory, and store its bytes in the plan
+   number. For plan review, copy the export to
+   `plan-review-<n>-round-<k>-export.md` in the review scratch directory, a
+   path apart from the saved review blocks, and store its bytes in the plan
    repository: `git hash-object --no-filters -w <kept file>` prints `<oid>`,
    the Git blob ID of those bytes and the only identity of the reviewed
    export. Git runs on every supported host, and a blob ID names the bytes
@@ -696,33 +697,35 @@ for a pass that ends the loop: a code pass that lands or a plan pass that
 completes. Under the one-session rule (Status, ownership, and frozen state),
 the items below make at most one issue for each loop. They never edit, close,
 or retitle an existing issue. Create it right before the pass response.
-`<phase>` is `plan` or `code`. `<s>` is the first round of the review loop:
-round 1, or the first round after the latest earlier pass of that phase whose
-pass response holds its `Plan pass:` or `Landing:` line. A pass response
-counts here only when its author was the sole assignee of the plan when it
-was posted, as the `assigned` and `unassigned` events of the plan timeline
-show (`gh api --paginate repos/<owner>/<repo>/issues/<n>/timeline`), and its
-comment was never edited: its `updated_at` equals its `created_at`. Ignore
-every other comment. Such a response marks the boundary only and is no review
-evidence. `<s>` is unresolved when the timeline cannot be read, or when a
-comment posted after the latest response that counts could change the
-boundary: a comment whose author's sole assignment at its time is unclear, or
-an edited comment by a login that was the sole assignee when it was posted.
-Then create nothing, stop, and report that. An unclear or edited comment before
-the latest response that counts changes nothing. Every round of one loop has
-the same `<s>`, the title is exactly
+`<phase>` is `plan` or `code`. A pass response of the phase is a comment on the
+plan issue with a line that starts with `Plan pass:` (plan) or `Landing:`
+(code); ignore every comment without such a line. Read the comments of the plan
+issue with their author and edit state:
+
+```sh
+gh api graphql --paginate -F owner=<owner> -F repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { author { login } lastEditedAt body } } } } }'
+```
+
+`<s>` is the first round of the review loop: round 1 when no earlier pass
+response of the phase exists, and otherwise the first round after the pass
+that the latest one answers. Every earlier pass response of the phase must
+have been posted by the current sole assignee of the plan (`author.login`) and
+be reported as never edited (`lastEditedAt` is `null`). When one has another
+author or none, or a `lastEditedAt` time, or the read fails, `<s>` is
+unresolved: create nothing, reuse nothing, stop, and report the plan for the
+user. A pass response marks the boundary only and is no review evidence. Every
+round of one loop has the same `<s>`, the title is exactly
 `Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
 starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
-A loop match is an issue of the plan repository, by any creator and without a
-`pull_request` field, whose title is exactly that title; or whose body starts
-with that `Follow-up record:` line under another title, a retitled match; or,
-in code review only, whose title is exactly
+An accepted title is that title or, in code review only,
 `Follow-up review findings (#<n>, code round <k>)`, the title of an earlier
-docks-kit version, for a round `<k>` of the current loop. An accepted title is
-that title, or in code review that legacy title; a retitled match has neither.
-A loop match is verified when its body links the plan issue (`#<n>` or the
-issue URL). A retitled match blocks both creation and reuse: it stops the run,
-as items 2 and 4 say.
+docks-kit version, for a round `<k>` of the current loop. A loop match is an
+issue of the plan repository, by any creator and without a `pull_request`
+field, whose title is accepted, or whose body starts with that
+`Follow-up record:` line. A loop match whose title is not accepted is a
+retitled match. A loop match is verified when its body links the plan issue
+(`#<n>` or the issue URL). A retitled match blocks both creation and reuse: it
+stops the run, as items 2 and 4 say.
 
 1. List every issue of the plan repository, by any creator, so that a filing
    of a former owner also counts:
@@ -737,13 +740,14 @@ as items 2 and 4 say.
    reuse it only when the loop matches are exactly that issue, it is verified,
    and its title is accepted. In every other case with a recorded URL, create
    nothing, stop, and report the recorded URL and the matches.
-3. With no recorded URL and exactly one loop match that is verified and not
-   retitled, reuse it. Right before the comment, run the comment check on the
-   plan issue: the acting login must be its sole assignee, and the follow-up
-   issue need not be assigned. The grant check and Published text still
-   apply. When the follow-up issue already holds a comment of the acting login
-   whose first line is `Follow-up findings: #<n>, <phase> pass round <k>` and
-   that lists exactly the open findings of the current pass, add nothing.
+3. With no recorded URL and exactly one loop match that is verified and whose
+   title is accepted, reuse it. Right before the comment, run the comment
+   check on the plan issue: the acting login must be its sole assignee, and
+   the follow-up issue need not be assigned. The grant check and Published
+   text still apply. When the follow-up issue already holds a comment of the
+   acting login whose first line is
+   `Follow-up findings: #<n>, <phase> pass round <k>` and that lists exactly
+   the open findings of the current pass, add nothing.
    Otherwise add a new comment that starts with that line and lists all the
    open findings of the current pass, each with its round, its locator, and
    its rating, with
@@ -1336,7 +1340,9 @@ decides.
 Ask afresh with two options: `Merge now` and `Leave pull request open`. The
 `Merge now` option states the teardown that follows the merge: the processes
 and stacks to stop, the worktree to remove, the local branch to delete with
-`git branch -d <branch>`, and each remote non-production resource to clean up.
+`git branch -d <branch>`, the review refs `refs/docks-review/plan-<n>-*` of the
+plan to delete (and those of its parent when the parent archives after it), and
+each remote non-production resource to clean up.
 A `Merge now` answer confirms that teardown, including the branch delete.
 Without `Merge now`, leave the issue and the pull request open, and run
 Teardown's exit without a merge. Right before the merge, read the default
@@ -1496,7 +1502,8 @@ then.
 
 #### After archive
 
-Run these steps in order after `archive <n> --pr <pr>` succeeds:
+Run these steps in order after `archive <n> --pr <pr>` succeeds. After a
+parent's `archive <n>` succeeds, run only step 7 for the parent, then step 8.
 
 1. Stop each process and compose stack that the plan started and that still
    runs.
@@ -1513,8 +1520,8 @@ Run these steps in order after `archive <n> --pr <pr>` succeeds:
 6. Run `git branch -d <branch>`. When git refuses, keep the branch and list it.
    Git refuses after a squash or rebase merge once the remote branch is gone.
    Never run `git branch -D` or add `--force`, even when the git hint suggests it.
-7. Remove the plan's review refs: the landing gates that read the reviewed
-   blobs ran before the merge. For each ref that
+7. Remove the plan's review refs: the gates that read the reviewed blobs ran
+   before the archive. For each ref that
    `git for-each-ref --format='%(refname)' 'refs/docks-review/plan-<n>-*'`
    prints, run `git update-ref -d <ref>`. The refs are shared by every
    worktree of the repository, so run this once.
@@ -1526,8 +1533,9 @@ The plan can stop without the landing merge: on `Leave pull request open`, on a
 blocked plan, on a stalled yolo run, or without an answer. Then stop each local
 process and compose stack that the plan started, as above. Keep the worktree,
 the branch, the review refs `refs/docks-review/plan-<n>-*`, and every remote
-resource. Report them under Kept resources with the reason, such as
-`pull request open` or `plan blocked`.
+resource. A parent that is not archived keeps its review refs as well. Report
+them under Kept resources with the reason, such as `pull request open` or
+`plan blocked`.
 
 #### Production resources
 
@@ -2173,8 +2181,10 @@ branch again, confirm the head and the base, and run `gh pr merge` with
 
 On both landing paths, the merge without the question and the fallback merge
 question, the merge confirms only the local teardown and the linked branch:
-the processes and stacks to stop, the worktree to remove, and
-`git branch -d <branch>`. The fallback `Merge now` option names only those.
+the processes and stacks to stop, the worktree to remove,
+`git branch -d <branch>`, and the review refs `refs/docks-review/plan-<n>-*`
+of the plan (and of its parent when the parent archives after it). The
+fallback `Merge now` option names only those.
 After the merge, each remote non-production resource and each production
 resource gets its own question, as Production resources says. The final
 report lists what the run removed (`run-summary.md`). The teardown of a yolo
