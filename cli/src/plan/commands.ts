@@ -404,8 +404,8 @@ const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
 });
 
 /**
- * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it and the
- * latest authority event of the same pass.
+ * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it, the
+ * authority events of the same pass, and the latest of them.
  */
 const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
   issue: PlanIssue,
@@ -416,6 +416,7 @@ const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
   const authority = yield* resolveGrant(issue, nameWithOwner, events);
   return {
     authority,
+    events,
     latest: events.at(-1),
     state: formatGrant(authority, liveDelegationLines(goal)),
   };
@@ -462,9 +463,12 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
 }
 
 // What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
-// trusted authority events, IDs and bodies, from a read with every comment page, then the body, the owners, and the
-// parent link from a last read after those pages.
-const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (issue: PlanIssue) {
+// body, the owners, and the trusted authority events, IDs and bodies, from a read with every comment page, then the
+// body, the owners, and the parent link from a last read after those pages. `events` are the deciding events.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
+  issue: PlanIssue,
+  events: ReadonlyArray<AuthorityEvent>,
+) {
   const { issue: paged } = yield* readSnapshot(issue.number, { comments: true });
   const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
   const owners = (source: PlanIssue): string =>
@@ -474,13 +478,17 @@ const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (issue: Pl
       .join(" ");
   const parent = (source: PlanIssue): string =>
     source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
-  const events = (source: PlanIssue): string =>
-    JSON.stringify(authorityEvents(source).map((event) => [event.id, event.body]));
+  const pagedEvents = authorityEvents(paged);
+  const sameEvents =
+    pagedEvents.length === events.length &&
+    pagedEvents.every(
+      (event, index) => event.id === events[index].id && event.body === events[index].body,
+    );
   const changes: Array<string> = [];
-  if (last.body !== issue.body) changes.push("the body");
-  if (owners(last) !== owners(issue) || owners(paged) !== owners(issue)) changes.push("the owners");
+  if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
+  if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
   if (parent(last) !== parent(issue)) changes.push("the parent link");
-  if (events(paged) !== events(issue)) changes.push("the trusted authority events");
+  if (!sameEvents) changes.push("the trusted authority events");
   return changes;
 });
 
@@ -493,6 +501,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const reviews = reviewVerdicts(issue);
   const {
     authority,
+    events,
     latest,
     state: grant,
   } = yield* readGrantDecision(issue, parsed.sections.get("Goal") ?? "");
@@ -509,7 +518,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   if (flags.length) {
     // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
     // print only when its body, owners, parent link, and trusted authority events did not change in between.
-    const changes = yield* changesSinceRead(issue);
+    const changes = yield* changesSinceRead(issue, events);
     if (changes.length)
       return yield* refuse(
         `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,

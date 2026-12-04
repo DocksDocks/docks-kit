@@ -831,18 +831,37 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(pagedResult.status).toBe(1);
       expect(pagedResult.stderr).toContain(`plan #${paged} changed while show read it (the body)`);
       expect(pagedResult.stdout).toBe("");
+      // A change that only the paged re-read sees (it lands there and is undone at the last read), or only the last
+      // read sees: each comparison refuses on its own.
       const owned = context.createPlan("owned plan", withGoal(ULTRA_LINE));
-      context.updateIssue(owned, (entry) => {
-        entry.pendingChanges = [
-          { afterReads: (entry.graphqlReads ?? 0) + 1, assignees: ["plan-agent", "foreign-agent"] },
-        ];
-      });
-      const ownedResult = context.run("show", String(owned), "--body");
-      expect(ownedResult.status).toBe(1);
-      expect(ownedResult.stderr).toContain(
-        `plan #${owned} changed while show read it (the owners)`,
-      );
-      expect(ownedResult.stdout).toBe("");
+      const { assignees: owners = [], body: ownedBody } = context.issue(owned);
+      const refusesOwned = (
+        change: Record<string, unknown>,
+        undo: Record<string, unknown> | undefined,
+        what: string,
+      ): void => {
+        context.updateIssue(owned, (entry) => {
+          const reads = entry.graphqlReads ?? 0;
+          entry.pendingChanges = undo
+            ? [
+                { afterReads: reads + 1, ...change },
+                { afterReads: reads + 2, ...undo },
+              ]
+            : [{ afterReads: reads + 2, ...change }];
+        });
+        const result = context.run("show", String(owned), "--body");
+        expect(result.status, what).toBe(1);
+        expect(result.stderr).toContain(`plan #${owned} changed while show read it (${what})`);
+        expect(result.stdout).toBe("");
+        context.updateIssue(owned, (entry) => {
+          entry.assignees = owners;
+          entry.body = ownedBody;
+        });
+      };
+      const twoOwners = { assignees: [...owners, "foreign-agent"] };
+      refusesOwned(twoOwners, { assignees: owners }, "the owners");
+      refusesOwned(twoOwners, undefined, "the owners");
+      refusesOwned({ body: `${ownedBody}\nnote\n` }, { body: ownedBody }, "the body");
       // A child event without `Parent event:` names no parent comment on the line.
       const direct = childWithGoal(context, plan, ULTRA_LINE);
       const directStart = post(context, direct, "The ultra-yolo run started.");

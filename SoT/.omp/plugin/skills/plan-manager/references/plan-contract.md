@@ -685,7 +685,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, the helper reads the plan issue twice more after its parent and comment reads, and only when its body, its owners, its parent link, and its trusted authority events did not change, it sends only these metadata lines to stderr, with no advice, and the body of the first read to stdout; otherwise it exits 1 with `plan #<n> changed while show read it (<what>)` and prints nothing on stdout |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, the helper reads the plan issue twice more after its parent and comment reads, and only when those reads show the same body, owners, parent link, and trusted authority events, it sends only these metadata lines to stderr, with no advice, and the body of the first read to stdout; otherwise it exits 1 with `plan #<n> changed while show read it (<what>)` and prints nothing on stdout; it sees each change made before its first request starts |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -2047,9 +2047,10 @@ that the request names directly, parents first, it runs this sequence once:
    `Verified grant: comment <id>, run start <the Run start: value>` for the
    comment that step 7 verified, in that copy, and publish it with one
    `edit --file <copy>`. When the record check or the comparison fails,
-   write nothing more and stop for that plan as Ended grant says. When the
-   helper refuses that edit, report the refusal as step 3 says and stop for
-   the plan with no comment and no other write.
+   stop for that plan as Ended grant says: its comment is the only write
+   after a failed check. When the helper refuses that edit, report the
+   refusal as step 3 says and stop for the plan with no comment and no other
+   write.
 
 Every plan that the run creates, a named plan or a child, runs steps 1 to 8
 right after `new`; the post of a created child is the copy of Continuation
@@ -2059,12 +2060,13 @@ It makes no delegated decision before every startup grant reads
 repair a plan for review are allowed, and implementation waits for the plan
 pass that a new grant needs.
 
-Known limit, accepted under the grant: the window between the helper's last
-read and its write, a change of a parent plan after `show` read it, a change
-during the reads of one page that the GitHub API returns, and the time after
-the final read stay as one stated limit: one invocation per plan
-at a time, and a grant ends by a `Delegation revoked` comment, which the next
-check reads. GitHub takes no precondition on the current body of an issue
+Known limit, accepted under the grant: the cutoff of each Verified-grant
+check is the start of the first request of its `show <n> --body`. A change
+after that start, such as a revocation or a change of a parent plan, may go
+unseen by that check and is seen by the next check; the window between the
+helper's last read and its write is the same limit. One invocation per plan
+runs at a time, and a grant ends by a `Delegation revoked` comment, which the
+next check reads. GitHub takes no precondition on the current body of an issue
 update, so no Startup can claim a plan exclusively.
 
 ### Verified-grant check
@@ -2072,12 +2074,11 @@ update, so no Startup can claim a plan exclusively.
 Before each delegated decision and each write that relies on the grant, on
 recovery, before each child selection, and as gate 7, run
 `show <n> --body` once. After its parent and comment reads, the helper reads
-the plan issue twice more, first with every comment page and last without
-them, and exits nonzero, printing nothing on stdout, when its body, its
-owners, its parent link, or its trusted authority events, IDs and bodies,
-changed since the first read; any such exit fails the check. GitHub gives
-no consistent snapshot across comment pages, so the check binds only these
-reads. Its metadata lines and the
+the plan issue twice more and exits nonzero, printing nothing on stdout, when
+one of those reads shows another body, other owners, another parent link, or
+other trusted authority events (IDs and bodies); any such exit fails the
+check. These rechecks only add refusals: the cutoff of the check stays the
+start of its first request, as the Known limit of Startup says. Its metadata lines and the
 Verification Results of its body are the last authority read: it decides the
 grant, and it hashes the body of the plan's latest trusted authority event
 and, for an in-force linked child, of the parent event that it names; an
