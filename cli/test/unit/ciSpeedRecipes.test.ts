@@ -289,3 +289,134 @@ describe.skipIf(process.platform === "win32")("measure.md run recipes", () => {
     expect(failedRun.stdout).toBe("12\tlint\tsuccess\t60\n");
   });
 });
+
+/**
+ * The script of the gitlink step of the affected-only gate runs as users copy it, with git that
+ * has no user or system configuration and a fixed identity, so that each case starts alike.
+ */
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+
+function git(cwd: string, ...args: ReadonlyArray<string>): string {
+  const run = spawnSync("git", ["-c", "protocol.file.allow=always", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...GIT_ENV },
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
+  return run.stdout.trim();
+}
+
+function write(dir: string, file: string, text: string): void {
+  const full = join(dir, file);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, text);
+}
+
+interface Merge {
+  readonly root: string;
+  readonly repo: string;
+  readonly base: string;
+  readonly head: string;
+}
+
+/**
+ * A test merge commit as a `pull_request` run checks it out: `base` sets up the base commit of
+ * `main`, `change` makes the pull request commit, and `git merge --no-ff` joins them.
+ */
+function merge(base: (repo: string) => void, change: (repo: string) => void): Merge {
+  const root = tempDir("ci-speed-mode-scan-");
+  const sub = join(root, "sub");
+  mkdirSync(sub);
+  git(sub, "init", "-q", "-b", "main");
+  git(sub, "commit", "-q", "--allow-empty", "-m", "sub");
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  write(repo, "src/a.ts", "a\n");
+  write(repo, ".gitignore", "dist/\n");
+  write(repo, "src/.nxignore", "*.snap\n");
+  base(repo);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "checkout", "-q", "-b", "pr");
+  change(repo);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "change");
+  const baseSha = git(repo, "rev-parse", "main");
+  const headSha = git(repo, "rev-parse", "pr");
+  git(repo, "checkout", "-q", "main");
+  git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr");
+  return { root, repo, base: baseSha, head: headSha };
+}
+
+function scan({ root, base, head }: Merge, cwd: string): number | null {
+  const run = spawnSync("bash", ["-c", bashBlock("affected-and-hooks.md", "### Mode scan")], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...GIT_ENV, BASE_SHA: base, HEAD_SHA: head, TMPDIR: root },
+  });
+  if (run.error) throw run.error;
+  return run.status;
+}
+
+const AFFECTED = 0;
+const noBase = () => undefined;
+const addSubmodule = (repo: string) => git(repo, "submodule", "add", "-q", "../sub", "vendor/sub");
+
+describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan", () => {
+  it("takes the affected branch for a clean source diff", () => {
+    const pr = merge(noBase, (repo) => write(repo, "src/a.ts", "b\n"));
+    expect(scan(pr, pr.repo)).toBe(AFFECTED);
+  });
+
+  it("runs every target when the pull request adds a gitlink", () => {
+    const pr = merge(noBase, addSubmodule);
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when the pull request removes a gitlink", () => {
+    const pr = merge(addSubmodule, (repo) => git(repo, "rm", "-q", "vendor/sub"));
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when the diff cannot read the base", () => {
+    const pr = merge(noBase, (repo) => write(repo, "src/a.ts", "b\n"));
+    const shallow = join(pr.root, "shallow");
+    git(pr.root, "clone", "-q", "--depth", "1", `file://${pr.repo}`, shallow);
+    expect(scan(pr, shallow)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when the pull request deletes a tracked file that a base ignore rule matches", () => {
+    const pr = merge(
+      (repo) => {
+        write(repo, ".gitignore", "dist/\ngen/\n");
+        write(repo, "gen/x.ts", "x\n");
+        git(repo, "add", "--force", "gen/x.ts");
+      },
+      (repo) => {
+        git(repo, "rm", "-q", "gen/x.ts");
+        write(repo, ".gitignore", "dist/\n"); // the candidate drops the rule: only the base rules match
+      },
+    );
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target when an ignore rule matches a changed path in another case", () => {
+    const pr = merge(
+      (repo) => {
+        write(repo, ".gitignore", "dist/\nGen/\n");
+        write(repo, "gen/y.ts", "y\n");
+      },
+      (repo) => write(repo, "gen/y.ts", "z\n"),
+    );
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+});

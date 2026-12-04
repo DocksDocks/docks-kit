@@ -73,10 +73,10 @@ Affected-only tools compare the change with a base commit. The default `actions/
 The required gate stays unfiltered by default. A repository without explicit project boundaries keeps it unfiltered. A required gate may run only the affected targets when all of these hold:
 
 1. A dependency-graph tool selects the tasks by their inputs: Nx 24 task-based affected, Turborepo 2.11.12 or later with `futureFlags.affectedUsingTaskInputs`, Bazel `rdeps` over the changed files, or an equivalent. Earlier Turborepo releases can map a lockfile or a package-local file in `globalDependencies` to one package, so they keep the unfiltered gate. Selection by package or project alone is feedback, and selection by path patterns alone, such as a `paths` filter, never gates. Nx selects with Ultracache off (`NX_CLOUD_ULTRACACHE_MODE=off`). With Ultracache, CI hashes a recorded task from the files that it read in a recorded run, not from its declared inputs, so a global input that the task never read stops counting ([Ultracache](https://nx.dev/docs/features/ci-features/remote-cache#ultracache)).
-2. Every full-run trigger is a global input in the tool's own configuration, so that a change to it selects every task: each lockfile, shared config, CI workflow, and graph-tool config, wherever it lives, package-local ones included, such as `pnpm-workspace.yaml`; Nx `project.json`, `nx.json`, `.nxignore`, `.gitignore`, and the configs that Nx infers targets from (`vite.config.*`, `vitest.config.*`, `jest.config.*`, `eslint.config.*`); Turborepo `turbo.json` and `turbo.jsonc`; Bazel `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `REPO.bazel`, `WORKSPACE`. Nx: list them in `sharedGlobals`, keep `sharedGlobals` in the inputs of every target, and add `implicitDependencies` for a project that reads another without an import. Turborepo: list them in `globalDependencies` and declare each task's `inputs`. Each list below is a starting set for the stated layout: add every other file that changes what the tool sees or builds. Inventory the full-run triggers of the repository yourself, independent of these lists, and prove each one visible to the tool. For Nx, `git -c core.excludesFile=.nxignore check-ignore -q --no-index -- <path>` must exit 1: no `.gitignore` rule and no rule of the root `.nxignore` matches the path. Exit 0 (ignored) or any other status (an error) fails the proof; `git check-ignore --no-index -v -- <path>` only explains a match. A trigger that the tool cannot take as an input, or that you cannot prove visible, keeps the gate unfiltered. Each test task depends on its dependencies (Nx `^default` in its inputs and `dependsOn: ["^build"]`; Turborepo `dependsOn: ["^build"]` on `test`), so that a library change selects the tests of every dependent area. Type-aware lint reads the types of its dependencies, so each lint task gets the same dependency inputs and `dependsOn: ["^build"]`. Git hides a submodule change under `ignore=all` or `diff.ignoreSubmodules`, so the job reads the diff with `--ignore-submodules=none` and runs every target when a gitlink changed.
-3. The gitlink step succeeds only when the diff and the scan both succeed and find no gitlink. It also fails when parent 1 and parent 2 of the checkout are not the base and the head of the pull request event, when the diff changes a selector configuration file, and when an ignore rule matches a tracked file. Selector configuration is each ignore file that the selector reads (`.gitignore`, `.nxignore`), each task-input declaration (`package.json` with its scripts and dependencies, `project.json`, `nx.json`, `turbo.json`, `turbo.jsonc`), and the other graph configuration, such as `pnpm-workspace.yaml`. So a change to what the selector sees never depends on an earlier visibility proof, and the ready review at the exact head and base includes these files. Any other result, a failed diff included, runs every target, unfiltered and with task caches bypassed.
+2. Every full-run trigger is a global input in the tool's own configuration, so that a change to it selects every task: each lockfile, shared config, CI workflow, and graph-tool config, wherever it lives, package-local ones included, such as `pnpm-workspace.yaml`; Nx `project.json`, `nx.json`, `.nxignore`, `.gitignore`, and the configs that Nx infers targets from (`vite.config.*`, `vitest.config.*`, `jest.config.*`, `eslint.config.*`); Turborepo `turbo.json` and `turbo.jsonc`; Bazel `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `REPO.bazel`, `WORKSPACE`. Nx: list them in `sharedGlobals`, keep `sharedGlobals` in the inputs of every target, and add `implicitDependencies` for a project that reads another without an import. Turborepo: list them in `globalDependencies` and declare each task's `inputs`. Each list below is a starting set for the stated layout: add every other file that changes what the tool sees or builds. Inventory the full-run triggers of the repository yourself, independent of these lists, and prove each one visible with the tool itself: the [canary step](#canaries-on-every-gate-run) changes each tracked file that a global input names, and a dry run must then select every test and lint task. A failed dry run is an error, never a no-match. `git check-ignore --no-index -v -- <path>` does not prove visibility, because Git and the selector can apply the ignore rules in a different order. A trigger that the tool cannot take as an input, or that you cannot prove visible, keeps the gate unfiltered. Each test task depends on its dependencies (Nx `^default` in its inputs and `dependsOn: ["^build"]`; Turborepo `dependsOn: ["^build"]` on `test`), so that a library change selects the tests of every dependent area. Type-aware lint reads the types of its dependencies, so each lint task gets the same dependency inputs and `dependsOn: ["^build"]`. Git hides a submodule change under `ignore=all` or `diff.ignoreSubmodules`, so the job reads the diff with `--ignore-submodules=none` and runs every target when a gitlink changed.
+3. The gitlink step succeeds only when the diff and the scan both succeed and find no gitlink. It also fails when parent 1 and parent 2 of the checkout are not the base and the head of the pull request event, and when a changed path, on either side of the diff and deletions included, matches an ignore rule of the base or of the candidate: the git ignore files or the ignore file of the selector (`.nxignore`), without regard to case. Nx drops ignored paths from the changed files, so such a change can select nothing. Any other result, a failed diff included, runs every target, unfiltered and with task caches bypassed.
 4. An unfiltered run of the full suite, with task caches bypassed, runs on each push to the default branch, and with a merge queue also for each entry. A merge-queue run is additional to the default-branch push run, never a replacement: the release check reads only push runs. A failure there blocks the next release. The release workflow resolves the commit of the release tag once, and both of its checks use that commit: the latest full run of a push to the default branch on that commit concluded success (a missing, pending, or failed run refuses the release), and the full suite runs on that commit in a job that every publish job names in its needs list. Each publish attempt, a partial re-run included, reads the push result again, because a re-run keeps the result of each job that it does not select.
-5. Canaries prove the selection ([Prove the skip logic](#prove-the-skip-logic)), with the gate's own selector, settings, and commit range: a planted change in each area selects that area's suite, one in a shared dependency selects the suite of every area that depends on it and, with type-aware lint, its lint task, and one in each listed trigger file selects every target. They prove only the triggers they plant; the inventory of condition 2 covers the rest.
+5. Canaries prove the selection ([Prove the skip logic](#prove-the-skip-logic)), with the gate's own selector, settings, and commit range: a planted change in each area selects that area's suite, one in a shared dependency selects the suite of every area that depends on it and, with type-aware lint, its lint task, and one in each listed trigger file selects every target. The [canary step](#canaries-on-every-gate-run) runs them in the gate job on every run, before the affected selection, against the selector settings of the candidate, so a pull request that changes those settings proves them again. A failed canary or an error runs every target. The ready review at the exact head and base includes the selector settings and the canary script. They prove only the triggers they plant; the inventory of condition 2 covers the rest.
 6. With a merge queue, the queue run reports the required context: its aggregate job has the name of the required check (`Full CI`) and `if: always()`, and passes only when the full suite passed. The pull-request check keeps its manual ready authorization. The queue merges only entries that passed: set **Only merge non-failing pull requests** (ruleset `grouping_strategy: ALLGREEN`) and verify it with `gh api repos/<owner>/<repo>/rules/branches/main --jq '.[] | select(.type == "merge_queue") | .parameters.grouping_strategy'`, which must print `ALLGREEN`. With `HEADGREEN`, an entry whose own checks failed merges when the head of its group passes.
 
 The gate job never skips: the selection runs inside it, so the required check still reports. Each test checkout, in the gate, the full run, and the release, checks out the submodules that its suite needs at their recorded commits before the install and the graph, and fails when one is missing or at another commit.
@@ -102,7 +102,7 @@ Nx: the full-run triggers and dependency edges in `nx.json`, for a pnpm workspac
 }
 ```
 
-The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and runs every target. A base that moved after the event also does: a mismatch costs a full run, never a skipped suite. Only the gitlink step continues on error, into the full branch. Adapt the selector configuration pattern to every ignore file, task-input declaration, and graph configuration that the selector reads:
+The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and runs every target. A base that moved after the event also does: a mismatch costs a full run, never a skipped suite. Only the gitlink step and the canary step continue on error, into the full branch. Keep their scripts, [Mode scan](#mode-scan) and [Canaries on every gate run](#canaries-on-every-gate-run), in the repository, so that the ready review covers them:
 
 ```yaml
   test:
@@ -121,26 +121,20 @@ The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `te
         with: { runtime: "node@<major>", require-lockfile: true } # no install without pnpm-lock.yaml
       - id: gitlinks
         continue-on-error: true # only a successful scan that finds no gitlink takes the affected branch
-        shell: bash # -eo pipefail: a failed diff or scan fails the step
         env: { BASE_SHA: "${{ github.event.pull_request.base.sha }}", HEAD_SHA: "${{ github.event.pull_request.head.sha }}" }
-        run: |
-          test "$(git rev-parse --verify HEAD^1)" = "$BASE_SHA" # parent 1 is the base of the event
-          test "$(git rev-parse --verify HEAD^2)" = "$HEAD_SHA" # parent 2 is the head of the event
-          d=$(git diff --raw --no-renames --ignore-submodules=none HEAD^1 HEAD)
-          n=$(awk '$1 == ":160000" || $2 == "160000" { n++ } END { print n + 0 }' <<<"$d")
-          test "$n" = 0
-          c=$(awk -F '\t' '$2 ~ /(^|\/)(\.gitignore|\.nxignore|package\.json|project\.json|nx\.json|turbo\.jsonc?|pnpm-workspace\.yaml)"?$/ { c++ } END { print c + 0 }' <<<"$d")
-          test "$c" = 0 # a selector configuration change runs every target
-          i=$(git ls-files --cached --ignored --exclude-standard; git ls-files --cached --ignored --exclude-per-directory=.nxignore)
-          test -z "$i" # a tracked file that an ignore rule matches runs every target
-      - if: steps.gitlinks.outcome == 'success'
+        run: bash .github/scripts/mode-scan.sh # it sets -eo pipefail: a failed diff or scan fails the step
+      - id: canaries
+        if: steps.gitlinks.outcome == 'success'
+        continue-on-error: true # only canaries that all pass take the affected branch
+        run: bash .github/scripts/nx-canaries.sh
+      - if: steps.canaries.outcome == 'success'
         env: { NX_LEGACY_AFFECTED: "false", NX_CLOUD_ULTRACACHE_MODE: "off" } # declared task inputs, not whole projects or recorded reads
         run: pnpm exec nx affected -t lint test build --base=HEAD^1 --head=HEAD
-      - if: steps.gitlinks.outcome != 'success'
+      - if: steps.gitlinks.outcome != 'success' || steps.canaries.outcome != 'success'
         run: pnpm exec nx run-many -t lint test build --skip-nx-cache
 ```
 
-Turborepo: the full-run triggers and dependency edges in the root `turbo.json`, for a pnpm workspace, and the same job with these last two steps. Set `outputs` to the paths that each build writes and later tasks read, so that a cache hit restores them. The version checks and `jq` fail the job on a failed version command, on a prerelease, on Turborepo before 2.11.12, or without the flag:
+Turborepo: the full-run triggers and dependency edges in the root `turbo.json`, for a pnpm workspace, and the same job with these last three steps. Set `outputs` to the paths that each build writes and later tasks read, so that a cache hit restores them. The Turborepo canary script also fails on a failed version command, on a prerelease, on Turborepo before 2.11.12, or without the flag, so the job then runs every target:
 
 ```json
 {
@@ -158,16 +152,14 @@ Turborepo: the full-run triggers and dependency edges in the root `turbo.json`, 
 ```
 
 ```yaml
-      - if: steps.gitlinks.outcome == 'success'
-        shell: bash
+      - id: canaries
+        if: steps.gitlinks.outcome == 'success'
+        continue-on-error: true # only canaries that all pass take the affected branch
+        run: bash .github/scripts/turbo-canaries.sh
+      - if: steps.canaries.outcome == 'success'
         env: { TURBO_SCM_BASE: "HEAD^1", TURBO_SCM_HEAD: HEAD }
-        run: |
-          v=$(pnpm exec turbo --version) # a failed version command fails the step
-          grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a stable release: a prerelease such as 2.11.12-canary.1 fails
-          printf '%s\n' 2.11.12 "$v" | sort -C -V   # Turborepo 2.11.12 or later
-          jq -e '.futureFlags.affectedUsingTaskInputs == true' turbo.json
-          pnpm exec turbo run lint test build --affected
-      - if: steps.gitlinks.outcome != 'success'
+        run: pnpm exec turbo run lint test build --affected
+      - if: steps.gitlinks.outcome != 'success' || steps.canaries.outcome != 'success'
         run: pnpm exec turbo run lint test build --force
 ```
 
@@ -251,6 +243,158 @@ The release checks of condition 4, in the release workflow, which sets no permis
     steps:
       - *push-run-check # each attempt reads the push result again: a partial re-run keeps the full-on-main result
       - <build and publish needs.release-commit.outputs.sha>
+```
+
+### Mode scan
+
+The script of the gitlink step. Exit 0 lets the canaries and the affected selection run; any other status runs every target. It rebuilds each set of ignore rules in a probe repository, as `.gitignore` files at their own paths, and asks `git check-ignore` with `core.ignoreCase=true`. A quoted path (a quote, a backslash, or a control character in it) also fails the scan:
+
+```bash
+#!/usr/bin/env bash
+# .github/scripts/mode-scan.sh; needs BASE_SHA and HEAD_SHA from the pull request event
+set -eo pipefail
+test "$(git rev-parse --verify HEAD^1)" = "$BASE_SHA" # parent 1 is the base of the event
+test "$(git rev-parse --verify HEAD^2)" = "$HEAD_SHA" # parent 2 is the head of the event
+d=$(git diff --raw --no-renames --ignore-submodules=none HEAD^1 HEAD)
+n=$(awk '$1 == ":160000" || $2 == "160000" { n++ } END { print n + 0 }' <<<"$d")
+test "$n" = 0
+quoted() { awk '/^"/ { q++ } END { print q + 0 }' <<<"$1"; }
+p=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD) # added, changed, and deleted paths
+test "$(quoted "$p")" = 0
+t=$(mktemp -d)
+for rev in HEAD^1 HEAD; do # the ignore rules of the base and of the candidate
+  l=$(git -c core.quotePath=false ls-tree -r --name-only "$rev")
+  test "$(quoted "$l")" = 0
+  for k in .gitignore .nxignore; do # the git rules, then the ignore file of the selector
+    r=$(mktemp -d "$t/rules.XXXXXX")
+    git init -q "$r"
+    while IFS= read -r f; do
+      case "$f" in "$k" | */"$k") ;; *) continue ;; esac
+      mkdir -p "$r/${f%"$k"}"
+      git show "$rev:$f" >"$r/${f%"$k"}.gitignore"
+    done <<<"$l"
+    s=0
+    git -C "$r" -c core.ignoreCase=true -c core.excludesFile=/dev/null check-ignore -q --no-index --stdin <<<"$p" || s=$?
+    test "$s" = 1 # 1: no changed path matches; 0: a match; any other status: an error
+  done
+done
+```
+
+### Canaries on every gate run
+
+The script of the canary step. It makes throwaway commits on the checkout with `git commit-tree` and a temporary index, so the checkout and its index stay unchanged, and asks the selector for a dry run of each one. The expected tasks come from the selector's own full task list, so the script keeps no list by hand:
+
+- Each tracked file that a global input names selects every test and lint task. A global input with syntax that a Git glob cannot read, such as braces or a negation, fails the script.
+- A change to one tracked test input of each project with a test target, outside the global inputs, selects that project's test and lint tasks.
+- Only tasks with a command count, and a failed command fails the script. It costs one dry run per tracked trigger file and per project with a test target.
+
+Nx, as `.github/scripts/nx-canaries.sh` ([`nx affected --graph`](https://nx.dev/docs/reference/nx-commands#nx-affected), [`nx show target inputs`](https://nx.dev/docs/reference/nx-commands#nx-show-target-inputs)):
+
+```bash
+#!/usr/bin/env bash
+set -eo pipefail
+shopt -s inherit_errexit # a failed command inside $(...) fails the script
+export LC_ALL=C NX_LEGACY_AFFECTED=false NX_CLOUD_ULTRACACHE_MODE=off
+x="$(mktemp -d)/index"
+change() { # prints a commit on HEAD that adds one line to the tracked file $1
+  GIT_INDEX_FILE="$x" git read-tree HEAD
+  m=$(git ls-tree HEAD -- "$1")
+  test -n "$m"
+  b=$( { git cat-file blob "HEAD:$1"; echo canary; } | git hash-object -w --stdin)
+  GIT_INDEX_FILE="$x" git update-index --cacheinfo "${m%% *},$b,$1"
+  tree=$(GIT_INDEX_FILE="$x" git write-tree)
+  git -c user.name=canary -c user.email=canary@invalid commit-tree "$tree" -p HEAD -m canary
+}
+ids() { # the test and lint task IDs of a task graph
+  jq -r '.tasks.tasks[] | select(.target.target == "test" or .target.target == "lint") | .id' <<<"$1" | sort
+}
+check() { # fails unless a change to the tracked file $1 selects every task ID in $2
+  h=$(change "$1")
+  g=$(pnpm exec nx affected -t test lint --base=HEAD --head="$h" --graph=stdout)
+  s=$(ids "$g")
+  m=$(comm -23 <(printf '%s\n' "$2") <(printf '%s\n' "$s"))
+  test -z "$m" || { printf 'a change to %s does not select:\n%s\n' "$1" "$m" >&2; return 1; }
+}
+a=$(pnpm exec nx run-many -t test lint --graph=stdout) # every test and lint task
+all=$(ids "$a")
+seen="" # the tracked files of the global inputs
+test -n "$all"
+globs=$(jq -r '.namedInputs.sharedGlobals[] | if type == "string" then . else (.fileset // empty) end' nx.json)
+while IFS= read -r q; do
+  case "$q" in "{workspaceRoot}/"*) ;; *) echo "not a workspace file set: $q" >&2; exit 1 ;; esac
+  q=${q#"{workspaceRoot}/"}
+  case "$q" in *[{}!\(\)]*) echo "not a Git glob: $q" >&2; exit 1 ;; esac
+  files=$(git ls-files -- ":(glob)$q")
+  test -z "$files" && continue
+  while IFS= read -r file; do check "$file" "$all"; seen+="$file"$'\n'; done <<<"$files"
+done <<<"$globs"
+projects=$(jq -r '.tasks.tasks[] | select(.target.target == "test") | .target.project' <<<"$a" | sort -u)
+while IFS= read -r p; do
+  root=$(jq -r --arg p "$p" '.graph.nodes[$p].data.root' <<<"$a")
+  inputs=$(pnpm exec nx show target inputs "$p:test" --json)
+  own=$(jq -r --arg r "$root/" '.files[] | select(startswith($r))' <<<"$inputs" | sort)
+  tracked=$(git ls-files -- "$root" | sort)
+  own=$(comm -12 <(printf '%s\n' "$own") <(printf '%s\n' "$tracked"))
+  file=$(comm -23 <(printf '%s\n' "$own") <(printf '%s' "$seen" | sort) | sed -n 1p)
+  test -n "$file" || { echo "$p has no tracked test input of its own outside the global inputs" >&2; exit 1; }
+  need=$(jq -r --arg p "$p" '.tasks.tasks[] | select(.target.project == $p and (.target.target == "test" or .target.target == "lint")) | .id' <<<"$a" | sort)
+  check "$file" "$need"
+done <<<"$projects"
+```
+
+Turborepo, as `.github/scripts/turbo-canaries.sh` ([`--affected` and `--dry`](https://turborepo.com/docs/reference/run)). It first checks the version and the flag:
+
+```bash
+#!/usr/bin/env bash
+set -eo pipefail
+shopt -s inherit_errexit # a failed command inside $(...) fails the script
+export LC_ALL=C
+v=$(pnpm exec turbo --version) # a failed version command fails the script
+grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a stable release: a prerelease such as 2.11.12-canary.1 fails
+printf '%s\n' 2.11.12 "$v" | sort -C -V   # Turborepo 2.11.12 or later
+jq -e '.futureFlags.affectedUsingTaskInputs == true' turbo.json
+x="$(mktemp -d)/index"
+change() { # prints a commit on HEAD that adds one line to the tracked file $1
+  GIT_INDEX_FILE="$x" git read-tree HEAD
+  m=$(git ls-tree HEAD -- "$1")
+  test -n "$m"
+  b=$( { git cat-file blob "HEAD:$1"; echo canary; } | git hash-object -w --stdin)
+  GIT_INDEX_FILE="$x" git update-index --cacheinfo "${m%% *},$b,$1"
+  tree=$(GIT_INDEX_FILE="$x" git write-tree)
+  git -c user.name=canary -c user.email=canary@invalid commit-tree "$tree" -p HEAD -m canary
+}
+ids() { # the test and lint task IDs with a command; a package without the script has "<NONEXISTENT>"
+  jq -r '.tasks[] | select(.command != "<NONEXISTENT>") | select(.task == "test" or .task == "lint") | .taskId' <<<"$1" | sort
+}
+check() { # fails unless a change to the tracked file $1 selects every task ID in $2
+  h=$(change "$1")
+  g=$(TURBO_SCM_BASE=HEAD TURBO_SCM_HEAD="$h" pnpm exec turbo run test lint --affected --dry=json)
+  s=$(ids "$g")
+  m=$(comm -23 <(printf '%s\n' "$2") <(printf '%s\n' "$s"))
+  test -z "$m" || { printf 'a change to %s does not select:\n%s\n' "$1" "$m" >&2; return 1; }
+}
+a=$(pnpm exec turbo run test lint --dry=json) # every test and lint task
+all=$(ids "$a")
+seen="" # the tracked files of the global inputs
+test -n "$all"
+globs=$(jq -r '.globalDependencies[]' turbo.json)
+while IFS= read -r q; do
+  case "$q" in "" | *[{}!\(\)]*) echo "not a Git glob: $q" >&2; exit 1 ;; esac
+  files=$(git ls-files -- ":(glob)$q")
+  test -z "$files" && continue
+  while IFS= read -r file; do check "$file" "$all"; seen+="$file"$'\n'; done <<<"$files"
+done <<<"$globs"
+packages=$(jq -r '.tasks[] | select(.task == "test" and .command != "<NONEXISTENT>") | .package' <<<"$a" | sort -u)
+while IFS= read -r p; do
+  root=$(jq -r --arg p "$p" '.tasks[] | select(.package == $p and .task == "test") | .directory' <<<"$a")
+  own=$(jq -r --arg p "$p" --arg r "$root/" '.tasks[] | select(.package == $p and .task == "test") | .inputs | keys[] | $r + .' <<<"$a" | sort)
+  tracked=$(git ls-files -- "$root" | sort)
+  own=$(comm -12 <(printf '%s\n' "$own") <(printf '%s\n' "$tracked"))
+  file=$(comm -23 <(printf '%s\n' "$own") <(printf '%s' "$seen" | sort) | sed -n 1p)
+  test -n "$file" || { echo "$p has no tracked test input of its own outside the global inputs" >&2; exit 1; }
+  need=$(jq -r --arg p "$p" '.tasks[] | select(.package == $p and .command != "<NONEXISTENT>" and (.task == "test" or .task == "lint")) | .taskId' <<<"$a" | sort)
+  check "$file" "$need"
+done <<<"$packages"
 ```
 
 ## Split a growing repository into projects
