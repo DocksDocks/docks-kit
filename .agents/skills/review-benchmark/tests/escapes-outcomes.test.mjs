@@ -334,9 +334,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports three rated findings through marks, one in `**` bold with en dashes; round 3 repeats them in the
-  // old format, round 4 as plain rated lines, and round 5 passes. A code review that holds or quotes a rated plan line
-  // gets no finding from it.
+  // Round 2 reports four rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three
+  // in the old format, round 4 as plain rated lines, and round 5 passes. Round 3 also reports `BUILD` where round 2
+  // reported `BUILD_`: an identifier keeps its underscore, so that report is new. A code review that holds or quotes a
+  // rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -355,6 +356,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- **[LOW]** `goal_fit` - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- **[LOW] goal_fit -** Goal - WRAPPED_FINDING - add the missing step.',
       '- **[LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.**',
+      '- [LOW] goal_fit - Steps s4 - unset flag - set `BUILD_`',
     ),
     review(
       213,
@@ -362,6 +364,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [goal_fit] Goal - WRAPPED_FINDING - add the missing step.',
       '- [goal_fit] Steps s2 – BOLD_FINDING – add it.',
+      '- [goal_fit] Steps s4 - unset flag - set `BUILD`',
     ),
     review(
       214,
@@ -404,8 +407,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', '`_config.ts:9`'],
           [2, 'goal_fit', 'Goal'],
           [2, 'goal_fit', 'Steps s2'],
+          [2, 'goal_fit', 'Steps s4'],
         ],
       ],
+      [2, [[3, 'goal_fit', 'Steps s4']]],
     ],
   );
   assert.deepEqual(

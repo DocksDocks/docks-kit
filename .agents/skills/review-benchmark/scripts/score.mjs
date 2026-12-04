@@ -402,10 +402,10 @@ function splitFields(text, separators) {
 // - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
 // The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. Only a
 // plan block (`family`) reads the rated plan form; a code review that holds or quotes a rated plan line gets no finding
-// from it, also not through `CODE_FINDING`.
-export function parseFindingLine(line, family) {
+// from it, also not through `CODE_FINDING`. `rated` is the result of `ratedPlanFinding` for the line, when the caller
+// already has it.
+export function parseFindingLine(line, family, rated = ratedPlanFinding(line)) {
   // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
-  const rated = ratedPlanFinding(line);
   if (rated && family !== 'plan') return undefined;
   if (rated) {
     const fields = splitFields(rated.rest, 1);
@@ -440,12 +440,14 @@ export function parseFindings(text, family) {
   const findings = [];
   let current;
   for (const line of text.split(/\r?\n/)) {
-    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it.
-    if (family !== 'plan' && ratedPlanFinding(line)) {
+    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it. The line is
+    // classified once.
+    const rated = ratedPlanFinding(line);
+    if (rated && family !== 'plan') {
       current = undefined;
       continue;
     }
-    const finding = parseFindingLine(line, family);
+    const finding = parseFindingLine(line, family, rated);
     if (finding) {
       findings.push(finding);
       current = finding;

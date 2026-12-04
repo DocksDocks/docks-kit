@@ -10,18 +10,20 @@
   check completes plan review, and those findings go to one follow-up issue,
   as code review does. A `security_risk` finding, and a finding that a stated
   requirement or an Acceptance proof depends on, keeps plan review from
-  completing. Each round keeps the export that it reviewed under a name that
-  holds its SHA-256 and records that SHA-256; a body edit that the contract
-  does not exempt needs a new review, and the refactor executor checks the
-  SHA-256 of the plan that it reads. Both sides read that SHA-256 from the
-  `.origin` file that `docks-kit plan export` writes, with no hash command.
+  completing. Each round stores the export that it reviewed as a Git blob and
+  records its SHA-256 and blob ID; a body edit that the contract does not
+  exempt needs a new review, checked against the stored blob, and the refactor
+  executor checks the blob ID of the plan that it reads with
+  `git hash-object`, on every supported host.
 - One session works on a plan at a time. Under that rule, plan and code review
   make one follow-up issue per review loop: its title names the first round of
   the loop, and its body starts with a record line. Before it creates one, the
   run looks for an issue of the loop by any creator, also from an earlier round
-  of the loop or under the older code round title. It reuses one match that
-  links the plan, with a comment that lists the open findings, and stops
-  without a write on two or more. It never edits or closes an existing issue.
+  of the loop or, in code review, under the older code round title. A recorded
+  URL counts first. The run reuses one match that links the plan with one
+  comment that lists the open findings, and otherwise stops without a write,
+  also when an ownership change hides where the loop starts. It never edits or
+  closes an existing issue.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.
