@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "73f5bd257fd4d690a6858dec06f72b38814c70cb10c783ab532553e64937abc5"
+  content_hash: "a574e2a3ecde5211a7a10d4ae9126d12cdc9088e773380fe3536b78064b1e7e3"
 ---
 
 # Plan Manager
@@ -162,29 +162,28 @@ review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
 status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
   untracked=$(git ls-files --others --exclude-standard) && [ -z "$untracked" ] &&
-  review_patch "$base" > "$review_diff" ||
+  review_patch "$base" "$head" > "$review_diff" ||
   { echo "review inputs: a read or the patch failed, or the tree holds an uncommitted or untracked file" >&2; false; }
 ```
 
-A code round reviews only committed bytes, so the block builds no patch of an
-untracked file: the status read, the untracked listing, and the patch must
-exit 0, and the status and the listing must print nothing. When the block
-fails, stop: dispatch nothing and post no round comment. Every patch
+A code round reviews only committed bytes, as the contract's Code-review rounds
+says: every input of the round comes from the recorded commits `$base`,
+`$head`, and the previous reviewed head, never from the working tree. The
+status read and the untracked listing are only stop checks: each must exit 0
+and print nothing, and their output feeds no input. The patch must exit 0 too.
+When the block fails, stop: dispatch nothing and post no round comment. Every patch
 of the round comes from `review_patch`, so each build has the same `a/` and
 `b/` prefixes and runs no external diff driver or text conversion, whatever the
 Git configuration says.
 Write `$tip` as the base tip and `$head` as the reviewed head of
 the round's `Reviewed head:` line; `$base` comes from those two commits only,
-and the patches and the base-instructions folder use it. The inputs hold only when
-`git status --porcelain --untracked-files=all` prints nothing before the
-diff is built and again right before the round comment is posted, so the
-inputs are the bytes of `$head`; otherwise stop, and post no round comment.
-Right before the post, also build `review_patch "$base" "$head"` and each
-focus patch and delta patch again from the commits, with `"$head"` in place of
-the working tree; that status read, the untracked listing, and each of these
-commands must exit 0, and the listing must print nothing, or the round stops.
-Compare each patch with the file that the reviewers got by
-`cmp`; any difference stops the round: post no round comment. They
+and the patches and the base-instructions folder use it.
+Right before the post, run both stop checks again, build the full, focus, and
+delta patches again with the same commands, and build the base-instructions
+folder again in a new folder; each command must exit 0 and each check must
+print nothing, or the round stops. Compare each patch with the file that the
+reviewers got by `cmp`, and the new folder with the dispatched one by
+`diff -r`; any difference stops the round: post no round comment. They
 also hold only when `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
 from the default branch, commit, and build them again. Right before the
@@ -225,9 +224,8 @@ the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
-  { git diff --name-only --no-renames -z "$base" &&
-      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev"; } &&
-      git ls-files --others --exclude-standard -z; } |
+  { git diff --name-only --no-renames -z "$base" "$head" &&
+      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev" "$head"; }; } |
   while IFS= read -r -d '' path; do
     dir=$path
     while [ "$dir" != . ]; do
@@ -256,15 +254,11 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-review_patch "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff" ||
+review_patch "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff" ||
   { echo "review inputs: the <lens> patch failed" >&2; false; }
-review_patch <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff" ||
+review_patch <previous-reviewed-head> "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff" ||
   { echo "review inputs: the delta patch failed" >&2; false; }
 ```
-
-The commit form of the comparison before the post is
-`review_patch "$base" "$head" -- <paths>` for a focus patch and
-`review_patch <previous-reviewed-head> "$head"` for the delta patch.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is

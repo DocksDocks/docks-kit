@@ -469,11 +469,15 @@ The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:
-before the full diff is built, and again right before the round comment is
-posted, `git status --porcelain --untracked-files=all` must print nothing,
-with `HEAD` at that commit, and right before the post, the full, focus, and
-delta patches built again from the commits must equal the files that the
-reviewers got; otherwise stop, and post no round comment. Name it in the round comment: put one
+every input, the full, focus, and delta patches and the path lists of the
+base-instructions folder, comes from the recorded commits, never from the
+working tree. Before the dispatch, and again right before the round comment is
+posted, with `HEAD` at that commit, `git status --porcelain --untracked-files=all`
+and `git ls-files --others --exclude-standard` must both exit 0 and print
+nothing; they are only stop checks, and their output feeds no input. Right
+before the post, the inputs built again from the commits, the
+base-instructions folder included, must equal the files that the reviewers
+got; otherwise stop, and post no round comment. Name it in the round comment: put one
 line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
 of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
