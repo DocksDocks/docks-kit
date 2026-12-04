@@ -46,7 +46,7 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
 | `stale-snippet` | snippet exists in source but the text has drifted |
 | `fictional-api` | identifier asserted to exist is NOT defined anywhere (e.g. `getEntry()`, `ApiClient.processPayment`) |
 | `drifted-description` | identifier exists but is shaped / behaves differently than described |
-| `line-anchor` | a live `path:NN` in a long-lived file (the path has a `.` or `..` part, or names a file in the project or in the plan) — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths (no such file in the project or in the plan, no `.` or `..` part) are exempt. |
+| `line-anchor` | a live `path:NN` in a skill's `SKILL.md` or a file of its `references/` (the path has a `.` or `..` part, or names a file in the project or in the plan) — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths (no such file in the project or in the plan, no `.` or `..` part) are exempt. |
 | `unverifiable` | soft/heuristic claim, no source anchor — not counted as drift |
 
 ## Procedure — per existing skill (`SKILL.md` + every `references/*.md`)
@@ -64,7 +64,7 @@ Run this loop sequentially, in this context, one artifact at a time. This is the
 
 ## Agents (existing) — same loop, lighter
 
-Run the identical enumerate → verify → taxonomy over each on-disk agent body (`.omp/agents/*.md`). A legacy `.claude/agents/*.md` is not a live omp agent: Phase 1 routes it to `agent-first-setup` (`convert-agent`), so do not audit it here. A non-`CLEAN` agent escalates to **regenerate** in Phase 5 (agents are not part of the Phase 2a skills delta).
+Run the identical enumerate → verify → taxonomy over each on-disk agent body (`.omp/agents/*.md`). A legacy `.claude/agents/*.md` is not a live omp agent: Phase 1 routes it to `agent-first-setup` (`convert-agent`), so do not audit it here. A non-`CLEAN` agent escalates to **regenerate** in Phase 5 (agents are not part of the Phase 2a skills delta). The `line-anchor` verdict applies to skills only: an agent's `file:line` citation (the `## Patterns` of `references/agents-builder.md` asks for them) gets `confirmed` or `broken-ref` by its accuracy, and its row shows `-` under `line-anchor`.
 
 ## Prompt-style sub-check (every existing skill and agent body)
 
