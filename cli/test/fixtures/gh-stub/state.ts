@@ -57,6 +57,8 @@ export type StubIssue = {
   stateReason: string | null;
   labels: Array<string>;
   assignees?: Array<string>;
+  /** Bot owners, which GitHub lists in `assignedActors` but not in `assignees`. */
+  botAssignees?: Array<string>;
   url: string;
   createdAt: string;
   updatedAt: string;

@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-04 - docks-kit 0.33.15: plan edit advice reads the claimed owner, and code rounds name their head
+
+### Fixed
+
+- `docks-kit plan edit`: the advice for several live delegation lines
+  trusts only its own write's owner set, reads the grant once, and gives no
+  removal advice when the parent cannot be read.
+- `docks-kit plan show`: the `authority:` line gives the SHA-256 of the
+  plan's latest trusted authority event and, for an in-force linked grant, of
+  the parent event that it names, so an ultra-yolo run compares them with the
+  bodies that it posted. With `--body`, it reads the plan issue twice more
+  and exits 1 when those reads show another body, other owners, another
+  parent link, or other trusted authority events. It decides on the values
+  that each request returns, so it cannot prove that a change was not
+  reversed before its field was read.
+- Plan readers skip a Goal or table line whose leading spaces and tabs reach
+  column 4, with a tab counted to the next multiple of 4. This rule is
+  stricter than Markdown: it also skips such a line right after a paragraph
+  line.
+- Plan contract and skills: code rounds name their head and base tip; the
+  merge polls the head and the test merge commit; only an attended merge can
+  use the local check fallback; ultra-yolo keeps each verified grant.
+
 ## 2026-12-04 - docks-kit 0.33.14: effect-ts documents the effect-tsgo tsrs and Oxlint modes
 
 ### Changed

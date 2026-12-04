@@ -2,6 +2,7 @@
  * The subcommands of `docks-kit plan`, one function each, and the dispatcher. Each port keeps the arguments, the
  * output lines, and the refusals of plan.mjs; a line that named `plan.mjs` names `docks-kit plan`.
  */
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -86,12 +87,16 @@ import {
   archiveKind,
   authorityEvents,
   cycleComments,
-  grantState,
+  formatGrant,
   landingRecord,
+  parentAuthority,
   parentRecord,
   recorded,
+  resolveAuthority,
   reviewVerdicts,
   trustedComments,
+  type Authority,
+  type AuthorityEvent,
   type GrantState,
 } from "./reviews";
 import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
@@ -374,18 +379,20 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-/** The `grant:` state of a plan, with the parent read when the grant rule needs it. */
-const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  const { nameWithOwner } = yield* currentRepository();
-  const first = grantState(issue, goal, nameWithOwner);
+/** The authority of a plan's `events`, with one read of the parent when the grant rule needs it. */
+const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
+  issue: PlanIssue,
+  nameWithOwner: string,
+  events: ReadonlyArray<AuthorityEvent> = authorityEvents(issue),
+) {
+  const first = resolveAuthority(issue, nameWithOwner, events);
   if (!("readParent" in first)) return first;
   const parentRead = yield* Effect.result(
     readSnapshot(first.readParent, { comments: true, parent: true }),
   );
-  const second = grantState(
-    issue,
-    goal,
-    nameWithOwner,
+  return parentAuthority(
+    first.event,
+    first.readParent,
     parentRead._tag === "Failure"
       ? { kind: "unreadable" }
       : {
@@ -394,8 +401,97 @@ const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIs
           hasParent: Boolean(parentRead.success.issue.parent),
         },
   );
-  const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
-  return state;
+});
+
+/**
+ * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it, the
+ * authority events of the same pass, and the latest of them.
+ */
+const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
+  issue: PlanIssue,
+  goal: string,
+) {
+  const { nameWithOwner } = yield* currentRepository();
+  const events = authorityEvents(issue);
+  const authority = yield* resolveGrant(issue, nameWithOwner, events);
+  return {
+    authority,
+    events,
+    latest: events.at(-1),
+    state: formatGrant(authority, liveDelegationLines(goal)),
+  };
+});
+
+/** The `grant:` state of a plan for the live delegation lines of `goal`. */
+const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
+  return (yield* readGrantDecision(issue, goal)).state;
+});
+
+const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
+
+const bodyHash = (event: AuthorityEvent): string =>
+  createHash("sha256").update(event.body, "utf8").digest("hex");
+
+// The `authority:` line of `show`, from one decision: the latest trusted authority event on the plan issue itself,
+// with the SHA-256 of its body, and, when that decision puts a linked child grant in force, the parent comment that it
+// names and the SHA-256 of that body. The bytes that decide the grant are the bytes that the hashes cover, so a run
+// compares them with the bodies it posted. Only the printed bodies are hashed.
+function authorityLine(
+  latest: AuthorityEvent | undefined,
+  authority: Authority,
+  state: GrantState,
+): string {
+  if (!latest) return "authority: none";
+  const parent =
+    authority.kind === "event" && authority.parent && inForce(state)
+      ? ` parent comment ${authority.parent.id} sha256 ${bodyHash(authority.parent)}`
+      : "";
+  return `authority: latest comment ${latest.id} sha256 ${bodyHash(latest)}${parent}`;
+}
+
+// The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
+// the deciding grant event puts in force alone, or why no line was checked or matched.
+function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
+  if (authority.kind === "parentUnreadable")
+    return `the Goal has ${lines.length} live delegation lines, and parent #${authority.parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read`;
+  if (authority.kind === "event") {
+    const kept = lines.find((line) => inForce(formatGrant(authority, [line])));
+    if (kept !== undefined)
+      return `the Goal has ${lines.length} live delegation lines; keep only the line that matches the grant event comment ${authority.event.id}, "${kept}", and remove the others`;
+  }
+  return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
+}
+
+// What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
+// body, the owners, the parent link, and the trusted authority events, IDs and bodies, from a read with every comment
+// page, then the body, the owners, and the parent link from a last read after those pages. `events` are the deciding
+// events.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
+  issue: PlanIssue,
+  events: ReadonlyArray<AuthorityEvent>,
+) {
+  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true, parent: true });
+  const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
+  const owners = (source: PlanIssue): string =>
+    source.assignees
+      .map((owner) => owner.login)
+      .sort()
+      .join(" ");
+  const parent = (source: PlanIssue): string =>
+    source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
+  const pagedEvents = authorityEvents(paged);
+  const sameEvents =
+    pagedEvents.length === events.length &&
+    pagedEvents.every(
+      (event, index) => event.id === events[index].id && event.body === events[index].body,
+    );
+  const changes: Array<string> = [];
+  if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
+  if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
+  if (parent(paged) !== parent(issue) || parent(last) !== parent(issue))
+    changes.push("the parent link");
+  if (!sameEvents) changes.push("the trusted authority events");
+  return changes;
 });
 
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
@@ -405,19 +501,30 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const connections = { comments: true, closure: true, children: true, parent: true };
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
-  const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
-  // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
-  const authority = authorityEvents(issue).at(-1);
+  const {
+    authority,
+    events,
+    latest,
+    state: grant,
+  } = yield* readGrantDecision(issue, parsed.sections.get("Goal") ?? "");
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
-    authority ? `authority: latest comment ${authority.id}` : "authority: none",
+    // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+    authorityLine(latest, authority, grant),
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),
   ].join("\n");
   if (flags.length) {
+    // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
+    // print only when its body, owners, parent link, and trusted authority events did not change in between.
+    const changes = yield* changesSinceRead(issue, events);
+    if (changes.length)
+      return yield* refuse(
+        `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
+      );
     yield* printErrorLine(metadata);
     yield* writeOut(issue.body);
     return;
@@ -558,7 +665,14 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
   yield* files.writeFile(fileBytes, body);
-  yield* writeIssueIfUnchanged(issue, { body });
+  const owners = yield* writeIssueIfUnchanged(issue, { body });
+  // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
+  // when that set is exactly the viewer, so the claim of an unassigned plan counts and no other owner does.
+  const owned: PlanIssue = {
+    ...issue,
+    assignees:
+      owners?.length === 1 && owners[0] === issue.viewer.id ? [{ login: issue.viewer.login }] : [],
+  };
   // Refresh provenance only after the remote write, so a failed write can be retried with the same file (#78).
   yield* files.writeFile(originBytes, `${bodyDigest(body)}\n`, 0o600);
   yield* files.chmod(originBytes, 0o600);
@@ -571,7 +685,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
   // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
-    const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+    const grant = yield* readGrantState(owned, parsed.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
@@ -580,25 +694,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
-  // With more than one live delegation line, `show` reads no grant. The advice names the one line that a valid
-  // trusted grant event would put in force alone, or tells the user to remove the lines when no line has one.
+  // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
-    let kept: { readonly line: string; readonly id: string } | undefined;
-    for (const line of delegationLines) {
-      const id = /^grant: in force \([a-z-]+\) by comment (\d+)$/.exec(
-        (yield* readGrantState(issue, line)).line,
-      )?.[1];
-      if (id !== undefined) {
-        kept = { line, id };
-        break;
-      }
-    }
-    extra.push(
-      kept
-        ? `the Goal has ${delegationLines.length} live delegation lines; keep only the line that matches the grant event comment ${kept.id}, "${kept.line}", and remove the others`
-        : `the Goal has ${delegationLines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`,
-    );
+    const { nameWithOwner } = yield* currentRepository();
+    extra.push(delegationLinesAdvice(yield* resolveGrant(owned, nameWithOwner), delegationLines));
   }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(

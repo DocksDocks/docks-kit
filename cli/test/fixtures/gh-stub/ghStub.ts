@@ -726,8 +726,11 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
     (nodes: ReadonlyArray<GqlValue>) =>
     (selection: FieldSelection): GqlValue =>
       graphqlPage(nodes, selection, variables, PAGE_ARGUMENTS);
-  const actors = (issue.assignees ?? []).map(
+  const users = (issue.assignees ?? []).map(
     (login): GqlObject => ({ __typename: "User", id: userNodeId(login), login }),
+  );
+  const bots = (issue.botAssignees ?? []).map(
+    (login): GqlObject => ({ __typename: "Bot", id: `BOT_${login}`, login }),
   );
   return {
     __typename: "Issue",
@@ -741,8 +744,8 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
     labels: page(labels(issue.labels)),
-    assignees: page(actors),
-    assignedActors: page(actors),
+    assignees: page(users),
+    assignedActors: page([...users, ...bots]),
     comments: page((issue.comments ?? []).map((comment) => commentJson(comment, issue))),
     subIssues: (selection) =>
       page((issue.subIssues ?? []).map((number) => issueObject(issueByNumber(number), variables)))(

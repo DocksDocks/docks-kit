@@ -21,7 +21,7 @@ import {
   FIXER_SETTING,
   FULL_BLOCK,
   gitIn,
-  isolateGit,
+  isolatedGitEnv,
   judgeAll,
   judgeLoop,
   KIT_CONTRACT,
@@ -107,7 +107,7 @@ function camelCaseVariant(repo, tag) {
     '\n---\n',
     '\nautoloadSkills: plan-reviewer\nthinkingLevel: low\n---\n',
   );
-  const env = { ...process.env, GIT_INDEX_FILE: path.join(repo, '.git', 'camel-case-index') };
+  const env = { ...isolatedGitEnv(), GIT_INDEX_FILE: path.join(repo, '.git', 'camel-case-index') };
   const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
   const git = (args, input) => {
     const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8', env, input });
@@ -474,7 +474,6 @@ test('report --reference compares every arm column with the named folder, and re
   assert.deepEqual(compared(), named);
 });
 test('a case with show_benchmark gets the benchmark skill folder without its cases folder in the snapshot', () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const ws = path.join(root, 'ws');
@@ -671,6 +670,44 @@ test('agents refuses colliding plugin copies, bad variant options, and unusable 
   assert.equal(cli.status, 1, cli.stderr);
   assert.match(cli.stderr, /--contract-overlay names variants of --variants; give --variants too/);
   assert.deepEqual(treeState(root), state);
+});
+// Plan #340: omp 19.4.1 ends the frontmatter at the first line that starts with `---`, also with trailing spaces, and
+// gives the reviewer only the text after it. A reviewer skill path in that frontmatter is not in the body, so the
+// `agents --variants` command refuses the variant before it writes. The path is in quotes, so a path reader that also
+// read the frontmatter would see the whole path, also under a scratch folder whose path has a space.
+test('agents --variants refuses a variant whose reviewer skill path is only in frontmatter that a closing fence with trailing spaces ends (#316)', () => {
+  const fixture = variantRepo();
+  const { root, repo, project } = fixture;
+  const agentFile = `${KIT_ROOT}/agents/plan-reviewer.md`;
+  const agent = [
+    '---',
+    'name: plan-reviewer',
+    'description: Reviews plans.',
+    'autoload-skills: "skill://plan-reviewer/SKILL.md"',
+    '---  ',
+    '',
+    '# Plan Reviewer',
+    '',
+  ].join('\n');
+  put(repo, agentFile, agent);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'spaced closing fence');
+  gitIn(repo, 'tag', 'spaced-fence');
+  const message = `variant a: ${agentFile} at spaced-fence must name its reviewer skill as skill://plan-reviewer/SKILL.md, or at a ref before the native omp packages as ${LEGACY_PLUGIN_ROOT}/skills/[<folder>/]plan-reviewer/SKILL.md, and name no other plugin root`;
+  const script = copyScripts(repo);
+  // The file state: the folders next to the repository, the project, and the work tree of the repository, whose
+  // scripts copy links the CLI source.
+  const files = () => ({
+    folders: fs.readdirSync(root).sort(),
+    project: treeState(project),
+    repo: gitIn(repo, 'status', '--porcelain', '--untracked-files=all'),
+  });
+  const state = files();
+  const setup = ['--baseline-ref', 'v16', '--baseline-dir', path.join(root, 'baseline-plugin')];
+  const cli = agentsCommand(script, project, ...setup, '--variants', '16=v16,a=spaced-fence');
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.ok(cli.stderr.includes(message), cli.stderr);
+  assert.deepEqual(files(), state);
 });
 test('agents --variants takes an --out folder whose parent has a space and keeps the same-root check', () => {
   const fixture = variantRepo();
@@ -1172,7 +1209,6 @@ const diffChanges = (diff) =>
 // removes the contract; `restored`, which adds it back; and `kit`, which moves the plugin to KIT_ROOT. The working tree
 // adds rule 9.
 function historicalRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
@@ -1513,7 +1549,6 @@ test('report refuses a missing, empty, or unknown --reference and a bad margin, 
 test('show_benchmark keeps the benchmark changes outside cases/ in the diffs of code cases and their loops', {
   timeout: 60_000,
 }, () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const ws = path.join(root, 'ws');

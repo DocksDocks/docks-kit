@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { normalizePlan } from "../../../src/plan/records";
+import { liveDelegationLines, normalizePlan, parsePlan } from "../../../src/plan/records";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   body,
@@ -338,5 +338,21 @@ describe("plan records", () => {
       "step probe_api Effect probe needs an in-session ask before it runs.",
       "step deploy_fix Effect deploy needs an in-session ask before it runs.",
     ]);
+  });
+
+  it("a line whose leading spaces and tabs reach column 4 is indented code, not a live Goal line or a table (#313)", () => {
+    const ultra = "Ultra-yolo: the user delegated every decision to the agent, the merge included.";
+    for (const indent of ["  \t", " \t", "   \t", "\t"])
+      expect(
+        liveDelegationLines(`Fix the parser.\n\n${indent}${ultra}`),
+        JSON.stringify(indent),
+      ).toStrictEqual([]);
+    expect(liveDelegationLines(`Fix the parser.\n\n   ${ultra}`)).toStrictEqual([ultra]);
+    const steps = body().split("\n## Steps\n\n")[1].split("\n\n")[0];
+    const indented = steps
+      .split("\n")
+      .map((line) => `  \t${line}`)
+      .join("\n");
+    expect(parsePlan(body().replace(steps, indented)).steps).toStrictEqual([]);
   });
 });

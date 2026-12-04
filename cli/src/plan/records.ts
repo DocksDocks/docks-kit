@@ -251,7 +251,7 @@ function table(text: string, header: string): Table {
   const lines = text.split("\n");
   const scan = blankFencedRegions(text)
     .split("\n")
-    .map((line) => (/^(?: {4}|\t)/.test(line) ? "" : line));
+    .map((line) => (indentedCodeLine(line) ? "" : line));
   const cells = (line: string): Array<string> => splitCells(line.trim()).map((cell) => cell.trim());
   const headerKey = cells(header).map(token).join("|");
   const start = scan.findIndex((line) => cells(line).map(token).join("|") === headerKey);
@@ -480,13 +480,31 @@ export function adviceLines(
   return [...result.advice, ...extra];
 }
 
-// The trimmed live lines of Goal text with their indexes: a fenced or indented code line is example text.
+/**
+ * Whether the leading spaces and tabs of `line` reach column 4, where a tab moves to the next multiple of 4, as
+ * CommonMark counts tab stops. The plan readers skip each such line as example text. The rule does not classify
+ * Markdown blocks and is stricter than CommonMark: it also skips such a line right after a paragraph line, which
+ * CommonMark reads as paragraph text.
+ */
+export function indentedCodeLine(line: string): boolean {
+  let column = 0;
+  for (const char of line) {
+    if (char === " ") column += 1;
+    else if (char === "\t") column += 4 - (column % 4);
+    else return false;
+    if (column >= 4) return true;
+  }
+  return false;
+}
+
+// The trimmed live lines of Goal text with their indexes: a fenced line or a line that indentedCodeLine skips is
+// example text.
 export const liveGoalLines = (
   goal: string,
 ): Array<{ readonly index: number; readonly text: string }> =>
   blankFencedRegions(goal)
     .split("\n")
-    .flatMap((line, index) => (/^(?: {4}|\t)/.test(line) ? [] : [{ index, text: line.trim() }]));
+    .flatMap((line, index) => (indentedCodeLine(line) ? [] : [{ index, text: line.trim() }]));
 // The live delegation lines of Goal text: the fixed yolo and ultra-yolo lines and the `Delegated:` lines.
 export const liveDelegationLines = (goal: string): Array<string> =>
   liveGoalLines(goal).flatMap(({ text }) => (isDelegationLine(text) ? [text] : []));
