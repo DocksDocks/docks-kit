@@ -19,8 +19,11 @@ import {
   recordStart,
   RUN_MARKER,
   runBounded,
+  startBounded,
   scanRun,
   stopLeader,
+  stopProblem,
+  stoppedUnitProblem,
   sweepRun,
   utf8Decoder,
 } from "../../../.agents/skills/verify/scripts/processSweep.ts";
@@ -408,9 +411,19 @@ describe("process sweep of the omp qualification gate", () => {
         },
       ],
     };
-    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({ ids: [ids.live], daemon: true });
+    const units = [
+      { id: ids.live, state: "ready", hold: "leases" },
+      { id: ids.ended, state: "exited", hold: "leases" },
+      { id: ids.kept, state: "ready", hold: "detached" },
+    ];
+    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({
+      ids: [ids.live],
+      units,
+      daemon: true,
+    });
     expect(daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [] }))).toEqual({
       ids: [],
+      units: [],
       daemon: false,
     });
     expect(daemonUnitsToStop("not json")).toHaveProperty("failure");
@@ -437,6 +450,40 @@ describe("process sweep of the omp qualification gate", () => {
       expect(
         daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [{ units: [unit] }] })),
       ).toEqual({ failure: expect.stringContaining(problem) });
+    // The pinned `omp ps stop <id>` takes a unit with that key or label when the id is gone, so each stop is checked
+    // twice. Its JSON output must report the listed unit in an ended state: a stub stop that stopped the detached unit
+    // by name reports that unit instead. Then a second listing: the stop of the listed unit passes, also when the
+    // daemon dropped the settled unit from its list. A stub stop that stopped the detached unit by name, beside the
+    // listed unit or in its place, fails, and so does one that stopped a unit that the first listing did not name.
+    const report = (unit: Readonly<Record<string, string>>): string =>
+      JSON.stringify(unit, null, 2);
+    expect(stoppedUnitProblem(report({ id: ids.live, state: "exited" }), ids.live)).toBeUndefined();
+    for (const [output, problem] of [
+      [report({ id: ids.kept, state: "exited" }), `reported the unit ${ids.kept}`],
+      [report({ id: ids.live, state: "ready" }), "reported the state ready"],
+      ["Stopped predict", "printed no unit"],
+    ] as const)
+      expect(stoppedUnitProblem(output, ids.live)).toContain(problem);
+    const stoppedLive = { id: ids.live, state: "exited", hold: "leases" };
+    const fresh = "3e1a4f5b-7a8d-4e9f-9a0b-2c3d4e5f6a7b";
+    expect(stopProblem(units, [stoppedLive, units[1]!, units[2]!], ids.live)).toBeUndefined();
+    expect(stopProblem(units, [units[1]!, units[2]!], ids.live)).toBeUndefined();
+    for (const [after, problem] of [
+      [[units[0]!, units[1]!, { ...units[2]!, state: "exited" }], "ready, not ended"],
+      [
+        [stoppedLive, units[1]!, { ...units[2]!, state: "exited" }],
+        `the unit ${ids.kept}, detached`,
+      ],
+      [
+        [stoppedLive, units[1]!],
+        `the unit ${ids.kept}, detached and ready in the first listing, is not listed`,
+      ],
+      [
+        [stoppedLive, units[1]!, units[2]!, { id: fresh, state: "stopping", hold: "leases" }],
+        `the unit ${fresh}, which the first listing did not name`,
+      ],
+    ] as const)
+      expect(stopProblem(units, after, ids.live)).toContain(problem);
   });
 
   it.skipIf(!POSIX)("stopLeader sends nothing when the start time differs", async () => {
@@ -497,72 +544,129 @@ describe("process sweep of the omp qualification gate", () => {
     expect(alive(leader.pid)).toBe(true);
   });
 
-  it.skipIf(!POSIX)("runBounded runs the identity check before it stops a late call", async () => {
-    const dir = folder();
-    const calls = join(dir, "calls.log");
-    const pids = join(dir, "pids.log");
-    // Each program records its id and ends at the release, which the teardown makes, even when no stop reaches it.
-    const release = releaseAfterTest(dir, () =>
-      existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
-    );
-    const program = [
-      "-e",
-      `require("node:fs").appendFileSync(process.env.VPS_PIDS, process.pid + "\\n"); ${RELEASE_EXIT}`,
-    ];
-    const env = holderEnv({ VPS_PIDS: pids, VPS_RELEASE: release });
-    const identity = script(
-      dir,
-      "ps",
-      [`echo "$*" >> ${shellQuote(calls)}`, 'echo "$PPID Thu Dec  3 10:00:00 2026"'].join("\n"),
-    );
-    const late = await runBounded({
-      program: BUN_RUNTIME,
-      argv: program,
-      env,
-      deadline: Date.now() + 3_500,
-      reserveMs: 2_000,
-      maxBytes: 1_024,
-      stop: "leader",
-      platform: "darwin",
-      identityProgram: identity,
-    });
-    expect(late.ok).toBe(false);
-    if (late.ok) return;
-    expect(late.failure).toMatch(/^timed out/);
-    expect(late.failure).toContain("SIGKILL");
-    const logged = readFileSync(calls, "utf8").split("\n").filter(Boolean);
-    expect(logged).toHaveLength(2);
-    for (const call of logged) expect(call).toMatch(/^-o ppid=,lstart= -p \d+$/);
-    expect(alive(Number(logged[0]!.split(" ").pop()))).toBe(false);
+  it.skipIf(!POSIX)(
+    "runBounded runs the identity check before it stops a late call",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const dir = folder();
+      const calls = join(dir, "calls.log");
+      const pids = join(dir, "pids.log");
+      // Each program records its id and ends at the release, which the teardown makes, even when no stop reaches it.
+      const release = releaseAfterTest(dir, () =>
+        existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
+      );
+      const program = [
+        "-e",
+        `require("node:fs").appendFileSync(process.env.VPS_PIDS, process.pid + "\\n"); ${RELEASE_EXIT}`,
+      ];
+      const env = holderEnv({ VPS_PIDS: pids, VPS_RELEASE: release });
+      const identity = script(
+        dir,
+        "ps",
+        [`echo "$*" >> ${shellQuote(calls)}`, 'echo "$PPID Thu Dec  3 10:00:00 2026"'].join("\n"),
+      );
+      const late = await runBounded({
+        program: BUN_RUNTIME,
+        argv: program,
+        env,
+        deadline: Date.now() + 3_500,
+        reserveMs: 2_000,
+        maxBytes: 1_024,
+        stop: "leader",
+        platform: "darwin",
+        identityProgram: identity,
+      });
+      expect(late.ok).toBe(false);
+      if (late.ok) return;
+      expect(late.failure).toMatch(/^timed out/);
+      expect(late.failure).toContain("SIGKILL");
+      const logged = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(logged).toHaveLength(2);
+      for (const call of logged) expect(call).toMatch(/^-o ppid=,lstart= -p \d+$/);
+      expect(alive(Number(logged[0]!.split(" ").pop()))).toBe(false);
 
-    // A second identity program answers at the spawn and then sleeps past the end of the identity read.
-    const count = join(dir, "count");
-    const slow = script(
-      dir,
-      "slow-ps",
-      [
-        `if [ -f ${shellQuote(count)} ]; then exec sleep 4; fi`,
-        `: > ${shellQuote(count)}`,
-        'echo "$PPID Thu Dec  3 10:00:00 2026"',
-      ].join("\n"),
-    );
-    const unverified = await runBounded({
-      program: BUN_RUNTIME,
-      argv: program,
-      env,
-      deadline: Date.now() + 3_500,
-      reserveMs: 2_000,
-      maxBytes: 1_024,
-      stop: "leader",
-      platform: "darwin",
-      identityProgram: slow,
-    });
-    const child = Number(readFileSync(pids, "utf8").trim().split("\n").pop());
-    expect(unverified.ok).toBe(false);
-    if (unverified.ok) return;
-    expect(unverified.failure).toContain("stop not verified");
-    expect(alive(child)).toBe(true);
-  });
+      // A second identity program answers at the spawn and then sleeps past the end of the identity read.
+      const count = join(dir, "count");
+      const slow = script(
+        dir,
+        "slow-ps",
+        [
+          `if [ -f ${shellQuote(count)} ]; then exec sleep 4; fi`,
+          `: > ${shellQuote(count)}`,
+          'echo "$PPID Thu Dec  3 10:00:00 2026"',
+        ].join("\n"),
+      );
+      const unverified = await runBounded({
+        program: BUN_RUNTIME,
+        argv: program,
+        env,
+        deadline: Date.now() + 3_500,
+        reserveMs: 2_000,
+        maxBytes: 1_024,
+        stop: "leader",
+        platform: "darwin",
+        identityProgram: slow,
+      });
+      const child = Number(readFileSync(pids, "utf8").trim().split("\n").pop());
+      expect(unverified.ok).toBe(false);
+      if (unverified.ok) return;
+      expect(unverified.failure).toContain("stop not verified");
+      expect(alive(child)).toBe(true);
+
+      // A third identity program answers at the spawn; its second call, the check before the stop, marks its start and
+      // then waits for the release. Once that query runs, the caller lowers the deadline of the call: the query must see
+      // the lowered deadline and end, so the call settles long before its first deadline, sends no signal, and has no
+      // proof of an empty group.
+      const hungCount = join(dir, "hung-count");
+      const hungStarted = join(dir, "hung-started");
+      const hung = script(
+        dir,
+        "hung-ps",
+        [
+          `if [ -f ${shellQuote(hungCount)} ]; then`,
+          `  : > ${shellQuote(hungStarted)}`,
+          `  while [ ! -f ${shellQuote(release)} ]; do sleep 0.05; done`,
+          "  exit 0",
+          "fi",
+          `: > ${shellQuote(hungCount)}`,
+          'echo "$PPID Thu Dec  3 10:00:00 2026"',
+        ].join("\n"),
+      );
+      const firstDeadline = Date.now() + 20_000;
+      const lowered = startBounded({
+        program: BUN_RUNTIME,
+        argv: program,
+        env,
+        deadline: firstDeadline,
+        reserveMs: 18_500,
+        maxBytes: 1_024,
+        stop: "leader",
+        platform: "darwin",
+        identityProgram: hung,
+      });
+      // The query is another process that marks its start in a file, so no event of this process reports it.
+      const until = Date.now() + READY_MS;
+      while (!existsSync(hungStarted) && Date.now() < until) {
+        const pause = Promise.withResolvers<void>();
+        setTimeout(pause.resolve, 50);
+        await pause.promise;
+      }
+      expect(existsSync(hungStarted)).toBe(true);
+      const loweredAt = Date.now();
+      lowered.abort(loweredAt + 600);
+      const result = await lowered.settled;
+      const settledAt = Date.now();
+      const hungChild = Number(readFileSync(pids, "utf8").trim().split("\n").pop());
+      expect(settledAt - loweredAt).toBeLessThan(3_000);
+      expect(settledAt).toBeLessThan(firstDeadline - 10_000);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failure).toContain("stop not verified");
+      expect(result.failure).toContain("the runner sent no signal");
+      expect(result.groupEmpty).toBe(false);
+      expect(alive(hungChild)).toBe(true);
+    },
+  );
 
   it.skipIf(!POSIX)("runBounded fails an output over its limit", async () => {
     const result = await runBounded({

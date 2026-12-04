@@ -827,12 +827,19 @@ export async function sweepRun(
   }
 }
 
+/** One unit of an `omp ps list --all --json` listing: its id, its state, and its hold policy. */
+export interface DaemonUnit {
+  readonly id: string;
+  readonly state: string;
+  readonly hold: string;
+}
+
 /**
- * The units of the omp worker daemon that `<omp> ps stop` must stop, and whether the listing names a daemon; or
- * why the listing cannot be read.
+ * The units of the omp worker daemon that `<omp> ps stop` must stop (`ids`), every unit of the listing (`units`), and
+ * whether the listing names a daemon; or why the listing cannot be read.
  */
 export type DaemonUnits =
-  | { readonly ids: string[]; readonly daemon: boolean }
+  | { readonly ids: string[]; readonly units: DaemonUnit[]; readonly daemon: boolean }
   | { readonly failure: string };
 
 /**
@@ -844,8 +851,11 @@ const ENDED_UNIT_STATES = ["exited", "failed"];
 /** The hold policies of the pinned omp (`UnitPolicy.hold`); a `detached` unit does not keep the daemon alive. */
 const UNIT_HOLDS = ["leases", "persist", "detached"];
 /**
- * The id of a unit as the pinned daemon issues it (`crypto.randomUUID()` in `src/daemon/units.ts`). `omp ps stop`
- * looks a target up by id, key, or label, so only an id of this form makes the stop target the exact unit.
+ * The id of a unit as the pinned daemon issues it (`crypto.randomUUID()` in `src/daemon/units.ts`). The pinned
+ * `omp ps stop <name>` has no exact-id form: it lists the units again and takes the unit with that id, else the one
+ * unit with that key or label (`resolveUnit` in `src/cli/ps-data.ts`). So the cleanup stops only by an id of this
+ * form, reads the unit that the stop reports (`stoppedUnitProblem`), and checks each stop against a new listing
+ * (`stopProblem`).
  */
 const UNIT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The unit id form in any letter case, which the key or the label of a unit must not have. */
@@ -864,6 +874,7 @@ export function daemonUnitsToStop(listJson: string): DaemonUnits {
   if (!isObject(value) || !Array.isArray(value["reports"]))
     return { failure: "omp ps list printed no reports list" };
   const ids: string[] = [];
+  const units: DaemonUnit[] = [];
   for (const report of value["reports"]) {
     if (!isObject(report) || !Array.isArray(report["units"]))
       return { failure: "omp ps list printed a report without a units list" };
@@ -885,10 +896,58 @@ export function daemonUnitsToStop(listJson: string): DaemonUnits {
       const hold = policy !== undefined && isObject(policy) ? policy["hold"] : undefined;
       if (typeof hold !== "string" || !UNIT_HOLDS.includes(hold))
         return { failure: `omp ps list printed the unit ${id} with no known hold policy` };
+      if (!units.some((each) => each.id === id)) units.push({ id, state, hold });
       if (ENDED_UNIT_STATES.includes(state) || hold === "detached") continue;
       if (!ids.includes(id)) ids.push(id);
     }
   }
   const daemon = value["daemon"];
-  return { ids, daemon: daemon !== null && daemon !== undefined };
+  return { ids, units, daemon: daemon !== null && daemon !== undefined };
+}
+
+/**
+ * The problem of the output of `omp ps stop <stopped> --json`, or undefined. The pinned command prints the unit that
+ * the daemon stopped (`printUnitResult` in `src/cli/ps-cli.ts`), so a stop that resolved its target by key or label
+ * shows another id: the output must be one unit with the id `stopped` in an ended state.
+ */
+export function stoppedUnitProblem(stopJson: string, stopped: string): string | undefined {
+  const unit = parseJson(stopJson);
+  if (unit === undefined || !isObject(unit))
+    return `omp ps stop ${stopped} --json printed no unit`;
+  if (unit["id"] !== stopped)
+    return `omp ps stop ${stopped} --json reported the unit ${String(unit["id"])}, not ${stopped}`;
+  const state = unit["state"];
+  if (typeof state !== "string" || !ENDED_UNIT_STATES.includes(state))
+    return `omp ps stop ${stopped} --json reported the state ${String(state)}, not an ended state`;
+  return undefined;
+}
+
+/**
+ * The problem of the listing `after`, read right after `omp ps stop <stopped>`, against the first listing `before`
+ * of the cleanup, or undefined. As the pinned stop can resolve its target by key or label, the cleanup proves after
+ * the fact which unit it stopped: `stopped` must be ended or no longer listed (the pinned daemon drops a module
+ * unit, such as `predict`, from its list once it settles: `#settleModule` in `src/daemon/units.ts`); each unit that
+ * was `detached` or ended in `before` must be listed with the same state; and no unit that `before` did not list may
+ * be stopping or ended. Any difference fails the daemon cleanup, which keeps both folders.
+ */
+export function stopProblem(
+  before: readonly DaemonUnit[],
+  after: readonly DaemonUnit[],
+  stopped: string,
+): string | undefined {
+  const now = new Map(after.map((unit) => [unit.id, unit]));
+  const target = now.get(stopped);
+  if (target !== undefined && !ENDED_UNIT_STATES.includes(target.state))
+    return `after omp ps stop ${stopped}, the unit is ${target.state}, not ended`;
+  for (const unit of before) {
+    if (unit.hold !== "detached" && !ENDED_UNIT_STATES.includes(unit.state)) continue;
+    const later = now.get(unit.id);
+    if (later?.state !== unit.state)
+      return `after omp ps stop ${stopped}, the unit ${unit.id}, ${unit.hold === "detached" ? "detached" : "ended"} and ${unit.state} in the first listing, is ${later?.state ?? "not listed"}`;
+  }
+  const listed = new Set(before.map((unit) => unit.id));
+  for (const unit of after)
+    if (!listed.has(unit.id) && (ENDED_UNIT_STATES.includes(unit.state) || unit.state === "stopping"))
+      return `after omp ps stop ${stopped}, the unit ${unit.id}, which the first listing did not name, is ${unit.state}`;
+  return undefined;
 }

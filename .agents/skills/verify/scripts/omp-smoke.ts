@@ -78,6 +78,7 @@ import {
   awaitGroupEmpty,
   groupEmptyNow,
   type BoundedResult,
+  type DaemonUnits,
   daemonUnitsToStop,
   type Leader,
   LEADER_RESERVE_MS,
@@ -88,6 +89,8 @@ import {
   runBounded,
   startBounded,
   stopLeader,
+  stopProblem,
+  stoppedUnitProblem,
   sweepRun,
 } from "./processSweep.ts";
 import { pathState, sameFolder } from "./smokeFolders.ts";
@@ -479,10 +482,13 @@ type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { rea
 
 /**
  * Stops the units that keep the omp worker daemon alive, for each HOME of the omp processes of the run:
- * `omp ps list --all --json`, decoded once (`daemonUnitsToStop`), then `omp ps stop <unit>` for each unit to stop,
- * each through `runBounded` until `deadline`. The daemon then exits by itself after its idle time. The calls run
- * also after a signal, as they start no omp session. A call that fails, times out, or leaves a process in its group
- * is a failure, which keeps both folders.
+ * `omp ps list --all --json`, decoded once (`daemonUnitsToStop`), then `omp ps stop <unit> --json` for each unit to
+ * stop, each through `runBounded` until `deadline`. The pinned `omp ps stop` can resolve its target by key or label,
+ * so the cleanup proves which unit each stop reached: the stop must report that unit id in an ended state
+ * (`stoppedUnitProblem`), and a new listing must show no detached or ended unit that changed and no new unit that
+ * stopped (`stopProblem`). The daemon then exits by itself after its idle time. The calls run also after a signal,
+ * as they start no omp session. A call that fails, times out, or leaves a process in its group is a failure, which
+ * keeps both folders.
  */
 async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
   let stopped = 0;
@@ -499,22 +505,31 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
         maxBytes: CLEANUP_MAX_BYTES,
         stop: "leader",
       });
-    const listed = await call(["ps", "list", "--all", "--json"]);
-    if (!listed.ok) return { failure: `omp ps list ${listed.failure}` };
-    if (listed.code !== 0)
-      return {
-        failure: `omp ps list exited ${String(listed.code ?? listed.signal)}: ${short(listed.stderr || listed.stdout)}`,
-      };
-    const units = daemonUnitsToStop(listed.stdout);
+    const list = async (): Promise<DaemonUnits> => {
+      const listed = await call(["ps", "list", "--all", "--json"]);
+      if (!listed.ok) return { failure: `omp ps list ${listed.failure}` };
+      if (listed.code !== 0)
+        return {
+          failure: `omp ps list exited ${String(listed.code ?? listed.signal)}: ${short(listed.stderr || listed.stdout)}`,
+        };
+      return daemonUnitsToStop(listed.stdout);
+    };
+    const units = await list();
     if ("failure" in units) return units;
     if (units.daemon) daemon = true;
     for (const id of units.ids) {
-      const stop = await call(["ps", "stop", id]);
+      const stop = await call(["ps", "stop", id, "--json"]);
       if (!stop.ok) return { failure: `omp ps stop ${id} ${stop.failure}` };
       if (stop.code !== 0)
         return {
           failure: `omp ps stop ${id} exited ${String(stop.code ?? stop.signal)}: ${short(stop.stderr || stop.stdout)}`,
         };
+      const reported = stoppedUnitProblem(stop.stdout, id);
+      if (reported !== undefined) return { failure: reported };
+      const after = await list();
+      if ("failure" in after) return { failure: `after omp ps stop ${id}: ${after.failure}` };
+      const problem = stopProblem(units.units, after.units, id);
+      if (problem !== undefined) return { failure: problem };
       stopped += 1;
     }
   }

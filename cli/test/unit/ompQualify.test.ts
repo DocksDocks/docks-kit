@@ -1741,7 +1741,17 @@ describe.skipIf(WINDOWS)(
     it("makes the mode invalid when the V6 driver reports a partial removal", () => {
       const records = join(root, "partial-driver-records.txt");
       const scratches = (): string[] => driverRecords(records).map((record) => record.scratch);
+      const snapshotFolder = (run: Run): string | undefined => {
+        const details = check(run, "smoke")["details"];
+        const snapshot =
+          details !== undefined && isObject(details) ? details["snapshot"] : undefined;
+        const folder =
+          snapshot !== undefined && isObject(snapshot) ? snapshot["folder"] : undefined;
+        return typeof folder === "string" ? folder : undefined;
+      };
       removeAfterTest(scratches);
+      // The load mode exits 143, as a driver does after its signal cleanup, without an outer timeout; the other modes
+      // exit 3. Neither status attests a complete cleanup, so the gate keeps the plugin snapshot.
       const copy = smokeCopy(
         { deadline: "60_000" },
         stubDriver(records, [
@@ -1749,22 +1759,31 @@ describe.skipIf(WINDOWS)(
           'spawnSync(`${values.repo}/docks-kit`, ["scratch", "remove", registry]);',
           "console.log(`cleanup: removed ${registry}`);",
           "console.log(`cleanup: unconfirmed ${scratch}: timed out`);",
-          "process.exit(3);",
+          'process.exit(mode === "load" ? 143 : 3);',
         ]),
       );
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
       });
+      const kept = snapshotFolder(run);
+      removeAfterTest(() => (kept === undefined ? [] : [kept]));
       expectSummary(run, "INVALID smoke", 1);
       expect(
         smokeModes(run)
           .slice(0, 3)
           .map((mode) => [mode["status"], mode["exit"]]),
       ).toEqual([
-        ["invalid", 3],
+        ["invalid", 143],
         ["invalid", 3],
         ["invalid", 3],
       ]);
+      expect(check(run, "smoke")["reason"]).toBe(
+        `could not release the plugin snapshot folder ${String(kept)}`,
+      );
+      expect(JSON.stringify(check(run, "smoke")["details"])).toContain(
+        "the driver of the load mode ended with 143, which does not attest a complete cleanup",
+      );
+      expect(kept !== undefined && existsSync(join(kept, "plugin", "package.json"))).toBe(true);
       expect(scratches()).toHaveLength(3);
       expect([...presentLines(run)].sort()).toEqual(
         scratches()
