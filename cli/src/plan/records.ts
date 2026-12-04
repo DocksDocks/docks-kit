@@ -563,20 +563,34 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
-// The Steps section with the Status cell of each table row left out, so that a step status edit is no change. The
-// section is read as the disposition gate reads it (`parseRawPlan`).
+// The offsets of the cell delimiters of a table row: each `|` that no odd run of backslashes escapes, as `splitCells`
+// reads them.
+function delimiterOffsets(row: string): Array<number> {
+  const offsets: Array<number> = [];
+  let backslashes = 0;
+  for (let index = 0; index < row.length; index += 1) {
+    if (row[index] === "|" && backslashes % 2 === 0) offsets.push(index);
+    backslashes = row[index] === "\\" ? backslashes + 1 : 0;
+  }
+  return offsets;
+}
+
+// The Steps section as written, with only the text of the Status cell of each eight-cell table row left out, so that a
+// step status edit is no change while every other character, the header and the delimiter row included, still counts.
+// The section is read as the disposition gate reads it (`parseRawPlan`).
 function stepsWithoutStatus(plan: ParsedPlan): string {
   const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
   if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
-  // The Status cell stays as an empty cell, so a row that lost the cell still differs.
-  const rows = parsed.rows.map((row) =>
-    row.length === 8 ? row.map((cell, index) => (index === 6 ? "" : cell)) : row,
-  );
-  return [
-    ...parsed.lines.slice(0, parsed.start),
-    JSON.stringify(rows),
-    ...parsed.lines.slice(parsed.end),
-  ].join("\n");
+  const first = parsed.end - parsed.rows.length;
+  return parsed.lines
+    .map((line, index) => {
+      if (index < first || index >= parsed.end || parsed.rows[index - first].length !== 8)
+        return line;
+      // A row line starts with `|` after its indent, so the Status cell, the seventh, ends at delimiter 7.
+      const offsets = delimiterOffsets(line);
+      return `${line.slice(0, offsets[6] + 1)}${line.slice(offsets[7])}`;
+    })
+    .join("\n");
 }
 
 /**

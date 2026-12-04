@@ -110,7 +110,7 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 // A line that can open a raw HTML block in GFM: `<` at the first four columns, then a tag name, `/`, `!`, or `?`.
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
-export function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
+function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
   let open: { readonly char: string; readonly length: number } | undefined;
   return rawLines.map((line) => {
     if (open !== undefined) {
@@ -241,11 +241,11 @@ const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
 const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
 const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
-// An ATX heading line at column 0 (GFM): one to six `#`, then a space or the line end.
-const ATX_HEADING = /^#{1,6}(?: |$)/;
+// An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
+const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 
 /** The non-blank lines of a record comment, whose every non-blank line is a field; undefined for another comment. */
-export function recordLines(body: string): Array<string> | undefined {
+function recordLines(body: string): Array<string> | undefined {
   const lines = textLines(body).filter((line) => !isBlank(line));
   return lines.length > 0 && lines.every((line) => FIELDS.some((pattern) => pattern.test(line)))
     ? lines
@@ -279,9 +279,13 @@ export function evidenceLines(
 export function unsafeMarkup(text: string): number | undefined {
   const lines = textLines(text);
   const fenced = fencedLines(lines);
+  // An indented backtick run whose line holds another backtick is an inline code span, not a fence (GFM).
+  const indentedFence = (line: string): boolean => {
+    const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
+  };
   const index = lines.findIndex(
-    (line, position) =>
-      !fenced[position] && (/^ {0,3}</.test(line) || /^ {1,3}(?:`{3,}|~{3,})/.test(line)),
+    (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
   return index < 0 ? undefined : index + 1;
 }

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "78acc226a55e48b99df055f8e8b7fdd1f0d7a30d69f5458563f1629240ab2294"
+  content_hash: "f4c89975c9b31d9d3f5792e94298b28ea000bb71b443ec23ff74ce776bb7f68c"
 ---
 
 # Plan Manager
@@ -113,7 +113,12 @@ Never implement a repaired plan that has not passed review.
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
 Do not create a branch or implement without a new instruction.
 
-Done when: `show <n>` reports `plan=pass`.
+Done when: `show <n>` reports `plan=pass`. For a gated plan (the contract's
+Disposition gate), plan review is done, also on a resume, only once the round
+comment holds its `Reviewed export:` receipt, the pass response holds its
+`Plan pass:` line, and the record comment follows that response. On a resume
+with `plan=pass`, post a missing pass response line or record comment of that
+round; a round comment without its receipt needs a new plan-review round.
 
 ### 5. Implement
 

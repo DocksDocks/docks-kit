@@ -219,9 +219,13 @@ Run this review loop for plan review and for code review:
 2. Post the blocks that the round returned unchanged in one issue comment. Put
    the lens blocks of a panel round in the lens order of Code-review rounds.
    From round 2, put the manager response to the previous round after the
-   blocks. Never store a review in the body. Run the comment check below
+   blocks. For a gated plan (Disposition gate), put the `Reviewed export:`
+   receipt of the round after the blocks and a blank line, before that
+   response. Never store a review in the body. Run the comment check below
    right before the post.
-3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
+3. Run `show <n>` and read the verdict. A plan pass ends the loop; for a
+   gated plan, only once the pass response holds its `Plan pass:` line and its
+   record comment follows, as Disposition gate says. A code
    pass ends the loop only when it lands, as Code pass says; otherwise
    continue with item 4.
 4. Otherwise, in plan review, first apply the practices Split by area
@@ -630,7 +634,7 @@ pass response:
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 needs docks-kit 0.33.0 or later. The dispositions command needs docks-kit
-0.33.9 or later. `<n>` is an issue number, optionally
+0.33.14 or later. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
@@ -1078,10 +1082,10 @@ code pass says. A reopened rejection needs a fix and a new code round.
 The landing description of every plan ends with one closing footer:
 `Closes #<n>` on its own line. For a gated plan, the footer goes on after
 it. Write one `Closes <identity>` line per identity of the `closes:` line,
-after `Closes #<n>`. Right before any merge of the
+after `Closes #<n>`. For a gated plan, right before any merge of the
 landing pull request, also a merge without the question, read on the verified
 host whether the verified pull request uses a merge queue and which issues it
-links:
+links; an ungated landing skips this read:
 
 `gh api graphql --hostname <verified host> -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}' -f owner=<owner> -f name=<repo> -F pr=<pr>`
 

@@ -291,7 +291,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   it(
     "lists each mapped row with its decoded command",
     () => {
-      const g = gate(planCliContext());
+      // The Acceptance rows come in another order than the Dispositions list names them, and the list follows
+      // Acceptance.
+      const g = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, { acceptance: [ROWS[1], ROWS[0], ROWS[2], gateRow(number)] }),
+      });
       const result = list(g);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
@@ -299,8 +304,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         [
           `dispositions: plan #1 head ${g.R} export ${g.S} code round 1`,
           "closes: docksdocks/fixture#41",
-          `row pass_a: touch ${SIDE_EFFECT}`,
           `row pass_b: ${PASS_B_COMMAND}`,
+          `row pass_a: touch ${SIDE_EFFECT}`,
           RUN_INSTRUCTION,
           `results for plan #1 head ${g.R} export ${g.S} code round 1`,
           "",
@@ -359,6 +364,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const crlfResult = results(crlf);
       passed(crlfResult);
       expect(crlfResult.stdout).toMatch(/^#41-2 fixed: pass_a, pass_b$/m);
+      // Rejection evidence is printed with its control characters escaped.
+      const evidence = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, { research: RESEARCH.replace("rejected: D3", "rejected: D3\x1b[2J") }),
+      });
+      const escaped = results(evidence);
+      passed(escaped);
+      expect(escaped.stdout).toMatch(/^#41\/extra rejected: D3\\x1b\[2J$/m);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -507,6 +520,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(noStatus),
         "the plan changed after its reviewed export in Steps; review those edits first",
       );
+      // A live edit that deletes the delimiter row of the Steps table is a change, not a status edit.
+      const noDelimiter = gate(planCliContext(), {
+        live: (text) => text.replace("|---:|---|---|---|---|---|---|---|\n", ""),
+      });
+      refused(
+        list(noDelimiter),
+        "the plan changed after its reviewed export in Steps; review those edits first",
+      );
       // A live body that is no plan refuses with the prefix of the helper.
       const unreadable = gate(planCliContext(), {
         live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
@@ -535,6 +556,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             .replace("\nNot run.\n", "\npass_a: exit 0; pass_b: exit 0.\n"),
       });
       passed(results(g));
+      // The live body is read only as the export is read: an inline triple-backtick span opens no fence, so the
+      // heading inside the fenced example below is example text.
+      const example = gate(planCliContext(), {
+        live: (text) =>
+          text.replace("\nNot run.\n", "\n```a``` is inline.\n\n```\n## Expected output\n```\n"),
+      });
+      passed(results(example));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -595,6 +623,32 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
       expect(nested.git("status", "--porcelain=v1"), "the configuration hides the change").toBe("");
       refused(list(withSubmodule), "the checkout has changes: sub");
+      // A path that the index marks assume-unchanged refuses, because git status does not check it.
+      const flagged = planCliContext();
+      writeFileSync(join(flagged.scratch, "tracked.txt"), "one\n");
+      flagged.git("add", "tracked.txt");
+      flagged.git("commit", "--quiet", "-m", "tracked");
+      const withFlag = gate(flagged);
+      flagged.git("update-index", "--assume-unchanged", "tracked.txt");
+      writeFileSync(join(flagged.scratch, "tracked.txt"), "two\n");
+      expect(flagged.git("status", "--porcelain=v1"), "the flag hides the change").toBe("");
+      refused(
+        list(withFlag),
+        "the index marks tracked.txt assume-unchanged or skip-worktree; clear the flag first",
+      );
+      // A replacement object for the reviewed head cannot make a change look clean.
+      const swapped = planCliContext();
+      writeFileSync(join(swapped.scratch, "tracked.txt"), "one\n");
+      swapped.git("add", "tracked.txt");
+      swapped.git("commit", "--quiet", "-m", "tracked");
+      const withReplacement = gate(swapped);
+      writeFileSync(join(swapped.scratch, "tracked.txt"), "two\n");
+      swapped.git("add", "tracked.txt");
+      const tree = swapped.git("write-tree");
+      const other = swapped.git("commit-tree", tree, "-p", withReplacement.R, "-m", "other");
+      swapped.git("replace", withReplacement.R, other);
+      expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
+      refused(list(withReplacement), "the checkout has changes: tracked.txt");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -713,7 +767,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(planCliContext(), {
         text: (number) =>
           planText(number, {
-            goal: "Fix the parser.\n\nResolves: Other/Repo#7",
+            goal: [
+              "Fix the parser.",
+              "",
+              "Resolves: Other/Repo#7",
+              "",
+              "> An example that closes nothing:",
+              ">",
+              "> ```text",
+              "> Closes #42",
+              "> ```",
+            ].join("\n"),
             research: [
               "### Finding inventory",
               "",
@@ -898,6 +962,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_a appears 2 times in Acceptance");
+      // A command with a control character refuses, so the list never shows a changed command.
+      const control = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [
+              "| pass_a | `touch x\x1b[2J` | Exit 0 |",
+              ROWS[1],
+              ROWS[2],
+              gateRow(number),
+            ],
+          }),
+      });
+      refused(list(control), "row pass_a holds a control character in its command");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1181,6 +1258,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\n<pre>\nNone.\n</pre>"),
       });
       refused(list(code), "code review round 1 holds markup that can hide an example: line 5");
+      // An indented inline span of three backticks is no fence, so it is no markup that can hide an example.
+      const inline = gate(planCliContext(), {
+        thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\n  ```a``` is inline."),
+      });
+      listed(list(inline));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1285,6 +1367,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: replaced(PLAN_RESPONSE, `#### Manager response to round 1\n${planPassLine()}`),
       });
       listed(list(g));
+      // A decision line directly after an ATX heading with a tab after its marks counts too.
+      const tab = gate(planCliContext(), {
+        thread: replaced(
+          PLAN_RESPONSE,
+          `#### Manager response to round 1\n\n####\tResult\n${planPassLine()}`,
+        ),
+      });
+      listed(list(tab));
     },
     SPAWN_TIMEOUT_MS,
   );

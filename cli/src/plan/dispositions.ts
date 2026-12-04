@@ -6,20 +6,20 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 
 import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
-import { currentRepository } from "./github";
+import { currentRepository, readSnapshot } from "./github";
 import { printLine, refuse } from "./output";
-import { readPlanIssue } from "./planRead";
 import {
   blankFencedRegions,
   closingReferences,
   codeSpans,
+  contractVersion,
   delegationLinesRemovedOnly,
+  parseIssueNumber,
   parseRawPlan,
   reviewedWorkChanges,
   token,
@@ -95,9 +95,10 @@ const DISPOSITION = new RegExp(
 const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
-// wrapper checks that the reviewed head, the export digest, and the code round are set, and the call reads the export
-// and writes the results in the review folder of the checkout. `launcher` is the installed `docks-kit`, the standard
-// form, or `CHECKOUT_LAUNCHER`, which only the checkout of docks-kit itself holds.
+// wrapper checks that the reviewed head, the export digest, and the code round are set. The call reads the export in
+// the review folder of the checkout and, with `--results`, the results file there, which the manager writes after
+// running the rows that `--list` printed. `launcher` is the installed `docks-kit`, the standard form, or
+// `CHECKOUT_LAUNCHER`, which only the checkout of docks-kit itself holds.
 const gateCommand = (number: number, launcher: string): string =>
   `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
 const CHECKOUT_LAUNCHER = "./docks-kit";
@@ -105,6 +106,35 @@ const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
 // can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
+// The blockquote markers that open a line of a quoted block (GFM).
+const QUOTE_PREFIX = /^(?: {0,3}>[ \t]?)+/;
+// The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
+// tree that the checkout check compares with.
+const GIT_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+
+/**
+ * `text` with each fenced block blanked, also a fence inside a blockquote or a list item: the quote markers of a line
+ * are left out, and a fence opens at any indent. A backtick fence whose info string holds a backtick does not open
+ * (GFM). The Goal closures come only from the text that is left.
+ */
+function blankContainerFences(text: string): string {
+  let fence: { readonly char: string; readonly length: number } | undefined;
+  return text
+    .split("\n")
+    .map((line) => {
+      const content = line.replace(QUOTE_PREFIX, "").trimStart();
+      const run = /^(`{3,}|~{3,})(.*)$/.exec(content);
+      if (fence !== undefined) {
+        if (run && run[1][0] === fence.char && run[1].length >= fence.length && !run[2].trim())
+          fence = undefined;
+        return "";
+      }
+      if (run === null || (run[1][0] === "`" && run[2].includes("`"))) return line;
+      fence = { char: run[1][0], length: run[1].length };
+      return "";
+    })
+    .join("\n");
+}
 
 // A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
 function escapeControls(text: string): string {
@@ -216,10 +246,7 @@ function gateClosures(
 ): { readonly closures: Array<string>; readonly launcher: string } {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
   const closures = [
-    ...closingReferences(
-      blankFencedRegions(exported.sections.get("Goal") ?? "", true),
-      nameWithOwner,
-    ),
+    ...closingReferences(blankContainerFences(exported.sections.get("Goal") ?? ""), nameWithOwner),
   ].filter((identity) => identity !== self);
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
@@ -443,7 +470,11 @@ function mappedRows(
     if (rows.length !== 1) refused(`row ${id} appears ${rows.length} times in Acceptance`);
     const command = cellCommand(rows[0][1] ?? "");
     if (gateLauncher(rows[0], number) !== undefined || command === undefined)
-      refused(`row ${id} holds no single code span`);
+      return refused(`row ${id} holds no single code span`);
+    // The manager runs the command as the export holds it, so the helper never prints a changed command: a command
+    // with a control character, which `escapeControls` would change, refuses.
+    if (escapeControls(command) !== command)
+      refused(`row ${id} holds a control character in its command`);
     const steps = exported.steps.filter((step) =>
       codeSpans(step.doneWhen).some((span) => spanText(span) === id),
     );
@@ -514,13 +545,17 @@ function readFile(file: string, bytes: string): Buffer {
   }
 }
 
-const runGit = Effect.fn("plan.dispositions.runGit")(function* (args: ReadonlyArray<string>) {
+const runGit = Effect.fn("plan.dispositions.runGit")(function* (
+  args: ReadonlyArray<string>,
+  encoding: "utf8" | "latin1" = "utf8",
+) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args);
+  const result = yield* processes.run("git", args, { env: GIT_ENV, encoding });
   if (result.error !== undefined || result.status !== 0) {
+    const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
     const detail =
       result.error?.message ??
-      result.stderr
+      stderr
         .split("\n")
         .filter((line) => line.trim() !== "")
         .at(-1) ??
@@ -532,28 +567,33 @@ const runGit = Effect.fn("plan.dispositions.runGit")(function* (args: ReadonlyAr
 
 /**
  * Whether the checkout is the one of docks-kit itself, which holds the launcher `./docks-kit`: its root holds a
- * `package.json` whose name is `docks-kit` and the launcher file `docks-kit`.
+ * `package.json` whose name is `docks-kit` and the launcher file `docks-kit`. The root is read as bytes, so a path
+ * that is not UTF-8 names the same folder.
  */
 const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () {
-  const root = (yield* runGit(["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+  const root = Buffer.from(
+    (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
+    "latin1",
+  );
+  const inRoot = (name: string): Buffer => Buffer.concat([root, Buffer.from(`/${name}`)]);
   return yield* Effect.sync(() => {
     try {
-      const manifest: unknown = JSON.parse(
-        fs.readFileSync(path.join(root, "package.json"), "utf8"),
-      );
-      return (
-        field(manifest, "name") === "docks-kit" &&
-        fs.lstatSync(path.join(root, "docks-kit")).isFile()
-      );
+      const manifest: unknown = JSON.parse(fs.readFileSync(inRoot("package.json"), "utf8"));
+      return field(manifest, "name") === "docks-kit" && fs.lstatSync(inRoot("docks-kit")).isFile();
     } catch {
       return false;
     }
   });
 });
 
+/** The first of `paths` and the count of the others, for a refusal. */
+const pathList = (paths: ReadonlyArray<string>): string =>
+  `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
+
 /**
  * The reviewed head is HEAD, and the checkout has no change, an untracked file and a change inside a submodule that
- * its configuration ignores included.
+ * its configuration ignores included. A path that the index marks assume-unchanged or skip-worktree refuses, because
+ * `git status` does not compare it with the reviewed tree.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
@@ -566,9 +606,15 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     // A rename or a copy names its source path in the next field.
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
-  if (paths.length > 0)
+  if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
+  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`.
+  const flagged = (yield* runGit(["ls-files", "-v", "-z"]))
+    .split("\0")
+    .filter((entry) => /^(?:[a-z]|S) /.test(entry))
+    .map((entry) => entry.slice(2));
+  if (flagged.length > 0)
     return yield* refusal(
-      `the checkout has changes: ${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`,
+      `the index marks ${pathList(flagged)} assume-unchanged or skip-worktree; clear the flag first`,
     );
 });
 
@@ -587,15 +633,19 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   const exported = yield* attempt(() =>
     rawPlan(exportBytes.toString("utf8"), "the reviewed export"),
   );
-  // b. The plan and its repository.
+  // b. The plan and its repository, read without the plan normalization: the live body is parsed as the export is.
   // An issue read that fails refuses as each check of the helper does.
-  const { issue } = yield* readPlanIssue(gate.issue, { comments: true, parent: true }).pipe(
+  const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
+    Effect.mapError((error) => refusal(error.message)),
+  );
+  const { issue } = yield* readSnapshot(number, { comments: true, parent: true }).pipe(
     Effect.catchTags({
-      PlanRefusal: (error) => Effect.fail(refusal(error.message)),
       GhError: (error) => Effect.fail(refusal(error.message)),
       GraphqlError: (error) => Effect.fail(refusal(error.message)),
     }),
   );
+  if (!contractVersion(issue.body))
+    return yield* refusal(`unreadable plan contract: #${issue.number}`);
   const { nameWithOwner } = yield* currentRepository();
   const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
@@ -657,7 +707,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   let open = 0;
   for (const entry of entries) {
     if (entry.kind === "rejected") {
-      yield* printLine(`${entry.id} rejected: ${entry.evidence}`);
+      yield* printLine(`${entry.id} rejected: ${escapeControls(entry.evidence)}`);
       continue;
     }
     const failed = entry.rows.filter((row) => statuses.get(row) !== 0);
