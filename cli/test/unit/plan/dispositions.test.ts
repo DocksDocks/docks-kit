@@ -54,9 +54,9 @@ const ROWS = [
   `| pass_b | \`${PASS_B_COMMAND.replace("|", "\\|")}\` | Prints \`a—b  c\` |`,
   "| fail_c | `false` | Exit 1 |",
 ];
-// The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the helper with
-// the installed `docks-kit` or, in the kit's own checkout, `./docks-kit`.
-const gateCommand = (number: number, launcher = "./docks-kit"): string =>
+// The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the installed
+// `docks-kit` or, only in the checkout of docks-kit itself, `./docks-kit`.
+const gateCommand = (number: number, launcher = "docks-kit"): string =>
   `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
 const gateRow = (number: number, launcher?: string): string =>
   `| gate | \`${gateCommand(number, launcher)}\` | Exit 0 |`;
@@ -103,6 +103,9 @@ function planText(number: number, parts: Partial<PlanParts> = {}): string {
     ...steps,
     "",
     "## Acceptance",
+    "",
+    // An inline code span at the start of a line opens no fence, so the table below stays visible.
+    "```git status``` lists the checks of the plan.",
     "",
     "| ID | Command | Expected |",
     "|---|---|---|",
@@ -306,11 +309,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       expect(existsSync(join(g.context.scratch, SIDE_EFFECT)), "the helper runs no row").toBe(
         false,
       );
-      // The installed launcher is the standard gate row form.
-      const installed = gate(planCliContext(), {
-        text: (number) => planText(number, { acceptance: [...ROWS, gateRow(number, "docks-kit")] }),
+      // In a kit-like checkout, whose root holds a package.json named docks-kit and the launcher file, the gate row
+      // may call ./docks-kit.
+      const kit = planCliContext();
+      writeFileSync(join(kit.scratch, "package.json"), '{ "name": "docks-kit" }\n');
+      writeFileSync(join(kit.scratch, "docks-kit"), "#!/bin/sh\n", { mode: 0o755 });
+      kit.git("add", "package.json", "docks-kit");
+      kit.git("commit", "--quiet", "-m", "kit launcher");
+      const checkout = gate(kit, {
+        text: (number) =>
+          planText(number, { acceptance: [...ROWS, gateRow(number, "./docks-kit")] }),
       });
-      listed(list(installed));
+      listed(list(checkout));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -801,6 +811,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(plain), "row plain_gate names plan dispositions outside the gate-row form");
+      // In a checkout of another repository, the gate row cannot call ./docks-kit.
+      const relative = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, { acceptance: [...ROWS, gateRow(number, "./docks-kit")] }),
+      });
+      refused(
+        list(relative),
+        "the gate row calls ./docks-kit, which only the checkout of docks-kit holds; call the installed docks-kit",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

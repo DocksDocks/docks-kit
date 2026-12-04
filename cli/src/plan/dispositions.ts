@@ -6,6 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 import { Effect } from "effect";
 
@@ -43,7 +44,7 @@ import {
   type DecidingRecord,
 } from "./reviews";
 import { PlanProcess } from "./services";
-import { attempt, fail, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
+import { attempt, fail, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-sha256, --round, and --list or --results";
@@ -96,10 +97,11 @@ const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
 // wrapper checks that the reviewed head, the export digest, and the code round are set, and the call reads the export
 // and writes the results in the review folder of the checkout. `launcher` is the installed `docks-kit`, the standard
-// form, or `./docks-kit` in the kit's own checkout.
+// form, or `CHECKOUT_LAUNCHER`, which only the checkout of docks-kit itself holds.
 const gateCommand = (number: number, launcher: string): string =>
   `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
-const GATE_LAUNCHERS = ["docks-kit", "./docks-kit"];
+const CHECKOUT_LAUNCHER = "./docks-kit";
+const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
 // can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
@@ -181,10 +183,10 @@ function cellCommand(cell: string): string | undefined {
     : undefined;
 }
 
-/** Whether an Acceptance row is the gate row: its Command cell is one code span of exactly a gate row form. */
-const isGateRow = (row: ReadonlyArray<string>, number: number): boolean => {
+/** The launcher of an Acceptance row that is the gate row, or undefined for another row. */
+const gateLauncher = (row: ReadonlyArray<string>, number: number): string | undefined => {
   const command = cellCommand(row[1] ?? "");
-  return GATE_LAUNCHERS.some((launcher) => command === gateCommand(number, launcher));
+  return GATE_LAUNCHERS.find((launcher) => command === gateCommand(number, launcher));
 };
 
 const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
@@ -203,8 +205,15 @@ function rawPlan(text: string, label: string): ParsedPlan {
   }
 }
 
-/** The closure set of the reviewed Goal, without the plan itself; the gate row must be the only one. */
-function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: string): Array<string> {
+/**
+ * The closure set of the reviewed Goal, without the plan itself, and the launcher of the gate row, which must be the
+ * only row that names the helper.
+ */
+function gateClosures(
+  exported: ParsedPlan,
+  number: number,
+  nameWithOwner: string,
+): { readonly closures: Array<string>; readonly launcher: string } {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
   const closures = [
     ...closingReferences(
@@ -215,11 +224,14 @@ function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: strin
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   for (const row of exported.acceptance)
-    if (!isGateRow(row, number) && HELPER_NAME.test((row[1] ?? "").replaceAll("\\|", "|")))
+    if (
+      gateLauncher(row, number) === undefined &&
+      HELPER_NAME.test((row[1] ?? "").replaceAll("\\|", "|"))
+    )
       refused(`row ${rowId(row)} names plan dispositions outside the gate-row form`);
-  const gateRows = exported.acceptance.filter((row) => isGateRow(row, number));
-  if (gateRows.length !== 1) refused(`the reviewed export has ${gateRows.length} gate rows`);
-  return closures;
+  const launchers = exported.acceptance.flatMap((row) => gateLauncher(row, number) ?? []);
+  if (launchers.length !== 1) refused(`the reviewed export has ${launchers.length} gate rows`);
+  return { closures, launcher: launchers[0] };
 }
 
 /** The one record comment of a deciding round, or a refusal with `missing`. */
@@ -229,17 +241,17 @@ function singleRecord(
 ): { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> } {
   if (typeof deciding.record === "string") return refused(missing);
   const { lines } = deciding.record;
-  for (const [name, field] of SINGLE_FIELDS) {
-    const count = lines.filter((line) => field.test(line)).length;
+  for (const [name, pattern] of SINGLE_FIELDS) {
+    const count = lines.filter((line) => pattern.test(line)).length;
     if (count > 1) refused(`the record holds ${count} ${name} lines`);
   }
   return deciding.record;
 }
 
-/** The one line of `field` in the record lines, as its match. */
-function oneField(lines: ReadonlyArray<string>, field: RegExp, name: string): RegExpExecArray {
+/** The one line of the field `pattern` in the record lines, as its match. */
+function oneField(lines: ReadonlyArray<string>, pattern: RegExp, name: string): RegExpExecArray {
   const matches = lines
-    .map((line) => field.exec(line))
+    .map((line) => pattern.exec(line))
     .filter((match): match is RegExpExecArray => match !== null);
   if (matches.length !== 1) refused(`the record holds ${matches.length} ${name} lines`);
   return matches[0];
@@ -430,7 +442,7 @@ function mappedRows(
     const rows = exported.acceptance.filter((row) => rowId(row) === id);
     if (rows.length !== 1) refused(`row ${id} appears ${rows.length} times in Acceptance`);
     const command = cellCommand(rows[0][1] ?? "");
-    if (isGateRow(rows[0], number) || command === undefined)
+    if (gateLauncher(rows[0], number) !== undefined || command === undefined)
       refused(`row ${id} holds no single code span`);
     const steps = exported.steps.filter((step) =>
       codeSpans(step.doneWhen).some((span) => spanText(span) === id),
@@ -519,6 +531,27 @@ const runGit = Effect.fn("plan.dispositions.runGit")(function* (args: ReadonlyAr
 });
 
 /**
+ * Whether the checkout is the one of docks-kit itself, which holds the launcher `./docks-kit`: its root holds a
+ * `package.json` whose name is `docks-kit` and the launcher file `docks-kit`.
+ */
+const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () {
+  const root = (yield* runGit(["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+  return yield* Effect.sync(() => {
+    try {
+      const manifest: unknown = JSON.parse(
+        fs.readFileSync(path.join(root, "package.json"), "utf8"),
+      );
+      return (
+        field(manifest, "name") === "docks-kit" &&
+        fs.lstatSync(path.join(root, "docks-kit")).isFile()
+      );
+    } catch {
+      return false;
+    }
+  });
+});
+
+/**
  * The reviewed head is HEAD, and the checkout has no change, an untracked file and a change inside a submodule that
  * its configuration ignores included.
  */
@@ -566,7 +599,13 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   const { nameWithOwner } = yield* currentRepository();
   const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
-  const closures = yield* attempt(() => gateClosures(exported, issue.number, nameWithOwner));
+  const { closures, launcher } = yield* attempt(() =>
+    gateClosures(exported, issue.number, nameWithOwner),
+  );
+  if (launcher === CHECKOUT_LAUNCHER && !(yield* isKitCheckout()))
+    return yield* refusal(
+      `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
+    );
   // d. No edit of reviewed work after the reviewed export, except a delegation line removal after a parent event ended
   // the grant.
   let changes = reviewedWorkChanges(exported, live, false);

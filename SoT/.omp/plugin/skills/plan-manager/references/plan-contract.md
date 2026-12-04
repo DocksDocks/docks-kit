@@ -964,7 +964,9 @@ digits:
 
 This form calls the installed `docks-kit`. In the checkout of the docks-kit
 repository itself, the gate row calls `./docks-kit` in its place, and every
-other character stays the same. Set `R` to the reviewed head, `S` to the
+other character stays the same; the helper accepts that form only in a
+checkout whose root holds a `package.json` named `docks-kit` and the launcher
+file `docks-kit`. Set `R` to the reviewed head, `S` to the
 sha256 of the reviewed export, and `K` to the code round. The helper refuses
 any other Acceptance row whose Command cell names
 `docks-kit plan dispositions`, in a code span or in plain text, so no other
