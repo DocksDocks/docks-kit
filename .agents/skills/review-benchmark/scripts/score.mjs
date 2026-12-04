@@ -362,13 +362,13 @@ export function caseFamily(kind) {
 // A path word, without the quotes and punctuation around it. In prose (`prose`), emphasis goes too: the reviewer output
 // uses `**`, and an underscore pair goes only when both ends wrap a path, so `_src/cache_key.ts_` gives
 // `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs. A word of a code span keeps its
-// `*` and `_`, so `_cache.ts_` stays.
+// `*` and `_` and reads as a quoted path, so `_cache.ts_` and `src/cache*.ts` are files.
 const PROSE_EDGES = [/^[`'"<*]+/, /[`'".:>*!?]+$/];
 const CODE_EDGES = [/^[`'"<]+/, /[`'".:>!?]+$/];
 const wordFile = (raw, prose) => {
-  const [head, tail] = prose ? PROSE_EDGES : CODE_EDGES;
-  const token = raw.replace(head, '').replace(tail, '');
-  const inner = prose ? unwrapMarks(token) : token;
+  if (!prose) return pathLocation(raw.replace(CODE_EDGES[0], '').replace(CODE_EDGES[1], ''), true);
+  const token = raw.replace(PROSE_EDGES[0], '').replace(PROSE_EDGES[1], '');
+  const inner = unwrapMarks(token);
   return (inner !== token && pathLocation(inner)) || pathLocation(token);
 };
 

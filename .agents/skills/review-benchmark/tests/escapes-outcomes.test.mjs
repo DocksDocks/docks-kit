@@ -350,15 +350,20 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // `src/**/a.ts` and `src/*/a.ts`, `A` and `A `, `src/A` `B.ts` and `src/A B.ts`, `Research, D4` and
   // `**Research**, D4`, `D4\` and `*D4\*`, the plain `.github/ci.yml:9`, `src/cache.mjs#L7`, and `c/d.md#L4-L9` after a
   // semicolon and their quoted forms, `D4* and *D5` and `*D4* and *D5*`, the quoted `src/m.ts src/n.ts` and its
-  // unquoted form, `src/t.ts` and `src/t.ts.`, `src/cache_key.ts` and `_src/cache_key.ts_`, and the alias
-  // `src/alias.ts:4-9` and `./src/alias.ts#L4–L9`. Some of these merge different locators, which can only drop a
-  // candidate (`#355/locator-merges`). A second cycle reports `Steps s18` with one more sentence after every round of
-  // the first cycle repeated it, and confirms no fix of the first cycle. There, round 3 marks the finding at
-  // `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and round 4 confirms its fix.
-  // Round 3 also marks the findings at ``Research, `mode: open` ``, `Research: open questions`, and `Research` fixed
-  // or resolved: each status matches the locator that round 2 recorded, the longest first, and its explanation
-  // (`Prior status: open.`) is not read. Round 3 marks `src/cache.ts` resolved and `src/cache_.ts` open; they share a
-  // key, so the status proves neither fix and neither is drawn. A code review that holds or quotes a rated plan line
+  // unquoted form, `src/t.ts` and `src/t.ts.`, `src/cache_key.ts` and `_src/cache_key.ts_`, and the aliases
+  // `src/alias.ts:4-9` and `./src/alias.ts#L4–L9`, `` `A - B.ts:9` `` and `` `./A - B.ts:9` ``, `(src/p.ts:9)` and
+  // `(./src/p.ts#L9)`, `src/_:9` and `./src/_:9`, and `Research D4` and `Research . D4`. Some of these merge different
+  // locators, which can only drop a candidate (`#355/locator-merges`). A second cycle reports `Steps s18` with one more
+  // sentence after every round of the first cycle repeated it, and confirms no fix of the first cycle. There, round 3
+  // marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and round
+  // 4 confirms its fix. Round 3 also marks the findings at ``Research, `mode: open` ``, `Research: open questions`, and
+  // `Research` fixed or resolved: each status matches the locator that round 2 recorded, the longest first, and its
+  // explanation (`Prior status: open.`) is not read. Round 3 marks `src/cache.ts` resolved and `src/cache_.ts` open;
+  // they share a key, so the status proves neither fix and neither is drawn. A state needs its whole field: `Steps
+  // s21: fixed wording: open - ...` names no finding, and `Goal: fixed assumptions: rejected - ...` names the longer
+  // locator with `rejected`, which proves no fix, so neither `Steps s21` nor `Goal` is drawn. Round 3 marks the two
+  // findings recorded at `Steps s22` open; both stay repeats, so the new `Steps s23` with the class of the second one is
+  // a repeat too and is not drawn after round 4 marks it fixed. A code review that holds or quotes a rated plan line
   // gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
@@ -406,6 +411,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - src/t.ts. - trailing period - fix it.',
       '- [LOW] goal_fit - _src/cache_key.ts_ - underscore pair - fix it.',
       '- [LOW] goal_fit - ./src/alias.ts#L4–L9 - range alias - fix it.',
+      '- [LOW] goal_fit - `./A - B.ts:9` - quoted alias - fix it.',
+      '- [LOW] goal_fit - Steps s20 (./src/p.ts#L9) - parenthesized alias - fix it.',
+      '- [LOW] goal_fit - ./src/_:9 - underscore folder - fix it.',
+      '- [LOW] goal_fit - Research . D4 - lone period - fix it.',
     ),
     review(
       213,
@@ -440,6 +449,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `src/t.ts` - trailing period - fix it.',
       '- [goal_fit] src/cache_key.ts - underscore pair - fix it.',
       '- [goal_fit] src/alias.ts:4-9 - range alias - fix it.',
+      '- [goal_fit] `A - B.ts:9` - quoted alias - fix it.',
+      '- [goal_fit] Steps s20 (src/p.ts:9) - parenthesized alias - fix it.',
+      '- [goal_fit] src/_:9 - underscore folder - fix it.',
+      '- [goal_fit] Research D4 - lone period - fix it.',
     ),
     review(
       214,
@@ -481,6 +494,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '- [LOW] goal_fit - Research - PLAIN - fix it.',
         '- [LOW] goal_fit - src/cache.ts - CACHE - fix it.',
         '- [LOW] goal_fit - src/cache_.ts - CACHE_ - fix it.',
+        '- [LOW] goal_fit - Steps s21 - WORDING - fix it.',
+        '- [LOW] goal_fit - Goal - GOAL - fix it.',
+        '- [LOW] goal_fit - Goal: fixed assumptions - ASSUMPTIONS - fix it.',
+        '- [LOW] goal_fit - Steps s22 - first tie - fix it. class: tie one',
+        '- [LOW] goal_fit - Steps s22 - second tie - fix it. class: tie two',
       ].join('\n'),
     },
     {
@@ -496,7 +514,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '- Round-2 finding on Research: resolved - Prior status: open.',
         '- Round-2 finding on src/cache.ts: resolved - done.',
         '- Round-2 finding on src/cache_.ts: open - still there.',
+        '- Round-2 finding on Steps s21: fixed wording: open - still open.',
+        '- Round-2 finding on Goal: fixed assumptions: rejected - not repeated.',
+        '- Round-2 finding on Steps s22: open - still there.',
         '- [LOW] goal_fit - src/a.ts:90 - NINETY - fix it.',
+        '- [LOW] goal_fit - Steps s23 - second tie moved - fix it. class: tie two',
       ].join('\n'),
     },
     {
@@ -508,6 +530,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
         'Previous findings:',
         '- Round-2 finding on src/a.ts:9: open - still there.',
         '- Round-3 finding on src/a.ts:90: fixed - done.',
+        '- Round-3 finding on Steps s23: fixed - done.',
       ].join('\n'),
     },
   ];
@@ -569,6 +592,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'src/t.ts.'],
           [2, 'goal_fit', '_src/cache_key.ts_'],
           [2, 'goal_fit', './src/alias.ts#L4–L9'],
+          [2, 'goal_fit', '`./A - B.ts:9`'],
+          [2, 'goal_fit', 'Steps s20 (./src/p.ts#L9)'],
+          [2, 'goal_fit', './src/_:9'],
+          [2, 'goal_fit', 'Research . D4'],
         ],
       ],
       [
@@ -1384,11 +1411,11 @@ test('escape draw takes a --commit only when the running draw code is the code o
   git('commit', '-q', '-m', 'draw code');
   const commit = git('rev-parse', 'HEAD');
   put(root, 'source.json', escapeFixture());
-  const draw = (script, given) =>
+  const draw = (script, given, cwd = repo) =>
     spawnSync(
       BUN_RUNTIME,
       [script, 'draw', '--snapshot', path.join(root, 'source.json'), '--seed', 'test', '--commit', given],
-      { cwd: repo, encoding: 'utf8' },
+      { cwd, encoding: 'utf8' },
     );
   const checkout = path.join(repo, scriptsPath, 'escapes.mjs');
   // The checkout holds the code of the commit.
@@ -1405,9 +1432,9 @@ test('escape draw takes a --commit only when the running draw code is the code o
   assert.equal(extracted.stdout, matched.stdout);
   // Each file of the draw code alone: when only it differs from the commit, `--commit` refuses and names it, and the
   // draw without `--commit` marks its commit `-dirty`.
-  const headDraw = () =>
+  const headDraw = (cwd = repo) =>
     spawnSync(BUN_RUNTIME, [checkout, 'draw', '--snapshot', path.join(root, 'source.json'), '--seed', 'test'], {
-      cwd: repo,
+      cwd,
       encoding: 'utf8',
     });
   for (const name of ['locator.mjs', 'outcomes.mjs']) {
@@ -1429,6 +1456,14 @@ test('escape draw takes a --commit only when the running draw code is the code o
   assert.equal(unknown.stdout, '');
   // With every file restored, the draw without `--commit` takes the clean commit.
   assert.ok(headDraw().stdout.includes(`- Draw script commit: ${commit}\n`));
+  // From a subfolder of the checkout, both modes compare the same root paths: `--commit` matches, and the draw without
+  // it takes the clean commit.
+  const subfolder = path.join(repo, 'cli');
+  fs.mkdirSync(subfolder);
+  const nested = draw(checkout, commit, subfolder);
+  assert.equal(nested.status, 0, nested.stderr);
+  assert.equal(nested.stdout, matched.stdout);
+  assert.ok(headDraw(subfolder).stdout.includes(`- Draw script commit: ${commit}\n`));
   // A tree of the commit that cannot be read, here the deleted loose object of the scripts folder, makes the comparison
   // unavailable: the draw refuses without naming a file, and marks the checkout commit `-dirty`.
   const tree = git('rev-parse', `${commit}:${scriptsPath}`);

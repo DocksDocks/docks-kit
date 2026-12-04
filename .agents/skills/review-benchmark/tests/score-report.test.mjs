@@ -166,6 +166,7 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('__init__.py'), [{ file: '__init__.py', start: null, end: null }]);
   // A code span keeps its underscores and stars: only prose loses its emphasis.
   assert.deepEqual(parseLocator('See `_cache.ts_`', false), [{ file: '_cache.ts_', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `src/cache*.ts`', false), [{ file: 'src/cache*.ts', start: null, end: null }]);
   // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
   assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
     { file: 'src/A', start: null, end: null },

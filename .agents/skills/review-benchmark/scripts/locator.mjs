@@ -102,16 +102,18 @@ export function normalizeFile(value) {
   return file;
 }
 
-// A path with a folder, or a root file name with an extension, such as `.env`, `a.test.ts`, or, quoted, `A - B.ts`.
+// A path with a folder, or a root file name with an extension, such as `.env`, `a.test.ts`, or, quoted, `A - B.ts` or
+// `src/cache*.ts`: a quoted path can hold spaces and literal stars.
 function isFilePath(value, quoted) {
-  if (!(quoted ? /^[\w@.+~/ -]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
+  if (!(quoted ? /^[\w@.+~/ *-]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
   const base = value.split('/').filter(Boolean).at(-1) ?? '';
   if (value.includes('/')) return base !== '';
-  return (quoted ? /^[\w@+~ .-]*\.[A-Za-z][\w-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
+  return (quoted ? /^[\w@+~ .*-]*\.[A-Za-z][\w-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
 }
 
 // The file and line range that `token` names whole, or undefined when it names no file, also when `LOCATION` does not
-// match it (a line separator inside it). A quoted token, the text of a code span, can hold spaces.
+// match it (a line separator inside it). A quoted token, the text of a code span or one word of it, can hold spaces and
+// literal stars.
 export function pathLocation(token, quoted = false) {
   if (!token || token.includes('://')) return undefined;
   const match = LOCATION.exec(token);

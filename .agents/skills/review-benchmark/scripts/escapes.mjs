@@ -62,7 +62,8 @@ function ratedPlanFinding(rawLine) {
   };
 }
 const PREVIOUS = /^-\s+Round-(\d+)\s+.*?finding on\s+/i;
-const STATE = /^\s*:\s*(open|fixed|resolved)\b/i;
+// A state field: the state word, then a spaced dash or the end of the line (an optional period before it).
+const STATE = /^\s*:\s*(open|fixed|resolved|rejected)(?=\s[-–—]\s|\.?\s*$)/i;
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
@@ -88,51 +89,68 @@ function previousStatus(line) {
   return head ? { round: Number(head[1]), rest: line.slice(head[0].length) } : undefined;
 }
 
-// The finding of `named` that a status line names, and its state: the finding whose recorded locator, its exact text,
-// starts the status text and is followed by `: <state>`; the longest such locator wins, so `Research: open questions`
-// beats `Research`. The explanation is never read for a state, so `Research: resolved - Prior status: open.` is
-// `resolved`. A status that matches no recorded locator names nothing and confirms nothing.
+// The findings of `named` that a status line names, and its state: the findings whose recorded locator, its exact text,
+// starts the status text and is followed by a complete state field (`STATE`). The longest such locator wins, so
+// `Research: open questions` beats `Research`, and `Research: fixed wording: open - ...` names no finding at `Research`;
+// findings that recorded the same locator all match. The explanation is never read for a state, so
+// `Research: resolved - Prior status: open.` is `resolved`. A status that matches no recorded locator names nothing.
 function statusOf(status, named) {
   let found;
   for (const finding of named?.findings ?? []) {
     const { locator } = finding;
     if (!locator || !status.rest.startsWith(locator)) continue;
-    if (found && found.finding.locator.length >= locator.length) continue;
+    if (found && found.locator === locator) {
+      found.findings.push(finding);
+      continue;
+    }
+    if (found && found.locator.length > locator.length) continue;
     const state = STATE.exec(status.rest.slice(locator.length));
-    if (state) found = { finding, state: state[1].toLowerCase() };
+    if (state) found = { locator, findings: [finding], state: state[1].toLowerCase() };
   }
   return found;
 }
 
-// The draw key of a locator (D16): its text without backticks, `*`, and `_`, with its white space collapsed, without
-// the periods that end a word, with one space after each comma or semicolon and none before it, and with each word
-// that the path grammar of locator.mjs reads as one path in one spelling (`pathKey`). Two different locators can share
-// a key, which can drop a candidate from the draw (the rejected part `#355/locator-merges`), but no supported spelling
-// of one locator gets a second key, which would count a repeat as a fix and a new finding. Each run of white space or
-// periods is read once.
-const locatorKey = (text) =>
-  text
+// The draw key of a locator (D16). First each path that the path grammar of locator.mjs reads, the text of a code span
+// or a word of prose, also inside quotes, parentheses, or emphasis, is written in one spelling (`spelled`: no leading
+// `./`, a line range as `:N` or `:N-M`); then backticks, `*`, and `_` go; then each run of periods that white space, a
+// comma, a semicolon, or the end follows; then white space collapses, with one space after each comma or semicolon. So
+// `` `./A - B.ts:9` `` and `` `A - B.ts:9` ``, `(./src/a.ts#L9)` and `(src/a.ts:9)`, `./src/_:9` and `src/_:9`, or
+// `Research . D4` and `Research D4` share a key. Two different locators can share a key, which can drop a candidate
+// from the draw (the rejected part `#355/locator-merges`), but no supported spelling of one locator gets a second key,
+// which would count a repeat as a fix and a new finding. Each run of white space or periods is read once.
+function locatorKey(text) {
+  let canonical = '';
+  let last = 0;
+  for (const span of codeSpans(text)) {
+    const found = pathLocation(span.text.trim(), true);
+    canonical += spelledWords(text.slice(last, span.start)) + (found ? spelled(found) : span.text);
+    last = span.end;
+  }
+  return (canonical + spelledWords(text.slice(last)))
     .replace(/[`*_]+/g, '')
-    .replace(/\s+/g, ' ')
     .replace(/\.+/g, (run, at, all) => {
       const next = all[at + run.length];
-      return next === undefined || ' ,;'.includes(next) ? '' : run;
+      return next === undefined || /[\s,;]/.test(next) ? '' : run;
     })
+    .replace(/\s+/g, ' ')
     .replace(/ ?([,;]) ?/g, '$1 ')
-    .trim()
-    .split(' ')
-    .map(pathKey)
-    .join(' ');
-
-// A word of a draw key with its path in one spelling: no leading `./`, and a line range as `:N` or `:N-M`, so
-// `./src/a.ts#L4–L9,` and `src/a.ts:4-9,` match. Other words stay.
-function pathKey(word) {
-  const tail = /[,;]$/.test(word) ? word.at(-1) : '';
-  const found = pathLocation(word.slice(0, word.length - tail.length));
-  if (!found) return word;
-  const { file, start, end } = found;
-  return `${file}${start === null ? '' : end === start ? `:${start}` : `:${start}-${end}`}${tail}`;
+    .trim();
 }
+
+// A path and its line range in one spelling.
+const spelled = ({ file, start, end }) =>
+  `${file}${start === null ? '' : end === start ? `:${start}` : `:${start}-${end}`}`;
+
+// Prose with each word that reads as a path, without the emphasis and final periods around it, in one spelling.
+const spelledWords = (prose) =>
+  prose.replace(/[^\s()[\]{}"'<>,;]+/g, (word) => {
+    let head = 0;
+    while (head < word.length && '*_'.includes(word[head])) head += 1;
+    let tail = word.length;
+    while (tail > head && '*_.'.includes(word[tail - 1])) tail -= 1;
+    const found = pathLocation(word.slice(head, tail));
+    return found ? word.slice(0, head) + spelled(found) + word.slice(tail) : word;
+  });
 
 const prose = (text) =>
   text
@@ -299,36 +317,63 @@ function reviewRounds(comments, cutoff) {
   return rounds;
 }
 
-// The finding of an earlier round of `round`'s cycle that `status` names, with its state, or undefined.
-function namedFinding(status, round, rounds) {
-  return statusOf(
-    status,
-    rounds.findLast((old) => old.cycle === round.cycle && old.round === status.round),
-  );
+// The repeat and fix evidence of the status lines of one review sequence. Each status is read once, against the
+// latest earlier round of its cycle with the round number that it names (`statusOf`). `opens` holds, for each round,
+// every finding that its `open` statuses name, ties included. `fixed` holds each finding that a `fixed` or `resolved`
+// status names alone and whose key no other finding of its round shares, so a merged or tied key never proves a fix.
+// A `rejected` status is neither.
+function statusEvidence(sequence) {
+  const latest = new Map();
+  const opens = new Map();
+  const fixed = new Set();
+  for (const round of sequence) {
+    const repeats = [];
+    for (const status of round.previous) {
+      const named = latest.get(`${round.cycle}:${status.round}`);
+      const found = statusOf(status, named);
+      if (found?.state === 'open') repeats.push(...found.findings);
+      else if ((found?.state === 'fixed' || found?.state === 'resolved') && found.findings.length === 1) {
+        const [finding] = found.findings;
+        if (keyCounts(named).get(cores.get(finding).key) === 1) fixed.add(finding);
+      }
+    }
+    opens.set(round, repeats);
+    latest.set(`${round.cycle}:${round.round}`, round);
+  }
+  return { opens, fixed };
 }
 
-// The findings of `round` that the round before it did not report. The format with Previous findings marks a repeat
-// `open`: a finding of `round` with the key of the named finding, or, because a repair can move the locator, with its
-// defect class. In the old format, a repeat has the text of a finding of the round before it in the same cycle.
-function newFindings(round, earlier) {
-  const repeats = round.previous
-    .map((status) => namedFinding(status, round, earlier))
-    .filter((named) => named?.state === 'open')
-    .map(({ finding }) => finding);
-  const prior = earlier.at(-1);
+// How many findings of a round have each key, and the cores of its findings, each computed once per round.
+const roundKeys = new WeakMap();
+const roundCores = new WeakMap();
+function keyCounts(round) {
+  if (!roundKeys.has(round)) {
+    const counts = new Map();
+    for (const finding of round.findings) {
+      const { key } = cores.get(finding);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    roundKeys.set(round, counts);
+  }
+  return roundKeys.get(round);
+}
+function coreSet(round) {
+  if (!roundCores.has(round)) roundCores.set(round, new Set(round.findings.map(findingCore)));
+  return roundCores.get(round);
+}
+
+// The findings of `round` that the round before it (`prior`) did not report. The format with Previous findings marks a
+// repeat `open`: a finding of `round` with the key of a named finding, or, because a repair can move the locator, with
+// its defect class. In the old format, a repeat has the text of a finding of the round before it in the same cycle.
+function newFindings(round, prior, evidence) {
+  const repeats = evidence.opens.get(round) ?? [];
+  const keys = new Set(repeats.map((finding) => cores.get(finding).key));
+  const classes = new Set(repeats.map((finding) => finding.class).filter(Boolean));
   const oldRepeat = (finding) =>
-    !round.modern &&
-    prior &&
-    !prior.modern &&
-    prior.cycle === round.cycle &&
-    prior.findings.some((item) => findingCore(item) === findingCore(finding));
+    !round.modern && !prior.modern && prior.cycle === round.cycle && coreSet(prior).has(findingCore(finding));
   return round.findings.filter(
     (finding) =>
-      !oldRepeat(finding) &&
-      !repeats.some(
-        (named) =>
-          cores.get(named).key === cores.get(finding).key || (finding.class && named.class === finding.class),
-      ),
+      !oldRepeat(finding) && !keys.has(cores.get(finding).key) && !(finding.class && classes.has(finding.class)),
   );
 }
 
@@ -339,28 +384,19 @@ function newFindings(round, earlier) {
 const cores = new WeakMap();
 const findingCore = (finding) => cores.get(finding).core;
 
-// A later round of the same cycle confirms the fix of `finding` of `round`. In the format with Previous findings, it
-// marks that finding fixed or resolved, and no other finding of `round` shares its key, so a merged key never proves a
-// fix: such a candidate is dropped. In the old format, a later old-format review no longer reports it: no finding of
-// that review has its complete core, so a longer or changed report is no repeat.
-function confirmed(finding, round, later) {
-  const key = cores.get(finding).key;
-  const unique = round.findings.filter((item) => cores.get(item).key === key).length === 1;
-  return later.some((next) => {
-    if (next.cycle !== round.cycle) return false;
-    if (!round.modern && !next.modern) {
-      const core = findingCore(finding);
-      return !next.findings.some((item) => findingCore(item) === core);
-    }
-    return (
-      unique &&
-      next.previous.some((status) => {
-        if (status.round !== round.round) return false;
-        const named = statusOf(status, round);
-        return named?.finding === finding && (named.state === 'fixed' || named.state === 'resolved');
-      })
-    );
-  });
+// A round after `sequence[index]` in its cycle confirms the fix of `finding` of that round: a status proves it
+// (`evidence.fixed`), or, in the old format, a later old-format review no longer reports it: no finding of that review
+// has its complete core, so a longer or changed report is no repeat.
+function confirmed(finding, sequence, index, evidence) {
+  if (evidence.fixed.has(finding)) return true;
+  const round = sequence[index];
+  if (round.modern) return false;
+  const core = findingCore(finding);
+  for (let next = index + 1; next < sequence.length; next++) {
+    const later = sequence[next];
+    if (later.cycle === round.cycle && !later.modern && !coreSet(later).has(core)) return true;
+  }
+  return false;
 }
 
 function cutoffData(snapshot) {
@@ -454,13 +490,14 @@ export function buildDraw(snapshot, seed, { drawCommit, sourceBytes = frozenJson
     };
     for (const reviewer of ['code', 'plan']) {
       const sequence = rounds[reviewer];
+      const evidence = statusEvidence(sequence);
       for (let index = 1; index < sequence.length; index++) {
         const found = sequence[index];
         const missed = sequence[index - 1];
         // The first round of a new cycle reviews another sequence: it is no escape of the previous cycle.
         if (found.cycle !== missed.cycle) continue;
-        const findings = newFindings(found, sequence.slice(0, index)).filter((finding) =>
-          confirmed(finding, found, sequence.slice(index + 1)),
+        const findings = newFindings(found, missed, evidence).filter((finding) =>
+          confirmed(finding, sequence, index, evidence),
         );
         if (findings.length)
           add(
@@ -803,21 +840,25 @@ function headCommit(cwd = process.cwd()) {
   return commit;
 }
 
-// How the running draw code compares with the draw code of `commit` in the repository of the current folder:
-// `unavailable` when the commit, a tree of the commit on the path of a file, or a running file cannot be read there;
-// otherwise `differing`, the first file whose path a successful tree read shows missing at `commit` or whose running
-// blob (with the filters of its repository path) is not the blob of that path, or neither when every file matches. The
-// files can run from a checkout or from a `git archive` of the commit.
+// How the running draw code compares with the draw code of `commit` in the repository of the current folder, from any
+// folder of it: the tree lookup and the blob hashing run at the repository root, with `ls-tree --full-tree`.
+// `unavailable` when the root, the commit, a tree of the commit on the path of a file, or a running file cannot be read
+// there; otherwise `differing`, the first file whose path a successful tree read shows missing at `commit` or whose
+// running blob (with the filters of its repository path) is not the blob of that path, or neither when every file
+// matches. The files can run from a checkout or from a `git archive` of the commit.
 function drawCodeCheck(commit) {
-  if (git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]) === null) return { unavailable: true };
+  const root = git(['rev-parse', '--show-toplevel']);
+  if (root === null || git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], root) === null) {
+    return { unavailable: true };
+  }
   const running = DRAW_CODE.map((name) => {
     const repositoryPath = `${REPOSITORY_SCRIPTS}/${name}`;
     // `ls-tree` prints `<mode> <type> <oid>\t<path>`, nothing for a missing path, and fails when a tree cannot be read.
-    const entry = git(['ls-tree', commit, '--', repositoryPath]);
+    const entry = git(['ls-tree', '--full-tree', commit, '--', repositoryPath], root);
     return {
       name,
       committed: entry === null ? null : (entry.split(/\s/)[2] ?? ''),
-      blob: git(['hash-object', `--path=${repositoryPath}`, path.join(SCRIPT_DIR, name)]),
+      blob: git(['hash-object', `--path=${repositoryPath}`, path.join(SCRIPT_DIR, name)], root),
     };
   });
   if (running.some((file) => file.committed === null || file.blob === null)) return { unavailable: true };
