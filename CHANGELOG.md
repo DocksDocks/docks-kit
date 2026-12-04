@@ -18,22 +18,17 @@
   of the two blobs with object replacement, relative paths, external diff, and
   text conversion off, and the refactor executor checks the blob ID of the plan
   that it reads with `git hash-object`, on every supported host.
-- One session works on a plan at a time. Under that rule, plan and code review
-  make one follow-up issue per review loop: its title names the first round of
-  the loop, and its body starts with a record line. The loop starts after the
-  latest earlier pass response of the phase by creation time: a manager
-  response posted as its own comment, with its marker outside fences and
-  quotes. When one was posted by anyone but the current owner, or any comment
-  of the plan issue was edited, which hides its original text, the run stops
-  without a write. Before it creates one, the run looks for an
-  issue of the loop by any creator, also from an earlier round of the loop,
-  under another title by its record line, or, in code review, under the older
-  code round title. A recorded URL counts first. With no recorded URL and no
-  match, the run creates the issue. It reuses one verified match that has an
-  accepted title, with a comment that lists the open findings. A match under a
-  title that is not accepted blocks both creation and reuse, and in every other
-  case the run stops without a write. It never edits or closes an existing
-  issue.
+- One session works on a plan at a time. Only a pass that ends its review loop
+  with open findings that qualify (`LOW` findings of a plan pass that completes
+  from round 3, or of a code pass that lands from round 3) files a follow-up
+  issue; any other pass files none. The run first posts its pass response with
+  `Follow-up issue: pending`, then creates the issue, then records its URL in a
+  second comment. On a resume, a pending response without a later URL comment
+  stops the run without a write, so that the user can check for the issue. The
+  run never searches issues, never reads another issue's text, and never edits
+  or closes an issue.
+- A plan-only run reports its open findings with the follow-up issue URL, and
+  a refactor revision builds its assignment from the plan export it verified.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.

@@ -334,10 +334,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports four rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three
-  // in the old format, round 4 as plain rated lines, and round 5 passes. Round 3 also reports `BUILD` where round 2
-  // reported `BUILD_`: an identifier keeps its underscore, so that report is new. A code review that holds or quotes a
-  // rated plan line gets no finding from it.
+  // Round 2 reports five rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three
+  // in the old format, the bold one with hyphens, and round 4 as plain rated lines, the bold one with em dashes; round 5
+  // passes. A separator glyph alone makes no new report. Round 3 also reports `BUILD` where round 2 reported `BUILD_`,
+  // and `src/**/a.ts` where round 2 reported `src/*/a.ts`: an identifier keeps its underscore and a code span its
+  // asterisks, so those reports are new. A code review that holds or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -357,21 +358,23 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- **[LOW] goal_fit -** Goal - WRAPPED_FINDING - add the missing step.',
       '- **[LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.**',
       '- [LOW] goal_fit - Steps s4 - unset flag - set `BUILD_`',
+      '- [LOW] goal_fit - Steps s5 - wrong glob - match `src/*/a.ts`',
     ),
     review(
       213,
       3,
       '- [goal_fit] `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [goal_fit] Goal - WRAPPED_FINDING - add the missing step.',
-      '- [goal_fit] Steps s2 – BOLD_FINDING – add it.',
+      '- [goal_fit] Steps s2 - BOLD_FINDING - add it.',
       '- [goal_fit] Steps s4 - unset flag - set `BUILD`',
+      '- [goal_fit] Steps s5 - wrong glob - match `src/**/a.ts`',
     ),
     review(
       214,
       4,
       '- [LOW] goal_fit - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [LOW] goal_fit - Goal - WRAPPED_FINDING - add the missing step.',
-      '- [LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.',
+      '- [LOW] goal_fit — Steps s2 — BOLD_FINDING — add it.',
     ),
     review(215, 5, 'Plan-review: pass', 'None.'),
   ];
@@ -408,9 +411,16 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Goal'],
           [2, 'goal_fit', 'Steps s2'],
           [2, 'goal_fit', 'Steps s4'],
+          [2, 'goal_fit', 'Steps s5'],
         ],
       ],
-      [2, [[3, 'goal_fit', 'Steps s4']]],
+      [
+        2,
+        [
+          [3, 'goal_fit', 'Steps s4'],
+          [3, 'goal_fit', 'Steps s5'],
+        ],
+      ],
     ],
   );
   assert.deepEqual(

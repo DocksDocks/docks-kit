@@ -208,8 +208,7 @@ One session works on a plan at a time. The assignee check binds a plan to a
 login, not to a session, and GitHub makes no issue title unique, so no check
 can stop two sessions of one login. Do not start a session on a plan that
 another session works on. The kept review exports (review loop items 1 and 2)
-and Follow-up issues rely on this rule; Follow-up issues says how a session
-stops, without a write, on a duplicate that a broken rule left.
+and Follow-up issues rely on this rule.
 
 ## Phases and review comments
 
@@ -325,9 +324,9 @@ first post the pending response as its own comment. When a loop ends on a
 pass, post the manager response to that round as its own comment right after
 the pass: the pass response. When a plan pass completes with open findings, or
 a code pass lands with open findings, its pass response also holds the rating
-of each open finding and, when Follow-up issues creates one, the follow-up
-issue URL. A v4 plan can keep the separate repair and rejection comments of
-contract v4.
+of each open finding and the line `Follow-up issue: pending`, and a second
+comment records the follow-up issue URL (Follow-up issues). A v4 plan can keep
+the separate repair and rejection comments of contract v4.
 
 Comment check: the helper counts a review or another record only when its
 author is the sole assignee of the issue. So right before each issue comment
@@ -628,8 +627,8 @@ an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, and the trusted pass response to round `<k>` holds its `Plan pass:`
 line. A current `plan=pass` whose evidence is verified and current but whose
-pass response is missing resumes round `<k>`: apply Plan pass to it, and reuse
-its follow-up issue as Follow-up issues says. A `repair` or `blocked` verdict
+pass response is missing resumes round `<k>`: apply Plan pass to it, and file
+its open findings as Follow-up issues says. A `repair` or `blocked` verdict
 keeps its route (review loop item 4). Dispatch a fresh plan-review round on the
 current export when that evidence is missing, invalid, or stale (no
 `Reviewed export:` line, no stored blob, or another body), or
@@ -692,93 +691,37 @@ others, and no known defect escaped.
 
 ### Follow-up issues
 
-Create at most one follow-up issue for each review loop, plan or code, and only
-for a pass that ends the loop: a code pass that lands or a plan pass that
-completes. Under the one-session rule (Status, ownership, and frozen state),
-the items below make at most one issue for each loop. They never edit, close,
-or retitle an existing issue. Create it right before the pass response.
-`<phase>` is `plan` or `code`. A pass response of the phase is a manager
-response posted as its own comment on the plan issue: its first line is
-`#### Manager response to round <k>`, and it holds a line that starts with
-`Plan pass:` (plan) or `Landing:` (code) at the first column, outside a fence
-and outside a quote. A quoted or fenced marker, as in an example, makes no pass
-response. Read the comments of the plan issue with their author, creation
-time, and edit state; `-f` passes the owner and the repository as strings, as
-in the comment check, and `-F` passes the issue number:
+A plan pass that completes with open findings (Plan pass item 3) or a code
+pass that lands with open findings (Code pass item 4) files them in one
+follow-up issue. Any other pass files nothing. The run decides only from its
+own trusted comments on the plan issue, whose author is the sole assignee as
+the comment check says. It never searches issues, never reads the body of
+another issue, and never edits, closes, or retitles an issue. The one-session
+rule (Status, ownership, and frozen state) keeps a second session from filing
+for the same pass.
 
-```sh
-gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { author { login } createdAt lastEditedAt body } } } } }'
-```
+1. Run the comment check, then post the pass response with the rating of each
+   open finding and the line `Follow-up issue: pending`.
+2. Run the comment check again, then create the issue in the plan repository:
+   `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
+   where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
+   body links the plan issue and lists each open finding with its round, its
+   locator, and its rating.
+3. In the next tool call, run the comment check and post a second comment
+   whose first line is `Follow-up issue: <url>`, with the URL that
+   `gh issue create` printed.
 
-An edited comment (`lastEditedAt` is not `null`) shows only its current text,
-so its original text cannot be read. Ignore an unedited comment that is no pass
-response. `<s>` is unresolved, and the run creates nothing, reuses nothing,
-stops, and reports the plan for the user, when the read fails; when any
-comment of the plan issue, by any author, is edited; when a pass response of
-the phase was posted by another login or has no author; or when the pass
-responses of the phase with the latest `createdAt` answer different rounds.
-Otherwise `<s>` is the first round of the review loop: round 1 when no earlier
-pass response of the phase exists, and otherwise the first round after the
-pass that the one with the latest `createdAt` answers. A pass response marks
-the boundary only and is no review evidence. Every round of one loop has the
-same `<s>`, the title is exactly
-`Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
-starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
-An accepted title is that title or, in code review only,
-`Follow-up review findings (#<n>, code round <k>)`, the title of an earlier
-docks-kit version, for a round `<k>` of the current loop. A loop match is an
-issue of the plan repository, by any creator and without a `pull_request`
-field, whose title is accepted, or whose body starts with that
-`Follow-up record:` line. A loop match whose title is not accepted is a
-retitled match. A loop match is verified when its body links the plan issue
-(`#<n>` or the issue URL). A retitled match blocks both creation and reuse: it
-stops the run, as items 2 and 4 say.
-
-1. List every issue of the plan repository, by any creator, so that a filing
-   of a former owner also counts:
-   `gh api --paginate 'repos/<owner>/<repo>/issues?state=all&per_page=100'`.
-   Collect the loop matches. A failed read proves nothing: create nothing, and
-   read again or stop.
-2. Find the trusted comment that holds the manager response to the round of
-   the pass: its author is the sole assignee of the plan, as the comment check
-   says. A comment by any other author is no record, also when its text looks
-   the same. A failed read of the comments proves nothing: create nothing, and
-   read again or stop. When that response records a follow-up issue URL,
-   reuse it only when the loop matches are exactly that issue, it is verified,
-   and its title is accepted. In every other case with a recorded URL, create
-   nothing, stop, and report the recorded URL and the matches.
-3. With no recorded URL and exactly one loop match that is verified and whose
-   title is accepted, reuse it. Right before the comment, run the comment
-   check on the plan issue: the acting login must be its sole assignee, and
-   the follow-up issue need not be assigned. The grant check and Published
-   text still apply. When the follow-up issue already holds an unedited
-   comment of the acting login (`lastEditedAt` is `null` in the query above,
-   run on the follow-up issue) whose first line is
-   `Follow-up findings: #<n>, <phase> pass round <k>` and that lists exactly
-   the open findings of the current pass, add nothing. An edited one proves
-   nothing.
-   Otherwise add a new comment that starts with that line and lists all the
-   open findings of the current pass, each with its round, its locator, and
-   its rating, with
-   `gh issue comment <url> --repo <owner/repo> --body-file <file>`; never edit
-   an existing comment. Then post the pass response with its URL, and create
-   nothing. A loop match is not review evidence: Plan pass and Code pass still
-   decide whether the current pass ends the loop.
-4. With no recorded URL and two or more loop matches, one that is not
-   verified, or a retitled one, create nothing, stop, and report the URLs of
-   the matches.
-5. Create the issue only when the reads succeed and find neither a recorded
-   URL nor a loop match. Then run the comment check, and create the issue only
-   when it passes. Create it in the plan repository with
-   `gh issue create --repo <owner/repo>` and the title above. The body starts
-   with the line above, links the plan issue, and lists each finding with its
-   round, its locator, and its rating. In the next tool call, run the comment
-   check again and post the pass response with the line
-   `Follow-up issue: <url>`.
-
-Report the URLs of a stop in the in-session final report only. Never name them
-in the run summary or the pull request body: the run summary is the pull
-request description, and such an issue can be private.
+On a resume, read the trusted comments of the plan issue. A trusted pass
+response that holds `Follow-up issue: <url>`, or one that holds
+`Follow-up issue: pending` and is followed by a trusted comment whose first
+line is `Follow-up issue: <url>`, has its filing: report that URL and create
+nothing. A trusted pass response that holds `Follow-up issue: pending` with no
+later trusted URL comment means that the run stopped between items 1 and 3:
+create nothing, stop, and report the plan, so that the user can check whether
+the issue exists. A pass with open findings whose pass response is missing
+starts at item 1, because no issue was created before it. A failed read of
+the comments proves nothing: create nothing, and read again or stop. Report a
+stop in the in-session final report only.
 
 ## Helper commands and output
 

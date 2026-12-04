@@ -215,7 +215,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '',
       '- **[LOW]** `research_gap` - Research (plan.md:10-14) - The cited interface was removed - cite the current interface.',
       '- [LOW] goal_fit - `_config.ts:9` - The default is wrong - fix it.',
-      '- **[LOW] goal_fit -** Goal - The output is missing - add it.',
+      '- **[LOW] goal_fit -** Goal - The output is missing: `a*b`, "c" - add it (now).',
       '- [HIGH] goal_fit – Steps s1 – The step is missing – add it.',
       '- **[MEDIUM] research_gap** **-** Research - The claim is stale - update it.',
       '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
@@ -252,7 +252,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
   assert.deepEqual(
     written
       .filter((finding) => finding.case === 'plan-3')
-      .map(({ type, severity, category, locator, files }) => ({ type, severity, category, locator, files })),
+      .map(({ type, severity, category, locator, files, text }) => ({ type, severity, category, locator, files, text })),
     [
       {
         type: 'plan',
@@ -260,6 +260,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         category: 'research_gap',
         locator: 'Research (plan.md:10-14)',
         files: [{ file: 'plan.md', start: 10, end: 14 }],
+        text: 'The cited interface was removed - cite the current interface.',
       },
       {
         type: 'plan',
@@ -267,17 +268,47 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         category: 'goal_fit',
         locator: '`_config.ts:9`',
         files: [{ file: '_config.ts', start: 9, end: 9 }],
+        text: 'The default is wrong - fix it.',
       },
-      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Goal', files: [] },
-      { type: 'plan', severity: 'HIGH', category: 'goal_fit', locator: 'Steps s1', files: [] },
-      { type: 'plan', severity: 'MEDIUM', category: 'research_gap', locator: 'Research', files: [] },
-      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Steps s2', files: [] },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Goal',
+        files: [],
+        text: 'The output is missing: `a*b`, "c" - add it (now).',
+      },
+      {
+        type: 'plan',
+        severity: 'HIGH',
+        category: 'goal_fit',
+        locator: 'Steps s1',
+        files: [],
+        text: 'The step is missing – add it.',
+      },
+      {
+        type: 'plan',
+        severity: 'MEDIUM',
+        category: 'research_gap',
+        locator: 'Research',
+        files: [],
+        text: 'The claim is stale - update it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Steps s2',
+        files: [],
+        text: 'The step order is wrong - swap them.',
+      },
       {
         type: 'plan',
         severity: 'LOW',
         category: 'goal_fit',
         locator: 'src/a.ts:9**',
         files: [{ file: 'src/a.ts', start: 9, end: 9 }],
+        text: 'The default is wrong - fix it.',
       },
       {
         type: 'plan',
@@ -285,6 +316,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         category: 'goal_fit',
         locator: '`src/stamp_`',
         files: [{ file: 'src/stamp_', start: null, end: null }],
+        text: 'The stamp is wrong - fix it.',
       },
     ],
   );

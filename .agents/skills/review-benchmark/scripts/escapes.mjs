@@ -67,8 +67,16 @@ const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // Matching reads finding text through code marks and `*` emphasis, so a bold report and its plain repeat match. The
 // reviewer output uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as
-// `research_gap`. The frozen record keeps the raw text.
-const normalized = (text) => text.toLowerCase().replace(/[`*]/g, '').replace(/\s+/g, ' ').trim();
+// `research_gap`. A code span keeps its asterisks, so `src/*/a.ts` and `src/**/a.ts` stay distinct. A spaced hyphen, en
+// dash, or em dash between fields reads as one separator, so a repeat that changes only the separator glyph matches.
+// The frozen record keeps the raw text.
+const normalized = (text) =>
+  text
+    .toLowerCase()
+    .replace(/(`+)(.*?)\1|[`*]+/g, (_, ticks, code) => (ticks ? code : ''))
+    .replace(/\s+[-–—]\s+/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 // Canonical JSON, including its final newline, is the byte format of the frozen record and its hash.
 export function frozenJson(value) {

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "38b524124c9435c3536ef53f5a1aa455420945773925d9c42889ea53dca40b31"
+  content_hash: "72f7cb26ac034debf876e2a3f9617b5da521f872fff9387fb44bc896d677c985"
 ---
 
 # Plan Manager
@@ -114,7 +114,10 @@ After each plan pass, apply the contract's Plan pass: it checks the rating of
 each open finding and completes the pass only when all stay `LOW`.
 
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
-Do not create a branch or implement without a new instruction.
+When the pass completed with open findings, the final report also holds the
+`Open findings` entry of `references/run-summary.md`: each finding with its
+rating and the follow-up issue URL. Do not create a branch or pull request, or
+implement, without a new instruction.
 
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
 plan review done for verified and current review evidence.

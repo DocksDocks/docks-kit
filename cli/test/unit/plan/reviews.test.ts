@@ -469,17 +469,18 @@ describe("plan reviews", () => {
         ),
         pass,
       ],
-      // The reviewed-export line and the manager response below the cut are no finding records.
+      // The reviewed-export line and the manager response below the cut are no finding records: without the cut, the
+      // blocking prefix below the response heading would keep the plan in repair.
       [
         round(
           "### Plan review round 3",
           low,
           "",
-          `Reviewed export: plan-review round 3 sha256 ${"a".repeat(64)}`,
+          `Reviewed export: plan-review round 3 blob ${"a".repeat(40)}`,
           "",
           "#### Manager response to round 2",
           "",
-          "- Round 2, Steps s1: the finding `[HIGH] goal_fit - Steps s1 - no step` is repaired.",
+          "- [HIGH] goal_fit - Steps s1 - no step - Add it.",
         ),
         pass,
       ],
