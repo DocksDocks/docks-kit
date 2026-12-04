@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "549e0ef5cd41e7185c32e202b1882a0fc7b37c56be657fbda4201711002114e1"
+  content_hash: "c1052e915de79efa98d52b60b390f4ef052a6702d023560b6e533b210a6298ea"
 ---
 
 # CI Speed
@@ -90,7 +90,7 @@ The manual gate is one workflow on `pull_request: types: [ready_for_review]`. It
 6. After a push or a base update, always start again at step 1. After a failure, start again at step 1 too, and never re-run the gate: a re-run keeps the first authorization and earlier job results, so the default `Full CI` fails on every attempt after the first. The one exception is a repository whose owner opted in, when the run meets the rule of [Re-runs of failed jobs](references/github-actions.md#re-runs-of-failed-jobs).
 7. Merge only when the merge box accepts that `Full CI` result on the current head. A local pass, a manual probe, an empty check list, a re-run without the opt-in, or an older run does not count.
 
-For diagnostics, use a `workflow_dispatch` workflow with one runner and one test filter. GitHub does not count its checks as required pull request checks, so it can never unlock a merge. Do not change release workflows for this gate, except to add the release check that the [affected-only gate rule](references/affected-and-hooks.md#release-check) requires in the job that publishes; keep their triggers.
+For diagnostics, use a `workflow_dispatch` workflow with one runner and one test filter. GitHub does not count its checks as required pull request checks, so it can never unlock a merge. Do not change release workflows for this gate, except to add the release check that the [affected-only gate rule](references/affected-and-hooks.md#release-check) requires in each job that publishes; keep their triggers.
 
 ## Bottleneck to lever
 

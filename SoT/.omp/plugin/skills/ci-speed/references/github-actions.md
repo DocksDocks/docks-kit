@@ -146,7 +146,7 @@ The strict gate above is the default. A repository owner can opt in to re-runs o
 | Full gate (the manual pull-request workflow) | `pull_request: types: [ready_for_review]` only |
 | Full run of an affected-only required gate | `push` to the default branch, plus `merge_group` where a merge queue is used. Only under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate). |
 | Diagnostics (one runner, one test filter) | `workflow_dispatch` only. It never gates. |
-| Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. An affected-only required gate only adds the [release check](affected-and-hooks.md#release-check) to the job that publishes. |
+| Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. An affected-only required gate only adds the [release check](affected-and-hooks.md#release-check) to each job that publishes, as its last step before the write. |
 
 - Remove `push` (all branches, also the default branch), the default `pull_request` types (`opened`, `synchronize`, `reopened`), `labeled`, and `schedule` from CI workflows, except the full run of an affected-only required gate in the table above ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Bot and `schedule` runs use the same minutes: find them in the usage metrics first.
 - An affected-only required gate keeps its unfiltered full run on each push to the default branch, plus a merge-queue run where a queue is used: an addition, never a replacement, because the release check reads only push runs ([its rule](affected-and-hooks.md#affected-only-required-gate)); every other rule here stays.
