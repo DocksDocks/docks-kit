@@ -1,6 +1,7 @@
 import {
   cpSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -193,47 +194,42 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
 
   it("refreshes the dependencies with the frozen lock when the install stamp is missing or stale", () => {
     const fixture = launcherFixture("docks-kit-linux-x64", null);
-    rmSync(join(fixture.root, INSTALL_STAMP));
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    rmSync(stampPath);
     const launch = () => {
       const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
       return {
         status: result.status,
         stdout: result.stdout,
         installed: result.stderr.includes("Installing CLI dependencies"),
-        stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
+        stamp: existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null,
       };
     };
     const runs = [launch(), launch()];
     writeFileSync(join(fixture.root, "bun.lock"), "lock 2\n");
+    runs.push(launch());
+    // A checkout restores the stamped lock during the install of another one: the run stops
+    // before the source and leaves no stamp, so the next run installs again.
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
+    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 2\n");
+    runs.push(launch());
+    rmSync(join(fixture.root, "rewrite-lock"));
+    runs.push(launch());
+    // A failed install ends with the install status, runs no source, and leaves no stamp.
+    writeFileSync(join(fixture.root, "fail-install"), "");
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
     runs.push(launch());
 
     expect(runs).toEqual([
       { status: 0, stdout: "source:probe\n", installed: true, stamp: "lock 1\n" },
       { status: 0, stdout: "source:probe\n", installed: false, stamp: "lock 1\n" },
       { status: 0, stdout: "source:probe\n", installed: true, stamp: "lock 2\n" },
+      { status: 1, stdout: "", installed: true, stamp: null },
+      { status: 0, stdout: "source:probe\n", installed: true, stamp: "lock 2\n" },
+      { status: 7, stdout: "", installed: true, stamp: null },
     ]);
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
-      "install --frozen-lockfile\ninstall --frozen-lockfile\n",
+      "install --frozen-lockfile\n".repeat(4),
     );
-
-    // A failed install keeps the stamp, ends with the install status, and runs no source.
-    writeFileSync(join(fixture.root, "fail-install"), "");
-    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
-    const failed = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
-    expect({
-      status: failed.status,
-      stdout: failed.stdout,
-      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
-    }).toEqual({ status: 7, stdout: "", stamp: "lock 2\n" });
-
-    // A successful install that rewrites bun.lock stops before the source and keeps the stamp.
-    rmSync(join(fixture.root, "fail-install"));
-    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 4\n");
-    const changed = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
-    expect({
-      status: changed.status,
-      stdout: changed.stdout,
-      stamp: readFileSync(join(fixture.root, INSTALL_STAMP), "utf8"),
-    }).toEqual({ status: 1, stdout: "", stamp: "lock 2\n" });
   });
 });

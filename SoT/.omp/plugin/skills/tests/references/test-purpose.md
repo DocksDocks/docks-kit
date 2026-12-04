@@ -22,8 +22,10 @@ behavior or a new failure path.
 ## Tests that go
 
 Delete or merge a test of wiring (one module calls or imports another), an
-echo (it asserts a value that the test set), source text, a mock call only, a
-tautology (a literal compared with a literal), and a second test of one path.
+echo (it asserts a value that the test set), source text, a mock call only (it
+asserts only the calls of an internal mock, not an effect or an argument that a
+consumer depends on), a tautology (a literal compared with a literal), and a
+second test of one path.
 
 ## Forms that the guard refuses
 
@@ -36,8 +38,11 @@ reads the code as written and refuses four forms:
   `expect.assert(true)`.
 - An assertion-count mark: `expect.assertions(n)` or `expect.hasAssertions()`.
   When the test checks a callback, replace the mark with an assertion on the
-  call or its output, such as the call count of a mock or the value that the
-  callback received. When the assertions run in straight-line code, delete it.
+  behavior that a consumer depends on: the callback's observable effect, or
+  the arguments that the code passes to the callback that the consumer
+  supplies. Never assert only the call count of an internal mock: that is a
+  mock call only. When the assertions run in straight-line code, delete the
+  mark.
 - An unconditional skip: a `skip` or `todo` member in a test registration, a
   registration with a name and no function (Vitest marks it todo), or a
   literal condition that skips (`skipIf(true)`, `runIf(false)`, `if(false)`,

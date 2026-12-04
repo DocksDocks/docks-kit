@@ -117,9 +117,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   [Console]::Error.WriteLine('[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...')
   # The stamp records the lockfile that the install read: a snapshot taken
   # before it, published only after a successful install of an unchanged lock.
+  # The old stamp goes before the install starts, so a failed install, an
+  # interrupt, or a lock change leaves no stamp and the next run installs again.
   $LockSnapshot = $null
   if ($LockPresent) {
     $LockSnapshot = [IO.File]::ReadAllBytes($LockFile)
+  }
+  if (Test-Path -LiteralPath $InstallStamp -PathType Leaf) {
+    Remove-Item -LiteralPath $InstallStamp -Force
   }
   # Windows PowerShell 5.1 turns redirected native stderr lines into errors,
   # and the 'Stop' preference makes them terminate the script. The exit code

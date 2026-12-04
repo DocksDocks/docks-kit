@@ -35,16 +35,19 @@ Report a test that cannot fail, or a fixture that hides a real defect, as a Bug.
 Report missing coverage, or a test of wiring or source text, as Maintainability.
 Name the class `test without a guarded defect` for a test that cannot fail, a
 test of wiring, an echo, source text, or mocks only, and a case that repeats a
-tested behavior outside its data provider. The test-purpose rule of the `tests`
-skill (`references/test-purpose.md`) defines these tests.
+tested behavior outside its data provider. A test that asserts only the calls
+of an internal mock is mocks only; a test that asserts a callback's observable
+effect, or the arguments that the code passes to a callback that a consumer
+supplies, checks behavior. The test-purpose rule of the `tests` skill
+(`references/test-purpose.md`) defines these tests.
 
 Look for:
 
 - A new branch, refusal, or message without a test of behavior that a consumer
   sees, such as output, an exit code, or file state.
 - A test that still passes when its implementation is reverted, for example
-  because it asserts on a mock, on a value that the test itself sets, or on
-  output that the old code also produced.
+  because it asserts only the calls of an internal mock, on a value that the
+  test itself sets, or on output that the old code also produced.
 - A test that does not run: the runner does not register it, a file pattern
   does not match it, or a skip stays in place.
 - A fixture or fake that behaves unlike the real dependency: it returns fields
