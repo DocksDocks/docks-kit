@@ -344,7 +344,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // later round repeats `Steps s6` with another separator glyph, so no round confirms its fix and it never enters the
   // draw. Every later round reports the replacement literal of `Steps s10` and `Steps s12`, or a longer report of
   // `Steps s13`, so each original enters the draw and the still-open replacement does not. The locator of `Research`
-  // keeps the dash of its code span. A code review that holds or quotes a rated plan line gets no finding from it.
+  // keeps the dash of its code span. Round 3 also reports two spans `a` and `b` where round 2 reported one span that
+  // holds backticks, the quoted locator `src/**/a.ts` where round 2 reported `src/*/a.ts`, and the locator `p` with the
+  // defect `q - r` where round 2 reported the locator `p - q` with the defect `r`: each report is new. A second cycle
+  // reports `Steps s18` with one more sentence after every round of the first cycle repeated it, and confirms no fix of
+  // the first cycle. A code review that holds or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -375,6 +379,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s13 - wrong call - add `X`',
       '- [LOW] goal_fit - `src/Widget.ts:9` - wrong default - fix it.',
       '- [LOW] goal_fit - Research, `A - B` - wrong split - fix it.',
+      '- [LOW] goal_fit - Steps s16 - wrong span - use ``a` `b``',
+      '- [LOW] goal_fit - `src/*/a.ts` - glob locator - fix it.',
+      '- [LOW] goal_fit - `p - q` - r',
+      '- [LOW] goal_fit - Steps s18 - stale claim - fix it.',
     ),
     review(
       213,
@@ -393,6 +401,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] Steps s12 - wrong name - use `XX`',
       '- [goal_fit] Steps s13 - wrong call - add `X` and its test',
       '- [goal_fit] src/Widget.ts:9 - wrong default - fix it.',
+      '- [goal_fit] Steps s16 - wrong span - use `a` `b`',
+      '- [goal_fit] `src/**/a.ts` - glob locator - fix it.',
+      '- [goal_fit] `p` - q - r',
+      '- [goal_fit] Steps s18 - stale claim - fix it.',
     ),
     review(
       214,
@@ -404,6 +416,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s10 - wrong token - use `X – Y`',
       '- [LOW] goal_fit - Steps s12 - wrong name - use `XX`',
       '- [LOW] goal_fit - Steps s13 - wrong call - add `X` and its test',
+      '- [LOW] goal_fit - Steps s18 - stale claim - fix it.',
     ),
     review(
       215,
@@ -413,7 +426,14 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s10 - wrong token - use `X – Y`',
       '- [LOW] goal_fit - Steps s12 - wrong name - use `XX`',
       '- [LOW] goal_fit - Steps s13 - wrong call - add `X` and its test',
+      '- [LOW] goal_fit - Steps s18 - stale claim - fix it.',
     ),
+    {
+      id: 216,
+      createdAt: '2026-01-06T00:00:00Z',
+      url: 'https://example.test/comments/216',
+      body: '### Plan review round 1\n- [LOW] goal_fit - Steps s18 - stale claim - fix it. The claim also repeats.',
+    },
   ];
   put(root, 'source.json', fixture);
   const record = path.join(root, 'record.json');
@@ -458,6 +478,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Steps s13'],
           [2, 'goal_fit', '`src/Widget.ts:9`'],
           [2, 'goal_fit', 'Research, `A - B`'],
+          [2, 'goal_fit', 'Steps s16'],
+          [2, 'goal_fit', '`src/*/a.ts`'],
+          [2, 'goal_fit', '`p - q`'],
         ],
       ],
       [
@@ -469,6 +492,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', 'Steps s8'],
           [3, 'goal_fit', 'Steps s9'],
           [3, 'goal_fit', 'Steps s11'],
+          [3, 'goal_fit', 'Steps s16'],
+          [3, 'goal_fit', '`src/**/a.ts`'],
+          [3, 'goal_fit', '`p`'],
         ],
       ],
     ],

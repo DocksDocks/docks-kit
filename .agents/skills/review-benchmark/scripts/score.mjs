@@ -92,7 +92,7 @@ function codeSpans(text) {
     }
     const close = runs[closers[cursor]];
     const start = run.start + run.length - length;
-    spans.push({ start, end: close.start + close.length });
+    spans.push({ start, end: close.start + close.length, text: text.slice(start + length, close.start) });
     index = closers[cursor] + 1;
   }
   return spans;
@@ -423,27 +423,45 @@ function normalizeFile(value) {
   if (file.startsWith('/') && snapshot !== -1) file = file.slice(snapshot + '/snapshot/'.length);
   return file;
 }
-function isFilePath(value) {
-  if (!/^[\w@.+~/-]+$/.test(value) || /^[\d.]+$/.test(value)) return false;
+// A quoted path, the text of a code span, can hold spaces, such as `src/A - B.ts:9`.
+function isFilePath(value, quoted = false) {
+  if (!(quoted ? /^[\w@.+~/ -]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
   const base = value.split('/').filter(Boolean).at(-1) ?? '';
   return value.includes('/') ? base !== '' : /^[\w@+~-]*\.[A-Za-z][\w-]*$/.test(base);
 }
 
-// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none.
+// The file and line range of one locator token, or undefined when the token names no file.
+function locatedFile(raw, quoted) {
+  // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path. The reviewer
+  // output uses `**`; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
+  const token = quoted ? raw.trim() : raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
+  if (!token || token.includes('://')) return undefined;
+  const [, candidate, start, end] = LOCATION.exec(token);
+  const file = normalizeFile(candidate);
+  if (!isFilePath(file, quoted)) return undefined;
+  const startLine = start === undefined ? null : Number(start);
+  return { file, start: startLine, end: end === undefined ? startLine : Number(end) };
+}
+
+// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none. A code
+// span that names one path with its line range is one token, also when the path holds spaces; other text splits at
+// white space and punctuation.
 export function parseLocator(locator) {
+  const text = String(locator ?? '');
   const files = new Map();
-  for (const raw of String(locator ?? '').split(/[\s,;()[\]]+/)) {
-    // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path. The reviewer
-    // output uses `**`; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
-    const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
-    if (!token || token.includes('://')) continue;
-    const [, candidate, start, end] = LOCATION.exec(token);
-    const file = normalizeFile(candidate);
-    if (!isFilePath(file)) continue;
-    const startLine = start === undefined ? null : Number(start);
-    const endLine = end === undefined ? startLine : Number(end);
-    files.set(`${file}:${startLine}:${endLine}`, { file, start: startLine, end: endLine });
+  const add = (found) => found && files.set(`${found.file}:${found.start}:${found.end}`, found);
+  const addWords = (words) => {
+    for (const raw of words.split(/[\s,;()[\]]+/)) add(locatedFile(raw, false));
+  };
+  let last = 0;
+  for (const span of codeSpans(text)) {
+    addWords(text.slice(last, span.start));
+    const whole = locatedFile(span.text, true);
+    if (whole) add(whole);
+    else addWords(span.text);
+    last = span.end;
   }
+  addWords(text.slice(last));
   return [...files.values()];
 }
 

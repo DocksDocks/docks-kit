@@ -222,6 +222,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
       '- [LOW] goal_fit - `src/stamp_` - The stamp is wrong - fix it.',
       '- [LOW] goal_fit - Research, `A - B` - The split is wrong - fix it.',
+      '- [LOW] goal_fit - `src/A - B.ts:9` - The path is wrong - fix it.',
       '',
     ].join('\n'),
   );
@@ -326,6 +327,14 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         locator: 'Research, `A - B`',
         files: [],
         text: 'The split is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: '`src/A - B.ts:9`',
+        files: [{ file: 'src/A - B.ts', start: 9, end: 9 }],
+        text: 'The path is wrong - fix it.',
       },
     ],
   );

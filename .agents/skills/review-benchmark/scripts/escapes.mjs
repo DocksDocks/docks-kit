@@ -67,11 +67,11 @@ const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // Matching reads finding text through `*` emphasis, so a bold report and its plain repeat match. The reviewer output
 // uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as `research_gap`. A code span
-// keeps its text and its boundaries exactly, so `src/*/a.ts` and `src/**/a.ts`, `a - b` and `a – b`, `BUILD` and
-// `build`, `a  b` and `a b`, or `A ` and `A` stay distinct. Only prose is lowercased, loses its `*` and stray
-// backticks, collapses its white space, and reads a spaced hyphen, en dash, or em dash as one separator, so a repeat
-// that changes only the separator glyph or the case of prose matches; only the outer prose is trimmed. The locator is
-// compared through `locatorKey`, which keeps its case with or without backticks. The frozen record keeps the raw text.
+// keeps its text exactly and is written with its length, so `src/*/a.ts` and `src/**/a.ts`, `a - b` and `a – b`,
+// `BUILD` and `build`, `a  b` and `a b`, `A ` and `A`, or one span that holds backticks and two spans stay distinct.
+// Only prose is lowercased, loses its `*` and stray backticks, collapses its white space, and reads a spaced hyphen, en
+// dash, or em dash as one separator, so a repeat that changes only the separator glyph or the case of prose matches;
+// only the outer prose is trimmed. The locator is compared through `locatorKey`. The frozen record keeps the raw text.
 
 // The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
 // before the run escapes its first tick. Each character is read once.
@@ -145,7 +145,19 @@ function splitLocator(text) {
   return first ? [text.slice(0, first.index).trim(), text.slice(first.index + first.length)] : [text.trim(), ''];
 }
 
-const locatorKey = (text) => text.replace(/[`*]+/g, '').replace(/\s+/g, ' ').trim();
+// A locator without its wrapping marks: a code span gives its text unchanged, and a prose word loses only the `*` that
+// wraps it, so a quoted and an unquoted form of one path match, `src/*/a.ts` and `src/**/a.ts` stay distinct, and case
+// stays.
+const locatorKey = (text) => {
+  const words = (part) => part.replace(/(^|\s)\*+|(?<!\*)\*+(?=\s|$)/g, '$1').replace(/\s+/g, ' ');
+  let out = '';
+  let last = 0;
+  for (const span of codeSpans(text)) {
+    out += words(text.slice(last, span.start)) + span.text;
+    last = span.end;
+  }
+  return (out + words(text.slice(last))).trim();
+};
 
 const prose = (text) =>
   text
@@ -159,7 +171,7 @@ const normalized = (text) => {
   let last = 0;
   spans.forEach((span, index) => {
     const lead = prose(text.slice(last, span.start));
-    out += `${index === 0 ? lead.trimStart() : lead}\`${span.text}\``;
+    out += `${index === 0 ? lead.trimStart() : lead}\`${span.text.length}:${span.text}`;
     last = span.end;
   });
   const tail = prose(text.slice(last));
@@ -308,7 +320,7 @@ function reviewRounds(comments, cutoff) {
         class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
         source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
       };
-      cores.set(item, `${locatorKey(locator)} - ${normalized(defect)}`);
+      cores.set(item, JSON.stringify([locatorKey(locator), normalized(defect)]));
       block.findings.push(item);
     }
   }
@@ -350,21 +362,22 @@ function newFindings(round, earlier) {
 }
 
 // The comparison key of each finding across rounds: its locator through `locatorKey` and its text after the locator
-// through `normalized`, without its list marker and its severity or kind tag. A rated plan finding and the same finding
-// in the old format share one core. `reviewRounds` computes each core once and keeps it out of the frozen record.
+// through `normalized`, kept as two fields, without its list marker and its severity or kind tag. A rated plan finding
+// and the same finding in the old format share one core. `reviewRounds` computes each core once and keeps it out of the
+// frozen record.
 const cores = new WeakMap();
 const findingCore = (finding) => cores.get(finding);
 
-// A later round confirms the fix of `finding` of `round`. In the format with Previous findings, a later round of the
-// same cycle marks it fixed or resolved. In the old format, a later old-format review no longer reports it: no finding
-// of that review has its complete core, so a longer or changed report is no repeat.
+// A later round of the same cycle confirms the fix of `finding` of `round`. In the format with Previous findings, it
+// marks the finding fixed or resolved. In the old format, a later old-format review no longer reports it: no finding of
+// that review has its complete core, so a longer or changed report is no repeat.
 function confirmed(finding, round, later) {
   return later.some((next) => {
+    if (next.cycle !== round.cycle) return false;
     if (!round.modern && !next.modern) {
       const core = findingCore(finding);
       return !next.findings.some((item) => findingCore(item) === core);
     }
-    if (next.cycle !== round.cycle) return false;
     return next.previous.some(
       (status) =>
         status.round === round.round &&

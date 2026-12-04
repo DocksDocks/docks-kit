@@ -736,28 +736,26 @@ compaction. The check stops the reader, with no post, no edit, and no issue,
 and reports the plan so that the user can check whether an issue exists,
 when:
 
+- the timeline read below fails, a trusted comment of the plan issue was
+  edited (its `lastEditedAt` is not `null`), or a comment was deleted after
+  the first review round comment: an edit or a deletion can have removed a
+  filing record, so only unedited comments are read, as written;
 - a round of a phase from round 3 or later whose round comment reads as a
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round
   (`#### Manager response to round <k>`, in its own comment or after the
-  blocks of the next round). A panel round with one passing lens and another
-  lens that does not pass is no pass. The check covers every such round, not
-  only the latest, because a filing can have started and lost its record, as
-  under docks-kit 0.33.14 or earlier, which created the issue before its pass
-  response, and a response edited out of recognition counts as missing;
+  blocks of the next round). The check covers every such round, not only the
+  latest: under docks-kit 0.33.14 or earlier, a filing created its issue
+  before its pass response;
 - a trusted manager response with `Plan pass: item 3` or
-  `Landing: Code pass item 4` is unresolved: no receipt is bound to it and it
-  holds no `Follow-up issue: <url>` line, whatever its pending line says,
-  also when that line is missing, edited, or not `pending`;
-- the read of the comment deletions fails, or it shows a deletion whose
-  `createdAt` is later than the first review round comment of the plan issue,
-  because the deleted comment can have been a pass response or a receipt.
+  `Landing: Code pass item 4` has no receipt bound to it and holds no
+  `Follow-up issue: <url>` line.
 
-Read the deletions with `-f` for the owner and the repository and `-F` for the
-issue number:
+Read the comments and the deletions in one paginated read, with `-f` for the
+owner and the repository and `-F` for the issue number:
 
 ```sh
-gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on CommentDeletedEvent { createdAt } } } } } }'
+gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { databaseId author { login } lastEditedAt } ... on CommentDeletedEvent { createdAt } } } } } }'
 ```
 
 Plan pass and Code pass count a `Plan pass: item 3` or
