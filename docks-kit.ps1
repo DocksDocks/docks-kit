@@ -119,6 +119,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   # before it, published only after a successful install of an unchanged lock.
   # The old stamp goes before the install starts, so a failed install, an
   # interrupt, or a lock change leaves no stamp and the next run installs again.
+  # The launcher assumes that the checkout does not change during its own
+  # install: a lock swap from A to B and back to A within one install passes
+  # the comparison, and that case is outside the assumption.
   $LockSnapshot = $null
   if ($LockPresent) {
     $LockSnapshot = [IO.File]::ReadAllBytes($LockFile)

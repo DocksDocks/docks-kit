@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "7aa226ba440a8141ff7878aa60f44e1e418650d9801f791315d5f2c24dabe1e4"
+  content_hash: "0cc416bb6d78d1cec496835d267e20e26c6350794af7b6334f0233d5ddddfaba"
 ---
 
 # Tests
@@ -78,7 +78,7 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Change the code for each `literal-only assertion`, `assertion-count mark`, `unconditional skip`, and `focus mark`. Review each `modifier option` and `unclear member` by hand, and change the code only when it skips or focuses a test. Both kinds of finding exit 1. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Change the code for each `literal-only assertion`, `assertion-count mark`, `unconditional skip`, and `focus mark`. Review each `modifier option` and `unclear member` by hand, and change the code only when it skips or focuses a test. Both kinds of finding exit 1 when the run has no exit-2 condition; an `unsupported test API` finding or a refused input makes it exit 2. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
 
 The forms that the guard refuses, and the forms that it leaves to review, are in [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses).
 

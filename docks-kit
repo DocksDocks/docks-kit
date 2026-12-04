@@ -108,6 +108,9 @@ if needs_install; then
   # before it, published only after a successful install of an unchanged lock.
   # The old stamp goes before the install starts, so a failed install, an
   # interrupt, or a lock change leaves no stamp and the next run installs again.
+  # The launcher assumes that the checkout does not change during its own
+  # install: a lock swap from A to B and back to A within one install passes
+  # the comparison, and that case is outside the assumption.
   # The EXIT trap removes the snapshot on each other exit: a failed command,
   # a refusal, or an interrupt, which the signal traps turn into an exit.
   lock_snapshot=""

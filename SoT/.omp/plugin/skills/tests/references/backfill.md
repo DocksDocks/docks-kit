@@ -1,7 +1,7 @@
 # Backfill
 
 <constraint>
-Each generated test must exercise REAL behavior. A test that only verifies mock invocations (`expect(mockFn).toHaveBeenCalledWith(...)`) without asserting on a real input → output transformation is a false-positive — it stays green even when the production code is broken. Every test needs at least one assertion against a value the code under test produced.
+Each generated test must exercise REAL behavior. A test that only verifies the calls of an internal mock (`expect(mockFn).toHaveBeenCalledWith(...)` on a mocked dependency) is a false-positive — it stays green even when the production code is broken. Every test needs at least one assertion against a value, an effect, or a callback argument that the code under test produced: an assertion on the arguments that the code passes to a callback that the caller supplies checks real behavior ([test-purpose.md](test-purpose.md)).
 </constraint>
 
 <constraint>
@@ -88,7 +88,7 @@ Verify every import path resolves (`Glob` or read the source) BEFORE filling in 
 
 Now write the setup → act → assert per test. Use the inventory from Step 2 as the spec. A case of a behavior that a test already checks is a row of that test's data provider, not a new test ([test-purpose.md](test-purpose.md)). For every test, make sure:
 
-- The assertion is on a value the code under test PRODUCED, not on whether a mock was called
+- The assertion is on a value the code under test PRODUCED, not on whether an internal mock was called; the arguments that the code passes to a callback that the caller supplies are such a value
 - Mock return values match the real function's actual return shape (read the source if unsure — don't guess)
 - Async tests use the framework's async pattern (`await`, `.resolves`/`.rejects`, `tokio::test`, `pytest-asyncio`, `done` callback) — never mix patterns in one test
 - Cleanup happens (close files, reset mocks, restore env vars) — usually `afterEach` / `beforeEach` / `t.Cleanup` / pytest fixture teardown
@@ -119,7 +119,7 @@ After the suite passes, do NOT report "tests added" yet. Run the post-verificati
 | Trap | Wrong fix | Right fix |
 |---|---|---|
 | Test passes against mocks, fails against reality | Mock returns whatever shape makes the test green | Read the real function's return type/value; mock returns the same shape |
-| Assertion only checks mock-was-called, not actual output | `expect(fetchMock).toHaveBeenCalledTimes(1)` and call it done | Add an assertion on the function's actual return value |
+| Assertion only checks that an internal mock was called, not actual output | `expect(fetchMock).toHaveBeenCalledTimes(1)` and call it done | Add an assertion on the function's actual return value, or on the arguments that it passes to a callback that the caller supplies |
 | Test imports broken; every test fails with same error | Add `// @ts-ignore` to silence import errors | Verify import paths in the structure pass (Step 3); fix the path, not the type system |
 | Coverage thresholds set to 90% so you mock everything to get there | Mock all deps to skip uncovered branches | Cover the branches with real code paths; if you must mock, mock at the boundary, not deep |
 | Async test never awaits; passes "instantly" without exercising the code | `it("async thing", () => { thing(); })` returns synchronously | `it("async thing", async () => { const r = await thing(); expect(r).toBe(...); })` |

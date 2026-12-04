@@ -57,9 +57,10 @@ the key, and change the code only when it skips or focuses a test. The
 `modifier option` check reads each object literal argument of any runner chain
 call outside `extend`, `scoped`, `each`, and `for`, fixture overrides
 included, so a valid override such as `test.override({ ["config"]: 2 })` can
-need a review too. Each of these findings exits 1. A combination that still
-runs, such as `test.skip.skipIf(false)`, is reported too: drop the member. A
-condition that reads the code or the environment gives no finding. The guard
+need a review too. Each of these findings exits 1 when no exit-2 condition
+below occurs in the run. A combination that still runs, such as
+`test.skip.skipIf(false)`, is reported too: drop the member. A condition that
+reads the code or the environment gives no finding. The guard
 reports `unsupported test API` for `node:test`, a `require` or a dynamic
 `import()` of a test or assert module, the Jest and Jasmine globals such as
 `xit` and `fit`, and other test frameworks, and exits 2; check those files in
