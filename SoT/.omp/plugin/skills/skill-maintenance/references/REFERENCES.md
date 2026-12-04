@@ -66,7 +66,7 @@ Rules:
 
 - Quote descriptions by default.
 - Keep `name` equal to the directory name.
-- Use `metadata.source_files` when a skill is tied to code paths.
+- Use `metadata.source_files` when a skill is tied to code paths. List paths only, with no line range.
 - Use `references/` for long examples, schemas, or subsystem notes.
 
 ## Source-File Targeting

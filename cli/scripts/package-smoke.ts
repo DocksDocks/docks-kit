@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
-import { BUNDLE_PATH } from "./build-bundle";
+import { BUNDLE_BANNER, BUNDLE_PATH, DEPENDENCY_SOURCE } from "./build-bundle";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const PACKED_BUNDLE = `package/${BUNDLE_PATH}`;
@@ -108,7 +108,11 @@ function displayPath(consumerDir: string, path: string): string {
 // A caller that already holds a proved tarball supplies it, so the smoke
 // installs those exact bytes instead of repacking the working tree. Only an
 // unsupplied run packs, which is what a local check and the parity lane want.
-function resolveTarball(workDir: string, version: string): string {
+// `packed` tells the later checks whether the checkout built this tarball.
+function resolveTarball(
+  workDir: string,
+  version: string,
+): { readonly path: string; readonly packed: boolean } {
   const expectedName = `docks-kit-${version}.tgz`;
   const supplied = process.argv[2] ?? process.env.DOCKS_KIT_SMOKE_TARBALL;
   if (supplied) {
@@ -127,7 +131,7 @@ function resolveTarball(workDir: string, version: string): string {
       );
     }
     console.log(`[package-smoke] tarball: ${suppliedPath} (supplied, not repacked)`);
-    return suppliedPath;
+    return { path: suppliedPath, packed: false };
   }
 
   const pack = spawnSync("bun", ["pm", "pack", "--destination", workDir], {
@@ -144,7 +148,7 @@ function resolveTarball(workDir: string, version: string): string {
     );
   }
   console.log(`[package-smoke] tarball: ${expectedName} (packed from the working tree)`);
-  return packedPath;
+  return { path: packedPath, packed: true };
 }
 
 // The consumer project carries no lockfile, so the registry resolves the
@@ -312,6 +316,20 @@ export interface InstalledPackage {
   readonly name: unknown;
 }
 
+/** Each installed package folder of the consumer with the `name` of its installed manifest. */
+function installedPackages(
+  consumerDir: string,
+  packageDirs: ReadonlyArray<string>,
+): ReadonlyArray<InstalledPackage> {
+  return packageDirs.map((dir) => ({
+    path: displayPath(consumerDir, dir),
+    // A folder without a manifest, such as an empty scope folder, names no package.
+    name: existsSync(join(dir, "package.json"))
+      ? readManifest(join(dir, "package.json"), `installed ${dir} package.json`).name
+      : undefined,
+  }));
+}
+
 /** What the package smoke observes of the omp SDK boundary. */
 export interface SdkBoundary {
   /** The parsed `package/package.json` of the tarball. */
@@ -382,6 +400,7 @@ function assertSdkBoundary(
   tarball: string,
   members: ReadonlyArray<string>,
   packageDirs: ReadonlyArray<string>,
+  packages: ReadonlyArray<InstalledPackage>,
 ): void {
   const manifest = spawnSync("tar", ["-xzOf", tarball, "package/package.json"], {
     encoding: "utf8",
@@ -392,13 +411,7 @@ function assertSdkBoundary(
     packedManifest: JSON.parse(manifest.stdout),
     tarballMembers: members,
     consumerSdkScopes: consumerSdkScopeFolders(consumerDir, packageDirs),
-    consumerPackages: packageDirs.map((dir) => ({
-      path: displayPath(consumerDir, dir),
-      // A folder without a manifest, such as an empty scope folder, names no package.
-      name: existsSync(join(dir, "package.json"))
-        ? readManifest(join(dir, "package.json"), `installed ${dir} package.json`).name
-        : undefined,
-    })),
+    consumerPackages: packages,
   });
   if (findings.length > 0) {
     fail(
@@ -454,6 +467,131 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
     }
     console.log(`[package-smoke] ${label} (from an unrelated folder): exit ${run.status}`);
   }
+}
+
+/** An installed package folder of the parser or its types package, at any depth of the consumer install. */
+const PARSER_PACKAGE_DIR = /(?:^|\/)node_modules\/@babel\/(?:parser|types)$/;
+/** The manifest names of those packages, which an npm alias installs under another folder name. */
+const PARSER_PACKAGE_NAMES: ReadonlySet<unknown> = new Set(["@babel/parser", "@babel/types"]);
+const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";
+const BUNDLE_BANNER_LINES = 5;
+const GUARD_FIXTURE = 'import { it } from "vitest";\nit.only("a", () => {});\n';
+const GUARD_EXPECTED_STDOUT =
+  "guard/a.test.ts:2:1: focus mark\ntests guard: checked 1 test file(s), 1 finding(s)\n";
+
+/**
+ * The bundle carries the parser of `docks-kit tests guard`, so the install holds no `@babel` package; the package
+ * ships the license notice of the parser, and the bundle names it. The guard then runs from an unrelated folder.
+ */
+function assertTestGuardRuns(
+  workDir: string,
+  consumerDir: string,
+  binaryPath: string,
+  members: ReadonlyArray<string>,
+  packages: ReadonlyArray<InstalledPackage>,
+  packed: boolean,
+): void {
+  const installed = packages
+    .filter(({ path, name }) => PARSER_PACKAGE_DIR.test(path) || PARSER_PACKAGE_NAMES.has(name))
+    .map(({ path, name }) => (PARSER_PACKAGE_DIR.test(path) ? path : `${String(name)} at ${path}`));
+  if (installed.length > 0) {
+    fail(
+      `assertion "the consumer install holds no @babel package" failed: observed ${installed.join(", ")}. ` +
+        `Repair: keep @babel/parser and @babel/types in devDependencies; build:bundle inlines the parser.`,
+    );
+  }
+  const tracked = readFileSync(join(REPO_DIR, NOTICE_FILE), "utf8");
+  const installedNotice = join(consumerDir, "node_modules", "docks-kit", NOTICE_FILE);
+  if (
+    !members.includes(`package/${NOTICE_FILE}`) ||
+    !existsSync(installedNotice) ||
+    readFileSync(installedNotice, "utf8") !== tracked
+  ) {
+    fail(
+      `assertion "the package ships the tracked ${NOTICE_FILE}" failed: observed a missing or different copy. ` +
+        `Repair: keep "${NOTICE_FILE}" in package.json files and pack the tree again.`,
+    );
+  }
+  const bundleHead = readFileSync(realpathSync(binaryPath), "utf8")
+    .split("\n")
+    .slice(0, BUNDLE_BANNER_LINES);
+  if (!bundleHead.includes(BUNDLE_BANNER)) {
+    fail(
+      `assertion "the first ${BUNDLE_BANNER_LINES} lines of the bundle name the notice" failed: observed ` +
+        `${JSON.stringify(bundleHead)}. Repair: keep the --banner argument in cli/scripts/build-bundle.ts.`,
+    );
+  }
+  if (packed) {
+    const license = readFileSync(
+      join(REPO_DIR, "node_modules", "@babel", "parser", "LICENSE"),
+      "utf8",
+    );
+    if (!tracked.includes(license)) {
+      fail(
+        `assertion "${NOTICE_FILE} holds the license of the installed @babel/parser" failed. Repair: copy ` +
+          `node_modules/@babel/parser/LICENSE into ${NOTICE_FILE} after its heading.`,
+      );
+    }
+  }
+  const unrelatedDir = join(workDir, "unrelated");
+  mkdirSync(join(unrelatedDir, "guard"), { recursive: true });
+  writeFileSync(join(unrelatedDir, "guard", "a.test.ts"), GUARD_FIXTURE);
+  const run = spawnSync(binaryPath, ["tests", "guard", "guard"], {
+    cwd: unrelatedDir,
+    encoding: "utf8",
+    env: CHILD_ENV,
+  });
+  if (run.status !== 1 || run.stdout !== GUARD_EXPECTED_STDOUT) {
+    fail(
+      `assertion "installed docks-kit tests guard reports the focus mark and exits 1" failed: observed exit ` +
+        `${run.status ?? "unknown"}, stdout ${JSON.stringify(run.stdout)}, stderr ${JSON.stringify(run.stderr)}. ` +
+        `Repair: check that build:bundle inlines cli/src/testGuard and @babel/parser.`,
+    );
+  }
+  console.log(
+    "[package-smoke] docks-kit tests guard (from the packed bundle, no @babel package installed, parser notice " +
+      "shipped): exit 1, 1 finding",
+  );
+}
+
+/** The fields of a source map that the map check reads. */
+interface SourceMapFields {
+  readonly debugId?: unknown;
+  readonly sources?: unknown;
+  readonly sourcesContent?: unknown;
+}
+
+/**
+ * The source map of the tarball under test: its debug id is the one of the installed bundle, it lists the parser,
+ * and it holds no text of a dependency source.
+ */
+function assertMapHoldsNoDependencySource(mapPath: string, bundle: string): void {
+  const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapFields;
+  const bundleId = (bundle.trimEnd().split("\n").at(-1) ?? "").replace(/^\/\/# debugId=/, "");
+  const sources = Array.isArray(map.sources) ? map.sources.map(String) : [];
+  const contents: ReadonlyArray<unknown> = Array.isArray(map.sourcesContent)
+    ? map.sourcesContent
+    : [];
+  const dependencies = sources.flatMap((source, index) =>
+    DEPENDENCY_SOURCE.test(source) ? [index] : [],
+  );
+  const withText = dependencies.filter((index) => contents[index] !== null);
+  if (
+    map.debugId !== bundleId ||
+    !sources.some((source) => source.includes("node_modules/@babel/parser/")) ||
+    withText.length > 0
+  ) {
+    fail(
+      `assertion "the source map belongs to the bundle and holds no dependency source text" failed: observed ` +
+        `map debug id ${JSON.stringify(map.debugId)}, bundle debug id ${JSON.stringify(bundleId)}, and ` +
+        `${withText.length} dependency source(s) with text. Repair: build the map with build:bundle, which leaves ` +
+        `out the text of each node_modules source.`,
+    );
+  }
+  console.log(
+    `[package-smoke] source map: debug id matches the bundle, no dependency source text ` +
+      `(${dependencies.length} sources left out)`,
+  );
 }
 
 const TIER_CONFIG = "# smoke\ntier:\n  openai: none\n";
@@ -577,7 +715,7 @@ function assertStartTime(consumerDir: string, binaryPath: string): void {
 }
 
 function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): void {
-  const tarball = resolveTarball(workDir, manifest.version);
+  const { path: tarball, packed } = resolveTarball(workDir, manifest.version);
   const consumerDir = installConsumer(workDir, tarball);
   console.log(`[package-smoke] consumer install: ${consumerDir}`);
 
@@ -588,8 +726,18 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
   assertNoNestedDuplicates(consumerDir, pins, packageDirs);
   const binaryPath = assertBinTarget(consumerDir);
   assertTarballContents(members);
-  assertSdkBoundary(consumerDir, tarball, members, packageDirs);
+  const packages = installedPackages(consumerDir, packageDirs);
+  assertSdkBoundary(consumerDir, tarball, members, packageDirs, packages);
   assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
+  assertTestGuardRuns(workDir, consumerDir, binaryPath, members, packages, packed);
+  // Only a map built for the tarball under test can match its bundle: the checkout's map when this run packed, or
+  // the release asset that DOCKS_KIT_SMOKE_MAP names.
+  const mapPath = packed
+    ? join(REPO_DIR, `${BUNDLE_PATH}.map`)
+    : process.env.DOCKS_KIT_SMOKE_MAP || undefined;
+  if (mapPath !== undefined) {
+    assertMapHoldsNoDependencySource(mapPath, readFileSync(realpathSync(binaryPath), "utf8"));
+  }
   assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);
 }

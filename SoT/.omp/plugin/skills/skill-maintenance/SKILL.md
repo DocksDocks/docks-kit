@@ -4,8 +4,8 @@ description: "Use when project-local SKILL.md files need validation or refresh a
 user-invocable: false
 metadata:
   pattern: reviewer
-  updated: "2026-11-20"
-  content_hash: "c9b304d195ef10e7a4edca2d52d285c55baede348328fda83d7a035e5bbc5f00"
+  updated: "2026-12-03"
+  content_hash: "cdc5486541f1fb3aadca57d0dfafe38080e8c72ac88645db6c89e4f887f92b1a"
 ---
 
 # Skill Maintenance
@@ -91,7 +91,7 @@ Judge and analyzer prompts, the rubric, and the decision table are in
 | Description length | 1-1024 chars | Move detail to body or `references/` |
 | Description trigger quality | omp puts every name and description in the system prompt | Start with concrete "Use when..." triggers |
 | `user-invocable` | omp keeps unknown keys as metadata | Keep boolean in Docks-style project skills |
-| `metadata.source_files` | optional | Use for maintenance targeting when available |
+| `metadata.source_files` | optional | List repository paths only, with no line range; use it for maintenance targeting |
 | Body length | under 500 lines and 5000 tokens | Split detailed material into `references/` |
 
 Source: https://agentskills.io/specification.
@@ -120,6 +120,7 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 | Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
 | Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
 | Source path changed | Compare `metadata.source_files` with filesystem | Update paths and claims |
+| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite a line number or another value that changes with ordinary edits |
 | Reference file missing | List `references/` and links from body | Restore file or remove pointer |
 | Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
 | Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |
@@ -197,6 +198,7 @@ already exists:
 | Shorten a long description by deleting trigger words | Move secondary detail to `references/`, keep the first trigger concrete |
 | Fix the YAML by removing `# noqa` from the trigger list | Quote the YAML string so the trigger remains visible |
 | Delete local `skill-maintenance` because the plugin ships one | Compare first; preserve project-specific rules or ask before deleting |
+| Cite `src/orders.ts` with `lines: "1-400"`, or `src/orders.ts:212` in the body | Cite `src/orders.ts` and a named anchor such as `orders.ts createOrder`; a line number moves with every edit above it |
 
 ## Verification
 

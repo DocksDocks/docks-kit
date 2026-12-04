@@ -16,7 +16,7 @@ Per-finding reproduction before reporting. New SOLID violation: read the `file:l
    - Run both versions on each input. Compare the outputs, the errors, and the side effects that matter.
    - Normalize only fields that change without a change in behavior, such as timestamps and random identifiers. Name each normalization.
    - Each difference that is not on the approved-differences list is a behavior change. Revert the change that caused it.
-   - Record the input count and the difference count. Remove the worktree after the check. The method is in the `test-coverage` skill, `references/test-types.md`, section Differential tests.
+   - Record the input count and the difference count. Remove the worktree after the check. The method is in the `tests` skill, `references/test-types.md`, section Differential tests.
 4. **Linter + type-checker**: `npx eslint` / `ruff check` / `golangci-lint`; `npx tsc --noEmit` / `mypy`.
 5. **New SOLID violation check** (the differentiator): re-analyze every refactored file against all 5 principles. Did Extract Class create a new god module? Did Strategy introduce a new enum dispatch? Did composition break a parent contract? Did interface splits create inconsistent impls? Did DI changes add new concrete coupling?
 6. **Compliance delta**: by identity `(file, symbol, principle)` — `symbol` is the enclosing class/function/module. Line numbers shift when code moves, so use `line` only as a locator hint, never as part of the key. `surviving` = in both pre and post; `resolved` = pre not surviving; `new` = post not surviving.

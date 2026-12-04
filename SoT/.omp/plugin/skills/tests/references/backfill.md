@@ -1,30 +1,23 @@
----
-name: test-coverage
-description: Use when writing tests for code that ALREADY EXISTS — adding coverage to an untested file, backfilling tests after a feature ships, raising line/branch coverage, or generating tests from a target path or function. Follows the project's existing test framework, mocking conventions, and coverage config. Not for test-first development where the test drives a yet-to-exist implementation (use tdd-workflow for that).
-user-invocable: false
-metadata:
-  pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "45e6fe280a58319a5bb33a8f67eaa026afc238c8606d01d0e5e3c0bc7a409fc8"
----
-
-# Test Coverage Generation
+# Backfill
 
 <constraint>
-Generated tests must use the project's existing test framework (Vitest / Jest / pytest / cargo test / go test / JUnit / etc.) — never introduce a new framework as a side effect of writing tests. Inspect `package.json` / `Cargo.toml` / `pyproject.toml` / `go.mod` / `pom.xml` / `build.gradle` and existing `*.test.*` / `*_test.*` / `Test*.java` files BEFORE writing the first test.
+What a test must assert, and which tests go, is defined once in [test-purpose.md](test-purpose.md). Apply that rule to each generated test; this guide does not restate it.
 </constraint>
 
 <constraint>
-Each generated test must exercise REAL behavior. A test that only verifies mock invocations (`expect(mockFn).toHaveBeenCalledWith(...)`) without asserting on a real input → output transformation is a false-positive — it stays green even when the production code is broken. Every test needs at least one assertion against a value the code under test produced.
+Production code is READ-ONLY in this mode. If a test fails because the test itself is wrong (typo, bad mock, wrong import path), fix the test. If a test fails because the production code is wrong, REPORT the bug and stop — do not modify production code while in backfill mode. Bug-fixing belongs in a separate cycle.
 </constraint>
 
 <constraint>
-Production code is READ-ONLY in this mode. If a test fails because the test itself is wrong (typo, bad mock, wrong import path), fix the test. If a test fails because the production code is wrong, REPORT the bug and stop — do not modify production code while in test-coverage mode. Bug-fixing belongs in a separate cycle.
+Don't generate tests for code with no behavior worth verifying — re-export barrels (`index.ts`), type-only modules (`*.types.ts`, `.d.ts`), generated clients (Prisma, protoc, OpenAPI, GraphQL codegen), migration files, simple constant modules, and framework config files (`*.config.*`, `@Configuration` classes, `appsettings.json`-style). A test that only asserts "the file exports a function" inflates the coverage % without catching anything. Configure the framework's coverage-exclusion rules so the headline number reflects MEANINGFUL behavior coverage — per-framework config snippets live in the matching framework file in this folder.
 </constraint>
 
-<constraint>
-Don't generate tests for code with no behavior worth verifying — re-export barrels (`index.ts`), type-only modules (`*.types.ts`, `.d.ts`), generated clients (Prisma, protoc, OpenAPI, GraphQL codegen), migration files, simple constant modules, and framework config files (`*.config.*`, `@Configuration` classes, `appsettings.json`-style). A test that only asserts "the file exports a function" inflates the coverage % without catching anything. Configure the framework's coverage-exclusion rules so the headline number reflects MEANINGFUL behavior coverage — per-framework config snippets live in the matching `references/<framework>.md`.
-</constraint>
+## Contents
+
+- [When to Use](#when-to-use)
+- [The Six-Step Procedure](#the-six-step-procedure)
+- [Common Traps](#common-traps)
+- [Anti-Hallucination Checks](#anti-hallucination-checks)
 
 ## When to Use
 
@@ -34,7 +27,7 @@ Don't generate tests for code with no behavior worth verifying — re-export bar
 - A bug fix landed without a regression test and you're adding the test after the fact
 
 NOT for:
-- Test-first development where the test is the spec (use **tdd-workflow** — different skill, different ordering)
+- Test-first development where the test is the spec (use [test-first.md](test-first.md) when the user asks for test-first work)
 - Structural refactoring itself (use **refactor**; use this skill first only when existing behavior needs characterization)
 - Pure smoke tests that only check "does it import" (those tests are noise; write meaningful assertions or skip)
 
@@ -52,18 +45,6 @@ Read these in order:
 
 Don't proceed without these three reads. Mimicking the project's style from a sample is what makes generated tests fit; running blind produces tests that look "off" and require rewriting.
 
-## When to Load Per-Framework Conventions
-
-For framework-specific file layout, mocking conventions, assertion idioms, async patterns, **parallelism / perf tuning**, **coverage-scope exclusion config**, and discovery commands:
-
-| Framework | Reference file |
-|---|---|
-| Vitest / Jest (JS / TS) | `references/jest-vitest.md` |
-| pytest (Python) | `references/pytest.md` |
-| `cargo test` (Rust) | `references/cargo-test.md` |
-| `go test` (Go) | `references/go-test.md` |
-| JUnit 5 / Jupiter (Java / JVM) | `references/junit.md` |
-
 ### Step 2 — Inventory the target
 
 For the path/function the user gave you:
@@ -72,7 +53,7 @@ For the path/function the user gave you:
 - For each: parameter types, return type, side effects (filesystem, network, DB, env vars), error paths
 - External dependencies that need mocking — distinguish "I/O the test must isolate" vs "pure computation that needs no mock"
 - Edge cases: null/undefined, boundary values (0, -1, MAX_INT, empty string, empty array), invalid types if the function is dynamically typed, async error paths, concurrent invocations
-- Test kind for each item: read `references/test-types.md` and choose an end-to-end, property, differential, or example-based test. A user flow needs an end-to-end test. A parser or serializer needs a property test. A replaced implementation needs a differential test
+- Test kind for each item: read [test-types.md](test-types.md) and choose an end-to-end, property, differential, or example-based test. A user flow needs an end-to-end test. A parser or serializer needs a property test. A replaced implementation needs a differential test
 
 Write this inventory down before writing tests. It's the test plan. If you skip this and jump to test code, you'll write tests for what you remember about the file rather than what's actually in it.
 
@@ -107,16 +88,16 @@ Verify every import path resolves (`Glob` or read the source) BEFORE filling in 
 
 Now write the setup → act → assert per test. Use the inventory from Step 2 as the spec. For every test, make sure:
 
-- The assertion is on a value the code under test PRODUCED, not on whether a mock was called
+- The test meets the rule in [test-purpose.md](test-purpose.md)
 - Mock return values match the real function's actual return shape (read the source if unsure — don't guess)
 - Async tests use the framework's async pattern (`await`, `.resolves`/`.rejects`, `tokio::test`, `pytest-asyncio`, `done` callback) — never mix patterns in one test
 - Cleanup happens (close files, reset mocks, restore env vars) — usually `afterEach` / `beforeEach` / `t.Cleanup` / pytest fixture teardown
 
-### Step 5 — Pre-run verification (catch false positives BEFORE running)
+### Step 5 — Pre-run verification
 
 Read the test file you just wrote. For each test, ask:
 
-- **Would this test fail if the production code returned the wrong value?** If a test asserts `expect(result).toBeDefined()` and the function returns anything non-null, the test is too loose — tighten it.
+- **Would this test fail if the behavior that it names broke?** Check it against [test-purpose.md](test-purpose.md). For example, when the function returns a value, a test that asserts `expect(result).toBeDefined()` passes for any non-null result — tighten it.
 - **Would this test fail if a critical branch were removed?** If you mock the dependency that contains the branch, the test no longer covers that branch. Redesign — either don't mock, or add a separate test that exercises the real code path.
 - **Are mocks set up to match reality?** Read the real implementation of the mocked function. If your mock returns `{ data: [] }` but the real function returns `[]`, the test passes against the mock but breaks against reality.
 - **Spot-check 5+ file:line references** — every `import` path, every `vi.mock("...")` path, every `from "..."`. Run `Glob` or `Read` on each to confirm.
@@ -138,28 +119,14 @@ After the suite passes, do NOT report "tests added" yet. Run the post-verificati
 | Trap | Wrong fix | Right fix |
 |---|---|---|
 | Test passes against mocks, fails against reality | Mock returns whatever shape makes the test green | Read the real function's return type/value; mock returns the same shape |
-| Assertion only checks mock-was-called, not actual output | `expect(fetchMock).toHaveBeenCalledTimes(1)` and call it done | Add an assertion on the function's actual return value |
+| A test stays green when the behavior that it names breaks | Keep it because it passes | Apply [test-purpose.md](test-purpose.md): fix the assertion, or delete the test |
 | Test imports broken; every test fails with same error | Add `// @ts-ignore` to silence import errors | Verify import paths in the structure pass (Step 3); fix the path, not the type system |
 | Coverage thresholds set to 90% so you mock everything to get there | Mock all deps to skip uncovered branches | Cover the branches with real code paths; if you must mock, mock at the boundary, not deep |
 | Async test never awaits; passes "instantly" without exercising the code | `it("async thing", () => { thing(); })` returns synchronously | `it("async thing", async () => { const r = await thing(); expect(r).toBe(...); })` |
 | Test file passes locally but isn't picked up by CI | New test file outside the project's discovery glob | Confirm in coverage report; if missing, fix the glob or rename the file to match |
 | Generating 50 tests at once without inventory | Skip Step 2, write tests by intuition | Inventory first (Step 2), then test the inventory items one by one |
-| Modifying production code mid-test to make a test pass | "I'll just fix this one thing in the source while I'm here" | Stop. Test-coverage mode is read-only on production code. Bug? Report it. |
-| A new test fails now and then | Add a retry flag, a sleep, or a skip until the run passes | Find the root cause (seed, clock, order, shared state, network). If no cause is found, delete the test and record the reason. See `references/test-types.md` |
-
-## Pairing With tdd-workflow
-
-These two skills carry distinct workflows; do not run them at the same time:
-
-| Situation | Skill |
-|---|---|
-| Writing tests for code that exists | **test-coverage** (this skill) |
-| Writing tests as the spec for code that doesn't exist yet | **tdd-workflow** |
-| Bug fix landed without regression test, want to backfill | **test-coverage** |
-| New feature, user wants test-first development | **tdd-workflow** |
-| Adding coverage to a refactoring target before refactoring | **test-coverage** (treat as "characterize current behavior") |
-
-The skills share the lint-loop 3-strike rule and the discipline of running tests before claiming green. They differ in what tests are *allowed to do*: test-coverage tests pin existing behavior; tdd-workflow tests express not-yet-implemented behavior.
+| Modifying production code mid-test to make a test pass | "I'll just fix this one thing in the source while I'm here" | Stop. Backfill mode is read-only on production code. Bug? Report it. |
+| A new test fails now and then | Add a retry flag, a sleep, or a skip until the run passes | Find the root cause (seed, clock, order, shared state, network). If no cause is found, delete the test and record the reason. See [test-types.md](test-types.md) |
 
 ## Anti-Hallucination Checks
 
@@ -167,14 +134,3 @@ The skills share the lint-loop 3-strike rule and the discipline of running tests
 - Run the test before reporting; do not infer pass/fail from reading the code
 - Coverage claims need numerical evidence — quote the coverage tool's output, don't paraphrase
 - Mock setups need to be checked against the real function — if you wrote `vi.mock("./api", () => ({ fetchUser: () => ({ id: 1 }) }))`, read `./api` and confirm `fetchUser` actually returns `{ id: 1 }` (not `{ user: { id: 1 } }` or a Promise)
-
-## References
-
-- Companion skill: **tdd-workflow** — for test-first development (different ordering, tests as spec)
-- Per-framework conventions: `references/jest-vitest.md`, `references/pytest.md`, `references/cargo-test.md`, `references/go-test.md`, `references/junit.md`
-- Test types (end-to-end, property, differential, flaky): `references/test-types.md`
-- Project conventions: always read one existing test file before writing the first new one — that's the project's actual style guide
-
-## Report a problem with this skill
-
-When this skill gives a wrong, outdated, or unsafe instruction, or a script that it ships fails, report the problem in the public DocksDocks/docks-kit repository. Use the `report-skill-issue` skill of the docks-kit kit plugin for the report. If that skill is not installed, do not file anything: give the user a draft instead. The draft names this skill and the docks-kit version, quotes the instruction, and states what happened and what you expected. Leave out secrets and private names.
