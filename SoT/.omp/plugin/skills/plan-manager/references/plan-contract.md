@@ -1183,7 +1183,11 @@ fresh round on the new base tip, also when the update leaves the head
 unchanged, and check it again. The job reads every page of
 `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs` for the test
 merge commit and for the reviewed head, whose run count must equal
-`total_count`. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
+`total_count`. The check-runs list covers only the 1,000 most recent check
+suites of a commit, so the job also reads
+`gh api "repos/<owner>/<repo>/commits/<sha>/check-suites?per_page=1"` for
+both commits: a `total_count` of 1,000 or more, a missing count, or a failed
+read is a query failure. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
 the test merge commit and for the reviewed head, where `total_count` 0 means no
 status, not a pending one. For a commit with a nonzero `total_count`, the poll
 uses the top-level `state` of that response, which covers every status
@@ -1327,7 +1331,8 @@ the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
 new read of the default branch as the Branch check does, must show the
 reviewed head, the default branch, and the tested base. Right before you ask,
 also read the checks again, apart from the poll, on the verified host: the
-check runs and the combined status of the reviewed head and of the test merge
+check runs, with their check-suite count, and the combined status of the
+reviewed head and of the test merge
 commit that gave the tested base, each read with
 `gh api --hostname <verified host>`, read and classified together as the poll
 classifies them, must give done in that read. A poll that returned done is
