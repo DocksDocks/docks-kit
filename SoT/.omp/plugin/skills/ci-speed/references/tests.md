@@ -139,7 +139,7 @@ Warning: the default pytest-split algorithm breaks with order-randomizing plugin
 
 ## Proof checklist
 
-Run these checks on the same commit before and after a test-speed change. For an affected-only gate, run checks 1 to 3 (the test file list, the counts, and the repeated runs) on the full run before each release; canaries prove the selection. Run checks 4 and 5 (the required check and the times) on the affected gate itself:
+Run these checks on the same commit before and after a test-speed change. For an affected-only gate, run checks 1 to 3 (the test file list, the counts, and the repeated runs) on the full run before each release; the full runs of its rule back the selection. Run checks 4 and 5 (the required check and the times) on the affected gate itself:
 
 1. The test file list is the same. Save the output of `vitest list --filesOnly`, `jest --listTests`, or `playwright test --list` before and after. Check that neither file is empty. Then `diff` the two files. For shards, combine the lists of all shards or read the merged report.
 2. The passed, skipped, and todo counts are the same.
