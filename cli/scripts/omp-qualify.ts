@@ -48,9 +48,10 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants,
   copyFileSync,
-  cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -289,24 +290,41 @@ interface LiveProgram {
 }
 
 /**
+ * A launcher call of the gate (`launcherCall`): its command (`label`), its stop (`abort`), its settlement, and the
+ * folder that it printed, once it settled. `held` is set when the call ends with a process group that its runner did
+ * not confirm empty (a live group, a failed probe, or a wait cut short), or when an interruption finds it in flight,
+ * also when it settles later; `reason` says why. The gate never removes a folder that a held call made.
+ */
+interface LauncherCall {
+  readonly label: string;
+  readonly abort: (deadline: number) => void;
+  readonly settled: Promise<BoundedResult>;
+  held: boolean;
+  reason: string;
+  folder?: string;
+}
+
+/**
  * The one owner of shutdown. `cancelled` is set on SIGINT or SIGTERM; after that, no program and no check starts.
  * `programs` holds each program that runs now. `folders` holds each folder that the gate must remove: each scratch
- * home, and each scratch and registry folder of a smoke mode until its driver starts, from the moment the gate has
- * its path. The one that takes a folder out of the set releases it. `held` holds each folder of a program whose
- * process group still had a process after the program ended; the gate never removes it. `pending` holds each
- * release that runs now.
+ * home, the plugin snapshot of the smoke check, and each scratch and registry folder of a smoke mode until its driver
+ * starts, from the moment the gate has its path. The one that takes a folder out of the set releases it. `held` maps
+ * each folder that the gate never removes to the reason (`hold`). `pending` holds each release that runs now.
+ * `calls` holds each launcher call in flight or held.
  */
 const shutdown = {
   cancelled: false,
   programs: new Set<LiveProgram>(),
   folders: new Set<string>(),
-  held: new Set<string>(),
+  held: new Map<string, string>(),
   pending: new Set<Promise<unknown>>(),
-  calls: new Set<{
-    readonly abort: (deadline: number) => void;
-    readonly settled: Promise<unknown>;
-  }>(),
+  calls: new Set<LauncherCall>(),
 };
+
+/** Puts `folder` into `shutdown.held` with `reason`, unless it is held already; the first reason stays. */
+function hold(folder: string, reason: string): void {
+  if (!shutdown.held.has(folder)) shutdown.held.set(folder, reason);
+}
 
 /** Keeps `work` in `shutdown.pending` until it settles, so an interruption waits for it before the exit. */
 function track<T>(work: Promise<T>): Promise<T> {
@@ -385,7 +403,9 @@ function runProgram(
       const report = stopping !== undefined || !exitReported ? await stop() : undefined;
       const empty = pgid === undefined || (await awaitGroupEmpty(pgid, Date.now() + graceMs));
       shutdown.programs.delete(live);
-      if (!empty) for (const folder of options.owner.folders) shutdown.held.add(folder);
+      if (!empty)
+        for (const folder of options.owner.folders)
+          hold(folder, "a process group that used it still had a process after its program ended");
       done({
         code: !empty ? "not-stopped" : timedOut ? "timeout" : interrupted ? child.exitCode : code,
         stdout,
@@ -480,8 +500,9 @@ type ReleaseProblem =
 
 /**
  * Removes the folders `folders` of the run. Only the caller that takes a folder out of `shutdown.folders` releases
- * it, and a folder counts as removed only when `lstat` fails with ENOENT. A folder in `shutdown.held` stays. For the others, a
- * sweep (`sweepRun`, which sends no signal) waits up to the sweep cutoff, `SWEEP_CUTOFF_MS` after the start, for each
+ * it, and a folder counts as removed only when `lstat` fails with ENOENT. A folder in `shutdown.held` stays, with its
+ * reason as the problem. For the others, a sweep (`sweepRun`, which sends no signal) waits up to the sweep cutoff,
+ * `SWEEP_CUTOFF_MS` after the start, for each
  * process with a marker of `markers` or a HOME in one of the folders to end. When it fails, the failure is a problem
  * also when no folder is left, and each folder that exists stays. Otherwise `./docks-kit scratch remove` removes each
  * one in its slot: the budget of the release is the cutoff plus `REMOVAL_SLOT_MS` for each folder, and slot k of n
@@ -498,15 +519,12 @@ function releaseFolders(
   return track(
     (async (): Promise<ReleaseProblem[]> => {
       const started = Date.now();
-      const problems: ReleaseProblem[] = taken
-        .filter((folder) => shutdown.held.has(folder) && notGone(folder))
-        .map((folder) => ({
-          folder,
-          kept: keptReason(
-            folder,
-            "a process group that used it still had a process after its program ended",
-          ),
-        }));
+      const problems: ReleaseProblem[] = taken.flatMap((folder) => {
+        const reason = shutdown.held.get(folder);
+        return reason !== undefined && notGone(folder)
+          ? [{ folder, kept: keptReason(folder, reason) }]
+          : [];
+      });
       const free = taken.filter((folder) => !shutdown.held.has(folder));
       if (free.length === 0) return problems;
       const sweep = await sweepRun({ markers, folders: free }, started + SWEEP_CUTOFF_MS);
@@ -540,12 +558,12 @@ function releaseFolders(
 
 /**
  * Runs one launcher call (`scratch new`, `--version`) through `startBounded` until `LAUNCHER_TIMEOUT_MS`. The call is
- * in `shutdown.calls` from before its start until `onSettle` has recorded its result, so an interruption stops it
- * (`abort`) and waits for it before it releases the folders of the run.
+ * in `shutdown.calls` from before its start until `onSettle` has recorded its result, and after that while it is
+ * held, so an interruption stops it (`abort`) and waits for it before it releases the folders of the run.
  */
 function launcherCall(
   argv: readonly string[],
-  onSettle: (result: BoundedResult) => void = () => undefined,
+  onSettle: (result: BoundedResult, call: LauncherCall) => void = () => undefined,
 ): Promise<BoundedResult> {
   const run = startBounded({
     program: launcher,
@@ -555,34 +573,48 @@ function launcherCall(
     maxBytes: LAUNCHER_MAX_BYTES,
     stop: "leader",
   });
-  const settled = run.settled.then((result) => {
-    onSettle(result);
-    return result;
-  });
-  const call = { abort: run.abort, settled };
+  const call: LauncherCall = {
+    label: argv.join(" "),
+    abort: run.abort,
+    held: false,
+    reason: "",
+    settled: run.settled.then((result) => {
+      if (!result.groupEmpty && !call.held) {
+        call.held = true;
+        call.reason = `its process group was not confirmed empty${result.ok ? "" : `: ${result.failure}`}`;
+      }
+      onSettle(result, call);
+      if (!call.held) shutdown.calls.delete(call);
+      return result;
+    }),
+  };
   shutdown.calls.add(call);
-  void settled.finally(() => shutdown.calls.delete(call));
-  return settled;
+  return call.settled;
 }
 
 /**
  * Makes one folder with `./docks-kit scratch new <label>` (`launcherCall`). The folder goes into `shutdown.folders`
- * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call. Returns the
- * folder that exists, if any, and the failure of the launcher, if any.
+ * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call; when the call
+ * is held, the folder goes into `shutdown.held` too. Returns the folder that exists, if any, and the failure of the
+ * launcher, if any; a held call is a failure.
  */
 async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
   let folder: string | undefined;
-  const created = await launcherCall(["scratch", "new", label], (result) => {
+  let held = false;
+  const created = await launcherCall(["scratch", "new", label], (result, call) => {
+    held = call.held;
     const path = result.stdout.trim().split("\n").pop();
     if (path && isAbsolute(path) && notGone(path)) {
       folder = path;
+      call.folder = path;
       shutdown.folders.add(path);
       scratchRoots.add(dirname(path));
+      if (call.held) hold(path, `the launcher call that made it is held: ${call.reason}`);
     }
   });
   return {
     ...(folder === undefined ? {} : { folder }),
-    ...(folder !== undefined && created.ok && created.code === 0
+    ...(folder !== undefined && created.ok && created.code === 0 && !held
       ? {}
       : { failure: launcherFailure(created) }),
   };
@@ -802,20 +834,33 @@ function linkOrSpecialFile(folder: string): string | undefined {
 
 /**
  * The real path of a kit plugin folder, read before the home of `rules`, `discovery`, and `smoke`: by default
- * `SoT/.omp/plugin`, which must lie inside the checkout, or the private `snapshot` that the smoke check copied from
- * it. The folder must hold no symbolic link and no special file; its `package.json` must parse, and each entry that
- * omp opens (`tools`, `hooks`, `extensions`, `commands` of `omp` or `pi`, also under `features.<name>`) must be a
- * relative path whose join with the folder lies inside it and names a regular file. A refusal makes the check
- * invalid before omp runs.
+ * `SoT/.omp/plugin`, which must lie inside the checkout, or the private copy `snapshot.path` that the smoke check made
+ * from it (`pluginSnapshot`), which must be a folder by `lstat`, not a link, and lie strictly inside its scratch folder
+ * `snapshot.folder`. The folder must hold no symbolic link and no special file; its `package.json` must parse, and each
+ * entry that omp opens (`tools`, `hooks`, `extensions`, `commands` of `omp` or `pi`, also under `features.<name>`)
+ * must be a relative path whose join with the folder lies inside it and names a regular file. A refusal makes the
+ * check invalid before omp runs.
  */
-function pluginInput(snapshot?: string): { readonly plugin: string } | CheckOutcome {
+function pluginInput(snapshot?: {
+  readonly path: string;
+  readonly folder: string;
+}): { readonly plugin: string } | CheckOutcome {
   let plugin: string;
   let problem: string | undefined;
   let manifest: Json | undefined;
   try {
-    plugin = realpathSync(snapshot ?? pluginDir);
-    if (snapshot === undefined && !insideFolder(realRepo, plugin))
-      return invalid("the plugin folder SoT/.omp/plugin resolves outside the checkout");
+    if (snapshot === undefined) {
+      plugin = realpathSync(pluginDir);
+      if (!insideFolder(realRepo, plugin))
+        return invalid("the plugin folder SoT/.omp/plugin resolves outside the checkout");
+    } else {
+      if (!lstatSync(snapshot.path).isDirectory())
+        return invalid(`the plugin snapshot ${snapshot.path} is not a folder`);
+      plugin = realpathSync(snapshot.path);
+      const scratchFolder = realpathSync(snapshot.folder);
+      if (plugin === scratchFolder || !insideFolder(scratchFolder, plugin))
+        return invalid(`the plugin snapshot ${snapshot.path} resolves outside its scratch folder`);
+    }
     problem = linkOrSpecialFile(plugin);
     manifest =
       problem === undefined
@@ -1508,17 +1553,22 @@ interface SmokeMode {
 }
 
 /**
- * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder with the checkout launcher, and only
- * then its private registry folder (`provisionRegistry`); when either fails, the mode is invalid and the gate
- * releases what it made. It passes both folders to the driver (`--scratch`, `--registry`), which owns them from its
- * spawn, and the checked real path of the plugin folder (`--plugin`, from `pluginInput`), which the driver links or
- * copies. The gate never removes the folders, and it reads only the exit status of the driver: 0 passed with a
- * complete cleanup, 1 a mismatch after a complete cleanup, and any other status or a signal is invalid. Each folder
- * that is not confirmed gone after the driver exit (`pathState`) makes the mode invalid and is reported as
- * `present after driver exit <path>`, or with the failed lookup; a sweep that sends no signal then reports the
- * processes of the mode that still run. A driver that did not start leaves its folders to the gate.
+ * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder with the checkout launcher, then its
+ * private registry folder (`provisionRegistry`), and then, for the first mode that gets this far, the plugin snapshot
+ * (`snapshotOnce`); when one fails, the mode is invalid and the gate releases the folders of the mode. It passes both
+ * folders to the driver (`--scratch`, `--registry`), which owns them from its spawn, and the checked real path of the
+ * plugin snapshot (`--plugin`), which the driver links or copies and which stays a folder of the gate. A process group
+ * of the driver that is not confirmed empty, a driver exit 3, or a timeout holds the snapshot. The gate never removes
+ * the folders of the driver, and it reads only the exit status of the driver: 0 passed with a complete cleanup, 1 a
+ * mismatch after a complete cleanup, and any other status or a signal is invalid. Each folder that is not confirmed
+ * gone after the driver exit (`pathState`) makes the mode invalid and is reported as `present after driver exit
+ * <path>`, or with the failed lookup; a sweep that sends no signal then reports the processes of the mode that still
+ * run. A driver that did not start leaves its folders to the gate.
  */
-async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Promise<SmokeMode> {
+async function smokeMode(
+  mode: (typeof SMOKE_MODES)[number],
+  snapshotOnce: () => Promise<Snapshot | CheckOutcome>,
+): Promise<SmokeMode> {
   const marker = `${runId}-smoke-${mode}`;
   const scratchFolder = await provisionFolder("omp-smoke");
   if (scratchFolder.folder === undefined || scratchFolder.failure !== undefined) {
@@ -1544,6 +1594,16 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Pr
     };
   }
   const folders = [scratchFolder.folder, registry.folder];
+  const snapshot = await snapshotOnce();
+  if (!("folder" in snapshot)) {
+    const release = await releaseFolders(folders, [marker]);
+    return {
+      mode,
+      status: "invalid",
+      provision: `no plugin snapshot: ${snapshot.reason ?? "it was not made"}`,
+      ...(release.length === 0 ? {} : { release }),
+    };
+  }
   const run = await runProgram(
     process.execPath,
     [
@@ -1554,7 +1614,7 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Pr
       "--omp",
       omp,
       "--plugin",
-      plugin,
+      snapshot.plugin,
       "--scratch",
       scratchFolder.folder,
       "--registry",
@@ -1565,13 +1625,20 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Pr
       env: process.env,
       timeoutMs: SMOKE_TIMEOUT_MS,
       graceMs: SMOKE_GRACE_MS,
-      owner: { marker, folders },
-      // From its spawn, the driver owns both folders.
+      // The driver reads the snapshot, so a group that is not confirmed empty holds it too.
+      owner: { marker, folders: [...folders, snapshot.folder] },
+      // From its spawn, the driver owns both of its folders; the snapshot stays a folder of the gate.
       onSpawn: () => {
         for (const folder of folders) shutdown.folders.delete(folder);
       },
     },
   );
+  // A driver that timed out or exited 3 (an incomplete cleanup) can have left a process that reads the snapshot.
+  if (run.code === "timeout" || run.code === 3)
+    hold(
+      snapshot.folder,
+      `the driver of the ${mode} mode ${run.code === 3 ? "exited 3, so its cleanup was incomplete" : "timed out"}`,
+    );
   const stop = {
     sent: run.sent,
     ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
@@ -1624,27 +1691,89 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Pr
   };
 }
 
+/** The checked private copy of the plugin folder (`plugin`) and the scratch folder that holds it (`folder`). */
+interface Snapshot {
+  readonly plugin: string;
+  readonly folder: string;
+}
+
+/** The problem of the symbolic link `path` in the plugin folder `source`: it names a target outside `source`. */
+function linkProblem(source: string, path: string): string {
+  let target: string | undefined;
+  try {
+    target = realpathSync(path);
+  } catch {
+    target = undefined;
+  }
+  return target === undefined || insideFolder(source, target)
+    ? `${path} is a symbolic link`
+    : `${path} is a symbolic link that resolves outside the plugin folder`;
+}
+
 /**
- * Copies the checked plugin folder `plugin` into a private scratch folder (`omp-qualify-plugin`) and checks the copy
- * as the source was checked (`pluginInput`), so a change of the checkout between modes cannot reach a driver: every
+ * Copies the folder `at` of the checked plugin folder `source` (a real path) to the same place below the new folder
+ * `target`, by an `lstat` walk from `source`. Each folder must be a folder, not a link, whose real path is its path
+ * below `source`, so no linked folder above it leads outside. Each file is opened without following a link
+ * (`O_NOFOLLOW`) and must be the regular file that the walk saw; its bytes and mode go to the copy. A link or a
+ * special file fails the copy, and the problem says when a link resolves outside `source`. Returns the problem, or
+ * undefined.
+ */
+function copyPluginTree(source: string, target: string, at: string = source): string | undefined {
+  const stat = lstatSync(at);
+  if (stat.isSymbolicLink()) return linkProblem(source, at);
+  if (!stat.isDirectory()) return `${at} is not a folder`;
+  if (realpathSync(at) !== at) return `${at} resolves outside the plugin folder`;
+  mkdirSync(join(target, relative(source, at)), { mode: stat.mode & 0o777 });
+  for (const name of readdirSync(at)) {
+    const path = join(at, name);
+    const entry = lstatSync(path);
+    if (entry.isSymbolicLink()) return linkProblem(source, path);
+    if (entry.isDirectory()) {
+      const problem = copyPluginTree(source, target, path);
+      if (problem !== undefined) return problem;
+      continue;
+    }
+    if (!entry.isFile()) return `${path} is neither a regular file nor a folder`;
+    const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const opened = fstatSync(descriptor);
+      if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino)
+        return `${path} changed while the gate copied the plugin folder`;
+      writeFileSync(join(target, relative(source, path)), readFileSync(descriptor), {
+        flag: "wx",
+        mode: opened.mode & 0o777,
+      });
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Copies the checked plugin folder `plugin` (its real path, from `pluginInput`) into a private scratch folder
+ * (`omp-qualify-plugin`) by an `lstat` walk (`copyPluginTree`), and checks the copy as the source was checked
+ * (`pluginInput` with the scratch folder), so a change of the checkout between modes cannot reach a driver: every
  * smoke mode links or copies this snapshot. Returns the snapshot and its scratch folder, or the invalid outcome.
  */
-async function pluginSnapshot(
-  plugin: string,
-): Promise<{ readonly plugin: string; readonly folder: string } | CheckOutcome> {
+async function pluginSnapshot(plugin: string): Promise<Snapshot | CheckOutcome> {
   const { folder, failure: created } = await provisionFolder("omp-qualify-plugin");
   if (folder === undefined || created !== undefined) {
     const release = folder === undefined ? [] : await releaseFolders([folder], [runId]);
     return invalid("./docks-kit scratch new failed for the plugin snapshot", { created, release });
   }
   const copy = join(folder, "plugin");
+  let problem: string | undefined;
   try {
-    cpSync(plugin, copy, { recursive: true, verbatimSymlinks: true });
+    problem = copyPluginTree(plugin, copy);
   } catch (error) {
-    const release = await releaseFolders([folder], [runId]);
-    return invalid(`the plugin snapshot cannot be made: ${errorCode(error)}`, { release });
+    problem = `the plugin snapshot cannot be made: ${errorCode(error)}`;
   }
-  const checked = pluginInput(copy);
+  if (problem !== undefined) {
+    const release = await releaseFolders([folder], [runId]);
+    return invalid(problem, { release });
+  }
+  const checked = pluginInput({ path: copy, folder });
   if (!("plugin" in checked)) {
     const release = await releaseFolders([folder], [runId]);
     return release.length === 0 ? checked : { ...checked, details: { release } };
@@ -1654,28 +1783,35 @@ async function pluginSnapshot(
 
 /**
  * Runs each V6 mode (`smokeMode`) after the check of the plugin input (`pluginInput`), on a checked private snapshot
- * of the plugin folder (`pluginSnapshot`), which the gate removes after the last mode. No program of the gate runs in
- * the snapshot folder, so its removal needs no sweep. A run that an interruption stopped before each selected mode
- * ended is invalid; the report keeps the results of the modes that ended.
+ * of the plugin folder (`pluginSnapshot`). The gate makes the snapshot once, right before the first mode whose own
+ * folders exist, so a run whose modes make no folder makes no snapshot. The snapshot is a folder of the gate that each
+ * mode uses: a mode that ends with a process group not confirmed empty, a driver exit 3, or a timeout holds it, and
+ * the gate never removes it then. Otherwise the gate releases it after the last mode (`releaseFolders`), after a
+ * sweep for the processes of the smoke modes. A snapshot that stays makes the check invalid. A run that an
+ * interruption stopped before each selected mode ended is invalid; the report keeps the results of the modes that
+ * ended.
  */
 async function smokeCheck(): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
   const input = pluginInput();
   if (!("plugin" in input)) return input;
-  const snapshot = await pluginSnapshot(input.plugin);
-  if (!("folder" in snapshot)) return snapshot;
+  const snapshot: { made?: Promise<Snapshot | CheckOutcome> } = {};
+  const snapshotOnce = (): Promise<Snapshot | CheckOutcome> =>
+    (snapshot.made ??= pluginSnapshot(input.plugin));
   const modes: SmokeMode[] = [];
   for (const mode of SMOKE_MODES) {
     if (shutdown.cancelled) break;
     modes.push(
       parsed["no-talk"] === true && TALK_MODES.includes(mode)
         ? { mode, status: "unavailable" }
-        : await smokeMode(mode, snapshot.plugin),
+        : await smokeMode(mode, snapshotOnce),
     );
   }
-  const snapshotRemoval = shutdown.folders.delete(snapshot.folder)
-    ? await track(removeScratch(snapshot.folder, Date.now() + SWEEP_CUTOFF_MS + REMOVAL_SLOT_MS))
-    : undefined;
+  const made = await snapshot.made;
+  const snapshotRelease =
+    made !== undefined && "folder" in made
+      ? await releaseFolders([made.folder], [`${runId}-smoke`])
+      : [];
   const count = (status: Result): number => modes.filter((item) => item.status === status).length;
   const counts = {
     modes: modes.length,
@@ -1685,9 +1821,13 @@ async function smokeCheck(): Promise<CheckOutcome> {
     unavailable: count("unavailable"),
   };
   const snapshotDetails =
-    snapshotRemoval === undefined
+    made === undefined
       ? {}
-      : { snapshot: { folder: snapshot.folder, removal: snapshotRemoval } };
+      : !("folder" in made)
+        ? { snapshot: made }
+        : snapshotRelease.length === 0
+          ? {}
+          : { snapshot: { folder: made.folder, release: snapshotRelease } };
   if (shutdown.cancelled)
     return {
       result: "invalid",
@@ -1695,11 +1835,11 @@ async function smokeCheck(): Promise<CheckOutcome> {
       reason: `the run was interrupted after ${modes.length} of ${SMOKE_MODES.length} modes`,
       details: { modes, ...snapshotDetails },
     };
-  if (snapshotRemoval !== undefined)
+  if (made !== undefined && "folder" in made && snapshotRelease.length > 0)
     return {
       result: "invalid",
       counts,
-      reason: `could not remove the plugin snapshot folder ${snapshot.folder}`,
+      reason: `could not release the plugin snapshot folder ${made.folder}`,
       details: { modes, ...snapshotDetails },
     };
   const result: Result =
@@ -1710,7 +1850,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
         : counts.unavailable > 0
           ? "unavailable"
           : "pass";
-  return { result, counts, details: { modes } };
+  return { result, counts, details: { modes, ...snapshotDetails } };
 }
 
 // ---------- run ----------
@@ -1834,11 +1974,30 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   const problems: unknown[] = [];
   const programs = [...shutdown.programs];
   for (const program of programs) program.interrupt();
-  // Each launcher call in flight gets the stop of its runner and settles within the grace time; a `scratch new` that
-  // printed a path records the folder before the release reads the folders of the run.
+  // An interruption that finds a launcher call in flight holds it: the folder that it made or may have made stays.
+  // Each one gets the stop of its runner, whose lowered deadline also shortens a group wait that already runs, and
+  // settles within the grace time; a `scratch new` that printed a path records the folder, held, before the release
+  // reads the folders of the run.
   const calls = [...shutdown.calls];
-  for (const call of calls) call.abort(Date.now() + GRACE_MS);
+  for (const call of calls) {
+    if (!call.held) {
+      call.held = true;
+      call.reason = "it was in flight when the run was interrupted";
+    }
+    call.abort(Date.now() + GRACE_MS);
+  }
   await Promise.allSettled(calls.map((call) => call.settled));
+  // Each held call is a problem. A `scratch new` that printed no folder can have made one whose path is not known.
+  for (const call of shutdown.calls)
+    problems.push({
+      call: call.label,
+      held: call.held ? call.reason : "it was still in flight after its stop",
+      ...(call.folder !== undefined
+        ? { folder: call.folder }
+        : call.label.startsWith("scratch new ")
+          ? { folder: "not known: the call printed no folder path" }
+          : {}),
+    });
   const ended = await Promise.all(programs.map((program) => program.settled));
   for (const [index, result] of ended.entries())
     if (result.code === "not-stopped")

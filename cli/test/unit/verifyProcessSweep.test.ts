@@ -41,7 +41,10 @@ const SCAN_MS = 20_000;
  * scan that a loaded host makes late still reports the member of the last complete scan.
  */
 const MEMBER_SWEEP_MS = 10_000;
-/** The time limit of a sweep test, above its cutoff and the start of its holders. */
+/**
+ * The time limit of a sweep or scan test, above its cutoff, the stop reserve of a late `ps`, and the start of its
+ * holders.
+ */
 const MEMBER_TEST_MS = 40_000;
 /** The longest life of a fixture process, when its exit channel never closes. */
 const LIFETIME_MS = 60_000;
@@ -188,18 +191,23 @@ function unreadableHolder(
 }
 
 describe("process sweep of the omp qualification gate", () => {
-  it.skipIf(!LINUX)("scanRun ignores a HOME in the arguments", async () => {
-    const run = folder();
-    const outside = await holder({ env: holderEnv(), args: [`HOME=${run}/x`] });
-    const scan = await scanRun({ markers: [], folders: [run] }, Date.now() + SCAN_MS, "linux");
-    expect("failure" in scan).toBe(false);
-    if ("failure" in scan) return;
-    expect(scan.confirmed).not.toContain(outside.pid);
-    expect(scan.possible).not.toContain(outside.pid);
-  });
+  it.skipIf(!LINUX)(
+    "scanRun ignores a HOME in the arguments",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const run = folder();
+      const outside = await holder({ env: holderEnv(), args: [`HOME=${run}/x`] });
+      const scan = await scanRun({ markers: [], folders: [run] }, Date.now() + SCAN_MS, "linux");
+      expect("failure" in scan).toBe(false);
+      if ("failure" in scan) return;
+      expect(scan.confirmed).not.toContain(outside.pid);
+      expect(scan.possible).not.toContain(outside.pid);
+    },
+  );
 
   it.skipIf(!LINUX)(
     "scanRun confirms a run process whose arguments name another marker",
+    { timeout: MEMBER_TEST_MS },
     async () => {
       const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
       const member = await holder({
@@ -406,14 +414,25 @@ describe("process sweep of the omp qualification gate", () => {
       daemon: false,
     });
     expect(daemonUnitsToStop("not json")).toHaveProperty("failure");
-    // A unit without a known state or hold policy, or with an id that is not a unit id of the pinned form (a key or
-    // a label, which `omp ps stop` would resolve to another unit), authorizes no stop: the listing fails.
+    // A unit without a known state or hold policy, with an id that is not a unit id of the pinned form (a key or a
+    // label, which `omp ps stop` would resolve to another unit), or with a key or a label of the unit id form (which
+    // `omp ps stop <id>` can resolve to that unit instead), authorizes no stop: the listing fails.
     for (const [unit, problem] of [
       [{ id: ids.live, policy: { hold: "leases" } }, ids.live],
       [{ id: ids.live, state: "sleeping", policy: { hold: "leases" } }, ids.live],
       [{ id: ids.live, state: "ready" }, ids.live],
       [{ id: ids.live, state: "ready", policy: { hold: "forever" } }, ids.live],
       [{ id: "predict", state: "ready", policy: { hold: "leases" } }, "unit id"],
+      [{ id: ids.live, key: ids.kept, state: "ready", policy: { hold: "leases" } }, "key"],
+      [
+        {
+          id: ids.live,
+          label: ids.ended.toUpperCase(),
+          state: "ready",
+          policy: { hold: "leases" },
+        },
+        "label",
+      ],
     ] as const)
       expect(
         daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [{ units: [unit] }] })),
@@ -588,52 +607,64 @@ describe("process sweep of the omp qualification gate", () => {
     },
   );
 
-  it.skipIf(!LINUX)("scanRun counts an unreadable process that names a run folder", async () => {
-    const run = folder();
-    const holderProcess = await holder({ env: holderEnv() });
-    const readFile = unreadableHolder(holderProcess.pid, {
-      reparent: true,
-      cmdline: `gpg-agent\0--homedir\0${run}/gnupg\0`,
-    });
-    const scan = await scanRun(
-      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
-      Date.now() + SCAN_MS,
-      "linux",
-      readFile,
-    );
-    expect("failure" in scan).toBe(false);
-    if ("failure" in scan) return;
-    expect(scan.possible).toContain(holderProcess.pid);
-  });
+  it.skipIf(!LINUX)(
+    "scanRun counts an unreadable process that names a run folder",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const run = folder();
+      const holderProcess = await holder({ env: holderEnv() });
+      const readFile = unreadableHolder(holderProcess.pid, {
+        reparent: true,
+        cmdline: `gpg-agent\0--homedir\0${run}/gnupg\0`,
+      });
+      const scan = await scanRun(
+        { markers: [`vps-unmatched-${String(process.pid)}`], folders: [run] },
+        Date.now() + SCAN_MS,
+        "linux",
+        readFile,
+      );
+      expect("failure" in scan).toBe(false);
+      if ("failure" in scan) return;
+      expect(scan.possible).toContain(holderProcess.pid);
+    },
+  );
 
-  it.skipIf(!LINUX)("scanRun counts an unreadable descendant of this program", async () => {
-    const holderProcess = await holder({ env: holderEnv() });
-    const readFile = unreadableHolder(holderProcess.pid, {
-      reparent: false,
-      cmdline: "bun\0-e\0setInterval(() => undefined, 1_000)\0",
-    });
-    const scan = await scanRun(
-      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
-      Date.now() + SCAN_MS,
-      "linux",
-      readFile,
-    );
-    expect("failure" in scan).toBe(false);
-    if ("failure" in scan) return;
-    expect(scan.possible).toContain(holderProcess.pid);
-  });
+  it.skipIf(!LINUX)(
+    "scanRun counts an unreadable descendant of this program",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const holderProcess = await holder({ env: holderEnv() });
+      const readFile = unreadableHolder(holderProcess.pid, {
+        reparent: false,
+        cmdline: "bun\0-e\0setInterval(() => undefined, 1_000)\0",
+      });
+      const scan = await scanRun(
+        { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
+        Date.now() + SCAN_MS,
+        "linux",
+        readFile,
+      );
+      expect("failure" in scan).toBe(false);
+      if ("failure" in scan) return;
+      expect(scan.possible).toContain(holderProcess.pid);
+    },
+  );
 
-  it.skipIf(!LINUX)("scanRun counts a process whose command line cannot be read", async () => {
-    const holderProcess = await holder({ env: holderEnv() });
-    const readFile = unreadableHolder(holderProcess.pid, { reparent: true, cmdline: "EACCES" });
-    const scan = await scanRun(
-      { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
-      Date.now() + SCAN_MS,
-      "linux",
-      readFile,
-    );
-    expect("failure" in scan).toBe(false);
-    if ("failure" in scan) return;
-    expect(scan.possible).toContain(holderProcess.pid);
-  });
+  it.skipIf(!LINUX)(
+    "scanRun counts a process whose command line cannot be read",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const holderProcess = await holder({ env: holderEnv() });
+      const readFile = unreadableHolder(holderProcess.pid, { reparent: true, cmdline: "EACCES" });
+      const scan = await scanRun(
+        { markers: [`vps-unmatched-${String(process.pid)}`], folders: [folder()] },
+        Date.now() + SCAN_MS,
+        "linux",
+        readFile,
+      );
+      expect("failure" in scan).toBe(false);
+      if ("failure" in scan) return;
+      expect(scan.possible).toContain(holderProcess.pid);
+    },
+  );
 });

@@ -1112,8 +1112,9 @@ describe.skipIf(WINDOWS)(
         ["pass", null, null],
         ["pass", null, null],
       ]);
-      // The one qualifier scan is the release of the version home.
-      expect(fileLines(count)).toEqual(["1"]);
+      // The qualifier scans twice: for the release of the version home, and for the release of the plugin snapshot
+      // after the last mode. No scan is for a folder of a driver.
+      expect(fileLines(count)).toEqual(["2"]);
       const folders = driverRecords(records).flatMap((record) => [record.scratch, record.registry]);
       expect(folders).toHaveLength(6);
       expect(folders.filter((folder) => existsSync(folder))).toEqual([]);
@@ -1813,14 +1814,14 @@ describe.skipIf(WINDOWS)(
       expect(readdirSync(tmp).filter((name) => name.startsWith("dkt-"))).toEqual([]);
       const scratchRootDir = join(home, ".cache", "docks-kit", "scratch");
       expect(readdirSync(scratchRootDir).filter((name) => name.startsWith("dkt-"))).toEqual([]);
-      // The launcher removes the home of the version check and the plugin snapshot of the smoke check, and nothing of
-      // a smoke mode.
+      // The launcher removes only the home of the version check: no smoke mode made its folders, so the gate made no
+      // plugin snapshot.
       const removals = fileLines(calls).filter((call) => call.startsWith("scratch remove "));
       expect(
-        removals
-          .map((call) => basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""))
-          .sort(),
-      ).toEqual(["omp-qualify-plugin", "omp-qualify-version"]);
+        removals.map((call) =>
+          basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""),
+        ),
+      ).toEqual(["omp-qualify-version"]);
     });
   },
 );

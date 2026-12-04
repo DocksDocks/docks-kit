@@ -536,9 +536,10 @@ interface CleanupReport {
  * does it remove the folders with the checkout launcher, each in its slot of `REMOVAL_SLOT_MS`. Each folder gets one
  * line: `cleanup: removed` (`lstat` then fails with ENOENT), `cleanup: retained` (no removal was tried), or
  * `cleanup: unconfirmed` (the removal failed or did not end, or the folder cannot be looked up, so the folder can be
- * partly removed). A problem before the first removal keeps both folders: a process group that is not empty, a scan
- * child group that was live at the end of its group wait (`liveScanGroups`), a failed daemon call, or a failed sweep;
- * a later one keeps the folders not yet removed.
+ * partly removed). A problem before the first removal keeps both folders: a process group that is not empty, a held
+ * setup call (`setupCalls`: one in flight when the cleanup starts, or one whose process group its runner did not
+ * confirm empty), a scan child group that was live at the end of its group wait (`liveScanGroups`), a failed daemon
+ * call, or a failed sweep; a later one keeps the folders not yet removed.
  */
 async function cleanup(): Promise<CleanupReport> {
   const started = Date.now();
@@ -546,9 +547,16 @@ async function cleanup(): Promise<CleanupReport> {
   server?.closeAllConnections();
   server?.close();
   server = null;
-  // Each setup call in flight gets the stop of its runner, so a stalled launcher or git call ends within the budget.
+  // A setup call in flight when the cleanup starts is held: it can have made a folder or left a process. Each one gets
+  // the stop of its runner, whose lowered deadline also shortens a group wait that already runs.
   const calls = [...setupCalls];
-  for (const call of calls) call.abort(started + STOP_PHASE_MS);
+  for (const call of calls) {
+    if (!call.held) {
+      call.held = true;
+      call.reason = "it was in flight when the cleanup started";
+    }
+    call.abort(started + STOP_PHASE_MS);
+  }
   const problems: string[] = [];
   const entries = [...owned];
   const stops = await Promise.all(
@@ -580,6 +588,11 @@ async function cleanup(): Promise<CleanupReport> {
   if (!(await barrier.promise))
     problems.push("a setup call or a registry scan of the run did not settle within the cleanup budget");
   clearTimeout(barrierTimer);
+  // Each call still in the set is held, or started after the cleanup and runs: both keep the folders.
+  for (const call of setupCalls)
+    problems.push(
+      `the setup call ${call.label} is held: ${call.held ? call.reason : "it was still in flight after the cleanup wait"}`,
+    );
   problems.push(...liveScanGroups);
   const folders = [scratch, talkDir].filter((path) => path !== null);
   const daemon = await stopDaemonUnits(started + DAEMON_PHASE_MS);
@@ -675,18 +688,29 @@ for (const [signal, code] of [
 }
 
 /**
- * Each setup call of the run in flight (`shortCall`): its stop (`abort`) and its settlement, after which it has
- * recorded what it made. The cleanup stops each one and waits for it before it reads the folders of the run.
+ * A setup call of the run (`shortCall`): its command (`label`), its stop (`abort`), and its settlement, after which it
+ * has recorded what it made. `held` is set when the call ends with a process group that its runner did not confirm
+ * empty (a live group, a failed probe, or a wait cut short), or when the cleanup starts while it is in flight, also
+ * when it settles later; `reason` says why. A held call keeps both folders of the run.
  */
-const setupCalls = new Set<{
+interface SetupCall {
+  readonly label: string;
   readonly abort: (deadline: number) => void;
   readonly settled: Promise<BoundedResult>;
-}>();
+  held: boolean;
+  reason: string;
+}
+
+/**
+ * Each setup call of the run that is in flight or held. A call leaves the set when it settles unheld; a held call
+ * stays. The cleanup stops each call in flight and waits for it before it reads the folders of the run.
+ */
+const setupCalls = new Set<SetupCall>();
 
 /**
  * Runs one short subprocess of a mode (the launcher, `git`, `getconf`) in its own process group through
  * `startBounded` until `COMMAND_TIMEOUT_MS`, so a stalled call cannot block the run or its signal handling. The call
- * is in `setupCalls` from before its start until `onSettle` has recorded its result.
+ * is in `setupCalls` from before its start until `onSettle` has recorded its result, and after that while it is held.
  */
 function shortCall(
   program: string,
@@ -703,15 +727,22 @@ function shortCall(
     maxBytes: CLEANUP_MAX_BYTES,
     stop: "leader",
   });
-  const call = {
+  const call: SetupCall = {
+    label: [program, ...argv].join(" "),
     abort: run.abort,
+    held: false,
+    reason: "",
     settled: run.settled.then((result) => {
+      if (!result.groupEmpty && !call.held) {
+        call.held = true;
+        call.reason = `its process group was not confirmed empty${result.ok ? "" : `: ${result.failure}`}`;
+      }
       onSettle?.(result);
+      if (!call.held) setupCalls.delete(call);
       return result;
     }),
   };
   setupCalls.add(call);
-  void call.settled.finally(() => setupCalls.delete(call));
   return call.settled;
 }
 

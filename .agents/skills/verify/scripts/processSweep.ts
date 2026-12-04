@@ -270,11 +270,17 @@ function sentText(sent: readonly NodeJS.Signals[]): string {
   return sent.length === 0 ? "no signal" : sent.join(" and ");
 }
 
-/** Resolves true once the exit of `child` is reported, or false at `until`. */
-async function awaitExitReport(child: Leader, until: number): Promise<boolean> {
+/**
+ * A deadline as a `Date.now()` value, or a function that reads it each time, for a deadline that a caller can lower
+ * while the wait runs (`BoundedRun.abort`).
+ */
+export type Deadline = number | (() => number);
+
+/** Resolves true once the exit of `child` is reported, or false at `until`, which it reads before each probe. */
+async function awaitExitReport(child: Leader, until: () => number): Promise<boolean> {
   while (!reported(child)) {
-    if (Date.now() >= until) return false;
-    await sleep(Math.min(PROBE_MS, until - Date.now()));
+    if (Date.now() >= until()) return false;
+    await sleep(Math.min(PROBE_MS, until() - Date.now()));
   }
   return true;
 }
@@ -284,7 +290,8 @@ async function awaitExitReport(child: Leader, until: number): Promise<boolean> {
  * process group. Right before each signal it requires that the exit of the child is not reported and that the
  * process still has this program as its parent and the recorded start; otherwise it sends nothing more. A signal
  * counts as sent only when the child handle accepts it (`kill` returns true). After a signal it waits for the exit
- * report: up to `graceMs` before the next signal, up to `deadline` after the last.
+ * report: up to `graceMs` before the next signal, up to `deadline` after the last. A `deadline` function is read
+ * again at each step, so a lowered deadline also shortens a stop that already started.
  */
 export async function stopLeader(
   options: IdentitySource & {
@@ -292,18 +299,20 @@ export async function stopLeader(
     readonly start: ProcessStart;
     readonly signals: readonly ("SIGTERM" | "SIGKILL")[];
     readonly graceMs: number;
-    readonly deadline: number;
+    readonly deadline: Deadline;
   },
 ): Promise<StopReport> {
   const { child, signals } = options;
+  const given = options.deadline;
+  const deadline = typeof given === "number" ? (): number => given : given;
   const sent: NodeJS.Signals[] = [];
   for (const [index, signal] of signals.entries()) {
     if (reported(child)) return { sent: sentText(sent), exited: true };
-    const problem = await identityProblem(child, options.start, options, options.deadline);
+    const problem = await identityProblem(child, options.start, options, deadline());
     if (reported(child)) return { sent: sentText(sent), exited: true };
     if (problem !== undefined) return { sent: sentText(sent), exited: false, reason: problem };
     // The identity result counts only up to its cutoff: a pause between the read and the signal sends nothing.
-    if (Date.now() > options.deadline - IDENTITY_MARGIN_MS)
+    if (Date.now() > deadline() - IDENTITY_MARGIN_MS)
       return {
         sent: sentText(sent),
         exited: false,
@@ -316,10 +325,9 @@ export async function stopLeader(
         reason: `the child handle did not send ${signal}`,
       };
     sent.push(signal);
+    const graceEnd = Date.now() + options.graceMs;
     const until =
-      index < signals.length - 1
-        ? Math.min(Date.now() + options.graceMs, options.deadline)
-        : options.deadline;
+      index < signals.length - 1 ? (): number => Math.min(graceEnd, deadline()) : deadline;
     if (await awaitExitReport(child, until)) return { sent: sentText(sent), exited: true };
   }
   return {
@@ -344,13 +352,15 @@ export function groupEmptyNow(pgid: number): boolean {
 
 /**
  * Resolves true once the process group `pgid` is empty, or false at `deadline`. It sends no signal. The clock is
- * checked before each probe and at the success decision, so a group that first clears after `deadline` is false.
+ * checked before each probe and at the success decision, so a group that first clears after `deadline` is false. A
+ * `deadline` function is read again before each probe, so a lowered deadline ends a wait that already started.
  */
-export async function awaitGroupEmpty(pgid: number, deadline: number): Promise<boolean> {
+export async function awaitGroupEmpty(pgid: number, deadline: Deadline): Promise<boolean> {
+  const by = typeof deadline === "number" ? (): number => deadline : deadline;
   for (;;) {
-    if (Date.now() > deadline) return false;
-    if (groupEmptyNow(pgid)) return Date.now() <= deadline;
-    await sleep(Math.min(PROBE_MS, deadline - Date.now()));
+    if (Date.now() > by()) return false;
+    if (groupEmptyNow(pgid)) return Date.now() <= by();
+    await sleep(Math.min(PROBE_MS, by() - Date.now()));
   }
 }
 
@@ -382,7 +392,12 @@ export interface BoundedCall extends IdentitySource {
   readonly stop: "leader" | "none";
 }
 
-/** The end of a `runBounded` call: its exit and output, or why it failed. */
+/**
+ * The end of a `runBounded` call: its exit and output, or why it failed. `groupEmpty` is the proof of its process
+ * group: true only when the runner confirmed by the deadline of the call that the group is empty, or when no process
+ * started. A live group, a failed probe, a stop that was not verified, and a group wait that a lowered deadline cut
+ * short all give false. A `stop: "none"` call does not wait for its group, so it gives false once a process started.
+ */
 export type BoundedResult =
   | {
       readonly ok: true;
@@ -391,6 +406,7 @@ export type BoundedResult =
       readonly signal: NodeJS.Signals | null;
       readonly stdout: string;
       readonly stderr: string;
+      readonly groupEmpty: boolean;
     }
   | {
       readonly ok: false;
@@ -398,14 +414,16 @@ export type BoundedResult =
       readonly failure: string;
       readonly stdout: string;
       readonly stderr: string;
+      readonly groupEmpty: boolean;
     };
 
 /** A started `runBounded` call: its result, and the stop of its caller (`abort`), which a cleanup uses. */
 export interface BoundedRun {
   readonly settled: Promise<BoundedResult>;
   /**
-   * Ends the work now, as a late call (`stopped by its caller`): the identity check and SIGKILL with
-   * `stop: "leader"`, then the group wait, both until the earlier of `deadline` and the deadline of the call.
+   * Ends the work now, as a late call (`stopped by its caller`), and lowers the deadline of the call to `deadline`
+   * when that is earlier. The work, the identity check and SIGKILL with `stop: "leader"`, and the group wait all read
+   * that one deadline, so an abort also shortens a stop or a group wait that already runs.
    */
   readonly abort: (deadline: number) => void;
 }
@@ -423,7 +441,8 @@ export function startBounded(call: BoundedCall): BoundedRun {
  * is decoded as UTF-8 across chunks (`utf8Decoder`). With `stop: "leader"`, a late or oversized call gets the
  * identity check and SIGKILL (`stopLeader`); an identity read not done by `deadline` minus the identity margin sends
  * nothing (`stop not verified`). Then the call waits until `deadline` for its process group to be empty, also after
- * a normal end; a process left, or a group that first clears after `deadline`, fails the call.
+ * a normal end; a process left, or a group that first clears after `deadline`, fails the call. The result carries
+ * the proof of the group (`groupEmpty`).
  */
 export function runBounded(call: BoundedCall): Promise<BoundedResult> {
   return startBounded(call).settled;
@@ -438,6 +457,7 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
       failure: "not started: no time was left before its deadline",
       stdout: "",
       stderr: "",
+      groupEmpty: true,
     };
   const child = spawn(call.program, call.argv, {
     ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
@@ -456,10 +476,20 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
   let bytes = 0;
   let closed: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let startError: Error | undefined;
+  // One deadline for the work, the stop, and the group wait. `abort` lowers it while any of them runs, and each one
+  // reads it again (`by`), so a stop of the caller also shortens a group wait that already started. `expired`
+  // resolves when that deadline comes.
   let deadline = call.deadline;
+  const by = (): number => deadline;
+  const expired = Promise.withResolvers<void>();
+  let expiry = setTimeout(expired.resolve, deadline - Date.now());
+  let finished = false;
   const ended = Promise.withResolvers<"closed" | "late" | "over" | "error" | "aborted">();
   void abort.then((stopBy) => {
+    if (finished) return;
     deadline = Math.min(deadline, stopBy);
+    clearTimeout(expiry);
+    expiry = setTimeout(expired.resolve, Math.max(0, deadline - Date.now()));
     ended.resolve("aborted");
   });
   const read =
@@ -486,76 +516,93 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     () => setImmediate(() => ended.resolve("late")),
     workEnd - Date.now(),
   );
-  const settled = await ended.promise;
-  clearTimeout(timer);
-  // A close that the event loop delivers only after the end of the work is no proof in time.
-  const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
-  stdout += decoders.stdout();
-  stderr += decoders.stderr();
-  const release = (): void => {
-    child.stdout.destroy();
-    child.stderr.destroy();
-    child.unref();
-  };
-  if (pid === undefined) {
+  try {
+    const settled = await ended.promise;
+    clearTimeout(timer);
+    // A close that the event loop delivers only after the end of the work is no proof in time.
+    const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
+    stdout += decoders.stdout();
+    stderr += decoders.stderr();
+    const release = (): void => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    };
+    if (pid === undefined) {
+      release();
+      return {
+        ok: false,
+        pid,
+        failure: `could not start: ${startError?.message ?? "no process"}`,
+        stdout,
+        stderr,
+        groupEmpty: true,
+      };
+    }
+    if (end === "closed" && closed !== undefined) {
+      const exit = { ok: true, pid, code: closed.code, signal: closed.signal, stdout, stderr } as const;
+      if (call.stop === "none") return { ...exit, groupEmpty: false };
+      if (await awaitGroupEmpty(pid, by)) return { ...exit, groupEmpty: true };
+      release();
+      return {
+        ok: false,
+        pid,
+        failure: "the process group was not confirmed empty after its program ended",
+        stdout,
+        stderr,
+        groupEmpty: false,
+      };
+    }
+    const base =
+      end === "over"
+        ? `output over ${String(call.maxBytes)} bytes`
+        : end === "error"
+          ? `failed: ${startError?.message ?? "no message"}`
+          : end === "aborted"
+            ? "stopped by its caller"
+            : "timed out";
+    if (start === undefined) {
+      release();
+      return { ok: false, pid, failure: base, stdout, stderr, groupEmpty: false };
+    }
+    // The start read gets no time past the deadline, which an abort can lower while it runs.
+    const recorded = await Promise.race([
+      start,
+      expired.promise.then(
+        (): ProcessStart => ({ failure: "the deadline came before the start was recorded" }),
+      ),
+    ]);
+    const stop = await stopLeader({
+      ...call,
+      child,
+      start: recorded,
+      signals: ["SIGKILL"],
+      graceMs: 0,
+      deadline: by,
+    });
     release();
+    if (!stop.exited)
+      return {
+        ok: false,
+        pid,
+        failure: `${base}; stop not verified: ${stop.reason ?? "no reason"}; the runner sent ${stop.sent}`,
+        stdout,
+        stderr,
+        groupEmpty: false,
+      };
+    const empty = await awaitGroupEmpty(pid, by);
     return {
       ok: false,
       pid,
-      failure: `could not start: ${startError?.message ?? "no process"}`,
+      failure: `${base}; the runner sent ${stop.sent}${empty ? "" : "; the process group was not confirmed empty by its deadline"}`,
       stdout,
       stderr,
+      groupEmpty: empty,
     };
+  } finally {
+    finished = true;
+    clearTimeout(expiry);
   }
-  if (end === "closed" && closed !== undefined) {
-    const empty = call.stop === "none" || (await awaitGroupEmpty(pid, deadline));
-    if (empty) return { ok: true, pid, code: closed.code, signal: closed.signal, stdout, stderr };
-    release();
-    return {
-      ok: false,
-      pid,
-      failure: "the process group still had a process after its program ended",
-      stdout,
-      stderr,
-    };
-  }
-  const base =
-    end === "over"
-      ? `output over ${String(call.maxBytes)} bytes`
-      : end === "error"
-        ? `failed: ${startError?.message ?? "no message"}`
-        : end === "aborted"
-          ? "stopped by its caller"
-          : "timed out";
-  if (start === undefined) {
-    release();
-    return { ok: false, pid, failure: base, stdout, stderr };
-  }
-  const stop = await stopLeader({
-    ...call,
-    child,
-    start: await start,
-    signals: ["SIGKILL"],
-    graceMs: 0,
-    deadline,
-  });
-  release();
-  if (!stop.exited)
-    return {
-      ok: false,
-      pid,
-      failure: `${base}; stop not verified: ${stop.reason ?? "no reason"}; the runner sent ${stop.sent}`,
-      stdout,
-      stderr,
-    };
-  const empty = await awaitGroupEmpty(pid, deadline);
-  return {
-    ok: false,
-    pid,
-    failure: `${base}; the runner sent ${stop.sent}${empty ? "" : "; the process group still had a process at its deadline"}`,
-    stdout,
-    stderr,
-  };
 }
 
 /**
@@ -616,14 +663,16 @@ export type ScanResult =
  * One scan of the processes of the run of `match`, without zombies (state `Z`), the calling process, and the `ps`
  * process. The whole scan races its cutoff: the `ps` list runs through `runBounded` with its work ending at `cutoff`
  * (the stop of a late `ps` has `LEADER_RESERVE_MS` after it), each `/proc` read is awaited, and a scan not done by
- * `cutoff` fails (`the scan did not end by its cutoff`), also while a read is slow. On Linux
- * (`ps axww -o pid=,stat=`) the scan reads `/proc/<pid>/status` first and skips a process whose real and effective ids
- * are not this user's (real or effective id). A process of this user whose `/proc` environment holds the marker or a
- * HOME in a folder is confirmed. One that started no earlier than this program and whose environment cannot be read
- * (`EACCES`, `EPERM`) is possible only when its parent chain reaches this program or its command line names a folder
- * or a marker (`tracedToRun`); a failed read of its `stat` counts too. A process that ended (`ENOENT`, `ESRCH`) is
- * skipped; another error fails the scan. Elsewhere (`ps axeww -o pid=,stat=,command=`) a line that names the marker
- * or a folder is possible.
+ * `cutoff` fails (`the scan did not end by its cutoff`), also while a read is slow. When the cutoff comes while the
+ * `ps` list still runs, the scan waits for the stop of its runner, inside that reserve, and adds the result of the
+ * runner to the failure, so no `ps` process stays without a report. On Linux (`ps axww -o pid=,stat=`) a process
+ * whose `/proc` environment holds the marker or a HOME in a folder is confirmed, whoever owns it. Only when the
+ * environment cannot be read (`EACCES`, `EPERM`) does the scan read `/proc/<pid>/status` and skip a process whose
+ * real and effective ids are not this user's (real or effective id). Such a process of this user that started no
+ * earlier than this program is possible only when its parent chain reaches this program or its command line names a
+ * folder or a marker (`tracedToRun`); a failed read of its `stat` counts too. A process that ended (`ENOENT`,
+ * `ESRCH`) is skipped; another error fails the scan. Elsewhere (`ps axeww -o pid=,stat=,command=`) a line that names
+ * the marker or a folder is possible.
  */
 export async function scanRun(
   match: RunMatch,
@@ -631,29 +680,8 @@ export async function scanRun(
   platform: NodeJS.Platform = process.platform,
   readFile: ProcReader = readProcFile,
 ): Promise<ScanResult> {
-  const late: ScanResult = { failure: "the scan did not end by its cutoff" };
-  const timer = Promise.withResolvers<ScanResult>();
-  const timeout = setTimeout(() => timer.resolve(late), Math.max(0, cutoff - Date.now()));
-  const result = await Promise.race([scanWork(match, cutoff, platform, readFile), timer.promise]);
-  clearTimeout(timeout);
-  return "failure" in result || Date.now() <= cutoff ? result : late;
-}
-
-/** Reads a file below `/proc` without blocking the event loop. */
-function readProcFile(path: string): Promise<Buffer> {
-  return readFileAsync(path);
-}
-
-/** The work of `scanRun`: the `ps` list and the reads of each process, which stop at `cutoff`. */
-async function scanWork(
-  match: RunMatch,
-  cutoff: number,
-  platform: NodeJS.Platform,
-  readFile: ProcReader,
-): Promise<ScanResult> {
   const linux = platform === "linux";
-  const late: ScanResult = { failure: "the scan did not end by its cutoff" };
-  const listed = await runBounded({
+  const listed = runBounded({
     program: "ps",
     argv: linux ? ["axww", "-o", "pid=,stat="] : ["axeww", "-o", "pid=,stat=,command="],
     env: process.env,
@@ -663,6 +691,39 @@ async function scanWork(
     stop: "leader",
     platform,
   });
+  const timer = Promise.withResolvers<"cutoff">();
+  const timeout = setTimeout(() => timer.resolve("cutoff"), Math.max(0, cutoff - Date.now()));
+  const result = await Promise.race([
+    scanWork(listed, match, cutoff, linux, readFile),
+    timer.promise,
+  ]);
+  clearTimeout(timeout);
+  if (result === "cutoff") {
+    // The runner ends a late `ps` list within its stop reserve; its result is part of the failure.
+    const ps = await listed;
+    return { failure: ps.ok ? LATE_SCAN : `${LATE_SCAN}; ps ${ps.failure}` };
+  }
+  return "failure" in result || Date.now() <= cutoff ? result : { failure: LATE_SCAN };
+}
+
+/** The failure of a scan that did not end by its cutoff. */
+const LATE_SCAN = "the scan did not end by its cutoff";
+
+/** Reads a file below `/proc` without blocking the event loop. */
+function readProcFile(path: string): Promise<Buffer> {
+  return readFileAsync(path);
+}
+
+/** The work of `scanRun`: the `ps` list `listing` and the reads of each process, which stop at `cutoff`. */
+async function scanWork(
+  listing: Promise<BoundedResult>,
+  match: RunMatch,
+  cutoff: number,
+  linux: boolean,
+  readFile: ProcReader,
+): Promise<ScanResult> {
+  const late: ScanResult = { failure: LATE_SCAN };
+  const listed = await listing;
   if (!listed.ok) return { failure: `ps ${listed.failure}` };
   if (listed.code !== 0)
     return {
@@ -687,17 +748,8 @@ async function scanWork(
       if (namesRun(parsed[3] ?? "", match)) possible.push(pid);
       continue;
     }
-    // The reads go in order of cost: `status` first, so a process of another user costs one read; `environ` only for
-    // a process of this user; `stat` and `cmdline` only when that `environ` cannot be read.
-    let ids: number[] | undefined;
-    try {
-      ids = await procUsers(pid, readFile);
-    } catch (statusError) {
-      const statusCode = errorCode(statusError);
-      if (statusCode === "ENOENT" || statusCode === "ESRCH") continue;
-      return { failure: `/proc/${String(pid)}/status cannot be read (${statusCode})` };
-    }
-    if (ids?.some((id) => users.includes(id)) !== true) continue;
+    // A readable environment decides alone. The user ids of `status`, and then `stat` and `cmdline`, count only when
+    // that environment cannot be read.
     let environ: string;
     try {
       environ = (await readFile(`/proc/${String(pid)}/environ`)).toString();
@@ -706,7 +758,15 @@ async function scanWork(
       if (code === "ENOENT" || code === "ESRCH") continue;
       if (code !== "EACCES" && code !== "EPERM")
         return { failure: `/proc/${String(pid)}/environ cannot be read (${code})` };
-      if (own === undefined) continue;
+      let ids: number[] | undefined;
+      try {
+        ids = await procUsers(pid, readFile);
+      } catch (statusError) {
+        const statusCode = errorCode(statusError);
+        if (statusCode === "ENOENT" || statusCode === "ESRCH") continue;
+        return { failure: `/proc/${String(pid)}/status cannot be read (${statusCode})` };
+      }
+      if (ids?.some((id) => users.includes(id)) !== true || own === undefined) continue;
       const identity = await procIdentity(pid, readFile);
       if ("failure" in identity) {
         if (identity.code !== "ENOENT" && identity.code !== "ESRCH") possible.push(pid);
@@ -742,12 +802,12 @@ function notEnded(scan: { readonly confirmed: number[]; readonly possible: numbe
 
 /**
  * Waits for the processes of the run of `match` to end, and sends no signal: it scans (`scanRun`) every `POLL_MS`
- * until a scan finds no member and no possible member, or until `cutoff`; the last scan starts before `cutoff` and
- * its work ends there, so the sweep observes exits up to the cutoff. Only the stop of a `ps` list that runs late takes
- * time after it, `LEADER_RESERVE_MS`, which the caller budgets apart from the cutoff. Returns undefined after an
- * empty scan, or the problem: a failed first scan, or the processes that did not end. A later scan that fails, for
- * example one that a loaded host makes end after the cutoff, adds its failure to the processes of the last complete
- * scan. The caller then keeps the folders of the run.
+ * until a scan finds no member and no possible member, or until `cutoff`. In its last `POLL_MS` before the cutoff it
+ * scans back to back, without a pause, and a scan that ends by the cutoff counts, so the sweep observes exits up to
+ * the cutoff. Only the stop of a `ps` list that runs late takes time after it, `LEADER_RESERVE_MS`, which the caller
+ * budgets apart from the cutoff. Returns undefined after an empty scan, or the problem: a failed first scan, or the
+ * processes that did not end. A later scan that fails, for example the last one, which the cutoff ends, adds its
+ * failure to the processes of the last complete scan. The caller then keeps the folders of the run.
  */
 export async function sweepRun(
   match: RunMatch,
@@ -765,7 +825,7 @@ export async function sweepRun(
     if (scan.confirmed.length === 0 && scan.possible.length === 0) return undefined;
     last = scan;
     if (Date.now() >= cutoff) return notEnded(scan);
-    await sleep(Math.min(POLL_MS, cutoff - Date.now()));
+    if (cutoff - Date.now() > POLL_MS) await sleep(POLL_MS);
     if (Date.now() >= cutoff) return notEnded(scan);
   }
 }
@@ -791,12 +851,15 @@ const UNIT_HOLDS = ["leases", "persist", "detached"];
  * looks a target up by id, key, or label, so only an id of this form makes the stop target the exact unit.
  */
 const UNIT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The unit id form in any letter case, which the key or the label of a unit must not have. */
+const UNIT_ID_FORM = new RegExp(UNIT_ID.source, "i");
 
 /**
  * Decodes `omp ps list --all --json` once: each unit of `reports[].units` must have a string id, a known `state`,
- * and a known `policy.hold`, else the listing fails, so a malformed unit never authorizes a stop. The units to stop
- * are those in a live state whose hold is not `detached`; the daemon exits after its idle grace time once no such
- * unit is left and no client is connected. `daemon` is true when the listing names a daemon.
+ * and a known `policy.hold`, else the listing fails, so a malformed unit never authorizes a stop. A unit whose `key`
+ * or `label` has the unit id form fails the listing too, as `omp ps stop <id>` can resolve that id to another unit.
+ * The units to stop are those in a live state whose hold is not `detached`; the daemon exits after its idle grace
+ * time once no such unit is left and no client is connected. `daemon` is true when the listing names a daemon.
  */
 export function daemonUnitsToStop(listJson: string): DaemonUnits {
   const value = parseJson(listJson);
@@ -811,6 +874,13 @@ export function daemonUnitsToStop(listJson: string): DaemonUnits {
       if (!isObject(unit) || typeof unit["id"] !== "string" || !UNIT_ID.test(unit["id"]))
         return { failure: "omp ps list printed a unit without a unit id of the pinned form" };
       const id = unit["id"];
+      for (const field of ["key", "label"]) {
+        const name = unit[field];
+        if (typeof name === "string" && UNIT_ID_FORM.test(name.trim()))
+          return {
+            failure: `omp ps list printed the unit ${id} with a ${field} of the unit id form, which omp ps stop can resolve to another unit`,
+          };
+      }
       const state = unit["state"];
       if (typeof state !== "string" || ![...LIVE_UNIT_STATES, ...ENDED_UNIT_STATES].includes(state))
         return { failure: `omp ps list printed the unit ${id} with no known state` };
