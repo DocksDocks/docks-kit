@@ -528,6 +528,31 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
+// The Steps section with each Status cell of its table blank, so that a step status edit is no change.
+function stepsWithoutStatus(plan: ParsedPlan): string {
+  const sections = new Map([["Steps", plan.sections.get("Steps") ?? ""]]);
+  const rows = table(sections.get("Steps") ?? "", STEPS_HEADER).rows.map((row) =>
+    row.length === 8 ? row.map((cell, index) => (index === 6 ? "" : cell)) : row,
+  );
+  replaceTable(sections, "Steps", STEPS_HEADER, STEPS_SEPARATOR, rows);
+  return sections.get("Steps") ?? "";
+}
+
+/**
+ * The sections of reviewed work that differ from `before` to `after`: `plannedWorkChanges` with each Steps row compared
+ * without its Status cell, and without Goal when `goalExempt`.
+ */
+export function reviewedWorkChanges(
+  before: ParsedPlan,
+  after: ParsedPlan,
+  goalExempt: boolean,
+): Array<string> {
+  return plannedWorkChanges(before, after).filter((name) => {
+    if (name === "Steps") return stepsWithoutStatus(before) !== stepsWithoutStatus(after);
+    return !(goalExempt && name === "Goal");
+  });
+}
+
 // Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text
 // unchanged. After a parent event ends a child grant, that removal only removes authority (contract, Authority
 // events), so it needs no plan-review round.
@@ -712,10 +737,21 @@ export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined
   return named.length > 0 && named.every((child) => !Number.isNaN(child)) ? named : undefined;
 }
 
+// A closing reference: a keyword, an optional `:`, white space, then `#<x>` or `<owner>/<repo>#<x>`, in any case.
+const CLOSING_REFERENCE =
+  /\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:([A-Za-z0-9-]+\/[A-Za-z0-9._-]+))?#(\d+)(?![A-Za-z0-9_])/gi;
+
+/**
+ * The issues that the closing references of `text` name, as `<owner>/<repo>#<x>` with the owner and the repository in
+ * lowercase, in the order of their first reference. A bare `#<x>` names an issue of `nameWithOwner`.
+ */
+export function closingReferences(text: string, nameWithOwner: string): Set<string> {
+  const identities = new Set<string>();
+  for (const match of text.matchAll(CLOSING_REFERENCE))
+    identities.add(`${(match[1] ?? nameWithOwner).toLowerCase()}#${match[2]}`);
+  return identities;
+}
+
 export function hasClosingKeyword(body: string, number: number, nameWithOwner: string): boolean {
-  const repo = nameWithOwner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:#|${repo}#)${number}(?![A-Za-z0-9_])`,
-    "i",
-  ).test(body);
+  return closingReferences(body, nameWithOwner).has(`${nameWithOwner.toLowerCase()}#${number}`);
 }

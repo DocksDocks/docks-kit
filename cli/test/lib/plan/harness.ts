@@ -211,6 +211,11 @@ export type PlanCliContext = {
   /** The scratch repository, the working directory of every plan command. */
   readonly scratch: string;
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
+  /**
+   * `run` with `env` added to the environment of the command, and git isolated from the host configuration: an empty
+   * global configuration file, no system configuration, and no `GIT_CONFIG`.
+   */
+  readonly runWithEnv: (env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>) => PlanResult;
   readonly runSkippingWaits: (...args: ReadonlyArray<string>) => PlanResult;
   readonly waits: () => Array<number>;
   readonly writes: () => Array<Array<string>>;
@@ -276,6 +281,13 @@ export function planCliContext(): PlanCliContext {
     calls: [],
   };
   writeFileSync(statePath, `${JSON.stringify(initial, null, 2)}\n`);
+  // The files of the fake gh are no changes of the checkout.
+  mkdirSync(join(scratch, ".git", "info"), { recursive: true });
+  writeFileSync(join(scratch, ".git", "info", "exclude"), "gh-state.json\nwaits.log\n", {
+    flag: "a",
+  });
+  const gitConfigGlobal = join(scratch, ".git", "test-global-config");
+  writeFileSync(gitConfigGlobal, "");
   const childEnv = {
     ...process.env,
     PATH: `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`,
@@ -293,6 +305,17 @@ export function planCliContext(): PlanCliContext {
 
   function run(...args: ReadonlyArray<string>): PlanResult {
     return spawnPlan(args, false);
+  }
+
+  function runWithEnv(env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>): PlanResult {
+    const merged: NodeJS.ProcessEnv = {
+      ...childEnv,
+      GIT_CONFIG_GLOBAL: gitConfigGlobal,
+      GIT_CONFIG_NOSYSTEM: "1",
+      ...env,
+    };
+    delete merged["GIT_CONFIG"];
+    return runPlanCommand(args, { cwd: scratch, env: merged });
   }
 
   // The waits of `reopen` and `archive` return at once, and `waits()` lists their timeouts.
@@ -467,6 +490,7 @@ export function planCliContext(): PlanCliContext {
   return {
     scratch,
     run,
+    runWithEnv,
     runSkippingWaits,
     waits,
     writes,

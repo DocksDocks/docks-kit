@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-03 - docks-kit 0.33.9: a plan helper for the disposition gate
+
+### Added
+
+- `docks-kit plan dispositions` checks the reviewed export against the issue,
+  the completed plan pass and the landed code pass of their rounds, the head,
+  and a clean checkout, then lists the Acceptance rows that the
+  `### Dispositions` list names. After the rows run, `--results` maps their
+  exit statuses to the findings of each issue that the Goal closes and exits
+  0 only when each is fixed or rejected.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed

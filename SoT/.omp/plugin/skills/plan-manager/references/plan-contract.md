@@ -43,7 +43,7 @@ It is a parent only when it also has children, every `<c>` is one of its
 sub-issues, and each child is named once. Any other plan with children archives
 with `--pr`. The parent gets plan
 review, but no linked branch and no code review. Each child is a full plan with
-its own review, linked branch, and `Closes #<c>` landing pull request. Start the first child only after
+its own review, linked branch, and `Closes #<c>` landing pull request. A child that owns findings of the parent's inventory names their issues in closing references of its Goal and states its gate in one short Acceptance row (Disposition gate). Start the first child only after
 the parent's plan pass, and move the parent to ongoing then. Set each parent row
 in-flight when its child starts, done when the child is finished, and
 `skipped`, with the reason in the record, when the child is retired or a
@@ -586,7 +586,8 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-needs docks-kit 0.33.0 or later. `<n>` is an issue number, optionally
+needs docks-kit 0.33.0 or later. The dispositions command needs docks-kit
+0.33.9 or later. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
@@ -602,6 +603,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
+| `dispositions <n> --export <file> --head <sha> --export-sha256 <hex> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
@@ -825,6 +827,10 @@ from sending a tag, which can start a release workflow, and
 `--recurse-submodules=check` keeps `push.recurseSubmodules` from pushing a
 submodule to another repository or skipping the branch.
 
+Right before each push of reviewed bytes after a code pass lands, take the
+closing references of the reviewed export's Goal (Disposition gate). For a
+gated plan, push only after its gate passes on that head.
+
 ### Work preservation
 
 Run this before each block, stall exit, or ended grant after implementation
@@ -933,6 +939,91 @@ and prints nothing.
    that the check printed. Under Kept resources, list the branch, and list no
    removed worktree. The user can commit or move their own changes, and run the
    plan again.
+
+### Disposition gate
+
+A closing reference is `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
+`resolve`, `resolves`, or `resolved`, in any case, with an optional `:`, then
+`#<x>` or `OWNER/REPO#<x>`, the form that `archive` reads. A plan is gated when
+its Goal, outside fences, holds a closing reference to an issue other than
+the plan. A gated plan proves each requirement of those issues before the
+landing push. Research holds a `### Finding inventory`: after optional prose,
+one unindented `- ` item per requirement that starts with its ID in
+backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no other list item; each
+closed issue has an ID. Then a `### Dispositions` list holds exactly one line
+per inventory ID: `` - `<id>` fixed: <row>, <row> `` names Acceptance rows,
+each the only row with its ID and named in the Done when of a Steps row with
+Effect `local`; `` - `<id>` rejected: <evidence> `` names the record that
+rejects it. A part of a requirement that the plan rejects gets its own line
+`` - `<issue>/<name>` rejected: <evidence> ``, such as `#352/sandbox`, and is
+checked like a rejected ID. Acceptance holds one gate row:
+
+`docks-kit plan dispositions <n> --export <file> --head <reviewed-head> --export-sha256 <hex> --round <K> --results <file>`
+
+A gated plan without the inventory, the list, or the gate row gets them and
+a new plan-review round before the push. Plan review checks that the
+inventory holds every requirement of the closed issues.
+
+The helper reads the reviewed digest from the one
+`Reviewed export: plan-review round <k> sha256 <hex>` line of the deciding
+plan-review round comment, which must be its last non-blank line before the
+manager response to the previous round, or its last non-blank line in round
+1. Only an evidence line counts: a line at column 0, outside a fence, that
+is the first line, follows a blank line, or directly follows a heading line.
+Another position or a second such line refuses. Put a blank line before the
+receipt. In a response, put its `Plan pass:` or `Landing:` line right after
+the response heading or after a blank line. Keep the exact bytes of
+that export, for example as `plan-<n>-reviewed.md` in the review scratch
+directory of the checkout that implements the plan. Right after each pass
+response, post its record comment: a comment whose whole body is field lines,
+each a whole line at column 0 in its exact form with plain values, and
+nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
+the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,
+`Reviewed plan: sha256 <hex>` (the digest of the latest plan pass when that
+code round ran), and `Reopened: none (<id>)` for exactly the rejected IDs and
+parts that no finding reopened; and `Follow-up issue: <url>` when the pass
+made one. The helper reads completion fields only from the one record comment
+of the deciding round, before the next review; a comment with any other line
+is no record. The completion response, the one response to that round after
+its passing review that holds a `Plan pass:` or `Landing:` evidence line,
+must hold the record's line and no other such line; pending responses without
+one are skipped. A round comment or completion response with a line that
+starts an HTML block or an indented fence refuses, because such text can hide an example. It checks
+each value against the round, the head, and the digest that it computes, and
+refuses two records or two lines of one field. The helper also
+refuses while the issue holds an edit of reviewed work that no plan review has
+passed.
+
+The gate row is no pre-code-review Acceptance: phase 5, every rerun of
+Acceptance before a code pass lands, and the tested-locally Checklist item
+skip it. Right after the code pass lands, on the reviewed head and before
+the landing push, run the gate row with `--list` in place of `--results`.
+The helper runs no row: it checks the records, the head, and a clean
+checkout, then prints the closure set, each mapped row with its command, and
+a results header that names the head, the digest, and the code round. Run
+each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
+that starts with that header and then holds one line `<row> <exit status>`
+per row, and run the gate row. It refuses a file whose header names other
+values. Record its result in Verification Results before you build the
+Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
+blocks the landing, whatever the
+code pass says. A reopened rejection needs a fix and a new code round.
+
+Write one `Closes <identity>` line per identity of the `closes:` line, after
+`Closes #<n>`, in the landing description. Right before any merge of the
+landing pull request, also a merge without the question, read on the verified
+host whether the verified pull request uses a merge queue and which issues it
+links:
+
+`gh api graphql --hostname <verified host> -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}' -f owner=<owner> -f name=<repo> -F pr=<pr>`
+
+Merge only when the read succeeds, `isMergeQueueEnabled` is `false`, and the
+nodes are exactly the plan and the identities of the `closes:` line, with
+`totalCount` below 100. A failed read or a merge queue leaves the pull request
+open, and the run reports it; other nodes need a corrected description or
+linked issues and a new read. The gate proves only these linked issues: a
+commit message can close an issue that the pull request does not link, and
+the gate does not check commit messages.
 
 ### Pull requests
 

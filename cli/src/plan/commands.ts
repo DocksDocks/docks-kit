@@ -86,14 +86,16 @@ import {
   archiveKind,
   authorityEvents,
   cycleComments,
-  grantState,
   landingRecord,
   parentRecord,
   recorded,
   reviewVerdicts,
   trustedComments,
-  type GrantState,
 } from "./reviews";
+import { dispositions } from "./dispositions";
+import { readGrantState } from "./grant";
+import { printErrorLine, printLine, refuse, writeOut } from "./output";
+import { readPlanIssue, type PlanRead } from "./planRead";
 import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
 import {
   attempt,
@@ -101,7 +103,6 @@ import {
   field,
   GhError,
   GraphqlError,
-  PlanRefusal,
   type Closer,
   type IssueSummary,
   type PlanFailure,
@@ -129,23 +130,10 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|dispositions> ...";
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
-
-/** Write domain output to stdout as is. */
-const writeOut = (text: string | Uint8Array): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stdout.write(text);
-  });
-const printLine = (line: string): Effect.Effect<void> => writeOut(`${line}\n`);
-const printErrorLine = (line: string): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stderr.write(`${line}\n`);
-  });
-
-const refuse = (message: string): PlanRefusal => new PlanRefusal({ message });
 
 const printAdvice = Effect.fn("plan.printAdvice")(function* (
   text: string,
@@ -160,13 +148,6 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
   String(issue.state).toUpperCase() === "CLOSED";
 
-/** A plan issue with its parsed body and its derived status. */
-interface PlanRead {
-  readonly issue: PlanIssue;
-  readonly parsed: ParsedPlan;
-  readonly status: string;
-}
-
 /** A plan read for a write: the issue prepared for mutation and the plan label ids that the read looked up. */
 interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;
@@ -178,22 +159,6 @@ const hasPlanLabel = (issue: Pick<PlanIssue, "labels">): boolean =>
 
 const lacksPlanLabel = (number: number): string =>
   `plan #${number} lacks the plan label; add it with \`gh issue edit ${number} --add-label plan\``;
-
-const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
-  value: string | undefined,
-  connections: SnapshotConnections = {},
-) {
-  const number = yield* attempt(() => parseIssueNumber(value));
-  const { issue } = yield* readSnapshot(number, connections);
-  if (!contractVersion(issue.body))
-    return yield* refuse(`unreadable plan contract: #${issue.number}`);
-  const read: PlanRead = {
-    issue,
-    parsed: yield* attempt(() => parsePlan(issue.body)),
-    status: statusFromIssueOf(issue),
-  };
-  return read;
-});
 
 // The read of a plan for a write: it refuses a foreign owner and an open plan without the base label, and prepares the
 // issue for the acting viewer.
@@ -372,30 +337,6 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   if (pendingParent !== undefined) yield* linkSubIssue(pendingParent, Number(number));
   yield* printLine(`plan created: #${number} ${url}`);
   yield* printAdvice(source, "drafting", [], { mode });
-});
-
-/** The `grant:` state of a plan, with the parent read when the grant rule needs it. */
-const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  const { nameWithOwner } = yield* currentRepository();
-  const first = grantState(issue, goal, nameWithOwner);
-  if (!("readParent" in first)) return first;
-  const parentRead = yield* Effect.result(
-    readSnapshot(first.readParent, { comments: true, parent: true }),
-  );
-  const second = grantState(
-    issue,
-    goal,
-    nameWithOwner,
-    parentRead._tag === "Failure"
-      ? { kind: "unreadable" }
-      : {
-          kind: "read",
-          events: authorityEvents(parentRead.success.issue),
-          hasParent: Boolean(parentRead.success.issue.parent),
-        },
-  );
-  const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
-  return state;
 });
 
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
@@ -1482,6 +1423,7 @@ const COMMANDS: Readonly<
   archive: archivePlan,
   retire: retirePlan,
   reopen: reopenPlan,
+  dispositions,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>

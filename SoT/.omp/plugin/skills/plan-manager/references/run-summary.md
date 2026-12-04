@@ -37,12 +37,14 @@ Open findings: <LOW findings that landed from round 3, with the follow-up issue 
 - [ ] <item without evidence> - <reason>
 
 Closes #<n>
+Closes <identity>
 ```
 
 Fill the Checklist from the contract's Pull requests: the template items of
 the repository, then the required checks, the tested-locally item with the IDs
 of its Acceptance rows, and code review. Use only top-level task items, so that
-GitHub shows `k of n tasks`.
+GitHub shows `k of n tasks`. For a gated plan, add one Closes line per
+identity of the closes: line of the contract's Disposition gate.
 
 Copy each failure and limitation from Verification Results into Limits and
 failures. Report a check that partly failed as a failure with its cause, not as

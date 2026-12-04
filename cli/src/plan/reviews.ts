@@ -110,7 +110,7 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 // A line that can open a raw HTML block in GFM: `<` at the first four columns, then a tag name, `/`, `!`, or `?`.
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
-function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
+export function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
   let open: { readonly char: string; readonly length: number } | undefined;
   return rawLines.map((line) => {
     if (open !== undefined) {
@@ -212,6 +212,178 @@ export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind,
   }
   return verdicts;
 }
+
+// The record fields of a pass (contract, Disposition gate): whole lines at column 0 of plain values, so that no value
+// can hold a backtick or another Markdown character. They are read without Markdown parsing.
+export const RECEIPT_FIELD = /^Reviewed export: plan-review round ([0-9]+) sha256 ([0-9a-f]{64})$/;
+export const PLAN_PASS_FIELD = /^Plan pass: item ([0-9]+), round ([0-9]+)$/;
+export const LANDING_FIELD =
+  /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REVIEWED_PLAN_FIELD = /^Reviewed plan: sha256 ([0-9a-f]{64})$/;
+export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
+const FOLLOW_UP_FIELD = /^Follow-up issue: https:\/\/[A-Za-z0-9./_-]+$/;
+const FIELDS = [
+  RECEIPT_FIELD,
+  PLAN_PASS_FIELD,
+  LANDING_FIELD,
+  REVIEWED_PLAN_FIELD,
+  REOPENED_FIELD,
+  FOLLOW_UP_FIELD,
+];
+
+/** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
+export type Decision = "Plan pass" | "Landing";
+const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
+  "Plan pass": PLAN_PASS_FIELD,
+  Landing: LANDING_FIELD,
+};
+
+const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
+// An ATX heading line at column 0 (GFM): one to six `#`, then a space or the line end.
+const ATX_HEADING = /^#{1,6}(?: |$)/;
+
+/** The non-blank lines of a record comment, whose every non-blank line is a field; undefined for another comment. */
+export function recordLines(body: string): Array<string> | undefined {
+  const lines = textLines(body).filter((line) => line.trim() !== "");
+  return lines.length > 0 && lines.every((line) => FIELDS.some((pattern) => pattern.test(line)))
+    ? lines
+    : undefined;
+}
+
+/**
+ * The evidence lines of `text`, with their indexes: a line at column 0 that no top-level fence masks and that is the
+ * first line, follows a blank line, or directly follows an unmasked ATX heading line. GFM ends a quote, a list item,
+ * and a paragraph at a blank line, and no lazy continuation reaches past a heading, so an evidence line starts a
+ * block of its own.
+ */
+export function evidenceLines(
+  text: string,
+): Array<{ readonly index: number; readonly line: string }> {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  return lines.flatMap((line, index) => {
+    if (fenced[index] || /^[ \t]/.test(line)) return [];
+    const before = lines[index - 1];
+    const starts =
+      before === undefined ||
+      before.trim() === "" ||
+      (!fenced[index - 1] && ATX_HEADING.test(before));
+    return starts ? [{ index, line }] : [];
+  });
+}
+
+/**
+ * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
+ * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
+ */
+export function unsafeMarkup(text: string): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  const index = lines.findIndex(
+    (line, position) =>
+      !fenced[position] && (/^ {0,3}</.test(line) || /^ {1,3}(?:`{3,}|~{3,})/.test(line)),
+  );
+  return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The index of the receipt of review round `round` in its comment `text`: the last non-blank line before the first
+ * unmasked heading line `#### Manager response to round <round - 1>` from round 2 on, else the last non-blank line.
+ * Undefined when that line is no evidence line or round 2 or later has no such heading.
+ */
+export function receiptIndex(text: string, round: number): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  let end = lines.length;
+  if (round >= 2) {
+    end = lines.findIndex(
+      (line, index) => !fenced[index] && line === `#### Manager response to round ${round - 1}`,
+    );
+    if (end < 0) return undefined;
+  }
+  let last = end - 1;
+  while (last >= 0 && lines[last].trim() === "") last -= 1;
+  if (last < 0) return undefined;
+  return evidenceLines(text).some((entry) => entry.index === last) ? last : undefined;
+}
+
+/** The record comment that decides a review round, with the comments of its window. */
+export interface DecidingRecord {
+  readonly review: IssueComment;
+  readonly verdict: Verdict;
+  /** The first `round <k>` of the first non-blank line of the review comment. */
+  readonly round: number | undefined;
+  /** The trusted comments after the review, up to the next trusted review record of either kind. */
+  readonly window: ReadonlyArray<IssueComment>;
+  readonly record:
+    | { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }
+    | "none"
+    | "ambiguous";
+}
+
+/**
+ * The latest trusted review of `kind` and the one record comment of its window with a `decision` line. Undefined when
+ * the plan has no such review.
+ */
+export function decidingRecord(
+  issue: CommentSource,
+  kind: ReviewKind,
+  decision: Decision,
+): DecidingRecord | undefined {
+  const trusted = trustedComments(issue);
+  const reviews = trusted.map((comment) => parseReviewComment(comment.body));
+  const at = reviews.reduce(
+    (latest, review, index) => (review?.kind === kind ? index : latest),
+    -1,
+  );
+  const parsed = reviews[at];
+  if (parsed === undefined) return undefined;
+  const review = trusted[at];
+  const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
+  const window = trusted.slice(at + 1, next < 0 ? undefined : next);
+  const firstLine = textLines(review.body).find((line) => line.trim() !== "") ?? "";
+  const round = /round ([0-9]+)/i.exec(firstLine)?.[1];
+  const records = window.flatMap((comment) => {
+    const lines = recordLines(comment.body);
+    return lines?.some((line) => DECISION_FIELD[decision].test(line)) ? [{ comment, lines }] : [];
+  });
+  return {
+    review,
+    verdict: parsed.verdict,
+    round: round === undefined ? undefined : Number(round),
+    window,
+    record: records.length === 0 ? "none" : records.length === 1 ? records[0] : "ambiguous",
+  };
+}
+
+/**
+ * The completion response of a deciding record: among the comments of its window before the record whose first line is
+ * exactly `#### Manager response to round <round>`, the one with an evidence line of the `decision` field. A pending
+ * response without such a line is skipped.
+ */
+export function completionResponse(
+  deciding: DecidingRecord,
+  record: IssueComment,
+  round: number,
+  decision: Decision,
+): IssueComment | "none" | "ambiguous" {
+  const end = deciding.window.indexOf(record);
+  const responses = deciding.window
+    .slice(0, end < 0 ? undefined : end)
+    .filter(
+      (comment) =>
+        textLines(comment.body)[0] === `#### Manager response to round ${round}` &&
+        decisionLines(comment.body, decision).length > 0,
+    );
+  if (responses.length === 0) return "none";
+  return responses.length === 1 ? responses[0] : "ambiguous";
+}
+
+/** The evidence lines of `text` that match the `decision` field. */
+export const decisionLines = (text: string, decision: Decision): Array<string> =>
+  evidenceLines(text)
+    .map((entry) => entry.line)
+    .filter((line) => DECISION_FIELD[decision].test(line));
 
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive
 // rule finished the plan (E1). A reopen comment ends the record of the archive before it.

@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "47764e2006127e88ba6fd4486f6afe2c8caac0add40652d9bc8bead0a0dc30e0"
+  updated: "2026-12-04"
+  content_hash: "6fd7892029b4db88e48248c1781ffb74f9f3c75b2dd412b69a2ed48901bc6712"
 ---
 
 # Plan Manager
@@ -127,6 +127,8 @@ Run it through a flow of the project `verify` skill
 (`.agents/skills/verify/SKILL.md`) when a flow covers that row, and directly
 otherwise, as the practices Research order says. Run all acceptance commands and
 record real results in Verification Results through the export/edit flow.
+Skip the gate row of the contract's Disposition gate here and in each rerun
+before code review; that section says when it runs.
 Review plan edits after the pass as the contract's Phases and review comments
 says. Once work starts, put new work into a child plan, and act on split
 advice, as the contract's Status, ownership, and frozen state says.
@@ -263,7 +265,9 @@ current reviewed head.
 After the code pass lands, follow the contract's Landing and archive proof:
 commit and push the reviewed bytes, open or update the pull request, wait for
 checks, ask afresh for `Merge now` or `Leave pull request open`, and merge only
-on `Merge now`. Write the description from `references/run-summary.md`, as the
+on `Merge now`. Before the landing push, run the contract's Disposition gate
+as its Linked branch says. Write the description from
+`references/run-summary.md`, as the
 practices Run summary says. Build the `## Checklist` section and run the landing
 self-check as the contract's Checklist and Checks and merge say. After each push,
 rebuild the ticks and update the body before any wait for checks. The merge
