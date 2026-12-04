@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "97791890b1c8591adefa8d533a7de6544cd607972f295b4c4bc30aecae094188"
+  content_hash: "caaaf1536c9281c9cba6c313f8f53cac19a1fc74e53e5124ea8be164467ba2a4"
 ---
 
 # Plan Manager
@@ -176,7 +176,7 @@ from the working tree, and the `attr.tree` setting has no effect (git 2.53:
 Run this check first. It stops the round, and you build no input, when git
 cannot read an attribute source; when the checkout is a partial clone, which
 fetches missing objects on demand; when git does not support
-`--attr-source` (older than 2.40); when `attr.tree` is set in any scope; when
+`--attr-source` (older than 2.41); when `attr.tree` is set in any scope; when
 `core.attributesFile` is set in any scope, or the default global attributes
 file (`$XDG_CONFIG_HOME/git/attributes`, else `~/.config/git/attributes`) is
 not empty; when the repository's `info/attributes` file is not empty; when a
@@ -197,7 +197,7 @@ elif git config --get extensions.partialClone > /dev/null ||
   echo "code review: this checkout is a partial clone; a round needs a full clone" >&2
   false
 elif ! git --attr-source=HEAD rev-parse HEAD > /dev/null 2>&1; then
-  echo "code review: this git cannot read attributes from a commit (--attr-source); use git 2.40 or later" >&2
+  echo "code review: this git cannot read attributes from a commit (--attr-source); use git 2.41 or later" >&2
   false
 elif git config --get attr.tree > /dev/null; then
   echo "code review: attr.tree is set; it can change the review patch" >&2
