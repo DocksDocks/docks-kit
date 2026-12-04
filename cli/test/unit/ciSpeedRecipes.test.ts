@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { tempDir } from "../lib/extensions/harness";
@@ -370,7 +371,10 @@ function merge(base: (repo: string) => void, change: (repo: string) => void): Me
   return { root, repo, base: baseSha, head: headSha };
 }
 
-/** Runs the mode scan; an absent `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined values. */
+/**
+ * Runs the mode scan; an absent `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined
+ * values. `BASH_ENV` and `ENV` are unset too, so that no inherited startup file runs before it.
+ */
 function scan(
   { base, head }: { readonly base: string; readonly head?: string },
   cwd: string,
@@ -378,7 +382,7 @@ function scan(
   const run = spawnSync("bash", ["-c", bashBlock("affected-and-hooks.md", "### Mode scan")], {
     cwd,
     encoding: "utf8",
-    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head }),
+    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, BASH_ENV: undefined, ENV: undefined }),
   });
   if (run.error) throw run.error;
   return run.status;
@@ -434,7 +438,7 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
   it("selects the unfiltered command when the diff cannot read the base", () => {
     const pr = merge(noBase, editSource);
     const shallow = join(pr.root, "shallow");
-    git(pr.root, "clone", "-q", "--depth", "1", `file://${pr.repo}`, shallow);
+    git(pr.root, "clone", "-q", "--depth", "1", pathToFileURL(pr.repo).href, shallow);
     expect(scan(pr, shallow)).not.toBe(AFFECTED);
   });
 
@@ -453,20 +457,25 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     expect(scan({ base: pr.base }, pr.repo)).not.toBe(AFFECTED);
   });
 
+  /** The caller has a staged file, so that a write through `GIT_INDEX_FILE` changes its index. */
   it("keeps an inherited GIT_DIR away from the calling repository", () => {
     const caller = tempDir("ci-speed-caller-");
     git(caller, "init", "-q", "-b", "main");
     git(caller, "commit", "-q", "--allow-empty", "-m", "caller");
-    const before = git(caller, "rev-parse", "HEAD");
+    write(caller, "staged.txt", "staged\n");
+    git(caller, "add", "staged.txt");
+    const index = join(caller, ".git", "index");
+    const before = { head: git(caller, "rev-parse", "HEAD"), index: readFileSync(index) };
     vi.stubEnv("GIT_DIR", join(caller, ".git"));
-    vi.stubEnv("GIT_INDEX_FILE", join(caller, ".git", "index"));
+    vi.stubEnv("GIT_INDEX_FILE", index);
     try {
       const pr = merge(noBase, editSource);
       expect(scan(pr, pr.repo)).toBe(AFFECTED);
     } finally {
       vi.unstubAllEnvs();
     }
-    expect(git(caller, "rev-parse", "HEAD")).toBe(before);
+    expect(readFileSync(index).equals(before.index)).toBe(true);
+    expect(git(caller, "rev-parse", "HEAD")).toBe(before.head);
     expect(git(caller, "rev-list", "--all", "--count")).toBe("1");
   });
 });
