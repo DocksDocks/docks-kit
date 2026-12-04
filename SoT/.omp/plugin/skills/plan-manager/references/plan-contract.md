@@ -443,12 +443,15 @@ an isolated review repository, a new bare repository that reads the objects of
 the checkout through `objects/info/alternates`, with an empty environment that
 turns off system, user, and repository settings, attribute files, grafts,
 replacement objects, pathspec magic, and lazy fetches, as the `plan-manager`
-skill (phase 6) says. The git version check runs first. Only the fetch and the
+skill (phase 6) says. The git version check runs first. The fetch and the
 resolution of the head and the base tip to object IDs run in the checkout,
-because they need its refs and remote; the merge base, the ancestry check,
-and each git command and `docks-kit plan` helper that builds a review artifact
-run in the isolated repository from a private empty folder, so no graft or
-`.env` file of the checkout reaches them. So no
+because they need its refs and remote; so do the reads of the checkout's
+object format and object folder that set up the isolated repository, and the
+final check, right before the dispatch, that the checkout head is still the
+reviewed head. The merge base, the ancestry check, and each git command and
+`docks-kit plan` helper that builds a review artifact run in the isolated
+repository from a private empty folder, so no graft or `.env` file of the
+checkout reaches them. So no
 local git setting, attribute file, or working-tree file can change a round
 input; only the committed `.gitattributes` files of the reviewed head apply,
 because they are part of the reviewed head. A git older than 2.45, a
@@ -629,10 +632,10 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-needs docks-kit 0.33.0 or later, and code review needs docks-kit 0.33.9 or
-later, the first release with `source-snapshot` and `quote-path`; phase 6 of
-the `plan-manager` skill stops before it builds inputs when the docks-kit on
-`PATH` lacks either command. `<n>` is an issue number, optionally
+needs docks-kit 0.33.0 or later. Only code review, phase 6 of the
+`plan-manager` skill, needs docks-kit 0.33.9 or later, the first release with
+`source-snapshot` and `quote-path`; phase 6 stops before it builds inputs when
+the docks-kit on `PATH` lacks either command. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |

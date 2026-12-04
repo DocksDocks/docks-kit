@@ -50,6 +50,7 @@ const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
   "GIT_LITERAL_PATHSPECS",
   "GIT_CONFIG_PARAMETERS",
   "GIT_CONFIG_COUNT",
+  "GIT_CONFIG",
   "GIT_GRAFT_FILE",
 ];
 
@@ -511,14 +512,18 @@ function skillSnippet(skill: string, marker: string): string {
 }
 
 /**
- * PATH without a folder that holds a `docks-kit`, so the shell cannot find the
- * base-blob helper.
+ * PATH of `env` with a fixture `docks-kit` first that has none of the plan helpers, as an old CLI: every call prints an
+ * error and exits 2. Git and every other command stay on the original PATH.
  */
-function missingHelperEnv(): Env {
-  const path = (process.env["PATH"] ?? "")
-    .split(delimiter)
-    .filter((folder) => folder !== "" && !existsSync(join(folder, "docks-kit")));
-  return { PATH: path.join(delimiter) };
+function helperlessCliEnv(root: string, env: Env): Env {
+  const bin = join(root, "helperless-cli");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "docks-kit"),
+    "#!/bin/sh\nprintf 'docks-kit: unknown command: %s\\n' \"$*\" >&2\nexit 2\n",
+  );
+  chmodSync(join(bin, "docks-kit"), 0o755);
+  return { PATH: `${bin}${delimiter}${env["PATH"] ?? ""}` };
 }
 
 // The block that makes the isolated review repository, after the variables that the first block of phase 6 sets. The
@@ -565,23 +570,35 @@ function buildFolder(
 // JSON quoting gives the same text as git's C quoting for them.
 const manifestPath = (file: string): string => (file.includes("\n") ? JSON.stringify(file) : file);
 
-// Runs the plan-manager focus and delta diff block of `repo` for the paths `paths` and round 2, whose previous reviewed
-// head is the base, and returns both patches.
+// Runs the plan-manager focus diff block and the delta diff block of `repo`, each on its own after the block that
+// defines review_patch, for the paths `paths` and round 2, whose previous reviewed head is the base. `scratchName`
+// names the review scratch folder under the fixture root. A patch that was not written reads as undefined.
 function buildPatches(
   { root, repo, base, env }: Repo,
   paths: string,
   extraEnv: Env = {},
-): { readonly result: SpawnSyncReturns<string>; readonly focus: string; readonly delta: string } {
-  const block = skillSnippet("plan-manager", "-delta.diff").replace("<paths>", paths);
-  const scratch = join(root, "patches");
+  scratchName = "patches",
+): {
+  readonly focusResult: SpawnSyncReturns<string>;
+  readonly deltaResult: SpawnSyncReturns<string>;
+  readonly focus: string | undefined;
+  readonly delta: string | undefined;
+} {
+  const define = skillSnippet("plan-manager", "review_patch() {");
+  const focusBlock = skillSnippet("plan-manager", "-<lens>.diff").replace("<paths>", paths);
+  const deltaBlock = skillSnippet("plan-manager", "-delta.diff");
+  const scratch = join(root, scratchName);
   mkdirSync(scratch, { recursive: true });
-  const result = sh(repo, `${isolatedPrelude(scratch, base, base)}${block}`, {
-    ...env,
-    ...extraEnv,
-  });
-  const read = (name: string): string =>
-    readFileSync(join(scratch, `code-review-<n>-round-<k>-${name}.diff`), "utf8");
-  return { result, focus: read("<lens>"), delta: read("delta") };
+  const prelude = `${isolatedPrelude(scratch, base, base)}${define}\n`;
+  const run = (block: string): SpawnSyncReturns<string> =>
+    sh(repo, `${prelude}${block}`, { ...env, ...extraEnv });
+  const read = (name: string): string | undefined => {
+    const file = join(scratch, `code-review-<n>-round-<k>-${name}.diff`);
+    return existsSync(file) && lstatSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
+  };
+  const focusResult = run(focusBlock);
+  const deltaResult = run(deltaBlock);
+  return { focusResult, deltaResult, focus: read("<lens>"), delta: read("delta") };
 }
 
 // Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base, and returns the full patch.
@@ -845,7 +862,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         "':(exclude)src/a.mjs' src/lib/b.mjs src/a.mjs sub/mod",
         callerEnv,
       );
-      expect(patches.result.status, patches.result.stderr).toBe(0);
+      expect(patches.focusResult.status, patches.focusResult.stderr).toBe(0);
+      expect(patches.deltaResult.status, patches.deltaResult.stderr).toBe(0);
+      // A failed focus write fails its own block, and the delta block that follows cannot hide it.
+      mkdirSync(join(root, "broken-patches", "code-review-<n>-round-<k>-<lens>.diff"), {
+        recursive: true,
+      });
+      const broken = buildPatches(fixture, "src/a.mjs", {}, "broken-patches");
+      expect(broken.focusResult.status, "the focus block fails").not.toBe(0);
+      expect(broken.focusResult.stderr).toContain("code review: the <lens> focus diff failed\n");
+      expect(broken.deltaResult.status, broken.deltaResult.stderr).toBe(0);
+      expect(broken.delta).toContain("-export const a = 1;\n+export const a = 3;\n");
       const full = buildFullPatch(fixture, callerEnv);
       expect(full.result.status, full.result.stderr).toBe(0);
       for (const patch of [patches.focus, patches.delta, full.patch]) {
@@ -942,9 +969,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       put(repo, "small.txt", "ab");
       git(repo, "add", "-A");
       git(repo, "commit", "-q", "-m", "two files");
-      const snapshot = (name: string, commit = "HEAD") => {
+      const snapshot = (name: string, commit = "HEAD", extraEnv: Env = {}) => {
         const folder = join(root, name);
-        const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, env);
+        const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, {
+          ...env,
+          ...extraEnv,
+        });
         return { folder, result };
       };
       const isolate = (name: string, extraEnv: Env): SpawnSyncReturns<string> => {
@@ -1024,13 +1054,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(existsSync(join(missingBlob.folder, "MANIFEST"))).toBe(false);
       // Each partial-clone indicator alone gives the refusal: a promisor remote, a partial clone filter, then
       // extensions.partialClone.
+      // A GIT_CONFIG file without the setting does not hide it: the probes read the configuration that the object
+      // reads use.
+      const otherConfig = join(root, "other-config");
+      writeFileSync(otherConfig, "");
       for (const [name, key, value] of [
         ["promisor", "remote.origin.promisor", "true"],
         ["filter", "remote.origin.partialCloneFilter", "blob:none"],
         ["extension", "extensions.partialClone", "origin"],
       ] as const) {
         git(repo, "config", key, value);
-        const partial = snapshot(`partial-${name}`);
+        const partial = snapshot(`partial-${name}`, "HEAD", { GIT_CONFIG: otherConfig });
         expect(partial.result.status, `${name}: ${partial.result.stderr}`).toBe(2);
         expect(partial.result.stderr).toBe(
           "source-snapshot: this repository is a partial clone, which can fetch missing objects on demand; use a full clone\n",
@@ -1069,7 +1103,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         `GIT_NO_REPLACE_OBJECTS=1 git merge-base --is-ancestor ${graftTip} HEAD`,
         env,
       );
-      context.skip(grafted.status !== 0, "this git reads no info/grafts file");
+      // Exit 1 means that git ran and reads no info/grafts file; any other failure fails the test.
+      if (grafted.status !== 0) expect(grafted.status, grafted.stderr).toBe(1);
+      context.skip(grafted.status === 1, "this git reads no info/grafts file");
       const graftRound = sh(graft, roundSetup(graft), env);
       expect(graftRound.status, "the isolated repository refuses the grafted head").toBe(3);
       expect(graftRound.stderr).toContain(
@@ -1099,7 +1135,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
     "a missing base-blob helper or an old git stops the reads, the isolated-repository block, and the snapshot helper",
     (context) => {
       const fixture = instructionRepo();
-      const missing = missingHelperEnv();
+      const missing = helperlessCliEnv(fixture.root, fixture.env);
       const read = sh(fixture.repo, baseRead(fixture.base, "AGENTS.md"), {
         ...fixture.env,
         ...missing,

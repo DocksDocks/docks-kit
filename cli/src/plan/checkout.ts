@@ -489,9 +489,16 @@ const refuseOldGit = Effect.fn("plan.refuseOldGit")(function* (git: ProcessOptio
 /**
  * Whether the repository is a partial clone, as git 2.45 `promisor_remote_config` reads it: `extensions.partialClone`
  * is set, a `remote.<name>.promisor` reads true, or a `remote.<name>.partialCloneFilter` is set. A missing object of
- * such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed.
+ * such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed. The probes run without
+ * `GIT_CONFIG`, which makes `git config` read that one file instead of the configuration that the object reads use.
  */
-const partialClone = Effect.fn("plan.partialClone")(function* (git: ProcessOptions) {
+const partialClone = Effect.fn("plan.partialClone")(function* (options: ProcessOptions) {
+  const git: ProcessOptions = {
+    ...options,
+    env: Object.fromEntries(
+      Object.entries(options.env ?? process.env).filter(([key]) => key !== "GIT_CONFIG"),
+    ),
+  };
   const extension = yield* runGit(["config", "--get", "extensions.partialClone"], git);
   if (extension.ok) return true;
   if (extension.result.status !== 1) return 2 as const;
