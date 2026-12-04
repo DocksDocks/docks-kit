@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "298f392f21fd9e5de21431155c6c018635df320a5ea34baa5c845de7461781a9"
+  content_hash: "bf6eaa2ef2bd82df2a53035e084a0b0e9423888ac86a98f5d1af52e297ed2a72"
 ---
 
 # Ultra-yolo
@@ -27,7 +27,8 @@ docks-kit kit plugin (`docks-kit-omp`):
   owns every other rule of the run.
 - The other files that the yolo skill lists.
 
-The ultra-yolo grant form and the `authority:` line need docks-kit 0.33.0 or
+The ultra-yolo grant form and the body hashes of the `authority:` line need
+docks-kit 0.33.12 or
 later, and `docks-kit update` installs it. If these files are missing, stop
 and name the missing docks-kit kit plugin.
 
@@ -69,7 +70,7 @@ with evidence against the finding itself, never because fixes failed.
 | Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
-| Grant check | At Startup, steps 1 to 4 write under the invoking message, except for a child whose post copies its parent's grant: right before each of its step 3 and step 4 writes, run the Grant check of that exact parent grant comment, and stop when it fails. Step 5 is the pre-post authority read of the contract's Startup, and step 7 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
+| Grant check | At Startup, steps 1 to 4 write under the invoking message, except for a child whose post copies its parent's grant: right before each of its step 3 and step 4 writes, run the Grant check of that exact parent grant comment, with the ID and the hash of the parent's binding on the `authority:` line of `show <p>`, and stop when it fails. Step 5 is the pre-post authority read of the contract's Startup, and step 7 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
 | Review loops | No stall question; block when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |
@@ -91,7 +92,9 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.0, stop before any write and tell the user to run `docks-kit update`.
+   0.33.12, stop before any write and tell the user to run `docks-kit update`.
+   Then run the hash command check of the contract's Startup, and stop before
+   any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
@@ -132,7 +135,7 @@ with evidence against the finding itself, never because fixes failed.
 
 Write the pending record first. Then, right before each post, a new child's
 post included, run `show <n>` and read its `authority:` line.
-`authority: latest comment <id>` gives the prior event `<id>`, and
+`authority: latest comment <id> sha256 <hex>` gives the prior event `<id>`, and
 `authority: none` gives `none`. Do not parse the comments yourself: the
 helper's parser decides which comment is an authority event. When the prior
 event is not strictly older than the run start, or its time cannot be read,
@@ -150,11 +153,12 @@ Run start: <the Date header of Start step 1>
 A linked child event adds one exact fourth line, `Parent event: <comment id>`,
 with digits only. Any other line refuses the grant. A child that the run
 creates later reuses the same `Run start:` line. Post with the command of the
-contract's Startup step 6, and keep the binding of the plan from its response:
+contract's Startup step 6, and keep the binding of the plan from its output:
 the comment ID and the SHA-256 of the exact posted body, in your session state
 only. Right after each post, run
 the Grant check, then write the verified record: `show <n>` must read
-`grant: in force (ultra-yolo) by comment <id>` for that event. Otherwise stop
+`grant: in force (ultra-yolo) by comment <id>` for that event, with that ID and
+the hash of the binding on its `authority:` line. Otherwise stop
 as the contract's Ended grant says. Before each later delegated write, run the
 contract's Verified-grant check.
 
@@ -178,7 +182,8 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    contract's Verified-grant check as the last read: the verified record of
    this run names the grant comment that Startup or Continuation verified for
    this plan, and `show <n>` still reads `in force (ultra-yolo)` by that
-   comment. When it fails, stop as the contract's Ended grant says.
+   comment, with the hashes of the binding on its `authority:` line. When it
+   fails, stop as the contract's Ended grant says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.

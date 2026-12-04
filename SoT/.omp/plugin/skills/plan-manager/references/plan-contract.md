@@ -629,13 +629,14 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-needs docks-kit 0.33.0 or later. `<n>` is an issue number, optionally
+and the body hashes of the `authority:` line need docks-kit 0.33.12 or later.
+`<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id>` or `authority: none`, which names the latest trusted authority event on the plan issue itself, never a parent event (Ultra-yolo runs); a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, which names the latest trusted authority event on the plan issue itself, never a parent event, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal (Ultra-yolo runs); when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -1871,7 +1872,9 @@ gh api --hostname <verified host> -i /zen
 Right before each grant post, a new child's post included, the run reads the
 `authority:` line of `show <n>`. That line names the latest trusted authority
 event on that plan issue, never a parent event, as the helper's own parser
-finds it, so the run never parses comments itself. The grant event has exactly
+finds it, so the run never parses comments itself. The line also gives the
+SHA-256 of the body of each comment that the grant decision uses: that event,
+and for a linked child grant in force, the parent event. The grant event has exactly
 these three lines, in this order:
 
 ```text
@@ -1903,7 +1906,18 @@ event after the grant is newer, and it wins.
 
 ### Startup
 
-After the run start read, the run loads its references. Then, for each plan
+After the run start read, the run loads its references. Before any write, it
+checks the hash command of step 6 on a known input:
+
+```sh
+bun --no-env-file -e 'const r = await Bun.stdin.json(); console.log(r.id, Bun.CryptoHasher.hash("sha256", r.body, "hex"))' < <(printf '%s' '{"id":1,"body":"abc"}')
+```
+
+The command must print `1 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`.
+Any other output, or a failed command, stops the run before any write, and
+the run reports the failed check. Bun is the runtime that docks-kit needs,
+and the command uses no other program, so it gives the same result on Linux,
+macOS, and Windows (Git Bash). Then, for each plan
 that the request names directly, parents first, it runs this sequence once:
 
 1. Apply the posting cases and the parent rule of Continuation, not its child
@@ -1926,16 +1940,20 @@ that the request names directly, parents first, it runs this sequence once:
 6. Post the one grant event of this plan, and keep its binding:
 
    ```sh
-   gh api --hostname <verified host> -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@<event file> --jq '.id, (.body | @base64)'
+   bun --no-env-file -e 'const r = await Bun.stdin.json(); console.log(r.id, Bun.CryptoHasher.hash("sha256", r.body, "hex"))' < <(gh api --hostname <verified host> -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@<event file>)
    ```
 
-   The binding of the plan is the comment ID on the first line of that post
-   response and the SHA-256 of the exact posted body, the second line decoded
-   with `base64 -d` and hashed with `sha256sum`. The run keeps the binding in
+   The binding of the plan is the comment ID and the SHA-256 of the exact
+   posted body that this command prints from the post response, on one line.
+   Output that is not one ID and one hash of 64 lowercase hexadecimal
+   characters gives no binding, and the run stops for that plan as Ended grant
+   says. The run keeps the binding in
    its session state only: it writes it in no file, no plan body, and no
    comment, and gives it to no subagent.
 7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
-   comment <id>` for that event.
+   comment <id>` for that event, and its `authority:` line names that ID and
+   the hash of the binding, and for a linked child also the ID and the hash of
+   the parent's binding.
 8. Replace that line with
    `Verified grant: comment <id>, run start <the Run start: value>` for the
    comment that step 7 verified.
@@ -1952,24 +1970,27 @@ pass that a new grant needs.
 
 Before each delegated decision and each write that relies on the grant, on
 recovery, before each child selection, and as gate 7, read the plan's
-Verification Results, then the comment, then `show <n>`. Read the comment by
-its ID with
-`gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq '.id, (.body | @base64)'`.
+Verification Results, then `show <n>`. That one `show <n>` read is the last
+authority read: it decides the grant and it hashes the bodies that decide it.
 Act only when exactly one `Verified grant:` line has this run's start, that
-line names the comment ID of this run's binding for the plan, the comment read
-by that ID returns that ID and a body whose SHA-256 equals the body hash of the
-binding, and then `show <n>` reads
-`grant: in force (ultra-yolo) by comment <that id>` as the last authority read.
+line names the comment ID of this run's binding for the plan, and then
+`show <n>` reads `grant: in force (ultra-yolo) by comment <that id>` and
+`authority: latest comment <that id> sha256 <the hash of the binding>`.
+For a linked child, that `authority:` line also ends with
+`parent comment <id> sha256 <hash>`, with the comment ID and the hash of the
+binding that the run kept for the parent.
 The body line only lets a recovery find the comment, and alone it authorizes
-nothing. A comment ID or a body hash that differs from the binding, an edited
-body, a binding that the run no longer holds, a failed read, a pending line, no
+nothing. A comment ID or a hash on the `authority:` line that differs from
+the binding, a missing hash, a missing parent comment of a linked child, a
+binding that the run no longer holds, a failed read, a pending line, no
 line, more than one line, or another comment fails the check: the run stops for
 that plan as Ended grant says, with the failed check as its reason, and never
 falls back to an older grant or takes the newer
 comment. Startup steps 1 to 8 need no record of the plan's own: before the
 post, steps 3 and 4 write under the invoking message, as Grant check says,
 and for a child whose post copies a parent grant, each of these writes
-follows a Grant check of that exact parent comment; between the post and
+follows a Grant check of that exact parent comment, whose `show <p>` names
+the ID and the hash of the parent's binding on its `authority:` line; between the post and
 step 8 the run writes nothing else; step 7 checks the comment that step 6
 posted; step 8 writes the record right after `show <n>` again reads
 `in force (ultra-yolo) by comment <that id>`. Everywhere else in an
@@ -2098,8 +2119,9 @@ merge question only when all of them hold:
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
 7. Last, right before the merge write, the Verified-grant check passes for
-   this plan. Its `show <n>`, after the comment read, is the last authority
-   read before the merge write, and it must name that exact comment.
+   this plan. Its `show <n>` is the last authority read before the merge
+   write, and its `grant:` and `authority:` lines must name that exact
+   comment and the hashes of the binding.
 
 The no-question rule and the REST-only rule apply to this unattended merge
 only.
@@ -2161,7 +2183,7 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Verified-grant check fails: no single `Verified grant:` line of this run names the comment ID of the run's binding, the comment's body hash differs from the binding, or the last `show <n>` does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
+| The last Verified-grant check fails: no single `Verified grant:` line of this run names the comment ID of the run's binding, or the last `show <n>` does not read `in force (ultra-yolo) by comment <that id>` with an `authority:` line that names that ID, the hash of the binding, and for a linked child the parent's binding | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 

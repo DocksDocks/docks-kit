@@ -14,7 +14,6 @@ import {
   FIXER_SETTING,
   frontmatter,
   gitIn,
-  isolateGit,
   logged,
   MANAGER_SETTING,
   MODEL,
@@ -58,7 +57,6 @@ function linkChain(first, prefix, count) {
 // chain of 41 links. The head changes AGENTS.md and src/a.mjs, makes tools/AGENTS.md a file, and adds src/lib/b.mjs,
 // src/lib/AGENTS.md, and chain/n.mjs.
 function instructionRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
@@ -301,7 +299,6 @@ test('manager names the delta inputs of a code-delta run without round folders i
 // head commit that moves them to the kit layout (SoT/.omp/plugin), and a working tree whose code-review skill differs
 // from the head.
 function skillRootRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -675,23 +677,63 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "show names the latest trusted authority event, a hand-typed revocation included",
     () => {
       const context = planCliContext();
+      // The SHA-256 of the stored body of comment `id`, which the authority line prints.
+      const hashOf = (number: number, id: string): string => {
+        const comment = context.issue(number).comments?.find((entry) => String(entry.id) === id);
+        if (comment === undefined) throw new Error(`plan #${number} has no comment ${id}`);
+        return createHash("sha256").update(comment.body, "utf8").digest("hex");
+      };
+      const latest = (number: number, id: string): string =>
+        `authority: latest comment ${id} sha256 ${hashOf(number, id)}`;
       const plan = context.createPlan("authority line", withGoal(ULTRA_LINE));
       expect(show(context, plan).authority).toBe("authority: none");
       post(context, plan, "Delegation grant: yolo: go", "foreign-agent");
       post(context, plan, "The run started.");
       expect(show(context, plan).authority, "no trusted event").toBe("authority: none");
       const grant = postUltra(context, plan, "none");
-      expect(show(context, plan).authority).toBe(`authority: latest comment ${grant}`);
+      expect(show(context, plan).authority).toBe(latest(plan, grant));
+      // An edit that keeps the grant in force changes the printed hash, so it cannot pass as the posted body.
+      const posted = hashOf(plan, grant);
+      context.updateIssue(plan, (entry) => {
+        const comment = entry.comments?.find((candidate) => String(candidate.id) === grant);
+        if (comment) comment.body = comment.body.replace(QUOTE, "decide it yourself");
+      });
+      const edited = show(context, plan);
+      expect(edited.grant, "the edited grant stays in force").toBe(
+        `grant: in force (ultra-yolo) by comment ${grant}`,
+      );
+      expect(edited.authority).toBe(latest(plan, grant));
+      expect(edited.authority).not.toContain(posted);
       const revoked = post(context, plan, "\n  _Delegation Revoked_  \n");
       post(context, plan, "Delegation revoked", "foreign-agent");
       expect(show(context, plan).authority, "a hand-typed revocation after a blank line").toBe(
-        `authority: latest comment ${revoked}`,
+        latest(plan, revoked),
       );
       // A new run that names that event as its prior event gets its grant.
       const again = postUltra(context, plan, revoked);
       const shown = show(context, plan);
       expect(shown.grant).toBe(`grant: in force (ultra-yolo) by comment ${again}`);
-      expect(shown.authority).toBe(`authority: latest comment ${again}`);
+      expect(shown.authority).toBe(latest(plan, again));
+      // A linked child also names the parent grant that keeps its grant in force, with the hash of that body.
+      const child = childWithGoal(context, plan, ULTRA_LINE);
+      const started = post(context, child, "The ultra-yolo run started.");
+      const linked = post(
+        context,
+        child,
+        ultraEvent(QUOTE, "none", runStart(Number(started)), again),
+      );
+      const childShown = show(context, child);
+      expect(childShown.grant).toBe(`grant: in force (ultra-yolo) by comment ${linked}`);
+      expect(childShown.authority).toBe(
+        `${latest(child, linked)} parent comment ${again} sha256 ${hashOf(plan, again)}`,
+      );
+      // A child event without `Parent event:` names no parent comment on the line.
+      const direct = childWithGoal(context, plan, ULTRA_LINE);
+      const directStart = post(context, direct, "The ultra-yolo run started.");
+      const own = post(context, direct, ultraEvent(QUOTE, "none", runStart(Number(directStart))));
+      const directShown = show(context, direct);
+      expect(directShown.grant).toBe(`grant: in force (ultra-yolo) by comment ${own}`);
+      expect(directShown.authority).toBe(latest(direct, own));
     },
     SPAWN_TIMEOUT_MS,
   );

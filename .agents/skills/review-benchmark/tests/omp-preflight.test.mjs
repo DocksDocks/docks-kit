@@ -11,7 +11,6 @@ import {
   agentsOnBun,
   fakeOmp,
   gitIn,
-  isolateGit,
   KIT_ROOT,
   MODEL,
   neutralScratch,
@@ -51,7 +50,6 @@ const PINS = readJson(path.join(REPO_ROOT, 'SoT', 'toolchain.json')).tools.omp;
 // A git repository whose head and working tree hold the reviewer agents and the kit skills of the working tree of this
 // checkout, in the kit layout, and an empty project folder.
 function kitRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');

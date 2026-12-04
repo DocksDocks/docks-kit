@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { onTestFinished, test } from 'vitest';
+import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import * as prepare from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
@@ -18,6 +18,7 @@ import {
   fakeOmp,
   FIXER_SETTING,
   frontmatter,
+  fixtureGitConfig,
   gitIn,
   gridFixture,
   isolateGit,
@@ -278,7 +279,6 @@ test('agents CLI rejects --runtime', () => {
 // effort, so it loses `thinkingLevel` too. An agent at an old ref or in the work tree can hold each of them, as a bare
 // or a quoted key, and with a block list as its value. The copy loses the whole entry and keeps the next key.
 test('agents CLI drops both skill key spellings and thinkingLevel from the reviewer copies', () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
@@ -452,8 +452,8 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   const root = neutralScratch();
   // No inherited git state reaches a fixture git or a git of the CLI: the sentinel object folder stays empty, the
   // failing pre-commit and post-checkout hooks of the template never run on a commit or a clone, global attributes
-  // that would refuse each staged Markdown file never apply, and no trace file or external diff marker appears.
-  // Finished hooks run in reverse order, so this restore runs after the one of isolateGit.
+  // that would refuse each staged Markdown file never apply, and no trace file or external diff marker appears. The
+  // setup file restores the environment after the test.
   const sentinel = path.join(root, 'sentinel-objects');
   fs.mkdirSync(sentinel);
   const template = path.join(root, 'failing-template');
@@ -475,15 +475,16 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
     GIT_EXTERNAL_DIFF: externalDiff,
     XDG_CONFIG_HOME: userConfig,
   };
-  const inheritedGit = Object.fromEntries(Object.keys(planted).map((key) => [key, process.env[key]]));
   Object.assign(process.env, planted);
-  onTestFinished(() => {
-    for (const [key, value] of Object.entries(inheritedGit)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
   isolateGit();
+  // A fixture git that gets no template option reads the empty template folder of the fixture global config: the
+  // repository has no description file and no sample hook of the template that git installs.
+  const plain = path.join(root, 'plain');
+  assert.equal(spawnSync('git', ['init', '-q', plain], { encoding: 'utf8' }).status, 0);
+  assert.deepEqual(fs.readdirSync(path.join(plain, '.git')).filter((name) => name === 'description' || name === 'hooks'), []);
+  // The failing template as the default of the fixture global config: gitIn names the empty template on each init and
+  // clone, so the hooks still never run.
+  fs.writeFileSync(fixtureGitConfig(), `[init]\n\ttemplateDir = ${template}\n`);
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
   const baselineDir = path.join(root, 'baseline-plugin');
@@ -522,7 +523,12 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   gitIn(root, 'clone', '-q', repo, path.join(root, 'clone'));
   const script = copyScripts(repo);
   const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
+  // The CLI starts in a checkout folder whose `.env` file names a missing repository. No Bun launch loads it, so every
+  // git of the CLI still reads the fixture repository.
+  const checkout = path.join(root, 'dotenv-checkout');
+  put(checkout, '.env', `GIT_DIR=${path.join(root, 'missing-repository')}\n`);
   const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
+    cwd: checkout,
     encoding: 'utf8',
     env: fakeOmp().env,
   });

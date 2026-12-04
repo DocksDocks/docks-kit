@@ -7,6 +7,9 @@
 - `docks-kit plan edit`: the advice for several live delegation lines
   trusts only its own write's owner set, reads the grant once, and gives no
   removal advice when the parent cannot be read.
+- `docks-kit plan show`: the `authority:` line gives the SHA-256 of each
+  comment body that the grant decision uses, so an ultra-yolo run compares
+  it with the body that it posted.
 - Plan readers skip a Goal or table line whose leading spaces and tabs reach
   column 4, with a tab counted to the next multiple of 4. This rule is
   stricter than Markdown: it also skips such a line right after a paragraph

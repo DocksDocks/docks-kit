@@ -399,11 +399,33 @@ const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
   );
 });
 
+/** The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it. */
+const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
+  issue: PlanIssue,
+  goal: string,
+) {
+  const { nameWithOwner } = yield* currentRepository();
+  const authority = yield* resolveGrant(issue, nameWithOwner);
+  return { authority, state: formatGrant(authority, liveDelegationLines(goal)) };
+});
+
 /** The `grant:` state of a plan for the live delegation lines of `goal`. */
 const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  const { nameWithOwner } = yield* currentRepository();
-  return formatGrant(yield* resolveGrant(issue, nameWithOwner), liveDelegationLines(goal));
+  return (yield* readGrantDecision(issue, goal)).state;
 });
+
+// The `authority:` line of `show`: the latest trusted authority event on the plan issue itself, with the SHA-256 of its
+// body, and, when a linked child grant is in force, the parent comment that it names and the SHA-256 of that body.
+// The bytes that decide the grant are the bytes that the hashes cover, so a run compares them with the bodies it posted.
+function authorityLine(issue: PlanIssue, authority: Authority): string {
+  const latest = authorityEvents(issue).at(-1);
+  if (!latest) return "authority: none";
+  const parent =
+    authority.kind === "event" && authority.parent
+      ? ` parent comment ${authority.parent.id} sha256 ${authority.parent.sha256}`
+      : "";
+  return `authority: latest comment ${latest.id} sha256 ${latest.sha256}${parent}`;
+}
 
 // The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
 // the deciding grant event puts in force alone, or why no line was checked or matched.
@@ -427,14 +449,16 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const connections = { comments: true, closure: true, children: true, parent: true };
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
-  const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
-  // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
-  const authority = authorityEvents(issue).at(-1);
+  const { authority, state: grant } = yield* readGrantDecision(
+    issue,
+    parsed.sections.get("Goal") ?? "",
+  );
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
-    authority ? `authority: latest comment ${authority.id}` : "authority: none",
+    // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+    authorityLine(issue, authority),
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),

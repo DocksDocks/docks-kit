@@ -2,6 +2,8 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
+import { createHash } from "node:crypto";
+
 import { DELEGATED_LINE, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
@@ -263,12 +265,19 @@ const RUN_START = /^Run start: (.*)$/;
 type GrantEvent = {
   readonly id: string;
   readonly createdAt: string;
+  /** The SHA-256 of the comment body, as UTF-8, in lowercase hexadecimal. */
+  readonly sha256: string;
   readonly quote: string;
   readonly parentEvent: string | undefined;
 };
 
 export type AuthorityEvent =
-  | { readonly id: string; readonly createdAt: string; readonly kind: "revocation" }
+  | {
+      readonly id: string;
+      readonly createdAt: string;
+      readonly sha256: string;
+      readonly kind: "revocation";
+    }
   | (GrantEvent & { readonly kind: "yolo" | "delegated" })
   | (GrantEvent & {
       readonly kind: "ultra-yolo";
@@ -299,8 +308,10 @@ function runStartTime(line: string): number | undefined {
 
 function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
+  // `show` prints this hash of each body that its grant decision uses, so a run can compare it with the body it posted.
+  const sha256 = createHash("sha256").update(body, "utf8").digest("hex");
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
-  if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
+  if (revocation === "delegation revoked") return { id, createdAt, sha256, kind: "revocation" };
   // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
   // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
   // removed: padding or a blank line after the metadata is another line, and it refuses the event.
@@ -312,6 +323,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
     return {
       id,
       createdAt,
+      sha256,
       kind: "ultra-yolo",
       quote: ultra[1],
       parentEvent,
@@ -327,6 +339,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   return {
     id,
     createdAt,
+    sha256,
     kind: grant[1] ? "yolo" : "delegated",
     quote: grant[2],
     parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
@@ -397,7 +410,12 @@ export type Authority =
   | { readonly kind: "invalid"; readonly reason: string }
   | { readonly kind: "ended"; readonly parent: number; readonly id: string }
   | { readonly kind: "parentUnreadable"; readonly parent: number }
-  | { readonly kind: "event"; readonly event: GrantingEvent };
+  | {
+      readonly kind: "event";
+      readonly event: GrantingEvent;
+      /** The parent event that a linked child event names and that keeps the child grant in force. */
+      readonly parent?: { readonly id: string; readonly sha256: string };
+    };
 
 const invalid = (reason: string): Authority => ({ kind: "invalid", reason });
 
@@ -459,7 +477,13 @@ export function parentAuthority(
     const parentFailure = priorEventFailure(parentRead.events, parentLatest);
     if (parentFailure) return invalid(`parent #${parent}: ${parentFailure}`);
   }
-  return { kind: "event", event };
+  return {
+    kind: "event",
+    event,
+    ...(event.parentEvent !== undefined && parentLatest
+      ? { parent: { id: parentLatest.id, sha256: parentLatest.sha256 } }
+      : {}),
+  };
 }
 
 // The `grant:` line of `show` and its advice, from `authority` and the live delegation lines of the Goal. The one live

@@ -22,7 +22,6 @@ import {
   FULL_BLOCK,
   gitIn,
   isolatedGitEnv,
-  isolateGit,
   judgeAll,
   judgeLoop,
   KIT_CONTRACT,
@@ -475,7 +474,6 @@ test('report --reference compares every arm column with the named folder, and re
   assert.deepEqual(compared(), named);
 });
 test('a case with show_benchmark gets the benchmark skill folder without its cases folder in the snapshot', () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const ws = path.join(root, 'ws');
@@ -1211,7 +1209,6 @@ const diffChanges = (diff) =>
 // removes the contract; `restored`, which adds it back; and `kit`, which moves the plugin to KIT_ROOT. The working tree
 // adds rule 9.
 function historicalRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
@@ -1552,7 +1549,6 @@ test('report refuses a missing, empty, or unknown --reference and a bad margin, 
 test('show_benchmark keeps the benchmark changes outside cases/ in the diffs of code cases and their loops', {
   timeout: 60_000,
 }, () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const ws = path.join(root, 'ws');
