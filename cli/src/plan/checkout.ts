@@ -1,5 +1,5 @@
 /**
- * `docks-kit plan base-blob`, `docks-kit plan checkout-state`, and `docks-kit plan source-snapshot`: the first two
+ * `docks-kit plan base-blob`, `checkout-state`, `source-snapshot`, `quote-path`, and `name-aliases`: the first two
  * are the former shell helpers `base-blob.sh` and `checkout-state.sh`, over git, with their output and exit codes.
  * Paths are byte strings (`bytes.ts`): the arguments and git output keep each byte as one character, and each byte is
  * written back as the same byte. git prints its own errors on stderr, as it did under the shell scripts. Every git
@@ -23,6 +23,7 @@ const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
 const SOURCE_SNAPSHOT_USAGE = "usage: docks-kit plan source-snapshot <commit> <folder>";
 const QUOTE_PATH_USAGE = "usage: docks-kit plan quote-path <path>";
+const NAME_ALIASES_USAGE = "usage: docks-kit plan name-aliases < <NUL-terminated paths>";
 // The walk follows at most 40 links, as git and Linux do. This also ends a loop.
 const MAX_LINKS = 40;
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
@@ -405,7 +406,7 @@ const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
  * no environment variable reaches them. `git` gives the folder and the environment of every git call. `blobLimit`
  * and `batchBytes` can only lower SNAPSHOT_BLOB_BYTES and SNAPSHOT_BATCH_BYTES. `extraFile` writes one empty file
  * that the listing does not hold, as a volume that merges two names gives one name that the commit does not hold.
- * `platform` replaces `process.platform` for the path rules of the host (windowsNameProblem).
+ * `platform` replaces `process.platform` for the host check (POSIX only).
  */
 export interface SnapshotTestInputs {
   readonly git?: ProcessOptions;
@@ -549,44 +550,58 @@ const batchBlobs = Effect.fn("plan.batchBlobs")(function* (
   return blobs;
 });
 
-// A name part that Windows does not write as the same name: a device name (also with an extension or before a
-// space), a character that a Windows name cannot hold, or a final dot or space, which Windows drops. The part is a
-// byte string, so the superscript digits of COM and LPT are their UTF-8 bytes.
-const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|\xc2[\xb9\xb2\xb3]))(?:[ .].*)?$/i;
-const WINDOWS_FORBIDDEN = /[<>:"\\|?*]/;
-// Bytes below 0x20 are control characters, which a Windows name cannot hold either.
-const FIRST_PRINTABLE = 0x20;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-/** Why Windows cannot write the name part `part` as the same name, or undefined when it can. */
-const windowsNameProblem = (part: string): string | undefined => {
-  if (WINDOWS_FORBIDDEN.test(part) || [...part].some((c) => c.charCodeAt(0) < FIRST_PRINTABLE))
-    return 'a character from <>:"\\|?* or a control character';
-  if (part.endsWith(".") || part.endsWith(" ")) return "a final dot or space";
-  if (WINDOWS_DEVICE.test(part)) return "a device name";
-  return undefined;
+/**
+ * The name that a host which folds case or normalizes names stores for the byte string `name`: its UTF-8 text in NFC,
+ * case-folded (upper case, then lower case, then NFC again). A name that is not UTF-8 keeps its bytes, behind a NUL
+ * that no path holds, so it can only equal itself.
+ */
+const hostNameKey = (name: string): string => {
+  let text: string;
+  try {
+    text = STRICT_UTF8.decode(Buffer.from(name, "latin1"));
+  } catch {
+    return `\0${name}`;
+  }
+  return text.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
 };
 
 /**
- * Why the tree path `file` cannot be written under the snapshot root `tree` as the same literal path, or undefined
- * when it can: a path part that is empty, `.`, or `..` (an absolute path has an empty first part), a destination that
- * resolves outside `tree`, or, on Windows, a part that Windows would write under another name or as a path
- * separator, drive, or device (windowsNameProblem). The paths are byte strings, so they resolve without the working
- * folder.
+ * The first two different paths among the byte strings `paths` and their parent folders that are one name after NFC
+ * and case folding (hostNameKey), or undefined when there is none. A host that folds case or normalizes names would
+ * write both to one destination.
  */
-const unsafeDestination = (
-  tree: string,
-  file: string,
-  platform: NodeJS.Platform,
-): string | undefined => {
-  const parts = file.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === ".."))
-    return `the tree path ${cQuotedPath(file)} has an empty, \`.\`, or \`..\` part`;
-  if (platform === "win32")
-    for (const part of parts) {
-      const problem = windowsNameProblem(part);
-      if (problem !== undefined)
-        return `the tree path ${cQuotedPath(file)} has a part that Windows cannot write as the same name: ${problem}`;
+const firstNameAlias = (paths: Iterable<string>): readonly [string, string] | undefined => {
+  const seen = new Map<string, string>();
+  for (const file of paths) {
+    // The parent folders first, so a pair names the shortest paths that alias.
+    const names: Array<string> = [];
+    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
+      names.push(file.slice(0, slash));
+    names.push(file);
+    for (const name of names) {
+      const key = hostNameKey(name);
+      const other = seen.get(key);
+      if (other === undefined) seen.set(key, name);
+      else if (other !== name) return [other, name];
     }
+  }
+  return undefined;
+};
+
+/** The message of an alias pair of firstNameAlias. */
+const aliasMessage = ([first, second]: readonly [string, string]): string =>
+  `the paths ${cQuotedPath(first)} and ${cQuotedPath(second)} are one name on a host that folds case or normalizes names`;
+
+/**
+ * Why the tree path `file` cannot be written under the snapshot root `tree` as the same literal path, or undefined
+ * when it can: a path part that is empty, `.`, or `..` (an absolute path has an empty first part), or a destination
+ * that resolves outside `tree`. The paths are byte strings, so they resolve without the working folder.
+ */
+const unsafeDestination = (tree: string, file: string): string | undefined => {
+  if (file.split("/").some((part) => part === "" || part === "." || part === ".."))
+    return `the tree path ${cQuotedPath(file)} has an empty, \`.\`, or \`..\` part`;
   const root = path.posix.normalize(tree);
   return path.posix.normalize(`${root}/${file}`).startsWith(`${root}/`)
     ? undefined
@@ -603,6 +618,8 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
   inputs: SnapshotTestInputs = {},
 ) {
   const git = inputs.git ?? {};
+  if ((inputs.platform ?? process.platform) === "win32")
+    return yield* snapshotFailure("this command needs a POSIX host; run phase 6 in WSL");
   const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
   const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
   const oldGit = yield* refuseOldGit(git);
@@ -628,7 +645,7 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
     const file = record.slice(tab + 1);
     if (tab < 0 || SNAPSHOT_KINDS[mode] === undefined)
       return yield* snapshotFailure(`the tree entry ${cQuotedPath(file)} has the mode ${mode}`);
-    const unsafe = unsafeDestination(tree, file, inputs.platform ?? process.platform);
+    const unsafe = unsafeDestination(tree, file);
     if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
     const blobBytes = mode === "160000" ? 0 : Number(size);
     if (blobBytes > blobLimit)
@@ -638,6 +655,8 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
     entries.push({ mode, oid, size: blobBytes, file });
   }
   const blobEntries = entries.filter((entry) => entry.mode !== "160000");
+  const alias = firstNameAlias(blobEntries.map(({ file }) => file));
+  if (alias !== undefined) return yield* snapshotFailure(aliasMessage(alias));
   // Every folder of the snapshot, parents first; each one is created once, and an existing one is a failure.
   const folders = new Set<string>();
   for (const { file } of blobEntries)
@@ -708,14 +727,14 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
  * or lazy fetch applies, and return 0. A regular file holds its blob, a symbolic link becomes a regular file that
  * holds only its target, and a gitlink gets no file. Each file is read-only and none is executable. The last write is
  * `<folder>/MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the kind `file`, `link`, or `gitlink`
- * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a commit that
- * is not UTF-8 text, a git older than 2.45 or one whose version cannot be read, a partial clone, an existing
- * `<folder>`, a failed git read (a missing object is not fetched), an unknown entry
- * mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, on Windows a tree path that Windows
- * cannot write as the same literal path (unsafeDestination), a blob larger than the output limit of a
- * child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a failed write. A
- * failed call publishes no new `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed
- * before the call.
+ * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a Windows host
+ * (the command needs a POSIX host; phase 6 on Windows runs in WSL), a commit that is not UTF-8 text, a git older than
+ * 2.45 or one whose version cannot be read, a partial clone, an existing `<folder>`, a failed git read (a missing
+ * object is not fetched), an unknown entry mode, a tree path with an empty, `.`, or `..` part or outside the
+ * snapshot, two written paths that are one name after NFC and case folding (firstNameAlias), a blob larger than the
+ * output limit of a child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a
+ * failed write. Every check except the last two runs before the first write. A failed call publishes no new
+ * `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed before the call.
  */
 export const sourceSnapshot = Effect.fn("plan.sourceSnapshot")(function* (
   args: ReadonlyArray<string>,
@@ -757,4 +776,28 @@ export const quotePath = Effect.fn("plan.quotePath")(function* (args: ReadonlyAr
     process.stdout.write(line);
   });
   return 0;
+});
+
+/**
+ * `name-aliases`: read NUL-terminated paths (byte strings) on stdin, and return 0 when no two of them or of their
+ * parent folders are one name after NFC and case folding (firstNameAlias). Exit 1: such a pair, which it names on
+ * stderr. Exit 2: an argument or an unreadable stdin. The base-instructions block of phase 6 runs it on the paths
+ * that it will copy, before the first copy.
+ */
+export const nameAliases = Effect.fn("plan.nameAliases")(function* (args: ReadonlyArray<string>) {
+  if (args.length !== 0) {
+    yield* printError(NAME_ALIASES_USAGE);
+    return 2;
+  }
+  const files = yield* PlanFiles;
+  const input = yield* files.readBytes("/dev/stdin");
+  if (input === undefined) {
+    yield* printError("name-aliases: stdin cannot be read");
+    return 2;
+  }
+  const paths = input.toString("latin1").split("\0").slice(0, -1);
+  const alias = firstNameAlias(paths);
+  if (alias === undefined) return 0;
+  yield* printError(`name-aliases: ${aliasMessage(alias)}`);
+  return 1;
 });

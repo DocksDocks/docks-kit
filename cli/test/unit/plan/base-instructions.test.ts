@@ -14,6 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -233,6 +234,22 @@ const EDGE_EXPECTED = new Map<string, string | null>([
   ["tools/CLAUDE.md", null],
   ["tools/REVIEW.md", EDGE_REVIEW],
 ]);
+
+// The base holds instruction files in the folders Docs and docs, which are one name on a host that folds case, and
+// the head changes a file in each folder, so the base-instructions block would copy both.
+function aliasRepo(): Repo {
+  const { root, repo, env } = newRepo();
+  put(repo, "Docs/AGENTS.md", "# Upper rules\n");
+  put(repo, "docs/AGENTS.md", "# Lower rules\n");
+  put(repo, "Docs/a.md", "a\n");
+  put(repo, "docs/b.md", "b\n");
+  git(repo, "add", "-A");
+  const base = commitBase(repo);
+  put(repo, "Docs/a.md", "a 2\n");
+  put(repo, "docs/b.md", "b 2\n");
+  commitHead(repo);
+  return { root, repo, base, env };
+}
 
 function edgeRepo(): Repo {
   const { root, repo, env } = newRepo();
@@ -902,10 +919,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         "# Root rules at the base\n",
       );
       // The focus paths hold the name `:(exclude)src/a.mjs`; git reads it as a literal path, not as pathspec magic.
+      // git 2.43 to 2.45 read the attributes of a bare repository from HEAD; `attr.tree` in the isolated repository
+      // does the same on any git, and only the empty attribute source of `in_review_repo` keeps it out.
       const patches = buildPatches(
         fixture,
         "':(exclude)src/a.mjs' src/lib/b.mjs src/a.mjs sub/mod flags.dat",
         callerEnv,
+        "patches",
+        'git --git-dir="$run/repo" config attr.tree HEAD',
       );
       expect(patches.focusStatus, patches.result.stderr).toBe("0");
       expect(patches.deltaStatus, patches.result.stderr).toBe("0");
@@ -926,6 +947,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(broken.delta).toContain("-export const a = 1;\n+export const a = 3;\n");
       const full = buildFullPatch(fixture, callerEnv);
       expect(full.result.status, full.result.stderr).toBe(0);
+      // No attribute of the candidate reaches git: flags.dat, which the committed attributes mark binary, shows its
+      // text lines, and the binary blob bin.dat shows as a base85 patch, so every patch is UTF-8 text without a NUL.
       for (const patch of [patches.focus, patches.delta, full.patch]) {
         expect(patch).toContain("+export const b = 1;\n");
         expect(patch).toContain("-export const a = 1;\n+export const a = 3;\n");
@@ -935,7 +958,61 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
           /^diff --git a\/flags\.dat b\/flags\.dat\n(?:.+\n){1,4}-off\n\+on\n/m,
         );
         expect(patch).not.toContain("Binary files");
+        expect(patch, "no NUL").not.toContain("\0");
+        expect(patch, "valid UTF-8").not.toContain("\uFFFD");
       }
+      for (const patch of [patches.delta, full.patch])
+        expect(patch).toMatch(
+          /^diff --git a\/bin\.dat b\/bin\.dat\n(?:.+\n){1,3}GIT binary patch\n/m,
+        );
+      // review_size counts the lines of a text change, also of one that an attribute marks binary, and 50 lines for a
+      // binary file.
+      const sizeScratch = join(root, "sizes");
+      mkdirSync(sizeScratch);
+      const sizes = sh(
+        repo,
+        `${isolatedPrelude(sizeScratch, base)}${skillSnippet("plan-manager", "review_size() (")}\nprintf '%s %s' "$(review_size "$base" "$head" -- bin.dat)" "$(review_size "$base" "$head" -- flags.dat)"`,
+        fixture.env,
+      );
+      expect(sizes.status, sizes.stderr).toBe(0);
+      expect(sizes.stdout).toBe("50 2");
+      // Right before the dispatch, the plan export and the existing records of the previous round are copied into the
+      // attempt folder. A fixture docks-kit answers `plan export 7` with an export file of the fixture.
+      const copyScratch = join(root, "copies");
+      mkdirSync(copyScratch);
+      const exportFile = join(root, "plan-7.md");
+      writeFileSync(exportFile, "# Plan 7\n");
+      writeFileSync(join(copyScratch, "code-review-7-round-1.md"), "# Round 1\n");
+      writeFileSync(join(copyScratch, "code-review-7-round-1-rejected.md"), "Rejected\n");
+      const exportBin = join(root, "export-cli");
+      mkdirSync(exportBin);
+      writeFileSync(
+        join(exportBin, "docks-kit"),
+        `#!/bin/sh\n[ "$*" = "plan export 7" ] && [ ! -e '${root}/export-fails' ] && printf '%s\\n' '${exportFile}' && exit 0\nexit 1\n`,
+      );
+      chmodSync(join(exportBin, "docks-kit"), 0o755);
+      const copyBlock = skillSnippet("plan-manager", "docks-kit plan export <n>")
+        .replaceAll("<k-1>", "1")
+        .replaceAll("<n>", "7");
+      const copyEnv = { PATH: `${exportBin}${delimiter}${fixture.env["PATH"] ?? ""}` };
+      const copied = sh(repo, `${isolatedPrelude(copyScratch, base)}${copyBlock}`, copyEnv);
+      expect(copied.status, copied.stderr).toBe(0);
+      const copyRun = lastRun(copyScratch);
+      expect(readdirSync(copyRun).sort()).toEqual([
+        "code-review-7-round-1-rejected.md",
+        "code-review-7-round-1.md",
+        "empty",
+        "plan-7.md",
+        "repo",
+      ]);
+      expect(readFileSync(join(copyRun, "plan-7.md"), "utf8")).toBe("# Plan 7\n");
+      expect(readFileSync(join(copyRun, "code-review-7-round-1.md"), "utf8")).toBe("# Round 1\n");
+      writeFileSync(join(root, "export-fails"), "");
+      const notCopied = sh(repo, `${isolatedPrelude(copyScratch, base)}${copyBlock}`, copyEnv);
+      expect(notCopied.status, "a failed export stops the block").not.toBe(0);
+      expect(notCopied.stderr).toContain(
+        "code review: a copy of the plan export or of a record failed\n",
+      );
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       expect(existsSync(trace), "no helper of the blocks reads the .env file").toBe(false);
@@ -1073,8 +1150,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(unsafe.result.status, unsafe.result.stderr).toBe(2);
       expect(unsafe.result.stderr).toMatch(/the tree path \.\. has an empty, `\.`, or `\.\.` part/);
       expect(existsSync(unsafe.folder)).toBe(false);
-      // On Windows, each name that Windows would write as another name, a separator, a drive, or a device stops the
-      // helper before any write; the same names pass on Linux. The platform reaches the helper as a test-only input.
+      // On Windows the helper refuses to run before any write: phase 6 runs in WSL there. The platform reaches the
+      // helper as a test-only input.
+      const windows = snapshotInProcess(repo, join(root, "windows"), { platform: "win32" });
+      expect(windows.status, windows.stderr).toBe(2);
+      expect(windows.stderr).toBe(
+        "source-snapshot: this command needs a POSIX host; run phase 6 in WSL\n",
+      );
+      expect(existsSync(join(root, "windows")), "nothing is written on Windows").toBe(false);
+      // Two paths that are one name after NFC normalization and case folding stop the helper before any write, on
+      // every host: two files, two folders, and two spellings of one accented name.
       const mktree = (input: string): string => {
         const made = spawnSync("git", ["mktree"], {
           cwd: repo,
@@ -1086,31 +1171,35 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         return made.stdout.trim();
       };
       const inner = mktree(`100644 blob ${blob}\tx\n`);
-      for (const [index, entry] of [
-        `100644 blob ${blob}\tup\\..\\..\\escape`,
-        `100644 blob ${blob}\tc:drive`,
-        `100644 blob ${blob}\tdot.`,
-        `100644 blob ${blob}\tspace `,
-        `100644 blob ${blob}\tq?`,
-        `100644 blob ${blob}\tCON`,
-        `100644 blob ${blob}\tnul.txt`,
-        `100644 blob ${blob}\tCom1`,
-        `040000 tree ${inner}\tLPT9`,
+      for (const [index, entries] of [
+        [`100644 blob ${blob}\tA.txt`, `100644 blob ${blob}\ta.txt`],
+        [`040000 tree ${inner}\tDir`, `040000 tree ${inner}\tdir`],
+        [`100644 blob ${blob}\t\u00e9.txt`, `100644 blob ${blob}\te\u0301.txt`],
+        [`100644 blob ${blob}\tstra\u00dfe`, `100644 blob ${blob}\tSTRASSE`],
       ].entries()) {
-        const commit = git(repo, "commit-tree", mktree(`${entry}\n`), "-m", "windows").trim();
-        const folder = join(root, `windows-${index}`);
-        const windows = snapshotInProcess(repo, folder, { platform: "win32" }, commit);
-        expect(windows.status, `${entry}: ${windows.stderr}`).toBe(2);
-        expect(windows.stderr).toMatch(/has a part that Windows cannot write as the same name/);
-        expect(existsSync(folder), `${entry}: nothing is written`).toBe(false);
-        const linux = snapshotInProcess(
+        const commit = git(
           repo,
-          join(root, `linux-${index}`),
-          { platform: "linux" },
-          commit,
+          "commit-tree",
+          mktree(`${entries.join("\n")}\n`),
+          "-m",
+          "alias",
+        ).trim();
+        const folder = join(root, `alias-${index}`);
+        const alias = snapshotInProcess(repo, folder, {}, commit);
+        expect(alias.status, `${entries.join(", ")}: ${alias.stderr}`).toBe(2);
+        expect(alias.stderr).toMatch(
+          /are one name on a host that folds case or normalizes names\n$/,
         );
-        expect(linux.status, `${entry} on Linux: ${linux.stderr}`).toBe(0);
+        expect(existsSync(folder), `${entries.join(", ")}: nothing is written`).toBe(false);
       }
+      // The base-instructions block refuses two base copies that are one name, before it copies anything.
+      const aliased = aliasRepo();
+      const aliasFolder = buildFolder(aliased);
+      expect(aliasFolder.result.status, "the block refuses two aliased copies").not.toBe(0);
+      expect(aliasFolder.result.stderr).toMatch(
+        /name-aliases: the paths Docs and docs are one name on a host that folds case or normalizes names\n/,
+      );
+      expect(readdirSync(aliasFolder.folder), "the block copies nothing").toEqual([]);
       // The blob limit, the batch size, and a merged name reach the helper only through test-only inputs in this
       // process; no environment variable reaches them.
       const oversized = snapshotInProcess(repo, join(root, "oversized"), { blobLimit: 9 });
@@ -1264,7 +1353,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const noHelpers = sh(fixture.repo, firstBlock, { ...fixture.env, ...missing });
       expect(noHelpers.status, "the block refuses a docks-kit without the helpers").toBe(3);
       expect(noHelpers.stderr).toContain(
-        "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.10 or later\n",
+        "code review: this docks-kit has no plan source-snapshot, quote-path, or name-aliases; install docks-kit 0.33.10 or later\n",
       );
       expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
       // A failed fetch stops the first block, also when an earlier fetch left a base tip that still resolves.

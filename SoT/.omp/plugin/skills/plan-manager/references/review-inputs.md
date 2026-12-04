@@ -3,7 +3,14 @@
 Phase 6 of the `plan-manager` skill builds the inputs of each code-review
 round with the blocks that it shows. This file holds the detail of those
 blocks: the environment of the isolated review repository, the source
-snapshot, and the base-instructions folder.
+snapshot, the base-instructions folder, and the copies for the dispatch.
+
+## Contents
+
+- [The isolated review repository](#the-isolated-review-repository)
+- [The source snapshot](#the-source-snapshot)
+- [The base-instructions folder](#the-base-instructions-folder)
+- [The copies for the dispatch](#the-copies-for-the-dispatch)
 
 ## The isolated review repository
 
@@ -26,7 +33,7 @@ and git's release notes name the release that added it:
 | `GIT_CONFIG_GLOBAL=/dev/null` | no user config | 2.32.0 |
 | `XDG_CONFIG_HOME=<an empty private folder>` | no `git/config` or `git/attributes` in the user's XDG folder | 1.7.12 |
 | `GIT_ATTR_NOSYSTEM=1` | no system attributes file | 1.7.4 |
-| `GIT_ATTR_SOURCE=$head` | the `.gitattributes` files come from the reviewed head only | 2.41.0 |
+| `GIT_ATTR_SOURCE=<the empty tree>` | git reads no `.gitattributes` file, not even one that the reviewed head commits | 2.41.0 |
 | `GIT_LITERAL_PATHSPECS=1` | each path argument is the literal path, so a committed name such as `:(exclude)x` is no pathspec magic | 1.8.2 |
 | `GIT_NO_REPLACE_OBJECTS=1` | no replacement objects | 1.6.6 |
 | `GIT_NO_LAZY_FETCH=1` | a missing object is an error, not a fetch | 2.45.0 |
@@ -34,18 +41,26 @@ and git's release notes name the release that added it:
 `env -i` also drops `HOME` and every other git variable of the caller, such as
 `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_GRAFT_FILE`, and
 `GIT_EXTERNAL_DIFF`. So no diff driver, `binary` setting, `attr.tree`,
-attribute file, or working-tree `.gitattributes` of the checkout applies. The
-committed `.gitattributes` files of the reviewed head are part of the reviewed
-head, but no attribute can hide a change: every patch runs with `--text`, so
-git shows the lines of both sides of each changed file, also of a file that an
-attribute marks `binary` or `-diff`. Every `docks-kit plan` helper that builds
-a review artifact (`base-blob`, `source-snapshot`, `quote-path`) also runs
-through `in_review_repo`. Bun reads the `.env` files of the folder that it
-starts in, so the private empty folder keeps a `.env` file of the checkout
-away from the helpers and from the git commands that they run. A partial clone
-needs no refusal of its own: the isolated repository has no promisor remote
-and lazy fetches are off, so a missing object stops the round with a git
-error.
+attribute file, or working-tree `.gitattributes` of the checkout applies, and
+`GIT_ATTR_SOURCE` names the empty tree of the object format
+(`git hash-object -t tree /dev/null` in the isolated repository:
+`4b825dc642cb6eb9a060e54bf8d69288fbee4904` for SHA-1,
+`6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321` for
+SHA-256), so no committed `.gitattributes` of the candidate applies either.
+The second block checks that git reads that ID as a tree. Git's own content
+check then decides whether a file is text or binary: the lines of a text
+change always show, also of a file that the candidate marks `binary` or
+`-diff`, and `--binary` writes a binary change as a base85 `GIT binary patch`,
+which is text and exact. `review_size` reads `--numstat` with the same
+environment and options, so the mode rules count the changes that the
+reviewers read; each binary file, `-` in `--numstat`, counts as 50 lines.
+Every `docks-kit plan` helper that builds a review artifact (`base-blob`,
+`source-snapshot`, `quote-path`, `name-aliases`) also runs through
+`in_review_repo`. Bun reads the `.env` files of the folder that it starts in,
+so the private empty folder keeps a `.env` file of the checkout away from the
+helpers and from the git commands that they run. A partial clone needs no
+refusal of its own: the isolated repository has no promisor remote and lazy
+fetches are off, so a missing object stops the round with a git error.
 
 The first block takes the base tip from the output of
 `git fetch --porcelain origin refs/heads/<default>` (git 2.41), the line whose
@@ -70,11 +85,12 @@ refuses an existing path, so a failed call publishes no new `MANIFEST`, leaves
 an existing destination as it was, and removes nothing that existed before.
 
 Before it writes, it refuses a tree path with an empty, `.`, or `..` part, or
-one that resolves outside the snapshot. On Windows, it also refuses a tree
-path that Windows cannot write as the same literal path: a part with a
-character from `<>:"\|?*` or a control character, a part that ends in a dot or
-a space, or a device name such as `CON`, `NUL`, `COM1`, or `LPT1`, also with an
-extension. It creates each folder once. A symbolic link becomes a regular file
+one that resolves outside the snapshot, and two paths to write, files or
+folders, that are one name after Unicode NFC normalization and case folding,
+on every host, because a host that folds case or normalizes names would write
+them to one destination. A path that is not UTF-8 is compared byte for byte.
+On Windows the command refuses to run at all: phase 6 needs a POSIX host, so
+run it in WSL. It creates each folder once. A symbolic link becomes a regular file
 that holds only the text of its target, so a read never leaves the snapshot. A
 gitlink (a submodule commit) gets no file. Every file is read-only, and none is
 executable. After the writes, the written tree must hold exactly the folders
@@ -94,6 +110,18 @@ the tree or more than 40 links away. The folder's `MANIFEST` lists each checked
 path as `copied <path>` or `absent <path>`, with the path quoted as the source
 `MANIFEST` quotes it, so each path is one line: a path with a byte that git
 quotes (a byte outside printable ASCII, `"`, or `\`) goes through
-`docks-kit plan quote-path`, and any other path is written as it is. When git
-or a command fails, the block writes no `MANIFEST`, prints an error, and exits
-with a non-zero status; a failed read is not an absent file.
+`docks-kit plan quote-path`, and any other path is written as it is. Before the
+first copy, `docks-kit plan name-aliases` reads the paths to copy and refuses
+two of them, or two of their folders, that are one name after NFC
+normalization and case folding, as the snapshot does. When git or a command
+fails, the block copies nothing more, writes no `MANIFEST`, prints an error,
+and exits with a non-zero status; a failed read is not an absent file.
+
+## The copies for the dispatch
+
+Right before the dispatch, the last block copies the plan export
+(`docks-kit plan export <n>`) and each record of the previous round that
+exists (`code-review-<n>-round-<k-1>.md`, its `-rejected.md`, and its
+`-repairs.md`) from the review scratch directory into `$run`. The dispatch
+names only paths inside `$run`, so a second session that exports the plan or
+writes a record again cannot change what the reviewer reads.

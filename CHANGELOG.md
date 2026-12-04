@@ -17,14 +17,18 @@
 - New `docks-kit plan source-snapshot <commit> <folder>` writes the committed
   files of a code round's reviewed head into a new folder, with a manifest of
   each path and its git mode, for the reviewers; it refuses a git older than
-  2.45 and a partial clone, so it never fetches an object, and on Windows it
-  refuses, before any write, a tree path that Windows cannot write as the same
-  name. The rounds build their inputs in an isolated review repository, in a
-  private folder for each dispatch, so no local git setting applies, no round
-  read fetches an object, and every patch shows each changed file as text.
-  Code review needs docks-kit 0.33.10 or later.
+  2.45 and a partial clone, so it never fetches an object, refuses, before any
+  write, two paths that are one name after Unicode NFC normalization and case
+  folding, and refuses to run on Windows (run phase 6 in WSL). The rounds
+  build their inputs in an isolated review repository that reads no
+  `.gitattributes`, in a private folder for each dispatch that also holds the
+  copies of the plan export and of the previous round's records, so no local
+  git setting or candidate attribute applies and no round read fetches an
+  object. Code review needs docks-kit 0.33.10 or later.
   New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
-  for the manifests. The plan helpers ignore local replacement objects
+  for the manifests, and new `docks-kit plan name-aliases` refuses
+  NUL-separated paths on stdin that are one name after NFC normalization and
+  case folding. The plan helpers ignore local replacement objects
   (`refs/replace/`).
 
 ## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
