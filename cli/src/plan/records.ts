@@ -492,7 +492,7 @@ function parsedSections(body: string, strictInfo = false): ParsedPlan {
         status,
         doneWhen,
       })),
-    acceptance: table(sections.get("Acceptance") ?? "", ACCEPTANCE_HEADER).rows,
+    acceptance: table(sections.get("Acceptance") ?? "", ACCEPTANCE_HEADER, strictInfo).rows,
   };
 }
 
@@ -568,8 +568,9 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
 function stepsWithoutStatus(plan: ParsedPlan): string {
   const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
   if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
+  // The Status cell stays as an empty cell, so a row that lost the cell still differs.
   const rows = parsed.rows.map((row) =>
-    row.length === 8 ? row.filter((_, index) => index !== 6) : row,
+    row.length === 8 ? row.map((cell, index) => (index === 6 ? "" : cell)) : row,
   );
   return [
     ...parsed.lines.slice(0, parsed.start),

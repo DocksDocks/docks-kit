@@ -95,10 +95,13 @@ const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
 // wrapper checks that the reviewed head, the export digest, and the code round are set, and the call reads the export
-// and writes the results in the review folder of the checkout.
-const gateCommand = (number: number): string =>
-  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
-// A code span that names the helper. Only the gate row may hold one, so no other spelling can stand in for it.
+// and writes the results in the review folder of the checkout. `launcher` is the installed `docks-kit`, the standard
+// form, or `./docks-kit` in the kit's own checkout.
+const gateCommand = (number: number, launcher: string): string =>
+  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+const GATE_LAUNCHERS = ["docks-kit", "./docks-kit"];
+// A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
+// can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
 
 // A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
@@ -178,9 +181,11 @@ function cellCommand(cell: string): string | undefined {
     : undefined;
 }
 
-/** Whether an Acceptance row is the gate row: its Command cell is one code span of exactly the gate row form. */
-const isGateRow = (row: ReadonlyArray<string>, number: number): boolean =>
-  cellCommand(row[1] ?? "") === gateCommand(number);
+/** Whether an Acceptance row is the gate row: its Command cell is one code span of exactly a gate row form. */
+const isGateRow = (row: ReadonlyArray<string>, number: number): boolean => {
+  const command = cellCommand(row[1] ?? "");
+  return GATE_LAUNCHERS.some((launcher) => command === gateCommand(number, launcher));
+};
 
 const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
 
@@ -210,12 +215,7 @@ function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: strin
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   for (const row of exported.acceptance)
-    if (
-      !isGateRow(row, number) &&
-      codeSpans(row[1] ?? "").some((span) =>
-        HELPER_NAME.test(spanText(span).replaceAll("\\|", "|")),
-      )
-    )
+    if (!isGateRow(row, number) && HELPER_NAME.test((row[1] ?? "").replaceAll("\\|", "|")))
       refused(`row ${rowId(row)} names plan dispositions outside the gate-row form`);
   const gateRows = exported.acceptance.filter((row) => isGateRow(row, number));
   if (gateRows.length !== 1) refused(`the reviewed export has ${gateRows.length} gate rows`);

@@ -54,10 +54,12 @@ const ROWS = [
   `| pass_b | \`${PASS_B_COMMAND.replace("|", "\\|")}\` | Prints \`a—b  c\` |`,
   "| fail_c | `false` | Exit 1 |",
 ];
-// The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the helper.
-const gateCommand = (number: number): string =>
-  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
-const gateRow = (number: number): string => `| gate | \`${gateCommand(number)}\` | Exit 0 |`;
+// The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the helper with
+// the installed `docks-kit` or, in the kit's own checkout, `./docks-kit`.
+const gateCommand = (number: number, launcher = "./docks-kit"): string =>
+  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+const gateRow = (number: number, launcher?: string): string =>
+  `| gate | \`${gateCommand(number, launcher)}\` | Exit 0 |`;
 const OTHER_DIGEST = "0".repeat(64);
 const OTHER_HEAD = "1".repeat(40);
 const RUN_INSTRUCTION =
@@ -304,6 +306,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       expect(existsSync(join(g.context.scratch, SIDE_EFFECT)), "the helper runs no row").toBe(
         false,
       );
+      // The installed launcher is the standard gate row form.
+      const installed = gate(planCliContext(), {
+        text: (number) => planText(number, { acceptance: [...ROWS, gateRow(number, "docks-kit")] }),
+      });
+      listed(list(installed));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -481,6 +488,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         list(dash),
         "the plan changed after its reviewed export in Acceptance; review those edits first",
+      );
+      // A step whose Status cell the live edit deleted is a change, not a status edit.
+      const noStatus = gate(planCliContext(), {
+        live: (text) => text.replace("| local | planned | `pass_a`", "| local | `pass_a`"),
+      });
+      refused(
+        list(noStatus),
+        "the plan changed after its reviewed export in Steps; review those edits first",
       );
       // A live body that is no plan refuses with the prefix of the helper.
       const unreadable = gate(planCliContext(), {
@@ -774,6 +789,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         });
         refused(list(mention), `row ${id} names plan dispositions outside the gate-row form`);
       }
+      // A plain-text Command cell that names the helper refuses too.
+      const plain = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [
+              ...ROWS,
+              `| plain_gate | docks-kit plan dispositions ${number} --help | Exit 0 |`,
+              gateRow(number),
+            ],
+          }),
+      });
+      refused(list(plain), "row plain_gate names plan dispositions outside the gate-row form");
     },
     SPAWN_TIMEOUT_MS,
   );

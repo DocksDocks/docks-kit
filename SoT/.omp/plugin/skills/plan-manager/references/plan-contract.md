@@ -960,12 +960,15 @@ checked like a rejected ID. Acceptance holds one gate row, whose Command is
 one code span of exactly this text, with `<n>` the plan's issue number in
 digits:
 
-`(: "${R:?reviewed head}" "${S:?export sha256}" "${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions <n> --export "$D/plan-<n>-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-<n>-results.txt")`
+`(: "${R:?reviewed head}" "${S:?export sha256}" "${K:?code round}"; D=$(git rev-parse --git-path docks-review) && docks-kit plan dispositions <n> --export "$D/plan-<n>-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-<n>-results.txt")`
 
-Set `R` to the reviewed head, `S` to the sha256 of the reviewed export, and
-`K` to the code round. The helper refuses any other Acceptance row whose
-command names `docks-kit plan dispositions`, so no other spelling can stand in
-for the gate row.
+This form calls the installed `docks-kit`. In the checkout of the docks-kit
+repository itself, the gate row calls `./docks-kit` in its place, and every
+other character stays the same. Set `R` to the reviewed head, `S` to the
+sha256 of the reviewed export, and `K` to the code round. The helper refuses
+any other Acceptance row whose Command cell names
+`docks-kit plan dispositions`, in a code span or in plain text, so no other
+spelling can stand in for the gate row.
 
 A gated plan without the inventory, the list, or the gate row gets them and
 a new plan-review round before the push. Plan review checks that the
