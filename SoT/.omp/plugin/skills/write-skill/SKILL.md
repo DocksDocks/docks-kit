@@ -4,8 +4,8 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-03"
-  content_hash: "a184fcad385a259e9edd7d70f8fb5cfbeabfc189dd59101cbb64d102ff06b4bf"
+  updated: "2026-12-04"
+  content_hash: "db6b396a5aaac86cfb62ff4cbfb2697a85376631c756c3ab1189a93162b65159"
 ---
 
 # Write a Skill (docks conventions)
@@ -82,7 +82,7 @@ metadata:
 5. **Trigger check.** Run the query set against the description (see "Behavioral checks").
 6. **Score check.** `docks-kit skill score --per-file <skills-root> | grep <name>` — the rubric the kit CI also scores with (one rubric, no mirror; without a root it reads `.agents/skills`). Validate one skill: `docks-kit skill guard <skill-dir>`. If < 14, find the missing point in the rubric.
 7. **Structural check.** In the docks-kit repository: `bunx vitest run cli/test/unit/plugin/skills.test.ts` (frontmatter rules + the reference checks: broken `references/` links, orphan reference files, the long-reference TOC rule below); `bun run check` runs the same tests. Elsewhere: `docks-kit skill guard --strict <skill-dir>` covers the portable subset. Failures are non-negotiable — fix them.
-8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the body and every reference. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
+8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the complete `SKILL.md`, frontmatter included, and on every reference. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
 9. **Targeted checks while iterating.** In the docks-kit repository, run the plugin content tests after each meaningful change: `bunx vitest run cli/test/unit/plugin`. Do not rerun unrelated gates during the edit loop.
 10. **Full CI once.** Run `bun run check` in the docks-kit repository at the final pre-commit/release gate, or earlier only when shared/repo-wide files changed. It must be green before commit.
 11. **Stop when the behavioral checks pass.** Ship when the baseline check shows the step 0 gaps closed and the trigger check passes. The score is a minimum, not the goal: meet the per-file skills floor (`floors.skills` in `cli/src/skills/config.json` of the docks-kit repository), but do not add tables or constraint blocks only to gain points, because a format proxy does not tell you whether the agent behaves better.
@@ -207,7 +207,8 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 | Mixed terminology — "field"/"box"/"element" for the same thing | Pick one term and use it throughout; the model treats synonyms as potentially distinct concepts. |
 | Dated conditionals — "before Aug 2025 use the old API" | Document the current method; park legacy in a collapsed "old patterns" block. |
 | Bare MCP tool names (`create_issue`) | Fully qualify as `Server:tool` (`GitHub:create_issue`) — bare names misresolve when several servers are connected. |
-| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only on fictional example paths. |
+| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only on fictional example paths without a `.` or `..` part. |
+| A line range in `metadata.source_files` (`lines: "1-726"`) | List paths only. The path already routes the reader, and a range goes stale on the next edit above it. Name code inside a file by symbol (`references/durable-anchors.md`). |
 
 ## Transforming skills (split / migrate / rewrite existing content)
 
