@@ -5,10 +5,12 @@
 ### Changed
 
 - ci-speed: a required gate may run only the tasks that Nx or Turborepo
-  selects by task inputs, when every full-run trigger is a global input; each
-  push to the default branch runs the full suite (a merge queue adds a run,
-  never replaces it), and a release needs that push run to pass. A tooling
-  scan of each phase comes before any tuning.
+  selects by task inputs, when every full-run trigger is a global input; a
+  full-suite workflow keeps an unfiltered push trigger on the default branch
+  (a merge queue adds a run, never replaces it), and a release needs a
+  passing push run of its exact commit, so a commit whose push run GitHub
+  suppressed cannot be released. A tooling scan of each phase comes before
+  any tuning.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 

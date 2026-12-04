@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "439d7123f2abb00b8b525b923ba410655bf2acc55d00b0939008225b69524f66"
+  content_hash: "7a5f17505e5beec72aa5b7ccd5ed0c2488edcdd36bf0d401f0facd2b8951ccff"
 ---
 
 # CI Speed
@@ -80,7 +80,7 @@ A faster job off the critical path saves billed minutes only. It does not cut th
 
 ## Full CI gate
 
-The manual gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Under the [affected-only gate rule](references/affected-and-hooks.md#affected-only-required-gate), a second workflow runs the full suite on each push to the default branch, and with a merge queue its queue run also reports `Full CI`. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
+The manual gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Under the [affected-only gate rule](references/affected-and-hooks.md#affected-only-required-gate), a second workflow with an unfiltered `push` trigger on the default branch runs the full suite, and with a merge queue its queue run also reports `Full CI`. GitHub can suppress a push run; the release check then blocks publication of that SHA ([suppressed push runs](references/affected-and-hooks.md#full-suite-workflow)). Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
 
 1. Keep the pull request a draft while it changes. If it is ready, convert it back: `gh pr ready --undo <pr>`.
 2. Update the branch until it is up to date with the base.
