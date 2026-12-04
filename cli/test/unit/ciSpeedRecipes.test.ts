@@ -380,24 +380,24 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     expect(scan(pr, pr.repo)).toBe(AFFECTED);
   });
 
-  it("runs every target when the pull request adds a gitlink", () => {
+  it("selects the unfiltered command when the pull request adds a gitlink", () => {
     const pr = merge(noBase, addSubmodule);
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
 
-  it("runs every target when the pull request removes a gitlink", () => {
+  it("selects the unfiltered command when the pull request removes a gitlink", () => {
     const pr = merge(addSubmodule, (repo) => git(repo, "rm", "-q", "vendor/sub"));
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
 
-  it("runs every target when the diff cannot read the base", () => {
+  it("selects the unfiltered command when the diff cannot read the base", () => {
     const pr = merge(noBase, editSource);
     const shallow = join(pr.root, "shallow");
     git(pr.root, "clone", "-q", "--depth", "1", `file://${pr.repo}`, shallow);
     expect(scan(pr, shallow)).not.toBe(AFFECTED);
   });
 
-  it("runs every target when the diff fails although both parents resolve", () => {
+  it("selects the unfiltered command when the diff fails although both parents resolve", () => {
     const pr = merge(noBase, editSource);
     const tree = git(pr.repo, "rev-parse", "HEAD^1:src"); // only the base holds this tree
     unlinkSync(join(pr.repo, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
@@ -405,7 +405,7 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
 
-  it("runs every target on a checkout without a second parent when HEAD_SHA is unset", () => {
+  it("selects the unfiltered command on a checkout without a second parent when HEAD_SHA is unset", () => {
     const pr = merge(noBase, editSource);
     git(pr.repo, "checkout", "-q", "pr"); // the branch tip: parent 1 is the base, no parent 2
     expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
