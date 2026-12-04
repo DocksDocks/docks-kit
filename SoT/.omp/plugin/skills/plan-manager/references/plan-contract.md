@@ -261,15 +261,20 @@ these lists:
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
   by area), one line per moved finding, `Transferred: <finding> to #<sibling>`,
-  with the finding named by its round and locator. The next round of the plan
-  then reviews the whole export, not a `delta`.
+  with the finding named by its round and locator. When only some locators of
+  a finding move, the line names its original round and the moved locators, and
+  each locator that stays gets its `Repaired` or `Rejected` line in this plan. A
+  transfer closes no finding: the sibling reproduces it, then repairs or rejects
+  it, before its work starts. The next round of the plan then reviews the whole
+  export, not a `delta`.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
   fixed, and its `Rejected` line for the part that the redesign rejects with
   evidence (practices Redesign order). A finding that the redesign rejects whole
   keeps its `Redesigned` entry and its `Rejected` line, and gets no `Repaired`
-  line.
+  line. A finding with both a `Repaired` and a `Rejected` line keeps both, and
+  the next round of the plan or the code is then not a `delta` round.
 - `Models`: the models of round k. For each dispatch of the round, write
   `Reviewer model: <provider/model>, <agent>, lens <lens>` and
   `Effort: <level>` from the runtime record of that dispatch. In omp, that
@@ -443,7 +448,8 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    record file that you write from that list.
 3. Before round k+1, account for every finding of round k: fixed in the
    `Repaired` list, rejected in the `Rejected` list, or moved to a sibling in
-   the `Transferred` list. Repair or reject each finding that has none of these.
+   the `Transferred` list. Repair or reject each finding that has none of these,
+   and each locator that stays in the plan when only part of its finding moved.
    A code pass that lands needs no repair and no rejection; Code pass says what
    its pass response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
@@ -507,6 +513,7 @@ A later round k is a `delta` round only when all of these hold:
 - Round k-1 completed: every reviewer of that round returned a block with a
   verdict line for the round's reviewed head, and no block returned `blocked`.
 - Every change since that head repairs a finding of round k-1.
+- No finding of round k-1 has both a `Repaired` and a `Rejected` line.
 - The delta diff is at most half the size of the full diff.
 
 Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A

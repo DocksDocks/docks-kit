@@ -107,13 +107,23 @@ and append its row to `<p>`. The split changes the scope, so without a grant ask
 the user first (item 5 of the contract's review loop). Move the Goal outcomes,
 Steps rows, Acceptance rows, Research, decisions, and open findings of each
 moved area, with the history of its returning classes (approaches, evidence, and
-returns), and give each plan its own landing work: the version, changelog,
-regeneration, and required checks for its files. For each open finding that
-moves, write `Transferred: <finding> to #<sibling>` in the `Transferred` list of
-the manager response, with the finding named by its round and locator, and
-record the finding with its history in the sibling. The next round of the child
-is a full plan review of the changed plan, not a `delta` round, and each new
-sibling gets its own plan review. When `<p>` passed plan review before the
+returns), and give each plan only the landing work that the repository
+instructions require for its files, such as regeneration, the required checks,
+and a version and changelog entry where those instructions ask for one. For
+each open finding that moves, write `Transferred: <finding> to #<sibling>` in
+the `Transferred` list of the manager response, with the finding named by its
+round and locator, and record the finding with its history in the sibling. A
+finding that cites locators in more than one area transfers by locator: its
+line names the original round and the locators that move, and the sibling gets
+those locators with their history. The locators that stay remain open in the
+child, which reproduces them and repairs or rejects them in the same round
+(item 4 of the contract's review loop). A transfer closes no finding: before the
+first plan review of the sibling, reproduce each finding that it received, then
+repair it in the sibling's plan or reject it with evidence, and record that
+result with the finding. The work of the sibling starts only when each
+transferred finding has its repair or its rejection. The next round of the
+child is a full plan review of the changed plan, not a `delta` round, and each
+new sibling gets its own plan review. When `<p>` passed plan review before the
 split, review the amended parent again, as the contract says for an edit after a
 plan pass, before any work that depends on the split starts. Otherwise, such as
 when an existing child depends on an area that would move, and for a plan
@@ -519,10 +529,11 @@ Record the choice in the `Redesigned` entry with the full deliberation record
 (Deliberation record): name the option that you took and, for each earlier
 option, why it cannot meet the requirement. List the part that a change fixed
 under `Repaired`, with that change, and the part that option 3 rejects under
-`Rejected`, with its evidence. A finding that option 3 rejects whole gets only
-its `Redesigned` entry and its `Rejected` line, and no `Repaired` line. Other
-stalls, such as failed dispatches, a round ceiling, or a red check, keep the
-approaches of the contract's Stall rule.
+`Rejected`, with its evidence. Keep both lines: the next round is then not a
+`delta` round, as the contract's manager response lists say. A finding that
+option 3 rejects whole gets only its `Redesigned` entry and its `Rejected` line,
+and no `Repaired` line. Other stalls, such as failed dispatches, a round
+ceiling, or a red check, keep the approaches of the contract's Stall rule.
 
 Example: in plan #338, a parser of shell lines misread another form in each
 round, and each repair added a case. The redesign that held was an allow list
