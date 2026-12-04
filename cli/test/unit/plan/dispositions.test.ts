@@ -1,6 +1,5 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -21,7 +20,7 @@ const GOAL = "Fix the parser, and close #41.";
 const INVENTORY = [
   "### Finding inventory",
   "",
-  "The findings of #41.",
+  "```git status``` shows the findings of #41.",
   "",
   "- `#41-1` The parser keeps the case of a record.",
   "- `#41-2` The parser keeps the order of the records.",
@@ -46,13 +45,18 @@ const STEPS = [
   "| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | planned | `pass_a` and `pass_b` pass |",
   "| 2 | check_comments | Check the comments | - | 1 | local | planned | `fail_c` fails |",
 ];
+// The command of `pass_a` creates a file, so a case can check that the helper runs no row. The command of `pass_b`
+// holds a pipe, an em dash, and two spaces, which the helper must list as the export holds them.
+const SIDE_EFFECT = "pass-a-ran";
+const PASS_B_COMMAND = "echo 'a—b  c' | cat";
 const ROWS = [
-  "| pass_a | `true` | Exit 0 |",
-  "| pass_b | `echo a \\| cat` | Prints `a` |",
+  `| pass_a | \`touch ${SIDE_EFFECT}\` | Exit 0 |`,
+  `| pass_b | \`${PASS_B_COMMAND.replace("|", "\\|")}\` | Prints \`a—b  c\` |`,
   "| fail_c | `false` | Exit 1 |",
 ];
+// The gate row in the form of a plan's own row: a wrapper that checks its inputs, then the call with a quoted issue.
 const gateRow = (number: number): string =>
-  `| gate | \`docks-kit plan dispositions ${number} --export plan.md --head HEAD --export-sha256 S --round 1 --results results.txt\` | Exit 0 |`;
+  `| gate | \`(: "\${R:?reviewed head}"; ./docks-kit plan dispositions '#${number}' --export plan.md --head "$R" --export-sha256 S --round 1 --results results.txt)\` | Exit 0 |`;
 const OTHER_DIGEST = "0".repeat(64);
 const OTHER_HEAD = "1".repeat(40);
 const RUN_INSTRUCTION =
@@ -178,40 +182,14 @@ interface Gate extends Values {
   readonly header: string;
 }
 
-function git(context: PlanCliContext, ...args: ReadonlyArray<string>): string {
-  const result = spawnSync(
-    "git",
-    [
-      "-c",
-      "user.name=Plan CLI test",
-      "-c",
-      "user.email=plan-cli@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    {
-      cwd: context.scratch,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: join(context.scratch, ".git", "test-global-config"),
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
-    },
-  );
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout.trim();
-}
-
 const commit = (context: PlanCliContext): string => {
-  git(context, "commit", "--quiet", "--allow-empty", "-m", "next");
-  return git(context, "rev-parse", "HEAD");
+  context.git("commit", "--quiet", "--allow-empty", "-m", "next");
+  return context.git("rev-parse", "HEAD");
 };
 
 // A gated plan at HEAD: the reviewed export in the review folder, the live body, and the comments of `thread`.
 function gate(context: PlanCliContext, options: GateOptions = {}): Gate {
-  const R = git(context, "rev-parse", "HEAD");
+  const R = context.git("rev-parse", "HEAD");
   const number = options.number ?? context.createPlan("gated plan");
   const text = (options.text ?? ((n: number) => planText(n)))(number);
   context.updateIssue(number, (entry) => {
@@ -279,7 +257,7 @@ function refused(result: PlanResult, reason: string): void {
 
 function listed(result: PlanResult): void {
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(/^row pass_a: true$/m);
+  expect(result.stdout).toMatch(new RegExp(`^row pass_a: touch ${SIDE_EFFECT}$`, "m"));
 }
 
 function passed(result: PlanResult, total = 4): void {
@@ -289,7 +267,7 @@ function passed(result: PlanResult, total = 4): void {
   );
 }
 
-// The default thread with the plan pass entry at `index` replaced by `entry`.
+// The default thread with the entry at `index` replaced by `entry`.
 const replaced =
   (index: number, entry: Entry) =>
   (values: Values): Array<Entry> =>
@@ -315,12 +293,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         [
           `dispositions: plan #1 head ${g.R} export ${g.S} code round 1`,
           "closes: docksdocks/fixture#41",
-          "row pass_a: true",
-          "row pass_b: echo a | cat",
+          `row pass_a: touch ${SIDE_EFFECT}`,
+          `row pass_b: ${PASS_B_COMMAND}`,
           RUN_INSTRUCTION,
           `results for plan #1 head ${g.R} export ${g.S} code round 1`,
           "",
         ].join("\n"),
+      );
+      expect(existsSync(join(g.context.scratch, SIDE_EFFECT)), "the helper runs no row").toBe(
+        false,
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -331,6 +312,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     () => {
       const g = gate(planCliContext());
       const result = results(g);
+      expect(existsSync(join(g.context.scratch, SIDE_EFFECT)), "the helper runs no row").toBe(
+        false,
+      );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(
@@ -347,6 +331,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           "",
         ].join("\n"),
       );
+      // A results file with CRLF line endings holds the same lines.
+      writeFileSync(g.resultsFile, [g.header, "pass_a 0", "pass_b 0", ""].join("\r\n"));
+      passed(dispositions(g, ["--results", g.resultsFile]));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -432,6 +419,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ]),
       });
       refused(list(g), "the record holds 2 Landing lines");
+      // A record holds each field other than Reopened at most once, Follow-up issue included.
+      const followUp = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          codeResponse(R),
+          [
+            codeRecord(R, S),
+            "Follow-up issue: https://github.com/DocksDocks/fixture/issues/50",
+            "Follow-up issue: https://github.com/DocksDocks/fixture/issues/51",
+          ].join("\n"),
+        ]),
+      });
+      refused(list(followUp), "the record holds 2 Follow-up issue lines");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -469,6 +468,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(g),
         "the plan changed after its reviewed export in Acceptance; review those edits first",
       );
+      // The comparison reads the bytes as written: an edit that the plan-write normalization would undo still counts.
+      const dash = gate(planCliContext(), { live: (text) => text.replace("a—b", "a - b") });
+      refused(
+        list(dash),
+        "the plan changed after its reviewed export in Acceptance; review those edits first",
+      );
+      // A live body that is no plan refuses with the prefix of the helper.
+      const unreadable = gate(planCliContext(), {
+        live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
+      });
+      refused(list(unreadable), "unreadable plan contract: #1");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -524,6 +534,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(context);
       writeFileSync(join(context.scratch, "stray.txt"), "stray\n");
       refused(list(g), "the checkout has changes: stray.txt");
+      // A control character of a path is printed escaped.
+      context.git("clean", "--quiet", "-f");
+      writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
+      refused(list(g), "the checkout has changes: stray\\x1b[31m.txt");
+      // A change inside a submodule whose configuration ignores it still counts.
+      const nested = planCliContext();
+      const origin = join(nested.scratch, ".git", "sub-origin");
+      mkdirSync(origin);
+      nested.git("-C", origin, "init", "--quiet");
+      writeFileSync(join(origin, "f.txt"), "one\n");
+      nested.git("-C", origin, "add", "f.txt");
+      nested.git("-C", origin, "commit", "--quiet", "-m", "sub");
+      nested.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin, "sub");
+      nested.git("commit", "--quiet", "-m", "add the submodule");
+      nested.git("config", "submodule.sub.ignore", "dirty");
+      const withSubmodule = gate(nested);
+      writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
+      expect(nested.git("status", "--porcelain=v1"), "the configuration hides the change").toBe("");
+      refused(list(withSubmodule), "the checkout has changes: sub");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -536,7 +565,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(context.scratch, ".git", "index"), "damaged");
       refused(
         list(g),
-        "git status --porcelain=v1 -z --untracked-files=all failed: fatal: .git/index: index file smaller than expected",
+        "git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none failed: fatal: .git/index: index file smaller than expected",
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -704,6 +733,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         text: (number) => planText(number, { acceptance: ROWS }),
       });
       refused(list(g), "the reviewed export has 0 gate rows");
+      // A row that only prints or quotes the call is no gate row.
+      const mention = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [
+              ...ROWS,
+              `| echo_gate | \`echo docks-kit plan dispositions ${number} --help\` | Prints the text |`,
+              `| quote_gate | \`printf '%s; docks-kit plan dispositions ${number} x' a\` | Prints the text |`,
+            ],
+          }),
+      });
+      refused(list(mention), "the reviewed export has 0 gate rows");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -729,6 +770,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "Dispositions line 4 is not a disposition: - `#41-3` dropped: D2");
+      // Each list item counts, whatever its marker or indent, so that no rejected part drops out of the gate.
+      for (const line of ["* `#41/extra` rejected: D3", "  - `#41/extra` rejected: D3"]) {
+        const marker = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              research: RESEARCH.replace("- `#41/extra` rejected: D3", line),
+            }),
+        });
+        refused(list(marker), `Dispositions line 5 is not a disposition: ${line}`);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -785,7 +836,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             steps: [
               "| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | planned | `pass_a` passes |",
               STEPS[1],
-              "| 3 | probe_pipe | Probe the pipe | - | 1 | probe | planned | `pass_b` passes |",
+              "| 3 | probe_pipe | Probe the pipe | - | 1 | probe | planned | A literal \\` mark, then `pass_b` passes |",
             ],
           }),
       });
@@ -818,6 +869,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         results(g, ["pass_a 0", "pass_b 0", "fail_c 1"]),
         "results name row fail_c, which the map lacks",
       );
+      refused(
+        results(g, ["pass_a 0", "pass_b \x1b[2J"]),
+        "results line 3 is not <row> <status>: pass_b \\x1b[2J",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -826,7 +881,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     "refuses a results file for an earlier head",
     () => {
       const context = planCliContext();
-      const previous = git(context, "rev-parse", "HEAD");
+      const previous = context.git("rev-parse", "HEAD");
       commit(context);
       const g = gate(context);
       const stale = g.header.replace(g.R, previous);
@@ -874,6 +929,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           )(values),
       });
       refused(list(g), "plan review round 1 holds 2 Reviewed export lines");
+      // A malformed receipt line counts by its field name.
+      const malformed = gate(planCliContext(), {
+        thread: (values) =>
+          replaced(
+            PLAN_REVIEW,
+            [
+              "### Plan review round 1",
+              "",
+              "Plan-review: pass",
+              "",
+              "Reviewed export: plan-review round 1 sha256 abc",
+              "",
+              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+            ].join("\n"),
+          )(values),
+      });
+      refused(list(malformed), "plan review round 1 holds 2 Reviewed export lines");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1029,6 +1101,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           )(values),
       });
       refused(list(g), "plan review round 1 holds markup that can hide an example: line 5");
+      // The deciding code review comment gets the same check. Entry 3 of the thread is the code review.
+      const code = gate(planCliContext(), {
+        thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\n<pre>\nNone.\n</pre>"),
+      });
+      refused(list(code), "code review round 1 holds markup that can hide an example: line 5");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1081,6 +1158,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ]),
       });
       refused(list(g), "code review round 1 has no single completion response before its record");
+      // A line with only a no-break space is text in Markdown, so it does not end the list item.
+      const noBreak = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `#### Manager response to round 1\n\n- Example:\n\u00a0\n${landingLine(R)}`,
+          codeRecord(R, S),
+        ]),
+      });
+      refused(
+        list(noBreak),
+        "code review round 1 has no single completion response before its record",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

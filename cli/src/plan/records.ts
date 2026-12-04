@@ -64,43 +64,59 @@ const EMPHASIZED_MACHINE_PATH = new RegExp(
   String.raw`(?<=(?:^|[\s("'[{=:;,>|])(\*{1,3}))${MACHINE_PATH_BODY}(?=\1(?!\*))`,
   "gm",
 );
-// Code spans blanked to spaces, line by line (GFM): outside a span, a backslash escapes the next backtick; a backtick
-// run opens a span that the next run of the same length on the line closes, with no escape inside the span; a run
-// without a closer is literal. Other characters stay, so a path read on the result is the path of the text.
+
+/** A code span of one line: its bounds in the line and the text between its backtick runs. */
+export interface CodeSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+// The code spans of one line (GFM): outside a span, a backslash escapes the next backtick; a backtick run opens a span
+// that the next run of the same length on the line closes, with no escape inside the span; a run without a closer is
+// literal.
+export function codeSpans(line: string): Array<CodeSpan> {
+  const spans: Array<CodeSpan> = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
+      index += 2;
+      continue;
+    }
+    if (line[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    const run = /^`+/.exec(line.slice(index))?.[0] ?? "`";
+    const close = new RegExp(`(?<!\`)${run}(?!\`)`).exec(line.slice(index + run.length));
+    if (!close) {
+      index += run.length;
+      continue;
+    }
+    const end = index + run.length + close.index + run.length;
+    spans.push({ start: index, end, text: line.slice(index + run.length, end - run.length) });
+    index = end;
+  }
+  return spans;
+}
+
+// Code spans blanked to spaces, line by line (`codeSpans`). Other characters stay, so a path read on the result is the
+// path of the text.
 function blankCodeSpans(text: string): string {
   if (!text.includes("`")) return text;
   // The result has the length of `text`, so an offset into it is an offset into `text`.
   let changed = false;
   const lines = text.split("\n").map((line) => {
-    if (!line.includes("`")) return line;
-    let parts: Array<string> | undefined;
-    let copied = 0;
-    let index = 0;
-    while (index < line.length) {
-      if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
-        index += 2;
-        continue;
-      }
-      if (line[index] !== "`") {
-        index += 1;
-        continue;
-      }
-      const run = /^`+/.exec(line.slice(index))?.[0] ?? "`";
-      const close = new RegExp(`(?<!\`)${run}(?!\`)`).exec(line.slice(index + run.length));
-      if (!close) {
-        index += run.length;
-        continue;
-      }
-      const end = index + run.length + close.index + run.length;
-      parts ??= [];
-      parts.push(line.slice(copied, index), " ".repeat(end - index));
-      copied = end;
-      index = end;
-    }
-    if (parts === undefined) return line;
+    const spans = line.includes("`") ? codeSpans(line) : [];
+    if (spans.length === 0) return line;
     changed = true;
-    parts.push(line.slice(copied));
-    return parts.join("");
+    let blanked = "";
+    let copied = 0;
+    for (const span of spans) {
+      blanked += line.slice(copied, span.start) + " ".repeat(span.end - span.start);
+      copied = span.end;
+    }
+    return blanked + line.slice(copied);
   });
   return changed ? lines.join("\n") : text;
 }
@@ -170,12 +186,16 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
+// A backtick fence has no backtick in its info string (GFM), so a line such as ```` ```git status``` ```` is an inline
+// code span, not a fence.
 export function blankFencedRegions(text: string): string {
   let fence: string | undefined;
   return text
     .split("\n")
     .map((line) => {
-      const openingFence = fence ? undefined : /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      const opener = fence ? undefined : /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+      const openingFence =
+        opener && !(opener[1][0] === "`" && opener[2].includes("`")) ? opener : undefined;
       if (openingFence) fence = openingFence[1];
       else if (!fence) return line;
       else if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
@@ -437,7 +457,18 @@ export function normalizePlan(
 }
 
 export function parsePlan(text: string): ParsedPlan {
-  const { body } = normalizePlan(text);
+  return parsedSections(normalizePlan(text).body);
+}
+
+/**
+ * The sections, the Steps rows, and the Acceptance rows of `text` as it is written, without the normalization of a
+ * plan write: each cell keeps its text, trimmed at its ends.
+ */
+export function parseRawPlan(text: string): ParsedPlan {
+  return parsedSections(text);
+}
+
+function parsedSections(body: string): ParsedPlan {
   const sections = sectionMap(body);
   const steps = table(sections.get("Steps") ?? "", STEPS_HEADER).rows;
   return {

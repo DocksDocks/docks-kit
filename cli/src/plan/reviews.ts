@@ -221,7 +221,7 @@ export const LANDING_FIELD =
   /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REVIEWED_PLAN_FIELD = /^Reviewed plan: sha256 ([0-9a-f]{64})$/;
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
-const FOLLOW_UP_FIELD = /^Follow-up issue: https:\/\/[A-Za-z0-9./_-]+$/;
+export const FOLLOW_UP_FIELD = /^Follow-up issue: https:\/\/[A-Za-z0-9./_-]+$/;
 const FIELDS = [
   RECEIPT_FIELD,
   PLAN_PASS_FIELD,
@@ -239,12 +239,14 @@ const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
 };
 
 const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
+// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
+const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 // An ATX heading line at column 0 (GFM): one to six `#`, then a space or the line end.
 const ATX_HEADING = /^#{1,6}(?: |$)/;
 
 /** The non-blank lines of a record comment, whose every non-blank line is a field; undefined for another comment. */
 export function recordLines(body: string): Array<string> | undefined {
-  const lines = textLines(body).filter((line) => line.trim() !== "");
+  const lines = textLines(body).filter((line) => !isBlank(line));
   return lines.length > 0 && lines.every((line) => FIELDS.some((pattern) => pattern.test(line)))
     ? lines
     : undefined;
@@ -265,9 +267,7 @@ export function evidenceLines(
     if (fenced[index] || /^[ \t]/.test(line)) return [];
     const before = lines[index - 1];
     const starts =
-      before === undefined ||
-      before.trim() === "" ||
-      (!fenced[index - 1] && ATX_HEADING.test(before));
+      before === undefined || isBlank(before) || (!fenced[index - 1] && ATX_HEADING.test(before));
     return starts ? [{ index, line }] : [];
   });
 }
@@ -302,7 +302,7 @@ export function receiptIndex(text: string, round: number): number | undefined {
     if (end < 0) return undefined;
   }
   let last = end - 1;
-  while (last >= 0 && lines[last].trim() === "") last -= 1;
+  while (last >= 0 && isBlank(lines[last])) last -= 1;
   if (last < 0) return undefined;
   return evidenceLines(text).some((entry) => entry.index === last) ? last : undefined;
 }
@@ -341,7 +341,7 @@ export function decidingRecord(
   const review = trusted[at];
   const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
   const window = trusted.slice(at + 1, next < 0 ? undefined : next);
-  const firstLine = textLines(review.body).find((line) => line.trim() !== "") ?? "";
+  const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
   const round = /round ([0-9]+)/i.exec(firstLine)?.[1];
   const records = window.flatMap((comment) => {
     const lines = recordLines(comment.body);

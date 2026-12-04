@@ -5,9 +5,11 @@
  * the Goal closes (`--results`). It starts no row command: the manager runs each row with the Bash tool.
  */
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 
 import { Effect } from "effect";
 
+import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
 import { currentRepository } from "./github";
 import { printLine, refuse } from "./output";
@@ -15,11 +17,13 @@ import { readPlanIssue } from "./planRead";
 import {
   blankFencedRegions,
   closingReferences,
+  codeSpans,
   delegationLinesRemovedOnly,
-  parsePlan,
+  parseRawPlan,
   reviewedWorkChanges,
   token,
   unquoteCode,
+  type CodeSpan,
   type ParsedPlan,
 } from "./records";
 import {
@@ -27,6 +31,7 @@ import {
   decidingRecord,
   decisionLines,
   evidenceLines,
+  FOLLOW_UP_FIELD,
   LANDING_FIELD,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
@@ -37,8 +42,8 @@ import {
   type Decision,
   type DecidingRecord,
 } from "./reviews";
-import { PlanFiles, PlanProcess } from "./services";
-import { attempt, fail, type IssueComment, type PlanIssue } from "./types";
+import { PlanProcess } from "./services";
+import { attempt, fail, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-sha256, --round, and --list or --results";
@@ -57,8 +62,23 @@ const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
 const COMPLETING_PLAN_ITEMS: ReadonlySet<number> = new Set([1, 3]);
 const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, 4, 5]);
+// The record fields that a record holds at most once. `Reopened:` repeats, once per rejected ID or part.
+const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["Reviewed export", RECEIPT_FIELD],
+  ["Plan pass", PLAN_PASS_FIELD],
+  ["Landing", LANDING_FIELD],
+  ["Reviewed plan", REVIEWED_PLAN_FIELD],
+  ["Follow-up issue", FOLLOW_UP_FIELD],
+];
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
+const STATUS_ARGS = [
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=all",
+  "--ignore-submodules=none",
+];
 
 // A list item line in GFM: a bullet or an ordered marker, then white space or the line end, at any indent.
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
@@ -73,8 +93,31 @@ const DISPOSITION = new RegExp(
 // A heading of level 1 to 3 ends a Research subsection.
 const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
+// A call of the helper at a command position of a shell command: `docks-kit`, `./docks-kit`, or a path that ends in
+// `/docks-kit`, then `plan dispositions` and the issue as `parseIssueNumber` reads it, bare or in one pair of quotes.
+const GATE_CALL =
+  /^(?:[^\s'"`;&|()<>]*\/)?docks-kit[ \t]+plan[ \t]+dispositions[ \t]+(['"]?)#?([1-9][0-9]*)\1(?=[ \t;&|)]|$)/;
+// The characters that end a shell command, so that the next word is a command again.
+const COMMAND_SEPARATORS = ";&|()\n";
 
-const refused = (reason: string): never => fail(`dispositions: refused: ${reason}`);
+// A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
+function escapeControls(text: string): string {
+  let escaped = "";
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    escaped +=
+      code < 0x20 || (code >= 0x7f && code <= 0x9f)
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : char;
+  }
+  return escaped;
+}
+
+const refusal = (reason: string): PlanRefusal =>
+  refuse(`dispositions: refused: ${escapeControls(reason)}`);
+const refused = (reason: string): never => {
+  throw refusal(reason);
+};
 
 interface GateArguments {
   readonly issue: string;
@@ -118,41 +161,65 @@ function parseArguments(args: ReadonlyArray<string>): GateArguments {
   return { issue, exportFile, head, digest, round: Number(round), resultsFile };
 }
 
-/** A code span of a table cell: its text, with one surrounding space stripped as GFM strips it, and its bounds. */
-interface CodeSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
+/** The text of a code span, without the one space at each end that GFM strips when both are there. */
+function spanText(span: CodeSpan): string {
+  const { text } = span;
+  return text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== ""
+    ? text.slice(1, -1)
+    : text;
 }
 
-function codeSpans(cell: string): Array<CodeSpan> {
-  const runs = [...cell.matchAll(/`+/g)];
-  const spans: Array<CodeSpan> = [];
-  for (let index = 0; index < runs.length; index += 1) {
-    const open = runs[index];
-    const close = runs.findIndex(
-      (run, position) => position > index && run[0].length === open[0].length,
-    );
-    if (close < 0) continue;
-    let text = cell.slice(open.index + open[0].length, runs[close].index);
-    if (text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "")
-      text = text.slice(1, -1);
-    spans.push({ start: open.index, end: runs[close].index + runs[close][0].length, text });
-    index = close;
-  }
-  return spans;
-}
-
-/** The text of a cell that is one code span, or undefined. */
-function singleCodeSpan(cell: string): string | undefined {
+/** The command of a cell that is one code span, with `\|` read as `|`, or undefined. */
+function cellCommand(cell: string): string | undefined {
   const spans = codeSpans(cell);
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === cell.length
-    ? spans[0].text
+    ? spanText(spans[0]).replaceAll("\\|", "|")
     : undefined;
 }
 
+/**
+ * Whether `command` calls `docks-kit plan dispositions <number>` at a command position: the start, or after `;`, `&`,
+ * `|`, `(`, `)`, or a line end outside quotes. A word that only prints or quotes the text is no call.
+ */
+function callsGate(command: string, number: number): boolean {
+  let quote: string | undefined;
+  let commandStart = true;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (quote === '"' && char === "\\") index += 1;
+      continue;
+    }
+    if (commandStart && !/\s/.test(char)) {
+      const call = GATE_CALL.exec(command.slice(index));
+      if (call !== null && Number(call[2]) === number) return true;
+      commandStart = false;
+    }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === "\\") index += 1;
+    else if (COMMAND_SEPARATORS.includes(char)) commandStart = true;
+  }
+  return false;
+}
+
+/** Whether an Acceptance row's Command cell holds a code span that calls the helper for the plan. */
+const isGateRow = (row: ReadonlyArray<string>, number: number): boolean =>
+  codeSpans(row[1] ?? "").some((span) => callsGate(spanText(span).replaceAll("\\|", "|"), number));
+
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
+
+/** The plan as written, or a refusal that names `label`. */
+function rawPlan(text: string, label: string): ParsedPlan {
+  try {
+    return parseRawPlan(text);
+  } catch (error) {
+    return refused(
+      `${label} cannot be read: ${error instanceof PlanRefusal ? error.message : String(error)}`,
+    );
+  }
+}
 
 /** The closure set of the reviewed Goal, without the plan itself; the gate row must be the only one. */
 function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: string): Array<string> {
@@ -167,17 +234,18 @@ function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: strin
   return closures;
 }
 
-const isGateRow = (row: ReadonlyArray<string>, number: number): boolean =>
-  codeSpans(row[1] ?? "").some((span) =>
-    span.text.includes(`docks-kit plan dispositions ${number} `),
-  );
-
 /** The one record comment of a deciding round, or a refusal with `missing`. */
 function singleRecord(
   deciding: DecidingRecord,
   missing: string,
 ): { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> } {
-  return typeof deciding.record === "string" ? refused(missing) : deciding.record;
+  if (typeof deciding.record === "string") return refused(missing);
+  const { lines } = deciding.record;
+  for (const [name, field] of SINGLE_FIELDS) {
+    const count = lines.filter((line) => field.test(line)).length;
+    if (count > 1) refused(`the record holds ${count} ${name} lines`);
+  }
+  return deciding.record;
 }
 
 /** The one line of `field` in the record lines, as its match. */
@@ -187,6 +255,13 @@ function oneField(lines: ReadonlyArray<string>, field: RegExp, name: string): Re
     .filter((match): match is RegExpExecArray => match !== null);
   if (matches.length !== 1) refused(`the record holds ${matches.length} ${name} lines`);
   return matches[0];
+}
+
+/** A review round comment may hold no markup that can hide an example. */
+function checkMarkup(body: string, label: string, round: number): void {
+  const markup = unsafeMarkup(body);
+  if (markup !== undefined)
+    refused(`${label} round ${round} holds markup that can hide an example: line ${markup}`);
 }
 
 /** The completion response must hold the record's decision line as its only decision evidence line. */
@@ -214,15 +289,19 @@ function checkPlanRecord(issue: PlanIssue, digest: string): void {
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
   const round = deciding.round ?? refused("the latest plan review names no round");
   const body = deciding.review.body;
-  const markup = unsafeMarkup(body);
-  if (markup !== undefined)
-    refused(`plan review round ${round} holds markup that can hide an example: line ${markup}`);
-  const receipts = evidenceLines(body).filter((entry) => RECEIPT_FIELD.test(entry.line));
+  checkMarkup(body, "plan review", round);
+  // The field name decides what counts, so a malformed receipt is a second line, not prose.
+  const receipts = evidenceLines(body).filter((entry) => entry.line.startsWith("Reviewed export:"));
   if (receipts.length !== 1)
     refused(`plan review round ${round} holds ${receipts.length} Reviewed export lines`);
   if (receiptIndex(body, round) !== receipts[0].index)
     refused(`plan review round ${round} holds its Reviewed export line at another position`);
-  const [, reviewed, sha] = RECEIPT_FIELD.exec(receipts[0].line) ?? [];
+  const receipt = RECEIPT_FIELD.exec(receipts[0].line);
+  if (receipt === null)
+    return refused(
+      `plan review round ${round} holds a malformed Reviewed export line: ${receipts[0].line}`,
+    );
+  const [, reviewed, sha] = receipt;
   if (Number(reviewed) !== round || sha !== digest)
     refused(
       `plan review round ${round} reviewed round ${reviewed} sha256 ${sha}, not round ${round} sha256 ${digest}`,
@@ -249,6 +328,7 @@ function checkCodeRecord(
     return refused(`code review reads ${deciding?.verdict ?? "none"}, not pass`);
   const latest = deciding.round ?? refused("the latest code review names no round");
   if (latest !== round) refused(`the latest code review is round ${latest}, not ${round}`);
+  checkMarkup(deciding.review.body, "code review", round);
   const record = singleRecord(
     deciding,
     `code review round ${round} has no single record comment with a Landing line`,
@@ -314,7 +394,10 @@ type Disposition =
   | { readonly id: string; readonly kind: "fixed"; readonly rows: ReadonlyArray<string> }
   | { readonly id: string; readonly kind: "rejected"; readonly evidence: string };
 
-/** The Dispositions list: one line per inventory ID, then the rejected parts, in list order. */
+/**
+ * The Dispositions list: one line per inventory ID, then the rejected parts, in list order. Each list item, at any
+ * indent and with any marker, must be a disposition line, so that no disposition drops out of the gate.
+ */
 function dispositionList(
   research: string,
   inventory: ReadonlyArray<string>,
@@ -323,7 +406,7 @@ function dispositionList(
 ): Array<Disposition> {
   const entries: Array<Disposition> = [];
   subsection(research, "### Dispositions").forEach((line, index) => {
-    if (!line.startsWith("- ")) return;
+    if (!LIST_ITEM.test(line)) return;
     const match = DISPOSITION.exec(line);
     if (match === null)
       return refused(`Dispositions line ${index + 1} is not a disposition: ${line}`);
@@ -347,7 +430,7 @@ function dispositionList(
   return entries;
 }
 
-/** The mapped rows in Acceptance order, each with its command. */
+/** The mapped rows in Acceptance order, each with its command as the reviewed export holds it. */
 function mappedRows(
   exported: ParsedPlan,
   entries: ReadonlyArray<Disposition>,
@@ -355,29 +438,26 @@ function mappedRows(
 ): Array<{ readonly id: string; readonly command: string }> {
   const named = new Set(entries.flatMap((entry) => (entry.kind === "fixed" ? entry.rows : [])));
   const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
+  const mapped: Array<{ readonly id: string; readonly command: string }> = [];
   for (const id of named) {
     const rows = exported.acceptance.filter((row) => rowId(row) === id);
     if (rows.length !== 1) refused(`row ${id} appears ${rows.length} times in Acceptance`);
-    if (isGateRow(rows[0], number) || singleCodeSpan(rows[0][1] ?? "") === undefined)
+    const command = cellCommand(rows[0][1] ?? "");
+    if (isGateRow(rows[0], number) || command === undefined)
       refused(`row ${id} holds no single code span`);
     const steps = exported.steps.filter((step) =>
-      codeSpans(step.doneWhen).some((span) => span.text === id),
+      codeSpans(step.doneWhen).some((span) => spanText(span) === id),
     );
     if (steps.length === 0) refused(`row ${id} is named by no step`);
     for (const step of steps)
       if (token(step.effect) !== "local")
         refused(`row ${id} belongs to step ${step.id} with effect ${token(step.effect)}`);
   }
-  return exported.acceptance.flatMap((row) =>
-    named.has(rowId(row))
-      ? [
-          {
-            id: rowId(row),
-            command: (singleCodeSpan(row[1] ?? "") ?? "").replaceAll("\\|", "|"),
-          },
-        ]
-      : [],
-  );
+  for (const row of exported.acceptance) {
+    const command = cellCommand(row[1] ?? "");
+    if (named.has(rowId(row)) && command !== undefined) mapped.push({ id: rowId(row), command });
+  }
+  return mapped;
 }
 
 /** The `Reopened: none (<id>)` lines of the code record name exactly the rejected IDs and parts, each once. */
@@ -396,13 +476,13 @@ function checkReopened(
       refused(`the code record reopens nothing for ${id}, which the map does not reject`);
 }
 
-/** The exit status of each mapped row from the results file. */
+/** The exit status of each mapped row from the results file, whose lines end with LF or CRLF. */
 function readResults(
   text: string,
   header: string,
   rows: ReadonlyArray<{ readonly id: string }>,
 ): Map<string, number> {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   if (lines[0] !== header) refused(`the results file is for ${lines[0]}, not ${header}`);
   const statuses = new Map<string, number>();
   lines.forEach((line, index) => {
@@ -420,19 +500,20 @@ function readResults(
   return statuses;
 }
 
-const readFile = Effect.fn("plan.dispositions.readFile")(function* (file: string) {
-  const files = yield* PlanFiles;
-  const bytes = yield* files
-    .readBytes(file)
-    .pipe(
-      Effect.catchTag("FileError", (error) =>
-        Effect.fail(refuse(`dispositions: refused: cannot read ${file}: ${error.message}`)),
-      ),
+/**
+ * The bytes of a file option. `bytes` is its path as one character per byte, as `plan export` writes it, so a path
+ * that is not UTF-8 opens; `file` is its text for messages. The path goes to the file system as given, as for `plan
+ * edit`, whose file service takes no raw path for a byte read.
+ */
+function readFile(file: string, bytes: string): Buffer {
+  try {
+    return fs.readFileSync(Buffer.from(bytes, "latin1"));
+  } catch (error) {
+    return refused(
+      `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
     );
-  if (bytes === undefined)
-    return yield* refuse(`dispositions: refused: cannot read ${file}: the file does not exist`);
-  return bytes;
-});
+  }
+}
 
 const runGit = Effect.fn("plan.dispositions.runGit")(function* (args: ReadonlyArray<string>) {
   const processes = yield* PlanProcess;
@@ -445,16 +526,19 @@ const runGit = Effect.fn("plan.dispositions.runGit")(function* (args: ReadonlyAr
         .filter((line) => line.trim() !== "")
         .at(-1) ??
       `exit ${result.status}`;
-    return yield* refuse(`dispositions: refused: git ${args.join(" ")} failed: ${detail.trim()}`);
+    return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
   }
   return result.stdout;
 });
 
-/** The reviewed head is HEAD, and the checkout has no change, an untracked file included. */
+/**
+ * The reviewed head is HEAD, and the checkout has no change, an untracked file and a change inside a submodule that
+ * its configuration ignores included.
+ */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
-  if (current !== head) return yield* attempt(() => refused(`HEAD is ${current}, not ${head}`));
-  const status = yield* runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
+  const status = yield* runGit(STATUS_ARGS);
   const fields = status.split("\0").filter((entry) => entry !== "");
   const paths: Array<string> = [];
   for (let index = 0; index < fields.length; index += 1) {
@@ -463,41 +547,45 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0)
-    yield* attempt(() =>
-      refused(
-        `the checkout has changes: ${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`,
-      ),
+    return yield* refusal(
+      `the checkout has changes: ${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`,
     );
 });
 
 export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {
   const gate = yield* attempt(() => parseArguments(args));
+  // The file options as bytes, so that a path that is not UTF-8 opens.
+  const recovered = yield* argumentBytes(args);
+  if (!recovered.ok) return yield* refusal(recovered.cause);
+  const paths = yield* attempt(() => parseArguments(recovered.value));
   // a. The reviewed export.
-  const exportBytes = yield* readFile(gate.exportFile);
+  const exportBytes = yield* attempt(() => readFile(gate.exportFile, paths.exportFile));
   const exportDigest = createHash("sha256").update(exportBytes).digest("hex");
   if (exportDigest !== gate.digest)
-    yield* attempt(() =>
-      refused(`${gate.exportFile} has sha256 ${exportDigest}, not ${gate.digest}`),
-    );
-  const exported = yield* attempt(() => parsePlan(exportBytes.toString("utf8")));
+    return yield* refusal(`${gate.exportFile} has sha256 ${exportDigest}, not ${gate.digest}`);
+  // The export as written: its commands and reviewed work are the bytes that the digest covers.
+  const exported = yield* attempt(() =>
+    rawPlan(exportBytes.toString("utf8"), "the reviewed export"),
+  );
   // b. The plan and its repository.
-  const { issue, parsed } = yield* readPlanIssue(gate.issue, { comments: true, parent: true });
+  const { issue } = yield* readPlanIssue(gate.issue, { comments: true, parent: true }).pipe(
+    Effect.mapError((error) => (error._tag === "PlanRefusal" ? refusal(error.message) : error)),
+  );
   const { nameWithOwner } = yield* currentRepository();
+  const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
   const closures = yield* attempt(() => gateClosures(exported, issue.number, nameWithOwner));
   // d. No edit of reviewed work after the reviewed export, except a delegation line removal after a parent event ended
   // the grant.
-  let changes = reviewedWorkChanges(exported, parsed, false);
-  if (changes.includes("Goal") && delegationLinesRemovedOnly(exported, parsed)) {
+  let changes = reviewedWorkChanges(exported, live, false);
+  if (changes.includes("Goal") && delegationLinesRemovedOnly(exported, live)) {
     const grant = yield* readGrantState(issue, exported.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
-      changes = reviewedWorkChanges(exported, parsed, true);
+      changes = reviewedWorkChanges(exported, live, true);
   }
   if (changes.length > 0)
-    yield* attempt(() =>
-      refused(
-        `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,
-      ),
+    return yield* refusal(
+      `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,
     );
   // e, f. The plan record and the code record.
   yield* attempt(() => checkPlanRecord(issue, gate.digest));
@@ -517,7 +605,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   });
   const values = `plan #${issue.number} head ${gate.head} export ${gate.digest} code round ${gate.round}`;
   const header = `results for ${values}`;
-  if (gate.resultsFile === undefined) {
+  if (gate.resultsFile === undefined || paths.resultsFile === undefined) {
     yield* printLine(`dispositions: ${values}`);
     yield* printLine(`closes: ${closures.join(", ")}`);
     for (const row of rows) yield* printLine(`row ${row.id}: ${row.command}`);
@@ -525,7 +613,9 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     yield* printLine(header);
     return;
   }
-  const resultsText = (yield* readFile(gate.resultsFile)).toString("utf8");
+  const { resultsFile } = gate;
+  const resultsBytes = paths.resultsFile;
+  const resultsText = (yield* attempt(() => readFile(resultsFile, resultsBytes))).toString("utf8");
   const statuses = yield* attempt(() => readResults(resultsText, header, rows));
   yield* printLine(`dispositions: ${values}`);
   yield* printLine(`closes: ${closures.join(", ")}`);

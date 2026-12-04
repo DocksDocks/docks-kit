@@ -175,9 +175,29 @@ function pullRequestEntry(
   };
 }
 
-function git(cwd: string, args: ReadonlyArray<string>): void {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+// The environment of git for a case: no inherited `GIT_` variable (a template folder, a repository override, or a
+// configuration), no system configuration, the empty global configuration `globalConfig`, and the C locale, so that
+// the host configuration changes no fixture and git prints its messages untranslated.
+function isolatedGitEnv(base: NodeJS.ProcessEnv, globalConfig: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;
+  return { ...env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" };
+}
+
+// The identity of fixture commits, which the empty global configuration does not hold.
+const COMMIT_IDENTITY = [
+  "-c",
+  "user.name=Plan CLI test",
+  "-c",
+  "user.email=plan-cli@example.invalid",
+  "-c",
+  "commit.gpgsign=false",
+];
+
+function git(cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): string {
+  const result = spawnSync("git", [...COMMIT_IDENTITY, ...args], { cwd, encoding: "utf8", env });
   expect(result.status, result.stderr).toBe(0);
+  return result.stdout.trim();
 }
 
 export type LandedPlanOptions = {
@@ -212,10 +232,12 @@ export type PlanCliContext = {
   readonly scratch: string;
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
   /**
-   * `run` with `env` added to the environment of the command, and git isolated from the host configuration: an empty
-   * global configuration file, no system configuration, and no `GIT_CONFIG`.
+   * `run` with `env` added to the environment of the command, and git isolated from the host configuration as for
+   * `git`.
    */
   readonly runWithEnv: (env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>) => PlanResult;
+  /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
+  readonly git: (...args: ReadonlyArray<string>) => string;
   readonly runSkippingWaits: (...args: ReadonlyArray<string>) => PlanResult;
   readonly waits: () => Array<number>;
   readonly writes: () => Array<Array<string>>;
@@ -250,20 +272,11 @@ export function planCliContext(): PlanCliContext {
   });
   const statePath = join(scratch, "gh-state.json");
   const waitLog = join(scratch, "waits.log");
-  git(scratch, ["init", "--quiet"]);
-  git(scratch, [
-    "-c",
-    "user.name=Plan CLI test",
-    "-c",
-    "user.email=plan-cli@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "--quiet",
-    "--allow-empty",
-    "-m",
-    "fixture",
-  ]);
+  const gitConfigGlobal = join(stateHome, "gitconfig");
+  writeFileSync(gitConfigGlobal, "");
+  const gitEnv = isolatedGitEnv(process.env, gitConfigGlobal);
+  git(scratch, ["init", "--quiet"], gitEnv);
+  git(scratch, ["commit", "--quiet", "--allow-empty", "-m", "fixture"], gitEnv);
   const initial: StubState = {
     repo: {
       nameWithOwner: "DocksDocks/fixture",
@@ -286,8 +299,6 @@ export function planCliContext(): PlanCliContext {
   writeFileSync(join(scratch, ".git", "info", "exclude"), "gh-state.json\nwaits.log\n", {
     flag: "a",
   });
-  const gitConfigGlobal = join(scratch, ".git", "test-global-config");
-  writeFileSync(gitConfigGlobal, "");
   const childEnv = {
     ...process.env,
     PATH: `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`,
@@ -308,14 +319,14 @@ export function planCliContext(): PlanCliContext {
   }
 
   function runWithEnv(env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>): PlanResult {
-    const merged: NodeJS.ProcessEnv = {
-      ...childEnv,
-      GIT_CONFIG_GLOBAL: gitConfigGlobal,
-      GIT_CONFIG_NOSYSTEM: "1",
-      ...env,
-    };
-    delete merged["GIT_CONFIG"];
-    return runPlanCommand(args, { cwd: scratch, env: merged });
+    return runPlanCommand(args, {
+      cwd: scratch,
+      env: isolatedGitEnv({ ...childEnv, ...env }, gitConfigGlobal),
+    });
+  }
+
+  function scratchGit(...args: ReadonlyArray<string>): string {
+    return git(scratch, args, gitEnv);
   }
 
   // The waits of `reopen` and `archive` return at once, and `waits()` lists their timeouts.
@@ -491,6 +502,7 @@ export function planCliContext(): PlanCliContext {
     scratch,
     run,
     runWithEnv,
+    git: scratchGit,
     runSkippingWaits,
     waits,
     writes,

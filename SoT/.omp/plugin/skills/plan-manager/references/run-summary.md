@@ -46,6 +46,10 @@ of its Acceptance rows, and code review. Use only top-level task items, so that
 GitHub shows `k of n tasks`. For a gated plan, add one Closes line per
 identity of the closes: line of the contract's Disposition gate.
 
+End the description with the closing footer that the contract's Disposition
+gate defines for every plan: an ungated plan keeps only the template line
+`Closes #<n>`.
+
 Copy each failure and limitation from Verification Results into Limits and
 failures. Report a check that partly failed as a failure with its cause, not as
 a pass.

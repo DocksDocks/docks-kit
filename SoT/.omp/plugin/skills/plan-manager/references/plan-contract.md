@@ -43,7 +43,7 @@ It is a parent only when it also has children, every `<c>` is one of its
 sub-issues, and each child is named once. Any other plan with children archives
 with `--pr`. The parent gets plan
 review, but no linked branch and no code review. Each child is a full plan with
-its own review, linked branch, and `Closes #<c>` landing pull request. A child that owns findings of the parent's inventory names their issues in closing references of its Goal and states its gate in one short Acceptance row (Disposition gate). Start the first child only after
+its own review, linked branch, and `Closes #<c>` landing pull request. A child that owns every requirement of an issue of the parent's inventory names that issue in a closing reference of its Goal and states its gate in one short Acceptance row (Disposition gate). A child that contributes only some findings of an external issue names that issue without a closing keyword; only the landing plan that owns and proves every requirement of that issue closes it. Start the first child only after
 the parent's plan pass, and move the parent to ongoing then. Set each parent row
 in-flight when its child starts, done when the child is finished, and
 `skipped`, with the reason in the record, when the child is retired or a
@@ -964,12 +964,21 @@ A gated plan without the inventory, the list, or the gate row gets them and
 a new plan-review round before the push. Plan review checks that the
 inventory holds every requirement of the closed issues.
 
+A gated plan completes plan review only with three records of its passing
+round: the receipt below in the round comment, the line
+`Plan pass: item <i>, round <k>` in the pass response to that round, and the
+record comment right after that response. `<i>` is 1 for a pass with no open
+finding, or 3 for a pass from round 3 whose open findings all stay `LOW`
+after their check; the helper accepts no other item. For a gated plan, a plan
+pass ends the review loop (item 3) only once all three exist.
+
 The helper reads the reviewed digest from the one
 `Reviewed export: plan-review round <k> sha256 <hex>` line of the deciding
 plan-review round comment, which must be its last non-blank line before the
 manager response to the previous round, or its last non-blank line in round
 1. Only an evidence line counts: a line at column 0, outside a fence, that
 is the first line, follows a blank line, or directly follows a heading line.
+A blank line is empty or holds only spaces and tabs; a no-break space is text.
 Another position or a second such line refuses. Put a blank line before the
 receipt. In a response, put its `Plan pass:` or `Landing:` line right after
 the response heading or after a blank line. Keep the exact bytes of
@@ -987,12 +996,13 @@ of the deciding round, before the next review; a comment with any other line
 is no record. The completion response, the one response to that round after
 its passing review that holds a `Plan pass:` or `Landing:` evidence line,
 must hold the record's line and no other such line; pending responses without
-one are skipped. A round comment or completion response with a line that
-starts an HTML block or an indented fence refuses, because such text can hide an example. It checks
-each value against the round, the head, and the digest that it computes, and
-refuses two records or two lines of one field. The helper also
-refuses while the issue holds an edit of reviewed work that no plan review has
-passed.
+one are skipped. A deciding round comment, plan or code, or a completion
+response with a line that starts an HTML block or an indented fence refuses,
+because such text can hide an example. It checks each value against the
+round, the head, and the digest that it computes, and refuses two records and
+two lines of one field; only `Reopened:` repeats, once per rejected ID or
+part. The helper also refuses while the issue holds an edit of reviewed work
+that no plan review has passed.
 
 The gate row is no pre-code-review Acceptance: phase 5, every rerun of
 Acceptance before a code pass lands, and the tested-locally Checklist item
@@ -1009,8 +1019,10 @@ Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the
 code pass says. A reopened rejection needs a fix and a new code round.
 
-Write one `Closes <identity>` line per identity of the `closes:` line, after
-`Closes #<n>`, in the landing description. Right before any merge of the
+The landing description of every plan ends with one closing footer:
+`Closes #<n>` on its own line. For a gated plan, the footer goes on after
+it. Write one `Closes <identity>` line per identity of the `closes:` line,
+after `Closes #<n>`. Right before any merge of the
 landing pull request, also a merge without the question, read on the verified
 host whether the verified pull request uses a merge queue and which issues it
 links:
