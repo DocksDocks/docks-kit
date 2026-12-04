@@ -35,20 +35,22 @@
  *
  * Under a supervisor such as `cli/scripts/omp-qualify.ts`, `--scratch <folder>` and `--registry <folder>` give the
  * scratch folder and the private talk registry folder that the supervisor made; the smoke then makes no folder
- * itself, owns both, and refuses folders that are not distinct, empty directories of the caller with mode 0700. Each
+ * itself, owns both from the moment it accepts them, and refuses folders that are not distinct, empty directories of
+ * the caller with mode 0700. `--plugin <folder>` gives the plugin folder that the supervisor checked, which the
+ * smoke links or copies in place of `SoT/.omp/plugin`. Each
  * process that the smoke starts carries the run marker (`RUN_MARKER` of `processSweep.ts`): the one of the
  * supervisor, or a new one when the smoke runs alone. The smoke never signals a process group or a listed process:
  * it stops each child that it started through the child's own process after an identity check, and waits for the
  * group of the child to be empty. Before the cleanup removes a folder, it stops the units of the omp worker daemon
  * and waits for each process with the marker or with a HOME in a folder of the run to end; it keeps the folders when
- * it cannot confirm that none is left. It prints one `cleanup:` line for each folder and exits 3 when a folder stays
- * or its removal is not confirmed. It stops with exit 2 when PATH is unset or empty.
+ * it cannot confirm that none is left, also when a daemon call fails. It prints one `cleanup:` line for each folder
+ * and exits 3 when a folder stays or its removal is not confirmed. It stops with exit 2 when PATH is unset or empty.
  *
  * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
- *   [--scratch <folder> --registry <folder>]
+ *   [--plugin <folder>] [--scratch <folder> --registry <folder>]
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   cpSync,
@@ -74,6 +76,7 @@ import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import {
   awaitGroupEmpty,
+  type BoundedResult,
   daemonUnitsToStop,
   type Leader,
   LEADER_RESERVE_MS,
@@ -85,7 +88,7 @@ import {
   stopLeader,
   sweepRun,
 } from "./processSweep.ts";
-import { sameFolder } from "./smokeFolders.ts";
+import { pathState, sameFolder } from "./smokeFolders.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -256,6 +259,7 @@ const { values: args, positionals } = parseArgs({
   options: {
     repo: { type: "string" },
     omp: { type: "string" },
+    plugin: { type: "string" },
     scratch: { type: "string" },
     registry: { type: "string" },
     help: { type: "boolean", short: "h" },
@@ -271,7 +275,7 @@ if (
   (args.scratch === undefined) !== (args.registry === undefined)
 ) {
   console.log(
-    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--scratch <folder> --registry <folder>]",
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]",
   );
   process.exit(args.help === true ? 0 : 2);
 }
@@ -283,7 +287,11 @@ if (process.platform === "win32") {
 }
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(args.repo ?? join(scriptDir, "../../../.."));
-const pluginDir = join(repo, PLUGIN_DIR);
+/**
+ * The kit plugin folder that the smoke links or copies: the checked real path that a supervisor gives (`--plugin`,
+ * from the plugin input check of `cli/scripts/omp-qualify.ts`), or `SoT/.omp/plugin` of the checkout.
+ */
+const pluginDir = args.plugin === undefined ? join(repo, PLUGIN_DIR) : resolve(args.plugin);
 /**
  * The omp binary of every run. A path with a folder part is made absolute, because each run starts in a
  * scratch folder; a bare name is looked up in PATH.
@@ -420,9 +428,21 @@ function noteHome(env: Record<string, string>): void {
   if (home !== undefined && !ompHomes.has(home)) ompHomes.set(home, env);
 }
 
-let scratch: string | null = null;
-/** The private talk registry folder of the run. It lies outside the scratch folder; cleanup removes it too. */
-let talkDir: string | null = null;
+/**
+ * The scratch folder of the run. A supplied folder (`--scratch`) is the folder of the run from its acceptance, before
+ * any setup step can fail, so the cleanup reports it in every case.
+ */
+let scratch: string | null = provided?.scratch ?? null;
+/**
+ * The private talk registry folder of the run. It lies outside the scratch folder; cleanup removes it too. A supplied
+ * folder (`--registry`) is recorded from its acceptance, as the scratch folder is.
+ */
+let talkDir: string | null = provided?.registry ?? null;
+/**
+ * One problem for each scan child whose process group still had a process at the end of its group wait. The cleanup
+ * keeps both folders when it holds one, also when the group is empty by then.
+ */
+const liveScanGroups: string[] = [];
 let server: Server | null = null;
 
 /**
@@ -453,9 +473,10 @@ type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { rea
 
 /**
  * Stops the units that keep the omp worker daemon alive, for each HOME of the omp processes of the run:
- * `omp ps list --all --json`, then `omp ps stop <unit>` for each unit of `daemonUnitsToStop`, each through
- * `runBounded` until `deadline`. The daemon then exits by itself after its idle time. The calls run also after a
- * signal, as they start no omp session.
+ * `omp ps list --all --json`, decoded once (`daemonUnitsToStop`), then `omp ps stop <unit>` for each unit to stop,
+ * each through `runBounded` until `deadline`. The daemon then exits by itself after its idle time. The calls run
+ * also after a signal, as they start no omp session. A call that fails, times out, or leaves a process in its group
+ * is a failure, which keeps both folders.
  */
 async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
   let stopped = 0;
@@ -480,9 +501,7 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
       };
     const units = daemonUnitsToStop(listed.stdout);
     if ("failure" in units) return units;
-    const listing = parseJsonText(listed.stdout);
-    if (isObject(listing) && listing["daemon"] !== null && listing["daemon"] !== undefined)
-      daemon = true;
+    if (units.daemon) daemon = true;
     for (const id of units.ids) {
       const stop = await call(["ps", "stop", id]);
       if (!stop.ok) return { failure: `omp ps stop ${id} ${stop.failure}` };
@@ -507,10 +526,13 @@ interface CleanupReport {
  * each child that it started through the child's own process (`stopChild` with SIGKILL), and waits for each process
  * group to be empty. Then it stops the units of the omp worker daemon (`stopDaemonUnits`) and waits, without a
  * signal, until no process with the run marker or with a HOME in the scratch folder or the registry folder is left
- * (`sweepRun`, up to the sweep cutoff). Only then does it remove the folders with the checkout launcher, each in its
- * slot of `REMOVAL_SLOT_MS`. Each folder gets one line: `cleanup: removed`, `cleanup: retained` (no removal was
- * tried), or `cleanup: unconfirmed` (the removal failed or did not end, so the folder can be partly removed). A
- * problem before the first removal keeps both folders; a later one keeps the folders not yet removed.
+ * (`sweepRun`, up to the sweep cutoff; the stop of a late `ps` list takes its time from the removal slots). Only then
+ * does it remove the folders with the checkout launcher, each in its slot of `REMOVAL_SLOT_MS`. Each folder gets one
+ * line: `cleanup: removed` (`lstat` then fails with ENOENT), `cleanup: retained` (no removal was tried), or
+ * `cleanup: unconfirmed` (the removal failed or did not end, or the folder cannot be looked up, so the folder can be
+ * partly removed). A problem before the first removal keeps both folders: a process group that is not empty, a scan
+ * child group that was live at the end of its group wait (`liveScanGroups`), a failed daemon call, or a failed sweep;
+ * a later one keeps the folders not yet removed.
  */
 async function cleanup(): Promise<CleanupReport> {
   const started = Date.now();
@@ -519,7 +541,7 @@ async function cleanup(): Promise<CleanupReport> {
   server?.close();
   server = null;
   const folders = [scratch, talkDir].filter((path) => path !== null);
-  const problems: string[] = [];
+  const problems: string[] = [...liveScanGroups];
   const entries = [...owned];
   const stops = await Promise.all(
     entries.map((entry) => stopChild(entry, ["SIGKILL"], started + STOP_PHASE_MS)),
@@ -539,6 +561,7 @@ async function cleanup(): Promise<CleanupReport> {
     }
   }
   const daemon = await stopDaemonUnits(started + DAEMON_PHASE_MS);
+  if ("failure" in daemon) problems.push(`the daemon cleanup failed: ${daemon.failure}`);
   const sweep =
     problems.length === 0
       ? await sweepRun({ markers: [runMarker], folders }, started + SWEEP_CUTOFF_MS)
@@ -569,7 +592,8 @@ async function cleanup(): Promise<CleanupReport> {
       maxBytes: CLEANUP_MAX_BYTES,
       stop: "leader",
     });
-    if (removed.ok && removed.code === 0 && !existsSync(folder)) {
+    const state = pathState(folder);
+    if (removed.ok && removed.code === 0 && state.kind === "absent") {
       lines.push(`cleanup: removed ${folder}`);
       if (folder === scratch) scratch = null;
       if (folder === talkDir) talkDir = null;
@@ -581,9 +605,13 @@ async function cleanup(): Promise<CleanupReport> {
     else
       lines.push(
         `cleanup: unconfirmed ${folder}: ${
-          removed.ok
-            ? `scratch remove exited ${String(removed.code ?? removed.signal)}: ${short(`${removed.stdout}${removed.stderr}`)}`
-            : removed.failure
+          !removed.ok
+            ? removed.failure
+            : removed.code !== 0
+              ? `scratch remove exited ${String(removed.code ?? removed.signal)}: ${short(`${removed.stdout}${removed.stderr}`)}`
+              : state.kind === "unconfirmed"
+                ? `the folder cannot be looked up (${state.code})`
+                : "the folder still exists after scratch remove exited 0"
         }`,
       );
     blocked = `the removal of ${folder} did not complete`;
@@ -625,33 +653,53 @@ for (const [signal, code] of [
 }
 
 /**
- * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
- * `<repo>/docks-kit scratch new`. A folder that the launcher made is the scratch folder of the run at once, so the
- * cleanup removes it also when the launcher then failed.
+ * Runs one short subprocess of a mode (the launcher, `git`, `getconf`) in its own process group through
+ * `runBounded` until `COMMAND_TIMEOUT_MS`, so a stalled call cannot block the run or its signal handling.
  */
-function createScratch(): string {
+function shortCall(
+  program: string,
+  argv: readonly string[],
+  options: { readonly cwd?: string; readonly env?: Record<string, string> } = {},
+): Promise<BoundedResult> {
+  return runBounded({
+    program,
+    argv,
+    ...options,
+    deadline: Date.now() + COMMAND_TIMEOUT_MS,
+    reserveMs: LEADER_RESERVE_MS,
+    maxBytes: CLEANUP_MAX_BYTES,
+    stop: "leader",
+  });
+}
+
+/** The exit and the output of a failed `shortCall`, for an error message. */
+function callFailure(result: BoundedResult): string {
+  return [
+    result.ok ? `exited ${String(result.code ?? result.signal)}` : result.failure,
+    result.stdout.trim(),
+    result.stderr.trim(),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * The scratch folder of the run: the one that the supervisor made (`--scratch`), or a new one from
+ * `<repo>/docks-kit scratch new` (`shortCall`). A folder whose path the launcher printed is the scratch folder of the
+ * run at once, before the smoke handles a failed or late call, so the cleanup removes it also then.
+ */
+async function createScratch(): Promise<string> {
   assertRunning();
   if (provided !== undefined) {
     if (!existsSync(provided.scratch))
       throw new Error(`the scratch folder ${provided.scratch} does not exist`);
-    scratch = provided.scratch;
     return provided.scratch;
   }
-  const result = spawnSync(launcher, ["scratch", "new", SCRATCH_LABEL], { encoding: "utf8" });
-  const path = result.stdout?.trim().split("\n").pop();
-  if (path && existsSync(path)) scratch = path;
-  if (result.status !== 0 || !path || !existsSync(path)) {
-    throw new Error(
-      [
-        `${launcher} scratch new exited ${String(result.status)}`,
-        result.stdout?.trim(),
-        result.stderr?.trim(),
-        result.error === undefined ? "" : String(result.error),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
+  const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL]);
+  const path = result.stdout.trim().split("\n").pop();
+  if (path && isAbsolute(path) && pathState(path).kind !== "absent") scratch = path;
+  if (!result.ok || result.code !== 0 || scratch !== path || path === undefined)
+    throw new Error(`${launcher} scratch new ${callFailure(result)}`);
   return path;
 }
 
@@ -707,10 +755,24 @@ interface OmpResult extends OmpDiagnostics {
   readonly stdout: string;
 }
 
+/** After the exit of an omp process, or after its stop, the longest wait for its output pipes to close. */
+const OMP_DRAIN_MS = 2_000;
+
+/**
+ * The halt of each omp run of `runOmp` that has not settled: it stops the omp process (`stopChild` with SIGKILL),
+ * waits up to `OMP_DRAIN_MS` for its output, and settles the run, also when the process stays alive or a descendant
+ * keeps a pipe open.
+ */
+const ompHalts = new Map<OwnedChild, () => Promise<void>>();
+
 /**
  * Runs omp to its exit, as the leader of its own process group. `onSpawn` gets the process id of the omp process, or
- * undefined when it did not start. At the command timeout the session is still live: `beforeTimeoutKill` runs and
- * ends first, and then SIGKILL to the omp process after its identity check (`stopChild`), never to its group.
+ * undefined when it did not start. The run settles at the close of the output pipes, `OMP_DRAIN_MS` after the exit
+ * when a descendant keeps a pipe open, or through its halt (`ompHalts`). At the command timeout the session is still
+ * live: `beforeTimeoutKill` runs and ends first, and then the halt sends SIGKILL to the omp process after its
+ * identity check (`stopChild`), never to its group, and settles the run after the drain even when the stop is not
+ * verified. Settling releases the pipes; a process group that still has a process stays in `owned`, so the cleanup
+ * keeps the folders.
  */
 function runOmp(
   argv: readonly string[],
@@ -728,11 +790,37 @@ function runOmp(
   let stdout = "";
   let stderr = "";
   let timedOut = false;
+  let settled = false;
+  let drain: ReturnType<typeof setTimeout> | undefined;
+  const closed = Promise.withResolvers<number | null>();
+  const settle = (code: number | null): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    clearTimeout(drain);
+    ompHalts.delete(entry);
+    child.stdout.destroy();
+    child.stderr.destroy();
+    forgetWhenEmpty(entry);
+    done({ argv, code: timedOut ? "timeout" : code, stdout, stderr });
+  };
+  let halting: Promise<void> | undefined;
+  const halt = (): Promise<void> => {
+    halting ??= (async (): Promise<void> => {
+      await stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS);
+      const { promise: drained, resolve: drainEnd } = Promise.withResolvers<void>();
+      const wait = setTimeout(drainEnd, OMP_DRAIN_MS);
+      void closed.promise.then(() => drainEnd());
+      await drained;
+      clearTimeout(wait);
+      settle(child.exitCode);
+    })();
+    return halting;
+  };
+  ompHalts.set(entry, halt);
   const timer = setTimeout(() => {
     timedOut = true;
-    void (beforeTimeoutKill?.() ?? Promise.resolve()).finally(
-      () => void stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS),
-    );
+    void (beforeTimeoutKill?.() ?? Promise.resolve()).finally(() => void halt());
   }, COMMAND_TIMEOUT_MS);
   child.stdout.on("data", (chunk: Buffer) => {
     stdout += chunk.toString("utf8");
@@ -743,10 +831,13 @@ function runOmp(
   child.on("error", (error) => {
     stderr += String(error);
   });
+  // A descendant can hold a pipe open after the exit, so the exit starts a bounded drain.
+  child.on("exit", (code) => {
+    if (!settled) drain = setTimeout(() => settle(code), OMP_DRAIN_MS);
+  });
   child.on("close", (code) => {
-    clearTimeout(timer);
-    forgetWhenEmpty(entry);
-    done({ argv, code: timedOut ? "timeout" : code, stdout, stderr });
+    closed.resolve(code);
+    settle(code);
   });
   return promise;
 }
@@ -1035,14 +1126,15 @@ function privateRegistry(failures: string[]): string {
 
 /**
  * The default talk registry folder of the user: the folder that talk chooses without `DOCKS_KIT_TALK_DIR`
- * (`registryFolderFor` in `cli/talk/transport/folder.ts`), on Linux `/tmp/docks-kit-talk-<uid>`. The script
- * only reads this folder.
+ * (`registryFolderFor` in `cli/talk/transport/folder.ts`), on Linux `/tmp/docks-kit-talk-<uid>`. On macOS it reads
+ * `getconf DARWIN_USER_TEMP_DIR` through `shortCall`. The script only reads this folder.
  */
-function defaultTalkFolder(): string {
-  const darwinTempDir =
+async function defaultTalkFolder(): Promise<string> {
+  const darwinTemp =
     process.platform === "darwin"
-      ? spawnSync(DARWIN_GETCONF, ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).stdout
+      ? await shortCall(DARWIN_GETCONF, ["DARWIN_USER_TEMP_DIR"])
       : undefined;
+  const darwinTempDir = darwinTemp?.ok === true ? darwinTemp.stdout : undefined;
   const choice = registryFolderFor({
     platform: process.platform,
     override: undefined,
@@ -1371,8 +1463,10 @@ type ScanOutcome<T> = { readonly value: T } | { readonly failure: string };
  * reported its exit, the smoke sends SIGKILL to the child itself after its identity check (`stopChild`), never to
  * its process group. After the deadline, an early exit, or an invalid result, the smoke waits up to
  * `SCAN_GROUP_WAIT_MS` for the group of the child to be empty, because a process that the child started, such as a
- * macOS `ls -led`, can outlive the child; a process left keeps the child in `owned`, so the cleanup keeps both
- * folders. A clean result sends no signal: a clean scan waits for each process that it started. A child that could
+ * macOS `ls -led`, can outlive the child. A group that is still live at the end of that wait fails the check and
+ * goes into `liveScanGroups`, so the cleanup keeps both folders also when the group ends later; the diagnostic
+ * leaves the disposition of the folders to the `cleanup:` lines. A clean result sends no signal: a clean scan waits
+ * for each process that it started. A child that could
  * not start has no process and no group.
  */
 function scanInChild<T>(
@@ -1416,8 +1510,12 @@ function scanInChild<T>(
               : `${within}; the smoke sent no signal: ${stop.reason ?? "no reason"}`;
       }
       if (await awaitGroupEmpty(pgid, Date.now() + SCAN_GROUP_WAIT_MS)) owned.delete(entry);
-      else
-        failure += `; a process of its process group still ran after ${SCAN_GROUP_WAIT_MS / 1_000} s, so both folders stay`;
+      else {
+        failure += `; a process of its process group was still live at the cutoff of the ${SCAN_GROUP_WAIT_MS / 1_000} s group wait, and the cleanup lines give the disposition of the folders`;
+        liveScanGroups.push(
+          `the process group ${String(pgid)} of a scan child was still live at the cutoff of its group wait`,
+        );
+      }
       scanned.resolve({ failure });
     })();
   };
@@ -1742,8 +1840,8 @@ const DEFAULT_SETUP: InstallSetup = {
  * row. Each omp command that exits non-zero adds a failure.
  */
 async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP): Promise<Run> {
-  const defaultRegistry = defaultTalkFolder();
-  scratch = createScratch();
+  const defaultRegistry = await defaultTalkFolder();
+  scratch = await createScratch();
   const home = join(scratch, "home");
   const isolation: Isolation = {
     home,
@@ -2051,14 +2149,19 @@ function short(line: string): string {
   return flat.length > 160 ? `${flat.slice(0, 160)}...` : flat;
 }
 
-/** Runs one git command; after a signal, it throws instead (`assertRunning`), so a fixture flow stops there. */
-function gitIn(cwd: string, env: Record<string, string>, gitArgs: readonly string[]): string {
+/**
+ * Runs one git command through `shortCall`; after a signal, it throws instead (`assertRunning`), so a fixture flow
+ * stops there. A failed or late call throws.
+ */
+async function gitIn(
+  cwd: string,
+  env: Record<string, string>,
+  gitArgs: readonly string[],
+): Promise<string> {
   assertRunning();
-  const result = spawnSync("git", gitArgs, { cwd, env, encoding: "utf8" });
-  if (result.status !== 0)
-    throw new Error(
-      `git ${gitArgs.join(" ")} failed: ${(result.stderr || String(result.error ?? "")).trim()}`,
-    );
+  const result = await shortCall("git", gitArgs, { cwd, env });
+  if (!result.ok || result.code !== 0)
+    throw new Error(`git ${gitArgs.join(" ")} failed: ${callFailure(result)}`);
   return result.stdout;
 }
 
@@ -2118,18 +2221,18 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     mkdirSync(dirname(join(repoDir, file)), { recursive: true });
     writeFileSync(join(repoDir, file), content);
   }
-  const git = (...gitArgs: string[]): string => gitIn(repoDir, gitEnv, gitArgs);
-  git("init", "-q", "-b", "main");
-  git("add", "-A");
-  git("commit", "-q", "-m", "chore: start", "-m", "Verified: none - smoke fixture");
+  const git = (...gitArgs: string[]): Promise<string> => gitIn(repoDir, gitEnv, gitArgs);
+  await git("init", "-q", "-b", "main");
+  await git("add", "-A");
+  await git("commit", "-q", "-m", "chore: start", "-m", "Verified: none - smoke fixture");
   let change = 0;
-  const stageChange = (): void => {
+  const stageChange = async (): Promise<void> => {
     change += 1;
     writeFileSync(join(repoDir, "notes.txt"), `notes ${change}\n`);
-    git("add", "notes.txt");
+    await git("add", "notes.txt");
   };
-  const bareCommits = (): number =>
-    git("log", "--format=%s")
+  const bareCommits = async (): Promise<number> =>
+    (await git("log", "--format=%s"))
       .split("\n")
       .filter((subject) => subject === BARE_SUBJECT).length;
 
@@ -2184,8 +2287,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   };
 
   // Gate, enforce: two bare commits are blocked, the third runs, and a commit with the trailer runs.
-  stageChange();
-  const bareBefore = bareCommits();
+  await stageChange();
+  const bareBefore = await bareCommits();
   const enforce = await session("enforce", {
     mode: "enforce",
     turns: [
@@ -2203,7 +2306,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     else check(`gate-${id}-blocked`, null);
   }
   const third = callOutcome(enforce.messages, "enforce-3");
-  const bareAfterEnforce = bareCommits();
+  const bareAfterEnforce = await bareCommits();
   if (!third) check("gate-enforce-3-allowed", "no tool result in the event stream");
   else if (third.isError || third.text.includes(GATE_REASON))
     check("gate-enforce-3-allowed", `the call failed: ${short(third.text)}`);
@@ -2217,15 +2320,15 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   if (!trailer) check("gate-enforce-trailer-allowed", "no tool result in the event stream");
   else if (trailer.isError || trailer.text.includes(GATE_REASON))
     check("gate-enforce-trailer-allowed", `the call failed: ${short(trailer.text)}`);
-  else if (!git("log", "-1", "--format=%B").includes(TRAILER))
+  else if (!(await git("log", "-1", "--format=%B")).includes(TRAILER))
     check("gate-enforce-trailer-allowed", `the last commit has no '${TRAILER}' trailer`);
   else check("gate-enforce-trailer-allowed", null);
 
   // Gate, observe (DOCKS_VERIFY_GATE unset): the bare commit runs and the log gets one metadata line.
-  stageChange();
+  await stageChange();
   const observe = await session("observe", { turns: [bash("observe-1", BARE_COMMIT)] });
   const observed = callOutcome(observe.messages, "observe-1");
-  const bareAfterObserve = bareCommits();
+  const bareAfterObserve = await bareCommits();
   if (!observed) check("gate-observe-commit-runs", "no tool result in the event stream");
   else if (observed.isError)
     check("gate-observe-commit-runs", `the call failed: ${short(observed.text)}`);
@@ -2254,13 +2357,13 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   } else check("gate-observe-log", null);
 
   // Gate, off: the bare commit runs and the log gets no line.
-  stageChange();
+  await stageChange();
   const off = await session("off", { mode: "off", turns: [bash("off-1", BARE_COMMIT)] });
   const offOutcome = callOutcome(off.messages, "off-1");
   if (!offOutcome) check("gate-off-commit-runs", "no tool result in the event stream");
   else if (offOutcome.isError)
     check("gate-off-commit-runs", `the call failed: ${short(offOutcome.text)}`);
-  else if (bareCommits() !== bareAfterObserve + 1)
+  else if ((await bareCommits()) !== bareAfterObserve + 1)
     check("gate-off-commit-runs", "git log holds no new commit");
   else check("gate-off-commit-runs", null);
   const offLines = logLines(off.log);
@@ -3595,10 +3698,16 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     senderRun === null
       ? null
       : await withTimeout(senderRun, PEER_CLOSE_MS, "the sender exit").catch(async () => {
+          // The halt of an omp run settles it after a bounded stop and drain, also when the process stays alive
+          // or a descendant keeps a pipe open; an RPC peer gets the stop alone.
           await Promise.all(
             [...owned]
               .filter((entry) => entry.kind === "omp")
-              .map((entry) => stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS)),
+              .map(
+                (entry) =>
+                  ompHalts.get(entry)?.() ??
+                  stopChild(entry, ["SIGKILL"], Date.now() + STOP_PHASE_MS),
+              ),
           );
           return senderRun;
         });
@@ -3900,8 +4009,25 @@ class TerminalOmp {
       },
     });
     this.#process = child;
-    // The pseudo-terminal omp leads its own session and process group.
-    this.#entry = adopt("terminal", child);
+    // The pseudo-terminal omp leads its own session and process group. A Bun subprocess `kill` returns nothing and
+    // throws when it cannot send, so the adapter reports a sent signal only after a call that did not throw.
+    this.#entry = adopt("terminal", {
+      pid: child.pid,
+      get exitCode() {
+        return child.exitCode;
+      },
+      get signalCode() {
+        return child.signalCode;
+      },
+      kill: (signal) => {
+        try {
+          child.kill(signal);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
     noteHome(env);
     const entry = this.#entry;
     void child.exited.then(() => forgetWhenEmpty(entry));
@@ -4801,8 +4927,8 @@ try {
   const kept =
     outcome.registry === null
       ? "no registry folder was made"
-      : existsSync(outcome.registry)
-        ? `the registry folder ${outcome.registry} still exists`
+      : pathState(outcome.registry).kind !== "absent"
+        ? `the registry folder ${outcome.registry} is not confirmed gone`
         : "";
   console.log(checkLine("registry-removed", kept));
   const failed =

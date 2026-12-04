@@ -13,7 +13,8 @@
  * checkout launcher `./docks-kit` creates and removes when the check ends, also after a setup error, with the
  * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
  * (missing, malformed, or unexpected output). The gate resolves the temporary root (`TMPDIR`) once, from the folder
- * where it starts, and gives that absolute path to each program and launcher run. Each program runs in its own
+ * where it starts, and gives that absolute path to the V6 driver and to each launcher run; omp in a disposable home
+ * gets the `tmp` folder of that home as TMPDIR. Each program runs in its own
  * process group, with the run marker of this run in its environment (`processSweep.ts`). The gate never signals a
  * process group or a listed process: at its deadline, or on SIGINT or SIGTERM, it signals only the program's own
  * process, through its child handle, after a check that the process is still its child with the start time it had
@@ -43,7 +44,7 @@ if (!process.env["PATH"]) {
   process.exit(2);
 }
 
-import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -56,6 +57,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  type Stats,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -79,6 +81,7 @@ import {
 } from "../test/lib/ompTriggerRules.ts";
 import {
   awaitGroupEmpty,
+  type BoundedResult,
   LEADER_RESERVE_MS,
   type ProcessStart,
   recordStart,
@@ -88,10 +91,11 @@ import {
   stopLeader,
   sweepRun,
 } from "../../.agents/skills/verify/scripts/processSweep.ts";
-import { makeRegistryFolder } from "../../.agents/skills/verify/scripts/smokeFolders.ts";
+import { makeRegistryFolder, pathState } from "../../.agents/skills/verify/scripts/smokeFolders.ts";
 
-// One absolute temporary root for the whole run: each program and launcher run gets it as TMPDIR, also when the
-// caller gave a relative one, which a program with another working folder would resolve elsewhere.
+// One absolute temporary root for the whole run: the V6 driver and each launcher run get it as TMPDIR, also when the
+// caller gave a relative one, which a program with another working folder would resolve elsewhere. omp in a
+// disposable home gets the `tmp` folder of the home instead (`withHome`).
 process.env["TMPDIR"] = resolve(tmpdir());
 
 const USAGE =
@@ -127,6 +131,8 @@ const CONFIG_DIR_NAME = ".omp-qualify";
 /** The parent variables that omp gets, as in verify flow V6; no credential and no omp session variable. */
 const ENV_ALLOWLIST = ["PATH", "USER", "LANG", "TERM"];
 const COMMAND_TIMEOUT_MS = 120_000;
+/** A launcher call (`scratch new`, `--version`) ends within this time; the launcher can stall, for example on an install. */
+const LAUNCHER_TIMEOUT_MS = 30_000;
 /** The smoke modes of V6 can each take minutes on a slow host. */
 const SMOKE_TIMEOUT_MS = 1_800_000;
 /** After its exit, a process gets this long to close its output pipes; a descendant can keep them open. */
@@ -160,10 +166,17 @@ const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
 /** A model selector: `provider/id` with an optional thinking level. */
 const SELECTOR = /^([^/]+)\/(.+?)(?::(off|minimal|low|medium|high|xhigh|max))?$/;
 const SMOKE_MODES = ["load", "hooks", "agents", "talk", "talk-ui"] as const;
-/** A comma-separated role value, a role alias, `:auto`, `:inherit`, or `*`: pinned forms that the gate does not check. */
-const UNSUPPORTED_SELECTOR = /,|^@|\*|:(?:auto|inherit)$/;
-/** One candidate of a selector: a role alias `@<name>` or `<provider>/<rest>`. */
-const SELECTOR_CANDIDATE = /^(?:@[^\s/@,]+|[^\s/@,]+\/\S+)$/;
+/**
+ * A role alias of the pinned omp: the default-role alias `*` (also `*:<level>`), `@<role>`, and the legacy
+ * `pi/<role>`. omp 19.4.1 defines them in `src/config/model-roles.ts` (`DEFAULT_MODEL_ROLE_ALIAS`,
+ * `MODEL_ROLE_ALIAS_PREFIX`, `LEGACY_MODEL_ROLE_ALIAS_PREFIX`), and `modelRoleAliasPrefixLength` of
+ * `src/config/model-resolver.ts` reads a trimmed value as an alias before it matches a concrete selector.
+ */
+const ROLE_ALIAS = /^(?:\*(?::\S+)?|@[^\s/@,]+|pi\/[^\s/@,]+)$/;
+/** A concrete candidate that the gate does not check: `:auto`, `:inherit`, or a selector with `*`. */
+const UNSUPPORTED_CANDIDATE = /\*|:(?:auto|inherit)$/;
+/** One concrete candidate of a selector: `<provider>/<rest>`. */
+const SELECTOR_CANDIDATE = /^[^\s/@,]+\/\S+$/;
 const TALK_MODES: readonly string[] = ["talk", "talk-ui"];
 
 function usage(message: string): never {
@@ -222,24 +235,33 @@ interface RunResult {
   readonly stopReason?: string;
 }
 
-/** A failed program, as the local report keeps it: the exit status and both output streams. */
+/**
+ * A failed program, as the local report keeps it: the exit status, both output streams, and for a program of the
+ * gate what the gate sent to its process and why it could not stop it, when it could not.
+ */
 interface Failure {
   readonly exit: ExitStatus;
   readonly stdout: string;
   readonly stderr: string;
+  readonly sent?: string;
+  readonly stopReason?: string;
 }
 
 function failure(run: RunResult): Failure {
-  return { exit: run.code, stdout: run.stdout, stderr: run.stderr };
+  return {
+    exit: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    sent: run.sent,
+    ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
+  };
 }
 
-/** The failure record of a launcher call; a start error goes after the standard error text. */
-function launcherFailure(result: SpawnSyncReturns<string>): Failure {
-  return {
-    exit: result.status,
-    stdout: result.stdout ?? "",
-    stderr: `${result.stderr ?? ""}${result.error === undefined ? "" : String(result.error)}`,
-  };
+/** The failure record of a launcher call through `runBounded`; a runner failure goes after the standard error text. */
+function launcherFailure(result: BoundedResult): Failure {
+  return result.ok
+    ? { exit: result.code, stdout: result.stdout, stderr: result.stderr }
+    : { exit: null, stdout: result.stdout, stderr: `${result.stderr}${result.failure}` };
 }
 
 /**
@@ -254,10 +276,13 @@ interface Owner {
   readonly folders: readonly string[];
 }
 
-/** A program that runs now: its stop, which every caller shares, and its result. */
+/**
+ * A program that runs now and its result. `interrupt` ends the run on the same path as the deadline: the stop of its
+ * process and the wait for its group, which keeps the folders of its owner when the group is not empty.
+ */
 interface LiveProgram {
   readonly pgid: number | undefined;
-  readonly stop: () => Promise<StopReport>;
+  readonly interrupt: () => void;
   readonly settled: Promise<RunResult>;
 }
 
@@ -291,7 +316,7 @@ function track<T>(work: Promise<T>): Promise<T> {
  * Runs one program in its own process group, with the run marker of `owner` in its environment, and records the
  * start of its process right after the spawn (`recordStart`). The run ends on one path (`end`), from the first of
  * these: the close of the output pipes, `DRAIN_MS` after the exit when a descendant keeps a pipe open, the deadline,
- * or a stop of the interruption. At the deadline or on a stop, while the exit is not reported, the gate signals only
+ * or the interruption (`LiveProgram.interrupt`). At the deadline or on the interruption, while the exit is not reported, the gate signals only
  * the process of the program after its identity check (`stopLeader`: SIGTERM, `graceMs`, SIGKILL), never its group.
  * Then it waits up to `graceMs` for the group to be empty. A group that still has a process makes the result
  * `not-stopped` and puts the folders of `owner` into `shutdown.held`. `onSpawn` runs once the process exists.
@@ -338,11 +363,10 @@ function runProgram(
     );
     return stopping;
   };
-  const live: LiveProgram = { pgid, stop, settled: promise };
-  shutdown.programs.add(live);
   let stdout = "";
   let stderr = "";
   let timedOut = false;
+  let interrupted = false;
   let ending = false;
   let drain: ReturnType<typeof setTimeout> | undefined;
   const end = (code: ExitStatus): void => {
@@ -357,7 +381,7 @@ function runProgram(
       shutdown.programs.delete(live);
       if (!empty) for (const folder of options.owner.folders) shutdown.held.add(folder);
       done({
-        code: !empty ? "not-stopped" : timedOut ? "timeout" : code,
+        code: !empty ? "not-stopped" : timedOut ? "timeout" : interrupted ? child.exitCode : code,
         stdout,
         stderr,
         sent: report?.sent ?? "no signal",
@@ -365,6 +389,15 @@ function runProgram(
       });
     })();
   };
+  const live: LiveProgram = {
+    pgid,
+    interrupt: () => {
+      interrupted = true;
+      end(child.exitCode);
+    },
+    settled: promise,
+  };
+  shutdown.programs.add(live);
   const deadline = setTimeout(() => {
     timedOut = true;
     end("timeout");
@@ -393,8 +426,24 @@ function runProgram(
 const scratchRoots = new Set<string>();
 
 /**
+ * True unless `folder` is confirmed gone (`pathState`): a path whose lookup fails with an error other than ENOENT
+ * counts as still there.
+ */
+function notGone(folder: string): boolean {
+  return pathState(folder).kind !== "absent";
+}
+
+/** `reason`, with the lookup failure of `folder` when its absence cannot be confirmed. */
+function keptReason(folder: string, reason: string): string {
+  const state = pathState(folder);
+  return state.kind === "unconfirmed"
+    ? `${reason}; the folder cannot be looked up (${state.code})`
+    : reason;
+}
+
+/**
  * Removes a scratch folder with `./docks-kit scratch remove` through `runBounded`, which stops at `deadline`;
- * returns the failure, or undefined.
+ * returns the failure, or undefined. Only an `lstat` that fails with ENOENT confirms the removal.
  */
 async function removeScratch(folder: string, deadline: number): Promise<Failure | undefined> {
   const removed = await runBounded({
@@ -405,10 +454,12 @@ async function removeScratch(folder: string, deadline: number): Promise<Failure 
     maxBytes: LAUNCHER_MAX_BYTES,
     stop: "leader",
   });
-  if (removed.ok && removed.code === 0 && !existsSync(folder)) return undefined;
-  return removed.ok
-    ? { exit: removed.code, stdout: removed.stdout, stderr: removed.stderr }
-    : { exit: null, stdout: removed.stdout, stderr: `${removed.stderr}${removed.failure}` };
+  const state = pathState(folder);
+  if (removed.ok && removed.code === 0 && state.kind === "absent") return undefined;
+  const record = launcherFailure(removed);
+  return state.kind === "unconfirmed"
+    ? { ...record, stderr: `${record.stderr}the folder cannot be looked up (${state.code})` }
+    : record;
 }
 
 /**
@@ -423,13 +474,14 @@ type ReleaseProblem =
 
 /**
  * Removes the folders `folders` of the run. Only the caller that takes a folder out of `shutdown.folders` releases
- * it, and a folder that no longer exists counts as removed. A folder in `shutdown.held` stays. For the others, a
+ * it, and a folder counts as removed only when `lstat` fails with ENOENT. A folder in `shutdown.held` stays. For the others, a
  * sweep (`sweepRun`, which sends no signal) waits up to the sweep cutoff, `SWEEP_CUTOFF_MS` after the start, for each
  * process with a marker of `markers` or a HOME in one of the folders to end. When it fails, the failure is a problem
  * also when no folder is left, and each folder that exists stays. Otherwise `./docks-kit scratch remove` removes each
  * one in its slot: the budget of the release is the cutoff plus `REMOVAL_SLOT_MS` for each folder, and slot k of n
- * ends n - k slots before the end of the budget. A removal that fails or that cannot start keeps its folder and each
- * folder after it. Returns the problems.
+ * ends n - k slots before the end of the budget. The stop of a `ps` list that runs past the cutoff takes its time
+ * from the slots, so the budget holds; a removal that fails or that cannot start keeps its folder and each folder
+ * after it. Returns the problems.
  */
 function releaseFolders(
   folders: readonly string[],
@@ -441,10 +493,13 @@ function releaseFolders(
     (async (): Promise<ReleaseProblem[]> => {
       const started = Date.now();
       const problems: ReleaseProblem[] = taken
-        .filter((folder) => shutdown.held.has(folder) && existsSync(folder))
+        .filter((folder) => shutdown.held.has(folder) && notGone(folder))
         .map((folder) => ({
           folder,
-          kept: "a process group that used it still had a process after its program ended",
+          kept: keptReason(
+            folder,
+            "a process group that used it still had a process after its program ended",
+          ),
         }));
       const free = taken.filter((folder) => !shutdown.held.has(folder));
       if (free.length === 0) return problems;
@@ -453,11 +508,11 @@ function releaseFolders(
         return [
           ...problems,
           { sweep },
-          ...free.filter((folder) => existsSync(folder)).map((folder) => ({ folder, kept: sweep })),
+          ...free.filter(notGone).map((folder) => ({ folder, kept: keptReason(folder, sweep) })),
         ];
       const budget = started + SWEEP_CUTOFF_MS + free.length * REMOVAL_SLOT_MS;
       for (const [index, folder] of free.entries()) {
-        if (!existsSync(folder)) continue;
+        if (!notGone(folder)) continue;
         const removal = await removeScratch(
           folder,
           budget - (free.length - 1 - index) * REMOVAL_SLOT_MS,
@@ -465,8 +520,11 @@ function releaseFolders(
         if (removal === undefined) continue;
         problems.push({ folder, removal });
         for (const rest of free.slice(index + 1))
-          if (existsSync(rest))
-            problems.push({ folder: rest, kept: "an earlier removal of the release failed" });
+          if (notGone(rest))
+            problems.push({
+              folder: rest,
+              kept: keptReason(rest, "an earlier removal of the release failed"),
+            });
         break;
       }
       return problems;
@@ -475,21 +533,32 @@ function releaseFolders(
 }
 
 /**
- * Makes one folder with `./docks-kit scratch new <label>`. The folder goes into `shutdown.folders` as soon as the
- * launcher gives its path, also when the launcher then fails. Returns the folder that exists, if any, and the
- * failure of the launcher, if any.
+ * Makes one folder with `./docks-kit scratch new <label>` through `runBounded`, until `LAUNCHER_TIMEOUT_MS`. The
+ * folder goes into `shutdown.folders` as soon as the launcher gives its path, before the gate handles a failed or
+ * late call. Returns the folder that exists, if any, and the failure of the launcher, if any.
  */
-function provisionFolder(label: string): { folder?: string; failure?: Failure } {
-  const created = spawnSync(launcher, ["scratch", "new", label], { encoding: "utf8" });
-  const path = created.stdout?.trim().split("\n").pop();
-  const folder = path && existsSync(path) ? path : undefined;
+async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
+  const created = await track(
+    runBounded({
+      program: launcher,
+      argv: ["scratch", "new", label],
+      deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
+      reserveMs: LEADER_RESERVE_MS,
+      maxBytes: LAUNCHER_MAX_BYTES,
+      stop: "leader",
+    }),
+  );
+  const path = created.stdout.trim().split("\n").pop();
+  const folder = path && isAbsolute(path) && notGone(path) ? path : undefined;
   if (folder !== undefined) {
     shutdown.folders.add(folder);
     scratchRoots.add(dirname(folder));
   }
   return {
     ...(folder === undefined ? {} : { folder }),
-    ...(folder !== undefined && created.status === 0 ? {} : { failure: launcherFailure(created) }),
+    ...(folder !== undefined && created.ok && created.code === 0
+      ? {}
+      : { failure: launcherFailure(created) }),
   };
 }
 
@@ -537,7 +606,7 @@ async function withHome(
   body: (home: Home) => Promise<CheckOutcome>,
 ): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
-  const { folder, failure: created } = provisionFolder(`omp-qualify-${label}`);
+  const { folder, failure: created } = await provisionFolder(`omp-qualify-${label}`);
   if (folder === undefined) return invalid("./docks-kit scratch new failed", created);
   homeCount += 1;
   const owner: Owner = { marker: `${runId}-home-${String(homeCount)}`, folders: [folder] };
@@ -660,7 +729,10 @@ function insideFolder(folder: string, path: string): boolean {
 /** The manifest fields whose entries omp opens as `join(<plugin folder>, <entry>)`. */
 const MANIFEST_FIELDS = ["tools", "hooks", "extensions", "commands"];
 
-/** The problem of the manifest entries `list` at `label` of the plugin folder `plugin`, or undefined. */
+/**
+ * The problem of the manifest entries `list` at `label` of the plugin folder `plugin`, or undefined. A lookup of an
+ * entry that fails (for example `ENAMETOOLONG`) is a problem that names the field and the error code.
+ */
 function manifestEntriesProblem(
   plugin: string,
   label: string,
@@ -674,7 +746,12 @@ function manifestEntriesProblem(
     const target = join(plugin, entry);
     if (target === plugin || !insideFolder(plugin, target))
       return `package.json ${label} entry ${entry} resolves outside the plugin folder`;
-    const stat = lstatSync(target, { throwIfNoEntry: false });
+    let stat: Stats | undefined;
+    try {
+      stat = lstatSync(target, { throwIfNoEntry: false });
+    } catch (error) {
+      return `package.json ${label} entry ${entry} cannot be looked up (${errorCode(error)})`;
+    }
     if (stat === undefined) return `package.json ${label} entry ${entry} does not exist`;
     if (stat.isDirectory())
       return `package.json ${label} entry ${entry} is a folder, which omp expands into files the gate does not check`;
@@ -758,10 +835,13 @@ interface SelectorPolicy {
 
 /**
  * The selector policy of the catalog check for the shipped `config.yml`: each value of `modelRoles` and each entry
- * of `retry.fallbackChains`, without `web/` entries, once. The lists must have the pinned shape: `modelRoles` and
- * `retry` maps, `retry.fallbackChains` a map of lists, each value a non-empty string, and each candidate of a value
- * `@<name>` or `<provider>/<rest>`; otherwise the result is the malformed path and its problem. A role alias, a
- * comma-separated candidate list, `:auto`, `:inherit`, and a selector with `*` are unsupported; the rest qualify.
+ * of `retry.fallbackChains`, without `web/` entries, once. Each value is trimmed once and split at commas into
+ * trimmed candidates, as the pinned omp does (`normalizeModelPatternList`). The lists must have the pinned shape:
+ * `modelRoles` and `retry` maps, `retry.fallbackChains` a map of lists, each value a non-empty string, and each
+ * candidate a role alias (`ROLE_ALIAS`) or `<provider>/<rest>`; otherwise the result is the malformed path and its
+ * problem. The role aliases are classified first, as the pinned resolver reads them before a concrete selector. A
+ * role alias, a comma-separated candidate list, `:auto`, `:inherit`, and a selector with `*` are unsupported; the rest
+ * qualify.
  */
 function selectorPolicy(config: Json): SelectorPolicy | { readonly malformed: string } {
   const malformed = (path: string, problem: string): { readonly malformed: string } => ({
@@ -792,15 +872,21 @@ function selectorPolicy(config: Json): SelectorPolicy | { readonly malformed: st
   const qualified = new Set<string>();
   const unsupported = new Set<string>();
   for (const { path, value } of values) {
-    if (typeof value !== "string" || value.trim() === "")
-      return malformed(path, "it is not a non-empty string");
-    if (value.startsWith("web/")) continue;
-    const shapeless = value
-      .split(",")
-      .find((candidate) => !SELECTOR_CANDIDATE.test(candidate.trim()));
+    const selector = typeof value === "string" ? value.trim() : "";
+    if (selector === "") return malformed(path, "it is not a non-empty string");
+    if (selector.startsWith("web/")) continue;
+    const candidates = selector.split(",").map((candidate) => candidate.trim());
+    const aliases = candidates.filter((candidate) => ROLE_ALIAS.test(candidate));
+    const shapeless = candidates.find(
+      (candidate) => !ROLE_ALIAS.test(candidate) && !SELECTOR_CANDIDATE.test(candidate),
+    );
     if (shapeless !== undefined)
-      return malformed(path, `${value} is neither @<name> nor <provider>/<id>`);
-    (UNSUPPORTED_SELECTOR.test(value) ? unsupported : qualified).add(value);
+      return malformed(path, `${selector} is neither a role alias nor <provider>/<id>`);
+    const unchecked =
+      candidates.length > 1 ||
+      aliases.length > 0 ||
+      candidates.some((candidate) => UNSUPPORTED_CANDIDATE.test(candidate));
+    (unchecked ? unsupported : qualified).add(selector);
   }
   return { qualified: [...qualified], unsupported: [...unsupported] };
 }
@@ -1080,15 +1166,7 @@ async function ttsrBatch(
     const ruleFile = rulesFolder === undefined ? undefined : join(rulesFolder, `${item.rule}.md`);
     const run = await home.omp(ttsrArgv(item.call, ruleFile), text);
     const report = run.code === 0 ? decodeTtsr(run.stdout) : undefined;
-    if (report === undefined)
-      return {
-        ...item,
-        text,
-        status: "invalid" as const,
-        exit: run.code,
-        stdout: run.stdout,
-        stderr: run.stderr,
-      };
+    if (report === undefined) return { ...item, text, status: "invalid" as const, ...failure(run) };
     const { pass, entry } = judge(item, report);
     return { ...item, text, entry, status: pass ? ("pass" as const) : ("mismatch" as const) };
   });
@@ -1390,8 +1468,14 @@ interface SmokeMode {
   readonly failures?: string[];
   readonly stdout?: string;
   readonly stderr?: string;
+  /** What the gate sent to the process of the driver, and why it could not stop it, when it could not. */
+  readonly sent?: string;
+  readonly stopReason?: string;
   readonly provision?: Failure | string;
-  /** One `present after driver exit <path>` line for each folder of the driver that still exists. */
+  /**
+   * One `present after driver exit <path>` line for each folder of the driver that still exists, and one
+   * `not confirmed gone after driver exit <path> (<code>)` line for each folder whose lookup failed.
+   */
   readonly present?: string[];
   readonly release?: ReleaseProblem[];
 }
@@ -1400,15 +1484,16 @@ interface SmokeMode {
  * Runs one V6 mode. Before the driver starts, the gate makes its scratch folder with the checkout launcher, and only
  * then its private registry folder (`provisionRegistry`); when either fails, the mode is invalid and the gate
  * releases what it made. It passes both folders to the driver (`--scratch`, `--registry`), which owns them from its
- * spawn: the gate never removes them, and it reads only the exit status of the driver: 0 passed with a complete
- * cleanup, 1 a mismatch after a complete cleanup, and any other status or a signal is invalid. Each folder that
- * still exists after the driver exit makes the mode invalid and is reported as `present after driver exit <path>`;
- * a sweep that sends no signal then reports the processes of the mode that still run. A driver that did not start
- * leaves its folders to the gate.
+ * spawn, and the checked real path of the plugin folder (`--plugin`, from `pluginInput`), which the driver links or
+ * copies. The gate never removes the folders, and it reads only the exit status of the driver: 0 passed with a
+ * complete cleanup, 1 a mismatch after a complete cleanup, and any other status or a signal is invalid. Each folder
+ * that is not confirmed gone after the driver exit (`pathState`) makes the mode invalid and is reported as
+ * `present after driver exit <path>`, or with the failed lookup; a sweep that sends no signal then reports the
+ * processes of the mode that still run. A driver that did not start leaves its folders to the gate.
  */
-async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode> {
+async function smokeMode(mode: (typeof SMOKE_MODES)[number], plugin: string): Promise<SmokeMode> {
   const marker = `${runId}-smoke-${mode}`;
-  const scratchFolder = provisionFolder("omp-smoke");
+  const scratchFolder = await provisionFolder("omp-smoke");
   if (scratchFolder.folder === undefined || scratchFolder.failure !== undefined) {
     const release = await releaseFolders(
       scratchFolder.folder === undefined ? [] : [scratchFolder.folder],
@@ -1441,6 +1526,8 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode>
       repo,
       "--omp",
       omp,
+      "--plugin",
+      plugin,
       "--scratch",
       scratchFolder.folder,
       "--registry",
@@ -1458,6 +1545,10 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode>
       },
     },
   );
+  const stop = {
+    sent: run.sent,
+    ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
+  };
   const unused = folders.filter((folder) => shutdown.folders.has(folder));
   if (unused.length > 0) {
     const release = await releaseFolders(unused, [marker]);
@@ -1467,10 +1558,11 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode>
       exit: run.code,
       stdout: run.stdout,
       stderr: run.stderr,
+      ...stop,
       ...(release.length === 0 ? {} : { release }),
     };
   }
-  const present = folders.filter((folder) => existsSync(folder));
+  const present = folders.filter(notGone);
   const sweep =
     present.length === 0
       ? undefined
@@ -1490,10 +1582,17 @@ async function smokeMode(mode: (typeof SMOKE_MODES)[number]): Promise<SmokeMode>
             : "invalid",
     exit: run.code,
     failures,
-    ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr }),
+    ...(run.code === 0 ? {} : { stdout: run.stdout, stderr: run.stderr, ...stop }),
     ...(present.length === 0
       ? {}
-      : { present: present.map((folder) => `present after driver exit ${folder}`) }),
+      : {
+          present: present.map((folder) => {
+            const state = pathState(folder);
+            return state.kind === "unconfirmed"
+              ? `not confirmed gone after driver exit ${folder} (${state.code})`
+              : `present after driver exit ${folder}`;
+          }),
+        }),
     ...(release.length === 0 ? {} : { release }),
   };
 }
@@ -1512,7 +1611,7 @@ async function smokeCheck(): Promise<CheckOutcome> {
     modes.push(
       parsed["no-talk"] === true && TALK_MODES.includes(mode)
         ? { mode, status: "unavailable" }
-        : await smokeMode(mode),
+        : await smokeMode(mode, input.plugin),
     );
   }
   const count = (status: Result): number => modes.filter((item) => item.status === status).length;
@@ -1645,9 +1744,10 @@ let active: { readonly name: CheckName; readonly outcome: Promise<CheckOutcome> 
 const ACTIVE_WAIT_MS = 60_000;
 
 /**
- * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; stop each running program
- * through its own process (`stopLeader` after its identity check: SIGTERM, its grace time, SIGKILL) and wait for its
- * end and for its process group to be empty; release each folder of the run (`releaseFolders`, which keeps a held
+ * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; end each running program on the
+ * path of its deadline (`LiveProgram.interrupt`: the stop of its own process by `stopLeader` after its identity
+ * check, SIGTERM, its grace time, SIGKILL, then the wait for its process group, which keeps the folders of its owner
+ * when the group is not confirmed empty); release each folder of the run (`releaseFolders`, which keeps a held
  * folder and sweeps without a signal); wait for the stopped result of the active check and for each release that
  * runs; then write the report when `--report` is given, with the active result and each cleanup problem, and exit
  * with 130 or 143. A cleanup problem does not stop the next step. The messages on standard error name no path; the
@@ -1660,7 +1760,7 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   );
   const problems: unknown[] = [];
   const programs = [...shutdown.programs];
-  await Promise.all(programs.map((program) => program.stop()));
+  for (const program of programs) program.interrupt();
   const ended = await Promise.all(programs.map((program) => program.settled));
   for (const [index, result] of ended.entries())
     if (result.code === "not-stopped")
@@ -1717,9 +1817,15 @@ async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Prom
 
 const version = await runCheck("version", versionCheck);
 if (version.result === "pass") for (const name of selected) await runCheck(name, RUNNERS[name]);
-const launcherVersion = firstLine(
-  spawnSync(launcher, ["--version"], { encoding: "utf8" }).stdout ?? "",
-);
+const launcherRun = await runBounded({
+  program: launcher,
+  argv: ["--version"],
+  deadline: Date.now() + LAUNCHER_TIMEOUT_MS,
+  reserveMs: LEADER_RESERVE_MS,
+  maxBytes: LAUNCHER_MAX_BYTES,
+  stop: "leader",
+});
+const launcherVersion = firstLine(launcherRun.stdout);
 if (interruption !== undefined) await interruption;
 console.log(`launcher ./docks-kit ${launcherVersion}`);
 

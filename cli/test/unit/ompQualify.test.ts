@@ -218,19 +218,43 @@ function processGone(pid: number): boolean {
   }
 }
 
+/** The longest life of a fixture process whose release never comes, in steps of 0.1 s of `waitForRelease`. */
+const LIFETIME_STEPS = 600;
+
 /**
- * After the test, also after a failed assertion: SIGKILL to the process group of each process id that the stub
- * files `files` record, so a regression leaves no stub process behind.
+ * POSIX shell code that waits until the file `release` exists, at most 60 s: the finite life and the exit channel
+ * of a fixture process that the command under test starts. The test owns the release file (`releaseAfterTest`).
  */
-function reapAfterTest(...files: string[]): void {
-  onTestFinished(() => {
-    for (const pid of files.flatMap(fileLines).map((line) => Number.parseInt(line, 10)))
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        // The group is gone.
-      }
+function waitForRelease(release: string): string {
+  return `n=0; while [ ! -e ${release} ] && [ "$n" -lt ${String(LIFETIME_STEPS)} ]; do sleep 0.1; n=$((n + 1)); done`;
+}
+
+/**
+ * A release file of this test, for `waitForRelease` (its argument is the quoted path). The teardown, registered now,
+ * before the command starts, creates the file, so each fixture process that waits for it ends; then it waits up to
+ * 3 s, with probes that send nothing, for the processes whose ids lead the lines of the files `files`. The teardown
+ * never signals a recorded process id or process group.
+ */
+function releaseAfterTest(...files: string[]): string {
+  stubCount += 1;
+  const release = join(root, `release-${String(stubCount)}`);
+  onTestFinished(async () => {
+    writeFileSync(release, "");
+    const until = Date.now() + 3_000;
+    // The fixture processes are other processes that poll the release file, so no event here marks their end.
+    while (
+      Date.now() < until &&
+      files
+        .flatMap(fileLines)
+        .map((line) => Number.parseInt(line, 10))
+        .some((pid) => !processGone(pid))
+    ) {
+      const pause = Promise.withResolvers<void>();
+      setTimeout(pause.resolve, 50);
+      await pause.promise;
+    }
   });
+  return release;
 }
 
 /**
@@ -385,7 +409,10 @@ function processLive(pid: number): boolean {
   return state.trim() !== "" && !state.trim().startsWith("Z");
 }
 
-/** After the test, also after a failed assertion: removes each folder of `paths()` with the checkout launcher. */
+/**
+ * After the test, also after a failed assertion: removes each folder of `paths()` with the checkout launcher. Each
+ * removal starts the launcher, which a loaded host can make slow, so the hook has the case ceiling.
+ */
 function removeAfterTest(paths: () => readonly string[]): void {
   onTestFinished(() => {
     for (const path of paths())
@@ -393,7 +420,7 @@ function removeAfterTest(paths: () => readonly string[]): void {
         spawnSync(join(REPO_DIR, "docks-kit"), ["scratch", "remove", path], {
           env: { ...process.env, HOME: home, TMPDIR: temporary },
         });
-  });
+  }, CASE_TIMEOUT_MS);
 }
 
 /** The report entry of one check. */
@@ -474,6 +501,7 @@ describe.skipIf(WINDOWS)(
         exit: 0,
         stdout: "omp/1.0.0\n",
         stderr: "",
+        sent: "no signal",
       });
       expect(ompCalls(stub)).toEqual(["--version"]);
     });
@@ -688,9 +716,9 @@ describe.skipIf(WINDOWS)(
       stubCount += 1;
       const pids = join(root, `ttsr-pids-${String(stubCount)}.txt`);
       const homes = join(root, `ttsr-homes-${String(stubCount)}.txt`);
-      reapAfterTest(pids);
+      const release = releaseAfterTest(pids);
       const stub = stubOmp({
-        ttsr: `echo "$HOME" >> ${shellQuote(homes)}; echo $$ >> ${shellQuote(pids)}; exec sleep 60`,
+        ttsr: `echo "$HOME" >> ${shellQuote(homes)}; echo $$ >> ${shellQuote(pids)}; ${waitForRelease(shellQuote(release))}`,
       });
       const run = await interruptWhen({
         omp: stub,
@@ -718,12 +746,12 @@ describe.skipIf(WINDOWS)(
       const pids = join(root, "install-pids.txt");
       const folders = join(root, "install-folders.txt");
       const reportPath = join(root, "interrupted-report.json");
-      reapAfterTest(pids);
+      const release = releaseAfterTest(pids);
       const bin = dirname(
         writeExecutable(
           "bun",
           [
-            `if [ "$1" = install ]; then pwd >> ${shellQuote(folders)}; echo $$ >> ${shellQuote(pids)}; exec sleep 60; fi`,
+            `if [ "$1" = install ]; then pwd >> ${shellQuote(folders)}; echo $$ >> ${shellQuote(pids)}; ${waitForRelease(shellQuote(release))}; exit 0; fi`,
             `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
           ].join("\n"),
         ),
@@ -756,11 +784,11 @@ describe.skipIf(WINDOWS)(
     });
 
     /**
-     * A copy of the checkout whose qualifier has the smoke deadline and grace time of `times`, and the V6 driver
-     * `driver`, or the real driver when `driver` is undefined.
+     * A copy of the checkout whose qualifier has the smoke deadline and grace time of `times` and, when `times.modes`
+     * is given, only those smoke modes, and the V6 driver `driver`, or the real driver when `driver` is undefined.
      */
     function smokeCopy(
-      times: { deadline: string; grace?: string },
+      times: { deadline?: string; grace?: string; modes?: readonly string[] },
       driver?: readonly string[],
     ): string {
       expectShortTemporaryRoot();
@@ -773,6 +801,14 @@ describe.skipIf(WINDOWS)(
         const pattern = new RegExp(`const ${constant} = [\\d_]+;`);
         expect(qualifier).toMatch(pattern);
         qualifier = qualifier.replace(pattern, `const ${constant} = ${value};`);
+      }
+      if (times.modes !== undefined) {
+        const pattern = /const SMOKE_MODES = \[[^\]]*\] as const;/;
+        expect(qualifier).toMatch(pattern);
+        qualifier = qualifier.replace(
+          pattern,
+          `const SMOKE_MODES = ${JSON.stringify(times.modes)} as const;`,
+        );
       }
       return checkoutCopy({
         "cli/scripts/omp-qualify.ts": qualifier,
@@ -818,7 +854,7 @@ describe.skipIf(WINDOWS)(
         'import { spawnSync } from "node:child_process";',
         'import { parseArgs } from "node:util";',
         "const { values, positionals } = parseArgs({",
-        '  options: { repo: { type: "string" }, omp: { type: "string" }, scratch: { type: "string" }, registry: { type: "string" } },',
+        '  options: { repo: { type: "string" }, omp: { type: "string" }, plugin: { type: "string" }, scratch: { type: "string" }, registry: { type: "string" } },',
         "  allowPositionals: true,",
         "});",
         'const mode = positionals[0] ?? "load";',
@@ -855,7 +891,8 @@ describe.skipIf(WINDOWS)(
      * daemon listing, and `ps stop` exits 0. Each other command records its process id, its run marker and
      * arguments, its HOME, and its talk registry folder, starts a sleeping process in its own session that ignores
      * SIGTERM and has a HOME outside the folders of the run (so only the run marker finds it), records the process id
-     * of the sleeper with the arguments of the call once that setup is complete, and then hangs.
+     * of the sleeper with the arguments of the call once that setup is complete, and then hangs. The stub and its
+     * sleeper end at the release file of the test (`waitForRelease`), at the latest after 60 s.
      */
     function hangingOmp(records: {
       homes: string;
@@ -863,9 +900,11 @@ describe.skipIf(WINDOWS)(
       pids: string;
       calls: string;
       omps: string;
+      release: string;
     }): string {
+      const sleeperScript = `trap "" TERM; ${waitForRelease('"$SLEEPER_RELEASE"')}`;
       const spawnSleeper = [
-        'const sleeper = require("node:child_process").spawn("sh", ["-c", "trap \\"\\" TERM; exec sleep 60"],',
+        `const sleeper = require("node:child_process").spawn("sh", ["-c", ${JSON.stringify(sleeperScript)}],`,
         '  { detached: true, stdio: "ignore", env: { ...process.env, HOME: "/" } });',
         'require("node:fs").appendFileSync(process.env.SLEEPER_PIDS, `${sleeper.pid} ${process.env.SLEEPER_CALL}\\n`);',
         "sleeper.unref();",
@@ -879,10 +918,36 @@ describe.skipIf(WINDOWS)(
           `printf '%s %s\\n' "$DOCKS_KIT_QUALIFY_RUN" "$*" >> ${shellQuote(records.calls)}`,
           `printf '%s\\n' "$HOME" >> ${shellQuote(records.homes)}`,
           `printf '%s\\n' "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records.registries)}`,
-          `SLEEPER_PIDS=${shellQuote(records.pids)} SLEEPER_CALL="$*" ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}`,
-          "exec sleep 60",
+          `SLEEPER_PIDS=${shellQuote(records.pids)} SLEEPER_RELEASE=${shellQuote(records.release)} SLEEPER_CALL="$*" ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnSleeper)}`,
+          waitForRelease(shellQuote(records.release)),
         ].join("\n"),
       );
+    }
+
+    /**
+     * A stub omp for the real V6 driver that ends each command at once: `--version` prints `omp/9.9.9`, `ps list
+     * --all --json` prints an empty daemon listing, `ps stop` exits 0, and each other command appends its HOME and its
+     * talk registry folder to `records` and exits 0, so each check of the mode fails and the driver reaches its
+     * cleanup by itself.
+     */
+    function recordingOmp(records: string): string {
+      return writeExecutable(
+        "omp",
+        [
+          'case "$1" in --version) echo omp/9.9.9; exit 0 ;; esac',
+          `case "$1 $2" in "ps list") echo '{"daemon":null,"reports":[]}'; exit 0 ;; "ps stop") exit 0 ;; esac`,
+          `printf '%s %s\\n' "$HOME" "$DOCKS_KIT_TALK_DIR" >> ${shellQuote(records)}`,
+          "exit 0",
+        ].join("\n"),
+      );
+    }
+
+    /** The scratch folder (the folder of the HOME) and the registry folder of each call of a `recordingOmp` run. */
+    function recordedFolders(records: string): Array<{ scratch: string; registry: string }> {
+      return fileLines(records).map((line) => {
+        const [homePath = "", registry = ""] = line.split(" ");
+        return { scratch: dirname(homePath), registry };
+      });
     }
 
     /** One line `<first word> <rest>` of a record file, split at the first space. */
@@ -893,7 +958,8 @@ describe.skipIf(WINDOWS)(
 
     /**
      * The records of a `hangingOmp` run: the run marker and the arguments of each call, each completed sleeper setup
-     * (its process id and the arguments of its call), and the folders of the run.
+     * (its process id and the arguments of its call), and the folders of the run. It registers the release of the
+     * stubs and their sleepers (`releaseAfterTest`) before the run starts.
      */
     function hangingRecords(name: string): {
       homes: string;
@@ -901,18 +967,22 @@ describe.skipIf(WINDOWS)(
       pids: string;
       calls: string;
       omps: string;
+      release: string;
       callList: () => Array<{ marker: string; args: string }>;
       setups: () => Array<{ pid: number; args: string }>;
       sleepers: () => number[];
       folders: () => string[];
     } {
       expectShortTemporaryRoot();
+      const pids = join(root, `${name}-pids.txt`);
+      const omps = join(root, `${name}-omps.txt`);
       const records = {
         homes: join(root, `${name}-homes.txt`),
         registries: join(root, `${name}-registries.txt`),
-        pids: join(root, `${name}-pids.txt`),
+        pids,
         calls: join(root, `${name}-calls.txt`),
-        omps: join(root, `${name}-omps.txt`),
+        omps,
+        release: releaseAfterTest(pids, omps),
       };
       const setups = (): Array<{ pid: number; args: string }> =>
         fileLines(records.pids).map((line) => {
@@ -941,17 +1011,19 @@ describe.skipIf(WINDOWS)(
     it("at the smoke deadline, gives the V6 driver its grace time after SIGTERM and leaves no process", () => {
       const pids = join(root, "smoke-pids.txt");
       const terms = join(root, "smoke-terms.txt");
-      reapAfterTest(pids);
+      const release = releaseAfterTest(pids);
       // The stub driver is a real process that must get real signals, so its cleanup takes real time.
       const copy = smokeCopy({ deadline: "2_000" }, [
-        // A driver that runs until a signal, and on SIGTERM takes 1 s for its cleanup before it exits.
-        'import { appendFileSync } from "node:fs";',
+        // A driver that runs until a signal, and on SIGTERM takes 1 s for its cleanup before it exits. It also ends at
+        // the release file of the test, at the latest after 60 s.
+        'import { appendFileSync, existsSync } from "node:fs";',
         `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
         'process.on("SIGTERM", () => {',
         `  appendFileSync(${JSON.stringify(terms)}, "term\\n");`,
         "  setTimeout(() => process.exit(143), 1_000);",
         "});",
-        "setInterval(() => undefined, 1_000);",
+        `setInterval(() => { if (existsSync(${JSON.stringify(release)})) process.exit(0); }, 100);`,
+        "setTimeout(() => process.exit(0), 60_000);",
       ]);
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
@@ -977,7 +1049,6 @@ describe.skipIf(WINDOWS)(
       "keeps the folders of the real V6 driver while a marked process outlives its deadline",
       () => {
         const records = hangingRecords("marked");
-        reapAfterTest(records.pids, records.omps);
         removeAfterTest(records.folders);
         // The driver gets 1 s after SIGTERM, less than its cleanup waits for a sleeper that ignores SIGTERM. Neither
         // the driver nor the qualifier signals the sleeper, so both folders of each mode stay.
@@ -1048,37 +1119,43 @@ describe.skipIf(WINDOWS)(
     });
 
     it("keeps the folders of a smoke mode and makes it invalid when ps fails during its sweep", () => {
-      const records = hangingRecords("unswept");
-      reapAfterTest(records.pids, records.omps);
-      removeAfterTest(records.folders);
-      const count = join(root, "ps-calls.txt");
+      const records = join(root, "unswept-omp.txt");
+      const folders = (): string[] =>
+        recordedFolders(records).flatMap((record) => [record.scratch, record.registry]);
+      removeAfterTest(() => [...new Set(folders())]);
       const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
-      // The first scan (the release of the version home) passes; each later scan fails.
+      // `ps` fails only in the real driver, whose processes carry a run marker; the scans of the qualifier carry none.
       const bin = dirname(
         writeExecutable(
           "ps",
           [
-            `calls=$(cat ${shellQuote(count)} 2>/dev/null || echo 0)`,
-            `echo $((calls + 1)) > ${shellQuote(count)}`,
-            `if [ "$calls" -ge 1 ]; then echo 'ps stub: refused' >&2; exit 1; fi`,
+            `if [ -n "$DOCKS_KIT_QUALIFY_RUN" ]; then echo 'ps stub: refused' >&2; exit 1; fi`,
             `exec ${shellQuote(realPs)} "$@"`,
           ].join("\n"),
         ),
       );
-      const copy = smokeCopy({ deadline: "6_000", grace: "1_000" });
-      const run = qualify(hangingOmp(records), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+      // The load mode alone, with no smoke deadline that ends the driver before its own cleanup.
+      const copy = smokeCopy({ modes: ["load"] });
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
         pathFirst: bin,
       });
       expectSummary(run, "INVALID smoke", 1);
-      const kept = smokeModes(run)
-        .slice(0, 3)
-        .flatMap((mode) => (Array.isArray(mode["release"]) ? mode["release"] : []))
-        .filter((problem) => isObject(problem) && typeof problem["kept"] === "string")
-        .map((problem) => (isObject(problem) ? problem["folder"] : undefined));
-      expect([...kept].sort()).toEqual([...records.folders()].sort());
-      expect(records.folders()).toHaveLength(6);
-      expect(records.folders().filter((folder) => !existsSync(folder))).toEqual([]);
+      const [load] = smokeModes(run);
+      expect(load?.["exit"]).toBe(3);
+      const used = [...new Set(folders())];
+      expect(used).toHaveLength(2);
+      const retained = String(load?.["stdout"] ?? "")
+        .split("\n")
+        .filter((line) => line.startsWith("cleanup: retained "));
+      expect(retained.map((line) => line.split(" ")[2]!.replace(/:$/, "")).sort()).toEqual(
+        [...used].sort(),
+      );
+      for (const line of retained) expect(line).toContain("the processes could not be listed");
+      expect([...presentLines(run)].sort()).toEqual(
+        used.map((folder) => `present after driver exit ${folder}`).sort(),
+      );
+      expect(used.filter((folder) => !existsSync(folder))).toEqual([]);
     });
 
     it.each([
@@ -1108,10 +1185,12 @@ describe.skipIf(WINDOWS)(
       "makes a check invalid while a process with only its run marker runs",
       () => {
         const pids = join(root, "home-marker-pids.txt");
-        reapAfterTest(pids);
-        // `--version` leaves a sleeper in its own session that ignores SIGTERM and has a HOME outside the home.
+        const releaseFile = releaseAfterTest(pids);
+        // `--version` leaves a sleeper in its own session that ignores SIGTERM and has a HOME outside the home; it
+        // ends at the release file of the test.
+        const sleeperScript = `trap "" TERM; ${waitForRelease(shellQuote(releaseFile))}`;
         const spawnSleeper = [
-          'const sleeper = require("node:child_process").spawn("sh", ["-c", "trap \\"\\" TERM; exec sleep 60"],',
+          `const sleeper = require("node:child_process").spawn("sh", ["-c", ${JSON.stringify(sleeperScript)}],`,
           '  { detached: true, stdio: "ignore", env: { ...process.env, HOME: "/" } });',
           `require("node:fs").appendFileSync(${JSON.stringify(pids)}, \`\${sleeper.pid}\\n\`);`,
           "sleeper.unref();",
@@ -1145,8 +1224,9 @@ describe.skipIf(WINDOWS)(
       "on SIGTERM, the V6 driver alone keeps its folders while a process with its run marker runs",
       async () => {
         const records = hangingRecords("standalone");
-        reapAfterTest(records.pids, records.omps);
         removeAfterTest(records.folders);
+        // `hangingRecords` registered the release of the stubs and the sleepers; the teardown stops the driver, a
+        // direct child of the test, through its handle.
         const driver = spawn(
           BUN_RUNTIME,
           [
@@ -1321,20 +1401,39 @@ describe.skipIf(WINDOWS)(
       const tmp = realpathSync(mkdtempSync(join(temporary, "shared-")));
       chmodSync(tmp, 0o770);
       onTestFinished(() => chmodSync(tmp, 0o700));
-      const records = join(root, "shared-records.txt");
-      const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+      const records = join(root, "shared-omp.txt");
+      const folders = (): string[] => [
+        ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
+      ];
+      removeAfterTest(folders);
+      // The real V6 driver in the load mode: its checks fail on the stub omp, and it removes both folders itself.
+      const copy = smokeCopy({ modes: ["load"] });
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
         env: { TMPDIR: tmp },
       });
-      expectSummary(run, "UNAVAILABLE smoke", 3);
-      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 3 });
-      const written = driverRecords(records);
-      expect(written).toHaveLength(3);
-      expect(written.filter((record) => record.registry.startsWith(`${tmp}${sep}`))).toEqual([]);
-      expect(
-        written.flatMap((record) => [record.scratch, record.registry]).filter(existsSync),
-      ).toEqual([]);
+      expectSummary(run, "MISMATCH smoke", 1);
+      const [load] = smokeModes(run);
+      expect([load?.["status"], load?.["exit"], load?.["present"] ?? null]).toEqual([
+        "mismatch",
+        1,
+        null,
+      ]);
+      const registries = [...new Set(recordedFolders(records).map((record) => record.registry))];
+      expect(registries).toHaveLength(1);
+      const registry = registries[0]!;
+      // The registry lies in the first root after the excluded temporary root that can hold it.
+      expect(registry.startsWith(`${tmp}${sep}`)).toBe(false);
+      expect(basename(registry)).toMatch(/^dkt-/);
+      expect([
+        realpathSync("/tmp"),
+        realpathSync("/var/tmp"),
+        join(home, ".cache", "docks-kit", "scratch"),
+      ]).toContain(dirname(registry));
+      const stdout = String(load?.["stdout"] ?? "");
+      expect(folders()).toHaveLength(2);
+      for (const folder of folders()) expect(stdout).toContain(`cleanup: removed ${folder}\n`);
+      expect(folders().filter(existsSync)).toEqual([]);
     });
 
     it.each([
@@ -1443,16 +1542,27 @@ describe.skipIf(WINDOWS)(
     it.each(["@smol", "x/y:inherit", "x/y,z/w", "openrouter/google/*"])(
       "reports an unsupported selector: %s",
       (selector) => {
+        // The pinned alias forms, padded as a quoted YAML value can be: the gate trims each value once and reports
+        // the trimmed form.
+        const aliases = ["*", " pi/smol ", " @smol ", "x/y:inherit "];
         const { run } = catalogWith(
           shippedConfig((config) => {
             config.modelRoles["default"] = selector;
+            config.retry.fallbackChains = {
+              ...Object(config.retry.fallbackChains),
+              zzAliases: aliases,
+            };
           }),
         );
+        const unsupported = new Set([selector, ...aliases.map((alias) => alias.trim())]);
         expect(run.lines).toContainEqual(
-          expect.stringMatching(/^UNAVAILABLE catalog .*\bunsupported=1(?: |$)/),
+          expect.stringMatching(
+            new RegExp(`^UNAVAILABLE catalog .*\\bunsupported=${String(unsupported.size)}(?: |$)`),
+          ),
         );
         expect(run.code).toBe(3);
-        expect(selectorResults(run)[selector]?.status).toBe("unsupported");
+        for (const each of unsupported)
+          expect(selectorResults(run)[each]?.status).toBe("unsupported");
       },
     );
 
@@ -1542,14 +1652,16 @@ describe.skipIf(WINDOWS)(
       stubCount += 1;
       const terms = join(root, `group-terms-${String(stubCount)}.txt`);
       const homes = join(root, `group-homes-${String(stubCount)}.txt`);
-      const groups = join(root, `group-ids-${String(stubCount)}.txt`);
+      const heldPids = join(root, `group-held-${String(stubCount)}.txt`);
       writeFileSync(terms, "");
-      reapAfterTest(groups);
-      // A process in the group of `config list` without the run marker or the HOME, so the sweep finds nothing.
-      const held = `env -i sh -c ${shellQuote(`trap "echo term >> ${terms}" TERM; sleep 8`)} > /dev/null 2>&1 &`;
+      const releaseFile = releaseAfterTest(heldPids);
+      // A process in the group of `config list` without the run marker or the HOME, so the sweep finds nothing. It
+      // ends at the release file of the test.
+      const heldScript = `trap ${shellQuote(`echo term >> ${shellQuote(terms)}`)} TERM; ${waitForRelease(shellQuote(releaseFile))}`;
+      const held = `env -i sh -c ${shellQuote(heldScript)} > /dev/null 2>&1 & echo $! >> ${shellQuote(heldPids)};`;
       const run = qualify(
         stubOmp({
-          config: `echo "$HOME" >> ${shellQuote(homes)}; echo $$ >> ${shellQuote(groups)}; ${held} echo '{}'`,
+          config: `echo "$HOME" >> ${shellQuote(homes)}; ${held} echo '{}'`,
         }),
         ["--checks", "config"],
       );
@@ -1577,11 +1689,16 @@ describe.skipIf(WINDOWS)(
       const folders = (): string[] =>
         driverRecords(records).flatMap((record) => [record.scratch, record.registry]);
       removeAfterTest(folders);
+      const release = releaseAfterTest();
+      // The stub driver ignores SIGTERM until the gate sends SIGKILL; it also ends at the release file of the test,
+      // at the latest after 60 s.
       const copy = smokeCopy(
         { deadline: "2_000", grace: "1_000" },
         stubDriver(records, [
           'process.on("SIGTERM", () => undefined);',
-          "await new Promise(() => setInterval(() => undefined, 1_000));",
+          `setInterval(() => { if (existsSync(${JSON.stringify(release)})) process.exit(0); }, 100);`,
+          "setTimeout(() => process.exit(0), 60_000);",
+          "await new Promise(() => undefined);",
         ]),
       );
       const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {

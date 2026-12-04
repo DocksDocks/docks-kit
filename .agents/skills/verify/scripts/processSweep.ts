@@ -17,6 +17,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { isObject, parseJson } from "../../../../cli/src/engine-native/jq.ts";
 
 /** The variable that carries the run marker of the qualifier. */
@@ -40,8 +41,11 @@ const PROBE_MS = 50;
 export const LEADER_RESERVE_MS = 2_000;
 /** An identity read ends this long before the deadline of its stop; a later read sends nothing. */
 const IDENTITY_MARGIN_MS = 500;
-/** A sweep starts another scan only when its `ps` list keeps at least this much time for its work. */
-const SCAN_MIN_WORK_MS = 1_000;
+/**
+ * A sweep starts another scan only while at least this much time is left before its cutoff for the `ps` list and
+ * the reads of the scan; after that it reports the processes of its last scan.
+ */
+const SCAN_MIN_WORK_MS = 250;
 /** The largest `ps` list that a scan reads. */
 const PS_MAX_BYTES = 4 * 1024 * 1024;
 /** The largest output of one identity query. */
@@ -52,14 +56,18 @@ export const IDENTITY_PROGRAM = "/bin/ps";
 const PS_LINE = /^\s*(\d+)\s+(\S+)\s?(.*)$/;
 /** One line of `ps -o pid=,stat=`. */
 const PS_SHORT_LINE = /^\s*(\d+)\s+(\S+)\s*$/;
-const MARKER_TOKEN = new RegExp(`(?:^|\\s)${RUN_MARKER}=(\\S+)`);
+/** Each run marker assignment of a `ps axeww` line, with its value. */
+const MARKER_TOKENS = new RegExp(`(?:^|\\s)${RUN_MARKER}=(\\S+)`, "g");
 
-/** A child whose process this module may stop: a Node child process or a Bun subprocess. */
+/**
+ * A child whose process this module may stop: a Node child process, or a Bun subprocess behind an adapter. `kill`
+ * returns true only when the signal was sent.
+ */
 export interface Leader {
   readonly pid?: number | undefined;
   readonly exitCode: number | null;
   readonly signalCode: string | number | null;
-  kill(signal: NodeJS.Signals): unknown;
+  kill(signal: NodeJS.Signals): boolean;
 }
 
 /** The start of a process as its identity check reads it, or why it could not be read. */
@@ -167,16 +175,32 @@ function tracedToRun(pid: number, parent: number, match: RunMatch, readFile: Pro
 }
 
 /**
- * Reads the parent and the start of `pid`: on Linux from `/proc/<pid>/stat`, elsewhere with
- * `<identityProgram> -o ppid=,lstart= -p <pid>` through `runBounded` (`stop: "none"`) until `deadline`.
+ * Reads the parent and the start of `pid` until `deadline`: on Linux from `/proc/<pid>/stat`, elsewhere with
+ * `<identityProgram> -o ppid=,lstart= -p <pid>` through `runBounded` (`stop: "none"`). A read that cannot start
+ * before `deadline` or that ends after it is a failure, so a late identity never authorizes a signal.
  */
 async function readIdentity(
   pid: number,
   source: IdentitySource,
   deadline: number,
 ): Promise<Identity | { readonly failure: string }> {
-  if ((source.platform ?? process.platform) === "linux") return procIdentity(pid, readFileSync);
-  const program = source.identityProgram ?? IDENTITY_PROGRAM;
+  if (Date.now() >= deadline)
+    return { failure: "no time was left for the identity read before its deadline" };
+  const identity =
+    (source.platform ?? process.platform) === "linux"
+      ? procIdentity(pid, readFileSync)
+      : await identityProgramRead(pid, source.identityProgram ?? IDENTITY_PROGRAM, deadline);
+  if (!("failure" in identity) && Date.now() > deadline)
+    return { failure: "the identity read ended after its deadline" };
+  return identity;
+}
+
+/** The parent and the start of `pid` from `<program> -o ppid=,lstart= -p <pid>` until `deadline`. */
+async function identityProgramRead(
+  pid: number,
+  program: string,
+  deadline: number,
+): Promise<Identity | { readonly failure: string }> {
   const result = await runBounded({
     program,
     argv: ["-o", "ppid=,lstart=", "-p", String(pid)],
@@ -254,8 +278,9 @@ async function awaitExitReport(child: Leader, until: number): Promise<boolean> {
 /**
  * Stops the process of `child` with `signals` in order (`["SIGKILL"]` or `["SIGTERM", "SIGKILL"]`), never its
  * process group. Right before each signal it requires that the exit of the child is not reported and that the
- * process still has this program as its parent and the recorded start; otherwise it sends nothing more. After a
- * signal it waits for the exit report: up to `graceMs` before the next signal, up to `deadline` after the last.
+ * process still has this program as its parent and the recorded start; otherwise it sends nothing more. A signal
+ * counts as sent only when the child handle accepts it (`kill` returns true). After a signal it waits for the exit
+ * report: up to `graceMs` before the next signal, up to `deadline` after the last.
  */
 export async function stopLeader(
   options: IdentitySource & {
@@ -273,7 +298,12 @@ export async function stopLeader(
     const problem = await identityProblem(child, options.start, options, options.deadline);
     if (reported(child)) return { sent: sentText(sent), exited: true };
     if (problem !== undefined) return { sent: sentText(sent), exited: false, reason: problem };
-    child.kill(signal);
+    if (!child.kill(signal))
+      return {
+        sent: sentText(sent),
+        exited: reported(child),
+        reason: `the child handle did not send ${signal}`,
+      };
     sent.push(signal);
     const until =
       index < signals.length - 1
@@ -347,8 +377,9 @@ export type BoundedResult =
 /**
  * Runs one short subprocess in its own process group, and sends no signal that the call did not ask for. The
  * work ends at the close of its output, at `deadline - reserveMs` (`timed out`), or after `maxBytes`
- * (`output over <n> bytes`). With `stop: "leader"`, a late or oversized call gets the identity check and SIGKILL
- * (`stopLeader`); an identity read not done by `deadline` minus the identity margin sends nothing
+ * (`output over <n> bytes`); a close that the runner reads only after `deadline - reserveMs` is late too. The output
+ * is decoded as UTF-8 across chunks. With `stop: "leader"`, a late or oversized call gets the identity check and
+ * SIGKILL (`stopLeader`); an identity read not done by `deadline` minus the identity margin sends nothing
  * (`stop not verified`). Then the call waits until `deadline` for its process group to be empty, also after a
  * normal end; a process left fails the call.
  */
@@ -373,6 +404,7 @@ export async function runBounded(call: BoundedCall): Promise<BoundedResult> {
     call.stop === "leader" && pid !== undefined
       ? recordStart(child, { ...call, deadline: call.deadline })
       : undefined;
+  const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
   let stdout = "";
   let stderr = "";
   let bytes = 0;
@@ -384,8 +416,8 @@ export async function runBounded(call: BoundedCall): Promise<BoundedResult> {
     (chunk: Buffer): void => {
       bytes += chunk.length;
       if (bytes > call.maxBytes) return ended.resolve("over");
-      if (stream === "stdout") stdout += chunk.toString("utf8");
-      else stderr += chunk.toString("utf8");
+      if (stream === "stdout") stdout += decoders.stdout.write(chunk);
+      else stderr += decoders.stderr.write(chunk);
     };
   child.stdout.on("data", read("stdout"));
   child.stderr.on("data", read("stderr"));
@@ -403,8 +435,12 @@ export async function runBounded(call: BoundedCall): Promise<BoundedResult> {
     () => setImmediate(() => ended.resolve("late")),
     workEnd - Date.now(),
   );
-  const end = await ended.promise;
+  const settled = await ended.promise;
   clearTimeout(timer);
+  // A close that the event loop delivers only after the end of the work is no proof in time.
+  const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
+  stdout += decoders.stdout.end();
+  stderr += decoders.stderr.end();
   const release = (): void => {
     child.stdout.destroy();
     child.stderr.destroy();
@@ -469,17 +505,27 @@ export async function runBounded(call: BoundedCall): Promise<BoundedResult> {
   };
 }
 
-/** True when the process line `command` of `ps axeww` names the run of `match`. */
+/**
+ * True when the process line `command` of `ps axeww` names the run of `match`: one of its run marker assignments
+ * (an argument can hold another one before the environment entry) has a marker of the run, or a field
+ * `HOME=<folder>` ends at a field boundary or goes on below the folder.
+ */
 function namesRun(command: string, match: RunMatch): boolean {
-  const value = MARKER_TOKEN.exec(command)?.[1];
-  if (
-    value !== undefined &&
-    match.markers.some((marker) => value === marker || value.startsWith(`${marker}-`))
-  )
-    return true;
-  return match.folders.some(
-    (folder) => command.includes(` HOME=${folder}${sep}`) || command.endsWith(` HOME=${folder}`),
-  );
+  for (const token of command.matchAll(MARKER_TOKENS)) {
+    const value = token[1]!;
+    if (match.markers.some((marker) => value === marker || value.startsWith(`${marker}-`)))
+      return true;
+  }
+  return match.folders.some((folder) => {
+    const field = `HOME=${folder}`;
+    for (let at = command.indexOf(field); at >= 0; at = command.indexOf(field, at + 1)) {
+      const before = at === 0 ? " " : command[at - 1]!;
+      const after = command[at + field.length];
+      if (/\s/.test(before) && (after === undefined || after === sep || /\s/.test(after)))
+        return true;
+    }
+    return false;
+  });
 }
 
 /** True when one NUL-separated environment entry is the marker of the run or a HOME in a folder of the run. */
@@ -515,26 +561,28 @@ export type ScanResult =
 
 /**
  * One scan of the processes of the run of `match`, without zombies (state `Z`), the calling process, and the `ps`
- * process. The `ps` list runs through `runBounded` until `deadline`. On Linux (`ps axww -o pid=,stat=`) a process
- * whose `/proc` environment holds the marker or a HOME in a folder is confirmed. A process of this user (real or
- * effective id) that started no earlier than this program and whose environment cannot be read (`EACCES`, `EPERM`)
- * is possible only when its parent chain reaches this program or its command line names a folder or a marker
- * (`tracedToRun`); a failed read of its `stat` counts too. A process that ended (`ENOENT`, `ESRCH`) is skipped;
- * another error fails the scan. Elsewhere (`ps axeww -o pid=,stat=,command=`) a line that names the marker or a
- * folder is possible.
+ * process. The `ps` list and the reads of the scan must end by `cutoff`; the `ps` list runs through `runBounded`,
+ * whose stop of a late `ps` has `LEADER_RESERVE_MS` after the cutoff, and a scan that ends after the cutoff fails.
+ * On Linux (`ps axww -o pid=,stat=`) a process whose `/proc` environment holds the marker or a HOME in a folder is
+ * confirmed. A process of this user (real or effective id) that started no earlier than this program and whose
+ * environment cannot be read (`EACCES`, `EPERM`) is possible only when its parent chain reaches this program or its
+ * command line names a folder or a marker (`tracedToRun`); a failed read of its `stat` counts too. A process that
+ * ended (`ENOENT`, `ESRCH`) is skipped; another error fails the scan. Elsewhere (`ps axeww -o
+ * pid=,stat=,command=`) a line that names the marker or a folder is possible.
  */
 export async function scanRun(
   match: RunMatch,
-  deadline: number,
+  cutoff: number,
   platform: NodeJS.Platform = process.platform,
   readFile: ProcReader = readFileSync,
 ): Promise<ScanResult> {
   const linux = platform === "linux";
+  const late = { failure: "the scan did not end by its cutoff" };
   const listed = await runBounded({
     program: "ps",
     argv: linux ? ["axww", "-o", "pid=,stat="] : ["axeww", "-o", "pid=,stat=,command="],
     env: process.env,
-    deadline,
+    deadline: cutoff + LEADER_RESERVE_MS,
     reserveMs: LEADER_RESERVE_MS,
     maxBytes: PS_MAX_BYTES,
     stop: "leader",
@@ -554,6 +602,8 @@ export async function scanRun(
   if (own !== undefined && "failure" in own) return { failure: own.failure };
   const users = [process.getuid?.(), process.geteuid?.()];
   for (const line of lines) {
+    // The `/proc` reads are synchronous, so the scan checks its cutoff before each process.
+    if (Date.now() > cutoff) return late;
     const parsed = (linux ? PS_SHORT_LINE : PS_LINE).exec(line);
     if (parsed === null) return { failure: "ps printed a line without a process id" };
     const pid = Number(parsed[1]);
@@ -597,26 +647,28 @@ export async function scanRun(
     }
     if (environ.split("\0").some((entry) => memberEntry(entry, match))) confirmed.push(pid);
   }
-  return { confirmed, possible };
+  return Date.now() > cutoff ? late : { confirmed, possible };
 }
 
 /**
  * Waits for the processes of the run of `match` to end, and sends no signal: it scans (`scanRun`) every `POLL_MS`
- * until a scan finds no member and no possible member, or until no further scan fits before `deadline`. Returns
- * undefined after an empty scan, or the problem: a failed scan, or the processes that did not end. The caller then
- * keeps the folders of the run.
+ * until a scan finds no member and no possible member, or until less than `SCAN_MIN_WORK_MS` is left before
+ * `cutoff`. Each scan works until `cutoff`, so the sweep observes exits through its cutoff; the stop of a late `ps`
+ * list can take `LEADER_RESERVE_MS` after it, which the caller budgets apart from the cutoff. Returns undefined
+ * after an empty scan, or the problem: a failed scan, or the processes that did not end. The caller then keeps the
+ * folders of the run.
  */
 export async function sweepRun(
   match: RunMatch,
-  deadline: number,
+  cutoff: number,
   platform: NodeJS.Platform = process.platform,
   readFile: ProcReader = readFileSync,
 ): Promise<string | undefined> {
   for (;;) {
-    const scan = await scanRun(match, deadline, platform, readFile);
+    const scan = await scanRun(match, cutoff, platform, readFile);
     if ("failure" in scan) return `the processes could not be listed: ${scan.failure}`;
     if (scan.confirmed.length === 0 && scan.possible.length === 0) return undefined;
-    if (Date.now() + POLL_MS + LEADER_RESERVE_MS + SCAN_MIN_WORK_MS >= deadline) {
+    if (Date.now() + POLL_MS + SCAN_MIN_WORK_MS >= cutoff) {
       const problems = [
         ...(scan.confirmed.length === 0
           ? []
@@ -633,13 +685,28 @@ export async function sweepRun(
   }
 }
 
-/** The ids of the omp worker daemon units that `<omp> ps stop` must stop, or why the listing cannot be read. */
-export type DaemonUnits = { readonly ids: string[] } | { readonly failure: string };
+/**
+ * The units of the omp worker daemon that `<omp> ps stop` must stop, and whether the listing names a daemon; or
+ * why the listing cannot be read.
+ */
+export type DaemonUnits =
+  | { readonly ids: string[]; readonly daemon: boolean }
+  | { readonly failure: string };
 
 /**
- * The units of `omp ps list --all --json` that keep the omp worker daemon alive: each unit of `reports[].units`
- * whose `state` is not `exited`, `failed`, or `stopped` and whose `policy.hold` is not `detached`. The daemon exits
- * after its idle grace time once no such unit is left and no client is connected.
+ * The unit states of the pinned omp (`DaemonState` in `src/daemon/daemon-types.ts` of omp 19.4.1): a unit in a live
+ * state keeps the daemon alive, a unit in an ended state does not.
+ */
+const LIVE_UNIT_STATES = ["starting", "running", "ready", "restarting", "stopping"];
+const ENDED_UNIT_STATES = ["exited", "failed"];
+/** The hold policies of the pinned omp (`UnitPolicy.hold`); a `detached` unit does not keep the daemon alive. */
+const UNIT_HOLDS = ["leases", "persist", "detached"];
+
+/**
+ * Decodes `omp ps list --all --json` once: each unit of `reports[].units` must have a string id, a known `state`,
+ * and a known `policy.hold`, else the listing fails, so a malformed unit never authorizes a stop. The units to stop
+ * are those in a live state whose hold is not `detached`; the daemon exits after its idle grace time once no such
+ * unit is left and no client is connected. `daemon` is true when the listing names a daemon.
  */
 export function daemonUnitsToStop(listJson: string): DaemonUnits {
   const value = parseJson(listJson);
@@ -651,15 +718,20 @@ export function daemonUnitsToStop(listJson: string): DaemonUnits {
     if (!isObject(report) || !Array.isArray(report["units"]))
       return { failure: "omp ps list printed a report without a units list" };
     for (const unit of report["units"]) {
-      if (!isObject(unit) || typeof unit["id"] !== "string")
+      if (!isObject(unit) || typeof unit["id"] !== "string" || unit["id"] === "")
         return { failure: "omp ps list printed a unit without an id" };
+      const id = unit["id"];
       const state = unit["state"];
+      if (typeof state !== "string" || ![...LIVE_UNIT_STATES, ...ENDED_UNIT_STATES].includes(state))
+        return { failure: `omp ps list printed the unit ${id} with no known state` };
       const policy = unit["policy"];
       const hold = policy !== undefined && isObject(policy) ? policy["hold"] : undefined;
-      if (state === "exited" || state === "failed" || state === "stopped" || hold === "detached")
-        continue;
-      if (!ids.includes(unit["id"])) ids.push(unit["id"]);
+      if (typeof hold !== "string" || !UNIT_HOLDS.includes(hold))
+        return { failure: `omp ps list printed the unit ${id} with no known hold policy` };
+      if (ENDED_UNIT_STATES.includes(state) || hold === "detached") continue;
+      if (!ids.includes(id)) ids.push(id);
     }
   }
-  return { ids };
+  const daemon = value["daemon"];
+  return { ids, daemon: daemon !== null && daemon !== undefined };
 }

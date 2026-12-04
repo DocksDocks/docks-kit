@@ -98,7 +98,9 @@ be made. When no root holds it, the mode is `invalid`, and the gate removes
 the scratch folder. The gate resolves the temporary root (`TMPDIR`) once, from
 the folder where it starts, and gives that absolute path as `TMPDIR` to the
 driver and to each launcher run. The gate and the V6 driver stop with exit 2
-when `PATH` is unset or empty. It passes both folders to the driver.
+when `PATH` is unset or empty. It passes both folders to the driver, and
+the real path of the plugin folder that it checked, which the driver links or
+copies.
 Each program that the gate
 starts runs in its own process group, with a run marker in its environment
 that each descendant inherits: one marker for each home and for each smoke
@@ -110,7 +112,11 @@ spawn, and sends nothing when it cannot confirm this. It never signals a
 process group. Then it waits until the group is empty, up to the grace time
 (30 seconds for a smoke mode, 5 for other programs); a process left makes the
 result `invalid` and keeps the folders, and the report says which signal the
-gate sent, if any. The next command in the home starts only after that. The
+gate sent, if any, or why it sent none. The next command in the home starts
+only after that; the `rules`
+and `discovery` checks run up to 8 `ttsr test` cases at a time, so a case
+whose group keeps a process is `invalid` and keeps the home, while the other
+cases go on and the batch starts its next case. The
 gate removes a folder of a home, also on SIGINT or SIGTERM, only after an
 empty group for each program that used it and a `ps` list with no process of
 the run. A started V6 driver owns its two folders: it removes them under the
@@ -132,7 +138,10 @@ the run that left the gate's tree and names neither the folder nor the marker
 in its command line is missed, and the gate can remove a folder it still
 uses. Each folder then has a removal slot
 of 2.5 seconds: the total release budget is 5 seconds plus 2.5 seconds for
-each folder. The V6 driver stops the units of the omp worker daemon with
+each folder. The sweep scans until its cutoff; the stop of a `ps` list that
+still runs then takes its time from the removal slots, and a removal that has
+no time left keeps its folder. A folder counts as removed only when a lookup
+of its path fails with `ENOENT`. The V6 driver stops the units of the omp worker daemon with
 `omp ps stop`, so that the daemon exits by itself. When
 `ps` fails, does not end in time, or prints a line without a process id, or
 when a process does not end, the check is `invalid`, also when no folder is
@@ -152,7 +161,7 @@ exits with 130 or 143.
 | `config` | Each value of the shipped `config.yml` with its effective value in unscoped `config list --json`, with `config.yml` and `models.yml` written as a first sync writes them. A SoT key without a setting id is a mismatch. The report keeps the `--scope global` listing as evidence of the global layer only. |
 | `rules` | Each trigger case of `cli/test/lib/ompTriggerCases.ts` through `ttsr test --rule` of its rule file. A symbolic link or special file in `SoT/.omp/plugin`, or a manifest entry that is absolute, resolves outside it, or names a folder, makes it `invalid`. |
 | `discovery` | The first wrong and the first correct case of each rule through `ttsr test` without `--rule`, with the kit plugin linked: each kit rule must come from the linked plugin. A symbolic link or special file in `SoT/.omp/plugin`, or a manifest entry that is absolute, resolves outside it, or names a folder, makes it `invalid`. |
-| `catalog` | `models --json` in an empty control home, then with the shipped `config.yml` and `models.yml`, for each selector of `modelRoles` and `retry.fallbackChains` (no `web/` entries). A malformed `modelRoles` or `retry.fallbackChains` makes it `invalid` before omp runs. A role alias, a candidate list, `:auto`, `:inherit`, and a selector with `*` are `unsupported`. |
+| `catalog` | `models --json` in an empty control home, then with the shipped `config.yml` and `models.yml`, for each selector of `modelRoles` and `retry.fallbackChains` (no `web/` entries), each value trimmed once. A malformed `modelRoles` or `retry.fallbackChains` makes it `invalid` before omp runs. A role alias (`*`, `@<role>`, or `pi/<role>`, as the pinned omp reads them before a concrete selector), a candidate list, `:auto`, `:inherit`, and a selector with `*` are `unsupported`. |
 | `approval` | The SDK approval check of `cli/sdk-check/` (`approval-check.ts` on the cases of `approval-cases.ts`, as `bun run check:sdk` runs it). The gate copies only `cli/sdk-check/package.json`, `bun.lock`, `tsconfig.json`, `approval-check.ts`, `approval-cases.ts`, and `SoT/.omp/config.yml` of this checkout into a scratch folder, then runs `bun install --no-env-file --frozen-lockfile` and `bun --no-env-file approval-check.ts` there with an empty home folder. A checkout without `cli/sdk-check/bun.lock`, or an SDK pin that is not one exact `x.y.z` version, is `invalid`, and an exact SDK pin other than `--omp-version` is `unavailable`; none of these starts an install. |
 | `smoke` | The V6 load, `hooks`, `agents`, `talk`, and `talk-ui` modes. `--no-talk` makes the two talk modes unavailable. |
 

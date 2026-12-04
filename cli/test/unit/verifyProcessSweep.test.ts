@@ -2,8 +2,10 @@
  * The process rules of the omp qualification gate (`.agents/skills/verify/scripts/processSweep.ts`): which process
  * a scan counts as a member of a run, that a sweep signals no listed process, that a stop signals only the process of
  * a child whose exit is not reported and whose identity still matches, and that a bounded call stops at its
- * deadline and at its output limit. The holders are real `bun -e` processes with their own environment; each test
- * kills the holders that it started after it ends.
+ * deadline and at its output limit. The holders are real `bun -e` processes with their own environment. Each one has
+ * a finite lifetime and an exit channel that the test owns, which the teardown closes: the standard input of a
+ * holder that the test starts, or a release file for a process that a holder or `runBounded` starts. The teardown
+ * never signals a recorded process id or process group.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,12 +23,30 @@ import {
   stopLeader,
   sweepRun,
 } from "../../../.agents/skills/verify/scripts/processSweep.ts";
+import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 
 const POSIX = process.platform !== "win32";
 const LINUX = process.platform === "linux";
 /** The time that a holder gets to print its first line. */
 const READY_MS = 10_000;
+/** The longest life of a fixture process, when its exit channel never closes. */
+const LIFETIME_MS = 60_000;
+/**
+ * The start of the code of each holder: it exits at the end of its standard input, which the test owns, or after
+ * `LIFETIME_MS`.
+ */
+const STDIN_EXIT = `process.stdin.on("end", () => process.exit(0)); process.stdin.resume(); setTimeout(() => process.exit(0), ${String(LIFETIME_MS)});`;
+/**
+ * The code of a process that gets no standard input from the test (a held process, or a program that `runBounded`
+ * starts): it exits once the file of `VPS_RELEASE` exists, or after `LIFETIME_MS`.
+ */
+const RELEASE_EXIT = `const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(process.env.VPS_RELEASE)) process.exit(0); }, 50); setTimeout(() => process.exit(0), ${String(LIFETIME_MS)});`;
+/**
+ * The code that starts a held process in the process group of a holder: the held process inherits `VPS_RELEASE` from
+ * the holder and ends with that release file. `held.pid` names it.
+ */
+const HELD_SPAWN = `const held = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(RELEASE_EXIT)}], { stdio: "ignore" });`;
 
 /** A temporary folder of the test, removed after the test. */
 function folder(): string {
@@ -46,8 +66,9 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Starts `bun -e <code> <args>` with exactly the environment `env` and waits for its first output line. The holder
- * gets SIGKILL after the test, also its process group when it leads one.
+ * Starts `bun -e <code> <args>` with exactly the environment `env` and waits for its first output line. The teardown,
+ * registered before the holder starts, closes its standard input, so the holder and each process that it started
+ * with that input end; it sends no signal.
  */
 async function holder(options: {
   readonly env: Readonly<Record<string, string>>;
@@ -62,20 +83,19 @@ async function holder(options: {
       'console.log("ready");',
       "setInterval(() => undefined, 1_000);",
     ].join(" ");
-  const child = spawn(BUN_RUNTIME, ["-e", code, ...(options.args ?? [])], {
+  // The teardown exists before the spawn, so a failed start or wait below still closes the exit channel.
+  const handle: { child?: ChildProcess } = {};
+  onTestFinished(() => {
+    handle.child?.stdin?.end();
+  });
+  const child = spawn(BUN_RUNTIME, ["-e", `${STDIN_EXIT} ${code}`, ...(options.args ?? [])], {
     env: { ...options.env },
     detached: options.detached === true,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "ignore"],
   });
+  handle.child = child;
   const pid = child.pid;
   if (pid === undefined) throw new Error("the holder did not start");
-  onTestFinished(() => {
-    try {
-      process.kill(options.detached === true ? -pid : pid, "SIGKILL");
-    } catch {
-      // The holder ended.
-    }
-  });
   // The holder is another process that reports through its output, so a bounded wait for its line is the signal.
   const first = Promise.withResolvers<string>();
   let output = "";
@@ -96,15 +116,25 @@ function holderEnv(extra: Readonly<Record<string, string>> = {}): Record<string,
   return { HOME: "/", PATH: process.env["PATH"] ?? "", ...extra };
 }
 
-/** Kills the process `pid` after the test. */
-function killAfterTest(pid: number): void {
-  onTestFinished(() => {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // The process ended.
+/**
+ * The release file in `dir` for the processes that run `RELEASE_EXIT`. The teardown, registered before they start,
+ * creates it and waits up to 2 s for the processes that `pids` names to end, so the folder outlives them; it sends no
+ * signal.
+ */
+function releaseAfterTest(dir: string, pids: () => readonly number[]): string {
+  const release = join(dir, "release");
+  onTestFinished(async () => {
+    writeFileSync(release, "");
+    const listed = pids();
+    const until = Date.now() + 2_000;
+    // The processes are other processes that poll the release file, so no event of this process marks their end.
+    while (listed.some(alive) && Date.now() < until) {
+      const pause = Promise.withResolvers<void>();
+      setTimeout(pause.resolve, 50);
+      await pause.promise;
     }
   });
+  return release;
 }
 
 /** Writes an executable POSIX shell script into `dir` and returns its path. */
@@ -194,16 +224,25 @@ describe("process sweep of the omp qualification gate", () => {
 
   it.skipIf(!POSIX)("sweepRun signals nothing without a structured environment", async () => {
     const log = join(folder(), "terms.log");
+    const run = folder();
     const marker = `vps-${String(process.pid)}-${String(Date.now())}`;
-    const member = await holder({ env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }) });
+    // An argument with another marker comes before the marker of the environment on the `ps` line.
+    const member = await holder({
+      env: holderEnv({ [RUN_MARKER]: marker, TERM_LOG: log }),
+      args: [`${RUN_MARKER}=other`],
+    });
+    // An exact HOME of the run that another environment entry follows.
+    const home = await holder({ env: holderEnv({ HOME: run, TERM_LOG: log }) });
     const problem = await sweepRun(
-      { markers: [marker], folders: [] },
+      { markers: [marker], folders: [run] },
       // `ps axeww` reads the environment of each process, which a loaded host can make slow.
       Date.now() + 10_000,
       "darwin",
     );
     expect(problem).toContain(String(member.pid));
+    expect(problem).toContain(String(home.pid));
     expect(alive(member.pid)).toBe(true);
+    expect(alive(home.pid)).toBe(true);
     expect(existsSync(log)).toBe(false);
   });
 
@@ -219,18 +258,39 @@ describe("process sweep of the omp qualification gate", () => {
 
   it.skipIf(!POSIX)("stopLeader signals only the process of an unreported child", async () => {
     // The leader starts a holder in its own process group and prints the id of the holder.
+    let held = 0;
+    const release = releaseAfterTest(folder(), () => [held]);
     const leader = await holder({
-      env: holderEnv(),
+      env: holderEnv({ VPS_RELEASE: release }),
       detached: true,
       code: [
-        'const held = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => undefined, 1_000)"], { stdio: "ignore" });',
+        HELD_SPAWN,
         "console.log(String(held.pid));",
         "setInterval(() => undefined, 1_000);",
       ].join(" "),
     });
-    const held = Number(leader.line);
-    killAfterTest(held);
+    held = Number(leader.line);
     const start = await recordStart(leader.child, { deadline: Date.now() + 2_000 });
+    // A handle that does not send the signal: the stop records no signal.
+    const refusing = {
+      pid: leader.child.pid,
+      get exitCode() {
+        return leader.child.exitCode;
+      },
+      get signalCode() {
+        return leader.child.signalCode;
+      },
+      kill: () => false,
+    };
+    const refused = await stopLeader({
+      child: refusing,
+      start,
+      signals: ["SIGTERM"],
+      graceMs: 1_000,
+      deadline: Date.now() + 3_000,
+    });
+    expect(refused).toMatchObject({ sent: "no signal", exited: false });
+    expect(refused.reason).toContain("did not send SIGTERM");
     const stop = await stopLeader({
       child: leader.child,
       start,
@@ -243,17 +303,18 @@ describe("process sweep of the omp qualification gate", () => {
   });
 
   it.skipIf(!POSIX)("stopLeader sends nothing after the exit report", async () => {
+    let held = 0;
+    const release = releaseAfterTest(folder(), () => [held]);
     const leader = await holder({
-      env: holderEnv(),
+      env: holderEnv({ VPS_RELEASE: release }),
       detached: true,
       code: [
-        'const held = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => undefined, 1_000)"], { stdio: "ignore" });',
+        HELD_SPAWN,
         "console.log(String(held.pid));",
         "setTimeout(() => process.exit(0), 100);",
       ].join(" "),
     });
-    const held = Number(leader.line);
-    killAfterTest(held);
+    held = Number(leader.line);
     const start = await recordStart(leader.child, { deadline: Date.now() + 2_000 });
     const exited = Promise.withResolvers<void>();
     if (leader.child.exitCode !== null) exited.resolve();
@@ -284,8 +345,22 @@ describe("process sweep of the omp qualification gate", () => {
         },
       ],
     };
-    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({ ids: ["live"] });
+    expect(daemonUnitsToStop(JSON.stringify(list))).toEqual({ ids: ["live"], daemon: true });
+    expect(daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [] }))).toEqual({
+      ids: [],
+      daemon: false,
+    });
     expect(daemonUnitsToStop("not json")).toHaveProperty("failure");
+    // A unit without a known state or hold policy authorizes no stop: the listing fails.
+    for (const unit of [
+      { id: "nostate", policy: { hold: "leases" } },
+      { id: "odd", state: "sleeping", policy: { hold: "leases" } },
+      { id: "nopolicy", state: "ready" },
+      { id: "oddhold", state: "ready", policy: { hold: "forever" } },
+    ])
+      expect(
+        daemonUnitsToStop(JSON.stringify({ daemon: null, reports: [{ units: [unit] }] })),
+      ).toEqual({ failure: expect.stringContaining(unit.id) });
   });
 
   it.skipIf(!POSIX)("stopLeader sends nothing when the start time differs", async () => {
@@ -296,8 +371,8 @@ describe("process sweep of the omp qualification gate", () => {
       dir,
       "ps",
       [
-        `if [ -f ${count} ]; then echo "$PPID Thu Dec  3 10:00:01 2026"; exit 0; fi`,
-        `: > ${count}`,
+        `if [ -f ${shellQuote(count)} ]; then echo "$PPID Thu Dec  3 10:00:01 2026"; exit 0; fi`,
+        `: > ${shellQuote(count)}`,
         'echo "$PPID Thu Dec  3 10:00:00 2026"',
       ].join("\n"),
     );
@@ -325,8 +400,8 @@ describe("process sweep of the omp qualification gate", () => {
       dir,
       "ps",
       [
-        `if [ -f ${count} ]; then echo 'ps stub: refused' >&2; exit 1; fi`,
-        `: > ${count}`,
+        `if [ -f ${shellQuote(count)} ]; then echo 'ps stub: refused' >&2; exit 1; fi`,
+        `: > ${shellQuote(count)}`,
         'echo "$PPID Thu Dec  3 10:00:00 2026"',
       ].join("\n"),
     );
@@ -349,15 +424,25 @@ describe("process sweep of the omp qualification gate", () => {
   it.skipIf(!POSIX)("runBounded runs the identity check before it stops a late call", async () => {
     const dir = folder();
     const calls = join(dir, "calls.log");
+    const pids = join(dir, "pids.log");
+    // Each program records its id and ends at the release, which the teardown makes, even when no stop reaches it.
+    const release = releaseAfterTest(dir, () =>
+      existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
+    );
+    const program = [
+      "-e",
+      `require("node:fs").appendFileSync(process.env.VPS_PIDS, process.pid + "\\n"); ${RELEASE_EXIT}`,
+    ];
+    const env = holderEnv({ VPS_PIDS: pids, VPS_RELEASE: release });
     const identity = script(
       dir,
       "ps",
-      [`echo "$*" >> ${calls}`, 'echo "$PPID Thu Dec  3 10:00:00 2026"'].join("\n"),
+      [`echo "$*" >> ${shellQuote(calls)}`, 'echo "$PPID Thu Dec  3 10:00:00 2026"'].join("\n"),
     );
     const late = await runBounded({
       program: BUN_RUNTIME,
-      argv: ["-e", "setInterval(() => undefined, 1_000)"],
-      env: holderEnv(),
+      argv: program,
+      env,
       deadline: Date.now() + 3_500,
       reserveMs: 2_000,
       maxBytes: 1_024,
@@ -380,19 +465,15 @@ describe("process sweep of the omp qualification gate", () => {
       dir,
       "slow-ps",
       [
-        `if [ -f ${count} ]; then exec sleep 4; fi`,
-        `: > ${count}`,
+        `if [ -f ${shellQuote(count)} ]; then exec sleep 4; fi`,
+        `: > ${shellQuote(count)}`,
         'echo "$PPID Thu Dec  3 10:00:00 2026"',
       ].join("\n"),
     );
-    const pids = join(dir, "pids.log");
     const unverified = await runBounded({
       program: BUN_RUNTIME,
-      argv: [
-        "-e",
-        `require("node:fs").appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n"); setInterval(() => undefined, 1_000);`,
-      ],
-      env: holderEnv(),
+      argv: program,
+      env,
       deadline: Date.now() + 3_500,
       reserveMs: 2_000,
       maxBytes: 1_024,
@@ -400,8 +481,7 @@ describe("process sweep of the omp qualification gate", () => {
       platform: "darwin",
       identityProgram: slow,
     });
-    const child = Number(readFileSync(pids, "utf8").trim());
-    killAfterTest(child);
+    const child = Number(readFileSync(pids, "utf8").trim().split("\n").pop());
     expect(unverified.ok).toBe(false);
     if (unverified.ok) return;
     expect(unverified.failure).toContain("stop not verified");
@@ -421,6 +501,21 @@ describe("process sweep of the omp qualification gate", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure).toContain("output over 100 bytes");
+    // Below the limit, a character whose bytes come in two writes is decoded whole. The pause in the program lets
+    // the first byte reach the runner as its own chunk; no clock of this process can split the output.
+    const split = await runBounded({
+      program: BUN_RUNTIME,
+      argv: [
+        "-e",
+        "process.stdout.write(Buffer.from([0xc3]), () => setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 100));",
+      ],
+      env: holderEnv(),
+      deadline: Date.now() + 10_000,
+      reserveMs: 2_000,
+      maxBytes: 100,
+      stop: "leader",
+    });
+    expect(split).toMatchObject({ ok: true, code: 0, stdout: "é" });
   });
 
   it.skipIf(!LINUX)("sweepRun skips an unreadable process outside the run", async () => {

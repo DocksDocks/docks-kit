@@ -1,9 +1,9 @@
 /**
  * The folder rules of the omp qualification gate (`cli/scripts/omp-qualify.ts`) and the V6 driver (`omp-smoke.ts`):
- * where the gate makes the private talk registry folder of a smoke mode, and when two paths name one folder. The
- * module has no side effect at import.
+ * where the gate makes the private talk registry folder of a smoke mode, when two paths name one folder, and when a
+ * folder is confirmed gone. The module has no side effect at import.
  */
-import { mkdtempSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
@@ -157,4 +157,27 @@ export function sameFolder(a: string, b: string, stat: FolderStat = statSync): b
   const first = stat(a, { bigint: true });
   const second = stat(b, { bigint: true });
   return first.dev === second.dev && first.ino === second.ino;
+}
+
+/**
+ * Whether `path` exists, by `lstat`: `absent` only when the lookup fails with `ENOENT`, `present` when it succeeds,
+ * and `unconfirmed` with the error code for any other failure (such as `EACCES` on a parent folder), so a path that
+ * cannot be looked up never counts as removed.
+ */
+export type PathState =
+  | { readonly kind: "absent" }
+  | { readonly kind: "present" }
+  | { readonly kind: "unconfirmed"; readonly code: string };
+
+export function pathState(path: string, lstat: (path: string) => unknown = lstatSync): PathState {
+  try {
+    lstat(path);
+    return { kind: "present" };
+  } catch (error) {
+    const code =
+      error instanceof Error && "code" in error && typeof error.code === "string"
+        ? error.code
+        : "no error code";
+    return code === "ENOENT" ? { kind: "absent" } : { kind: "unconfirmed", code };
+  }
 }
