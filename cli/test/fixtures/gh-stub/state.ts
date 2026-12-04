@@ -185,6 +185,8 @@ export type StubState = {
   issueViewOmitsViewerLoginOnce?: number;
   /** A change, in the form of a scheduled change, that lands right after one GraphQL request that lists issues. */
   afterListOnce?: StubChange & { issue: number };
+  /** The next `gh issue create` fails with this message and creates nothing. */
+  issueCreateErrorOnce?: string;
   ghLacksParentFlag?: boolean;
   dropCreateAssignee?: boolean;
   issueCloseErrorBeforeWriteOnce?: string;

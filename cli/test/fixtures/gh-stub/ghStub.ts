@@ -1301,6 +1301,11 @@ if (group === "issue" && command === "create") {
   // `ghLacksParentFlag` models a gh release before `issue create --parent`: flag parsing fails before any request.
   if (args.includes("--parent") && state.ghLacksParentFlag)
     die("unknown flag: --parent\n\nUsage:  gh issue create [flags]");
+  if (state.issueCreateErrorOnce) {
+    const message = state.issueCreateErrorOnce;
+    delete state.issueCreateErrorOnce;
+    die(message);
+  }
   const parentFlag = value("--parent");
   const parent = parentFlag === undefined ? undefined : issueByNumber(Number(parentFlag));
   const number = state.nextIssue++;

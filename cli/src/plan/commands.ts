@@ -99,12 +99,13 @@ import {
   type AuthorityEvent,
   type GrantState,
 } from "./reviews";
-import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
+import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
 import {
   attempt,
   fail,
   field,
   GhError,
+  GitError,
   GraphqlError,
   PlanRefusal,
   type Closer,
@@ -134,7 +135,14 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up> ...";
+const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
+  "--title",
+  "--body-file",
+  "--reviewed-blob",
+]);
+// A blob ID of a SHA-1 or a SHA-256 repository.
+const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1193,6 +1201,75 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* printLine(`plan #${issue.number} retired`);
 });
 
+/** The blob ID that `git hash-object --no-filters` gives the bytes that `export` writes for `body`. */
+const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
+  const processes = yield* PlanProcess;
+  const result = yield* processes.run(
+    "git",
+    ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
+    { input: body },
+  );
+  if (result.error?.code === "ENOENT")
+    return yield* new GitError({ message: "git is not installed or not on PATH" });
+  if (result.error)
+    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
+  if (result.status !== 0)
+    return yield* new GitError({
+      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+    });
+  const oid = result.stdout.trim();
+  if (!BLOB_ID.test(oid))
+    return yield* new GitError({ message: "git hash-object printed no blob ID" });
+  return oid;
+});
+
+/**
+ * `follow-up <n> --title <t> --body-file <f> --reviewed-blob <oid|->`: the follow-up issue of a passing review round.
+ * One read gives the acting login, every assigned actor of the plan, and its body. The issue is created only when the
+ * login is the sole assigned actor and, for a plan pass (`<oid>`, not `-`), the body has the blob ID of the reviewed
+ * export. The read and the create run through the same process runner, so both use one gh, one host, and one
+ * environment.
+ */
+const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
+  const [value, ...flags] = args;
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
+  const title = options.get("--title");
+  const bodyFile = options.get("--body-file");
+  const reviewedBlob = options.get("--reviewed-blob");
+  if (!title?.trim() || !bodyFile || reviewedBlob === undefined)
+    return yield* refuse("follow-up requires --title, --body-file, and --reviewed-blob");
+  if (reviewedBlob !== "-" && !BLOB_ID.test(reviewedBlob))
+    return yield* refuse(`invalid --reviewed-blob: ${reviewedBlob}`);
+  const { login, issue } = yield* readSnapshot(number, { acting: true });
+  const actors = issue.assignees.map((actor) => actor.login);
+  if (actors.length !== 1 || actors[0] !== login)
+    return yield* refuse(
+      `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}); no issue created`,
+    );
+  if (reviewedBlob !== "-") {
+    const current = yield* bodyBlobId(issue.body);
+    if (current !== reviewedBlob)
+      return yield* refuse(
+        `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
+      );
+  }
+  const { nameWithOwner } = yield* currentRepository();
+  const url = (yield* runGh([
+    "issue",
+    "create",
+    "--title",
+    title,
+    "--body-file",
+    bodyFile,
+    "--repo",
+    nameWithOwner,
+  ])).trim();
+  if (!/\/issues\/[1-9]\d*\/?$/.test(url))
+    return yield* new GhError({ message: "gh issue create returned an invalid issue URL" });
+  yield* printLine(url);
+});
+
 // Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
 // with it; false while that close predates the merge or the plan has none. Refuses a stuck plan and a close by
 // another closer after the merge.
@@ -1582,6 +1659,7 @@ const COMMANDS: Readonly<
   archive: archivePlan,
   retire: retirePlan,
   reopen: reopenPlan,
+  "follow-up": fileFollowUp,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>

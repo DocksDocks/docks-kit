@@ -762,40 +762,27 @@ pass.
 A filing runs only in the session that posted the passing review block of the
 round, directly after Plan pass or Code pass decides that the pass files:
 
-1. Before any post, resolve Bun as the `docks-kit` launcher does: the first of
-   `command -v bun`, `${BUN_INSTALL:-$HOME/.bun}/bin/bun`, `$HOME/.bun/bin/bun`,
-   and `$HOME/.local/bin/bun` that is an executable file, as `<bun>`, and check
-   that `<bun> --no-env-file -e 'process.exit(0)'` exits 0. When none runs,
-   post nothing and stop. Item 3 runs that `<bun>`.
-2. Run the comment check, then post the pass response with the rating of each
+1. Run the comment check, then post the pass response with the rating of each
    open finding and the line `Follow-up issue: pending`. `gh issue comment`
    prints its URL; `<c>` is the number after `#issuecomment-`.
-3. Right before the issue, run one read that returns the acting login, the plan
-   body, and the assigned actors together. `<bun>` runs it with
-   `--no-env-file`, as Startup of Ultra-yolo runs Bun, so no `.env` file
-   changes the `gh` environment, and keeps the response and the body in
-   memory, so no copy of the plan lands on disk and no other tool is needed.
-   `<host>` is the GitHub host of the plan repository, and `<oid>` is the blob
-   ID of the round's `Reviewed export:` line for a plan pass and `-` for a code
-   pass:
-   ```sh
-   <bun> --no-env-file -e 'const [host, owner, repo, n, oid] = Bun.argv.slice(1); const q = "query($owner: String!, $repo: String!, $n: Int!) { viewer { login } repository(owner: $owner, name: $repo) { issue(number: $n) { body assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } } } }"; const read = Bun.spawnSync(["gh", "api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "n=" + n, "-f", "query=" + q]); let r; try { r = JSON.parse(read.stdout.toString()); } catch {} const login = r?.data?.viewer?.login; const issue = r?.data?.repository?.issue; const actors = issue?.assignedActors; const owned = read.exitCode === 0 && !r.errors && typeof issue?.body === "string" && typeof login === "string" && login !== "" && actors?.totalCount === 1 && actors.nodes?.length === 1 && actors.nodes[0]?.login === login; const hashed = () => { const h = Bun.spawnSync(["git", "--no-replace-objects", "hash-object", "--no-filters", "--stdin"], { stdin: Buffer.from(issue.body) }); return h.exitCode === 0 && h.stdout.toString().trim() === oid; }; const ok = owned && (oid === "-" || hashed()); console.log(ok ? "final read: owner and reviewed bytes" : "final read refused"); process.exit(ok ? 0 : 1);' <host> <owner> <repo> <n> <oid>
-   ```
-   It exits 0 only when `gh api` exits 0 with one complete response without
-   `errors` that holds the body, the viewer login is not empty and is the sole
-   assigned actor, and, for a plan pass, the hash process exits 0 and the body
-   bytes, which are the bytes that `export` writes, have the blob ID `<oid>`.
-   When it exits otherwise, create nothing and stop, and leave the pending
-   response for the filing check, which stops every later reader. Otherwise,
-   in the same tool call (`&&`), with the same environment and host, create
-   the issue in the plan repository:
-   `gh issue create --repo <host>/<owner>/<repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
-   where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
-   body links the plan issue as `<owner>/<repo>#<n>` and lists each open
-   finding with its round, its locator, and its rating.
-4. In the next tool call, run the comment check and post the receipt: a
+2. Right before the issue, write its body to `<file>` and run, in the plan
+   repository:
+   `docks-kit plan follow-up <n> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
+   where `<phase>` is `plan` or `code`, `<k>` is the round of the pass, and
+   `<oid>` is the blob ID of the round's `Reviewed export:` line for a plan
+   pass and `-` for a code pass. The body links the plan issue as
+   `<owner>/<repo>#<n>` and lists each open finding with its round, its
+   locator, and its rating. The command makes one read of the acting login,
+   every assigned actor of the plan, and the plan body, and creates the issue
+   in the same process, with the same `gh`, host, and credentials, only when
+   the login is the sole assigned actor and, for a plan pass, the body bytes,
+   which are the bytes that `export` writes, have the blob ID `<oid>`. It
+   prints the issue URL and exits 0. When it exits otherwise, it prints why
+   and created nothing, or its create failed: stop, and leave the pending
+   response for the filing check, which stops every later reader.
+3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
-   `gh issue create` printed, and whose second line is `For: <c>`.
+   `follow-up` printed, and whose second line is `For: <c>`.
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
@@ -865,7 +852,7 @@ in-session final report only.
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
-The plan-review verdict of `show` and the records that Follow-up issues
+The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
 checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
 checks `docks-kit --version` before its first write and stops when it is older.
 `<n>` is an issue number, optionally
@@ -884,6 +871,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
+| `follow-up <n> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one read of the acting login, every assigned actor, and the body, then `gh issue create` in the same process, only when the login is the sole assigned actor and, unless `-`, the body has blob ID `<oid>` (Follow-up issues); otherwise exits 1 with the reason and creates nothing |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.

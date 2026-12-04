@@ -208,53 +208,84 @@ function foldWord(raw) {
   return trimEdges(raw.replace(/[`*_]+/g, ''), ...PROSE_EDGES);
 }
 
-// The text of `text` outside its code spans.
-function proseOf(text) {
-  let prose = '';
-  let last = 0;
-  for (const span of codeSpans(text)) {
-    prose += text.slice(last, span.start);
-    last = span.end;
-  }
-  return prose + text.slice(last);
-}
+// The white space and the punctuation of the emphasis rules of CommonMark.
+const SPACE = /\s/;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
 
-// The text inside emphasis that encloses all of `text`, or undefined: a run of one to three `*` or `_` at both ends whose
-// mark appears nowhere else outside code spans, so `**a**, **b**` keeps its separately emphasized items.
-function enclosingEmphasis(text) {
-  const match = /^(\*{1,3}|_{1,3})(?=\S)([\s\S]*\S)\1$/.exec(text);
-  return match && !proseOf(match[2]).includes(match[1][0]) ? match[2] : undefined;
-}
-
-// The text inside one balanced pair of parentheses or square brackets around all of `text`, outside code spans, or
-// undefined; `(a) and (b)` has no such pair.
-function enclosingBrackets(text) {
-  const open = text[0];
-  const close = open === '(' ? ')' : open === '[' ? ']' : '';
-  if (!close || text.length < 2 || text.at(-1) !== close) return undefined;
+// The wrappers of `text` outside its code spans, from one pass: `brackets` maps each `(` or `[` to the closer that
+// matches it, and `emphasis` maps the start of each `*` or `_` run that opens emphasis to the run that closes it. A run
+// opens or closes by the flanking rules of CommonMark and pairs with the nearest open run of the same mark and length,
+// so the `_` inside `cache_key` neither opens nor closes, and in `**a**, **b**` the first run closes after `a`.
+function wrapperPairs(text) {
+  const brackets = new Map();
+  const emphasis = new Map();
+  const openBrackets = { '(': [], '[': [] };
+  const openRuns = new Map();
   const spans = codeSpans(text);
-  let depth = 0;
   let span = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    while (span < spans.length && spans[span].end <= i) span += 1;
-    if (span < spans.length && spans[span].start <= i) continue;
-    if (text[i] === open) depth += 1;
-    else if (text[i] === close && (depth -= 1) === 0 && i < text.length - 1) return undefined;
+  for (let i = 0; i < text.length; ) {
+    if (span < spans.length && spans[span].start === i) {
+      i = spans[span].end;
+      span += 1;
+      continue;
+    }
+    const mark = text[i];
+    if (mark === '(' || mark === '[') openBrackets[mark].push(i);
+    else if (mark === ')' || mark === ']') {
+      const open = openBrackets[mark === ')' ? '(' : '['].pop();
+      if (open !== undefined) brackets.set(open, i);
+    } else if (mark === '*' || mark === '_') {
+      let end = i;
+      while (text[end] === mark) end += 1;
+      const before = text[i - 1] ?? ' ';
+      const after = text[end] ?? ' ';
+      const punctBefore = PUNCTUATION.test(before);
+      const punctAfter = PUNCTUATION.test(after);
+      const left = !SPACE.test(after) && (!punctAfter || SPACE.test(before) || punctBefore);
+      const right = !SPACE.test(before) && (!punctBefore || SPACE.test(after) || punctAfter);
+      const opens = mark === '*' ? left : left && (!right || punctBefore);
+      const closes = mark === '*' ? right : right && (!left || punctAfter);
+      const key = text.slice(i, end);
+      const stack = openRuns.get(key) ?? [];
+      openRuns.set(key, stack);
+      if (closes && stack.length > 0) emphasis.set(stack.pop(), { start: i, end });
+      else if (opens) stack.push(i);
+      i = end;
+      continue;
+    }
+    i += 1;
   }
-  return depth === 0 ? text.slice(1, -1).trim() : undefined;
+  return { brackets, emphasis };
 }
 
 // `text` without every emphasis and balanced bracket pair that encloses all of it, in any order and nesting, such as
-// `` __`A - B.ts:9`, `C - D.ts:10`__ ``, `` (**`src/A - B.ts:9`, `src/C - D.ts:10`**) ``, or the same list in `***`
-// around parentheses. Separately emphasized items and marks inside code spans stay; without such a wrapper, `text`
-// stays as it is.
+// `` __`A - B.ts:9`, `C - D.ts:10`__ ``, `` (**`src/A - B.ts:9`, `src/C - D.ts:10`**) ``, or
+// `` __(`src/A - B.ts:9`, src/cache_key.ts:10)__ ``: the pairs come from one pass (`wrapperPairs`), and each wrapper is
+// peeled by offset. Separately emphasized items, marks inside a word or a code span stay; without such a wrapper,
+// `text` stays as it is.
 function unwrapList(text) {
-  let inner = text.trim();
+  const { brackets, emphasis } = wrapperPairs(text);
+  let start = 0;
+  let end = text.length;
+  const trim = () => {
+    while (start < end && SPACE.test(text[start])) start += 1;
+    while (end > start && SPACE.test(text[end - 1])) end -= 1;
+  };
+  trim();
   let unwrapped = false;
-  for (let bare; (bare = enclosingEmphasis(inner) ?? enclosingBrackets(inner)) !== undefined; unwrapped = true) {
-    inner = bare;
+  for (;;) {
+    const closer = emphasis.get(start);
+    if (brackets.get(start) === end - 1) {
+      start += 1;
+      end -= 1;
+    } else if (closer?.end === end) {
+      start += closer.end - closer.start;
+      end = closer.start;
+    } else break;
+    unwrapped = true;
+    trim();
   }
-  return unwrapped ? inner : text;
+  return unwrapped ? text.slice(start, end) : text;
 }
 
 // What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded

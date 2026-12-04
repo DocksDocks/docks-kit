@@ -192,6 +192,16 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
       { file: 'src/C - D.ts', start: 10, end: 10 },
     ]);
   }
+  // A literal underscore inside an unquoted path is no emphasis mark, so the list wrapper still goes.
+  assert.deepEqual(parseLocator('__(`src/A - B.ts:9`, src/cache_key.ts:10)__'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache_key.ts', start: 10, end: 10 },
+  ]);
+  // Separately emphasized items enclose no list, and each keeps its quoted path.
+  assert.deepEqual(parseLocator('**`src/x - y.ts`**, **`src/z.ts`**'), [
+    { file: 'src/x - y.ts', start: null, end: null },
+    { file: 'src/z.ts', start: null, end: null },
+  ]);
   // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
   assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
     { file: 'src/A', start: null, end: null },

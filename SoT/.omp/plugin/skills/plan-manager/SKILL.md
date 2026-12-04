@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "a029496f60a8fe3dcb17006016317be34f40f03c79868cdd08758fa50218ceb0"
+  content_hash: "f8cfd63a8b9c382cee339a968c80e79300fe2ad43218af4289860e460a469329"
 ---
 
 # Plan Manager
