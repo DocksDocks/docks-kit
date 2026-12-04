@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "7ee9b3caa4e1955468c524b2658fe340520435631350a71ba44024d3a585bd57"
+  content_hash: "277d72852923bc880b517d5a52e99e3c184dfd7419c5bb335b1e982e537db377"
 ---
 
 # Plan Manager
@@ -48,7 +48,7 @@ of that section holds.
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
 0.26.0 or later; `docks-kit update` installs it. Only phase 6 (code review)
-needs docks-kit 0.33.9 or later, as phase 6 says. Never copy a helper into the
+needs docks-kit 0.33.10 or later, as phase 6 says. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -159,7 +159,7 @@ so no setting of the checkout, of the user, or of the system can change what
 the reviewer sees. The first block checks that git is 2.45 or later before any
 other git command. Then, in the checkout (its git directory), it finds and makes
 the review scratch directory; from there it checks that the docks-kit on `PATH`
-has `plan source-snapshot` and `plan quote-path` (docks-kit 0.33.9 or later;
+has `plan source-snapshot` and `plan quote-path` (docks-kit 0.33.10 or later;
 phase 6 needs them). In the checkout (its refs and remote) it then fetches and
 resolves the reviewed head and the base tip as full object IDs, with replacement
 objects off. The second block reads the checkout's object format and object
@@ -227,7 +227,7 @@ esac &&
       probe=$(docks-kit plan quote-path probe) && test "$probe" = probe &&
       { usage=$(docks-kit plan source-snapshot 2>&1); test "$?" = 2; } &&
       case $usage in *'usage: docks-kit plan source-snapshot <commit> <folder>'*) ;; *) false ;; esac) ||
-    { echo "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.9 or later" >&2; false; }; } &&
+    { echo "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.10 or later" >&2; false; }; } &&
   { git fetch origin <default> &&
       head=$(git rev-parse HEAD) &&
       tip=$(git rev-parse origin/<default>) &&

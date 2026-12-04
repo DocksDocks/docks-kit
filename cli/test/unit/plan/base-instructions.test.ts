@@ -1170,7 +1170,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const noHelpers = sh(fixture.repo, firstBlock, { ...fixture.env, ...missing });
       expect(noHelpers.status, "the block refuses a docks-kit without the helpers").toBe(3);
       expect(noHelpers.stderr).toContain(
-        "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.9 or later\n",
+        "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.10 or later\n",
       );
       expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
       // A failed fetch stops the first block, also when an earlier fetch left a base tip that still resolves.
