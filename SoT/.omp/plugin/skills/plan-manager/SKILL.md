@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "08209691d850710aa1b711fa17f206c0e721cdb959f0a28d2ccb72f018417f69"
+  content_hash: "7ee9b3caa4e1955468c524b2658fe340520435631350a71ba44024d3a585bd57"
 ---
 
 # Plan Manager
@@ -157,13 +157,13 @@ One rule keeps every round input fail-closed: git builds each patch, path list,
 base-instructions copy, and source snapshot in an isolated review repository,
 so no setting of the checkout, of the user, or of the system can change what
 the reviewer sees. The first block checks that git is 2.45 or later before any
-other git command, then checks that the docks-kit on `PATH` has
-`plan source-snapshot` and `plan quote-path` (docks-kit 0.33.9 or later, the
-first release with both; phase 6 needs them). Then, in the checkout (its refs,
-remote, and git directory), it finds the review scratch directory, fetches, and
-resolves the reviewed head and the base tip as full object IDs, with
-replacement objects off. The second block reads the checkout's object format
-and object folder to set up the isolated repository. From then on, the merge
+other git command. Then, in the checkout (its git directory), it finds and makes
+the review scratch directory; from there it checks that the docks-kit on `PATH`
+has `plan source-snapshot` and `plan quote-path` (docks-kit 0.33.9 or later;
+phase 6 needs them). In the checkout (its refs and remote) it then fetches and
+resolves the reviewed head and the base tip as full object IDs, with replacement
+objects off. The second block reads the checkout's object format and object
+folder to set up the isolated repository. From then on, the merge
 base, the ancestry check, and every git and `docks-kit plan` read that builds a
 review artifact run in the isolated repository, from those object IDs, so no
 `info/grafts` file, shallow file, commit-graph file, or replace ref of the
