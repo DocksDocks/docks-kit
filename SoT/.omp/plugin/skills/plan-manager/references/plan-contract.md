@@ -697,23 +697,31 @@ for a pass that ends the loop: a code pass that lands or a plan pass that
 completes. Under the one-session rule (Status, ownership, and frozen state),
 the items below make at most one issue for each loop. They never edit, close,
 or retitle an existing issue. Create it right before the pass response.
-`<phase>` is `plan` or `code`. A pass response of the phase is a comment on the
-plan issue with a line that starts with `Plan pass:` (plan) or `Landing:`
-(code); ignore every comment without such a line. Read the comments of the plan
-issue with their author and edit state:
+`<phase>` is `plan` or `code`. A pass response of the phase is a manager
+response posted as its own comment on the plan issue: its first line is
+`#### Manager response to round <k>`, and it holds a line that starts with
+`Plan pass:` (plan) or `Landing:` (code) at the first column, outside a fence
+and outside a quote. A quoted or fenced marker, as in an example, makes no pass
+response. Read the comments of the plan issue with their author, creation
+time, and edit state; `-f` passes the owner and the repository as strings, as
+in the comment check, and `-F` passes the issue number:
 
 ```sh
-gh api graphql --paginate -F owner=<owner> -F repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { author { login } lastEditedAt body } } } } }'
+gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { author { login } createdAt lastEditedAt body } } } } }'
 ```
 
-`<s>` is the first round of the review loop: round 1 when no earlier pass
-response of the phase exists, and otherwise the first round after the pass
-that the latest one answers. Every earlier pass response of the phase must
-have been posted by the current sole assignee of the plan (`author.login`) and
-be reported as never edited (`lastEditedAt` is `null`). When one has another
-author or none, or a `lastEditedAt` time, or the read fails, `<s>` is
-unresolved: create nothing, reuse nothing, stop, and report the plan for the
-user. A pass response marks the boundary only and is no review evidence. Every
+An edited comment (`lastEditedAt` is not `null`) shows only its current text,
+so its original text cannot be read. Ignore an unedited comment that is no pass
+response. `<s>` is unresolved, and the run creates nothing, reuses nothing,
+stops, and reports the plan for the user, when the read fails; when an edited
+comment was posted by the current sole assignee of the plan, or holds a line
+`#### Manager response to round <k>`; when a pass response of the phase was
+posted by another login or has no author; or when the pass responses of the
+phase with the latest `createdAt` answer different rounds. Otherwise `<s>` is
+the first round of the review loop: round 1 when no earlier pass response of
+the phase exists, and otherwise the first round after the pass that the one
+with the latest `createdAt` answers. A pass response marks the boundary only
+and is no review evidence. Every
 round of one loop has the same `<s>`, the title is exactly
 `Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
 starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
@@ -744,10 +752,12 @@ stops the run, as items 2 and 4 say.
    title is accepted, reuse it. Right before the comment, run the comment
    check on the plan issue: the acting login must be its sole assignee, and
    the follow-up issue need not be assigned. The grant check and Published
-   text still apply. When the follow-up issue already holds a comment of the
-   acting login whose first line is
+   text still apply. When the follow-up issue already holds an unedited
+   comment of the acting login (`lastEditedAt` is `null` in the query above,
+   run on the follow-up issue) whose first line is
    `Follow-up findings: #<n>, <phase> pass round <k>` and that lists exactly
-   the open findings of the current pass, add nothing.
+   the open findings of the current pass, add nothing. An edited one proves
+   nothing.
    Otherwise add a new comment that starts with that line and lists all the
    open findings of the current pass, each with its round, its locator, and
    its rating, with
