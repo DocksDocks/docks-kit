@@ -119,6 +119,6 @@ Do **not** proceed to hypothesise without a loop. Generating hypotheses against 
 ## References
 
 - Parent: `fix-workflow/SKILL.md` — Step 0 (this constraint) and Step 2 (Reproduce, which consumes the loop you build here).
-- Companion: `tdd-workflow` — the regression test you write at Step 2 (Reproduce) follows the same red-green-refactor discipline.
+- Companion: `tests` (`references/test-first.md`) — the regression test you write at Step 2 (Reproduce) follows the same red-green-refactor discipline.
 - Companion: `solid/references/depth-and-seams.md` — when "no correct seam exists" is the finding, that's an architecture signal.
 - Source attribution: framing from Matt Pocock's `diagnosing-bugs` skill (formerly `diagnose`; MIT, `https://github.com/mattpocock/skills/blob/main/skills/engineering/diagnosing-bugs/SKILL.md`). The original text of this file was adapted from the `diagnose` version pinned at `https://github.com/mattpocock/skills/blob/694fa30311e02c2639942308513555e61ee84a6f/skills/engineering/diagnose/SKILL.md`; the Redact rule, the exit check, and Minimise come from the current `diagnosing-bugs`.

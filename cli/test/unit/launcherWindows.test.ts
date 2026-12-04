@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,6 +16,8 @@ import { hostOs } from "../../src/engine-native/os";
 import { childEnv } from "../lib/goldenResources";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
+/** The copy of `bun.lock` that the launcher writes after a successful install. */
+const INSTALL_STAMP = join("node_modules", ".docks-kit-bun.lock");
 const roots: Array<string> = [];
 const WINDOWS_LAUNCHER_APPLIES = hostOs().id === "windows";
 const pwshProbe = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
@@ -44,6 +47,8 @@ function launcherFixture(options: {
   mkdirSync(distDir, { recursive: true });
   mkdirSync(join(root, "cli", "src"), { recursive: true });
   mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+  writeFileSync(join(root, "bun.lock"), "lock 1\n");
+  copyFileSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
   mkdirSync(binDir, { recursive: true });
 
   copyFileSync(join(REPO_DIR, "docks-kit.ps1"), join(root, "docks-kit.ps1"));
@@ -59,6 +64,19 @@ function launcherFixture(options: {
     'console.log(`source:${process.argv.slice(2).join(" ")}`)\n',
   );
   copyFileSync(process.execPath, join(binDir, "bun.exe"));
+  // The fake bun runs `install --frozen-lockfile` as the script `install` in the checkout, so this CommonJS file acts
+  // as the install: it logs its arguments and creates the folder that a real install creates.
+  writeFileSync(
+    join(root, "install"),
+    [
+      'const fs = require("node:fs");',
+      'if (fs.existsSync("fail-install")) process.exit(7);',
+      'fs.appendFileSync("bun-install.log", `${["install", ...process.argv.slice(2)].join(" ")}\\n`);',
+      'fs.mkdirSync("node_modules/effect", { recursive: true });',
+      'if (fs.existsSync("rewrite-lock")) fs.copyFileSync("rewrite-lock", "bun.lock");',
+      "",
+    ].join("\n"),
+  );
 
   // A leftover binary that an older checkout built in cli/dist: a copy of the
   // test interpreter, stamped as just built, so it is newer than every fixture
@@ -165,4 +183,49 @@ describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSu
       );
     },
   );
+
+  it("refreshes the dependencies with the frozen lock when the install stamp is missing or stale", () => {
+    const fixture = launcherFixture({
+      binaryName: "docks-kit-windows-x64.exe",
+      checkoutVersion: "checkout-version",
+      binary: "bun",
+    });
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    rmSync(stampPath);
+    const launch = () => {
+      const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+      return {
+        status: result.status,
+        stdout: result.stdout.trim(),
+        installed: result.stderr.includes("Installing CLI dependencies"),
+        stamp: existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null,
+      };
+    };
+    const runs = [launch(), launch()];
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 2\n");
+    runs.push(launch());
+    // A checkout restores the stamped lock during the install of another one: the run stops
+    // before the source and leaves no stamp, so the next run installs again.
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
+    writeFileSync(join(fixture.root, "rewrite-lock"), "lock 2\n");
+    runs.push(launch());
+    rmSync(join(fixture.root, "rewrite-lock"));
+    runs.push(launch());
+    // A failed install ends with the install status, runs no source, and leaves no stamp.
+    writeFileSync(join(fixture.root, "fail-install"), "");
+    writeFileSync(join(fixture.root, "bun.lock"), "lock 3\n");
+    runs.push(launch());
+
+    expect(runs).toEqual([
+      { status: 0, stdout: "source:probe", installed: true, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe", installed: false, stamp: "lock 1\n" },
+      { status: 0, stdout: "source:probe", installed: true, stamp: "lock 2\n" },
+      { status: 1, stdout: "", installed: true, stamp: null },
+      { status: 0, stdout: "source:probe", installed: true, stamp: "lock 2\n" },
+      { status: 7, stdout: "", installed: true, stamp: null },
+    ]);
+    expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
+      "install --frozen-lockfile\n".repeat(4),
+    );
+  });
 });

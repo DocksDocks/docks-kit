@@ -5,40 +5,23 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: cli/src/engine-native/index.ts
-      lines: "1-98"
-    - path: cli/src/engine.ts
-      lines: "1-90"
-    - path: cli/src/main.ts
-      lines: "1-92"
-    - path: cli/src/engine-native/exec.ts
-      lines: "1-346"
-    - path: cli/src/engine-native/jq.ts
-      lines: "1-38"
-    - path: cli/src/engine-native/parseHelp.ts
-      lines: "1-31"
-    - path: cli/src/engine-native/os/targets.ts
-      lines: "1-64"
-    - path: cli/test/unit/engine.test.ts
-      lines: "1-204"
-    - path: cli/test/golden-dryrun.ts
-      lines: "1-199"
-    - path: cli/test/golden-mutation.ts
-      lines: "1-398"
-    - path: cli/test/lib/goldenResources.ts
-      lines: "1-316"
-    - path: cli/test/lib/goldenExecution.ts
-      lines: "1-298"
-    - path: cli/test/lib/goldenSnapshot.ts
-      lines: "1-189"
-    - path: cli/test/lib/goldenCli.ts
-      lines: "1-52"
-    - path: cli/test/lib/goldenMutationCatalog.ts
-      lines: "1-58"
-    - path: cli/test/lib/goldenPlatform.ts
-      lines: "1-18"
-    - path: cli/test/lib/goldenProveRed.ts
-      lines: "1-63"
+    - cli/src/engine-native/index.ts
+    - cli/src/engine.ts
+    - cli/src/main.ts
+    - cli/src/engine-native/exec.ts
+    - cli/src/engine-native/jq.ts
+    - cli/src/engine-native/parseHelp.ts
+    - cli/src/engine-native/os/targets.ts
+    - cli/test/unit/engine.test.ts
+    - cli/test/golden-dryrun.ts
+    - cli/test/golden-mutation.ts
+    - cli/test/lib/goldenResources.ts
+    - cli/test/lib/goldenExecution.ts
+    - cli/test/lib/goldenSnapshot.ts
+    - cli/test/lib/goldenCli.ts
+    - cli/test/lib/goldenMutationCatalog.ts
+    - cli/test/lib/goldenPlatform.ts
+    - cli/test/lib/goldenProveRed.ts
   updated: "2026-12-02"
 ---
 

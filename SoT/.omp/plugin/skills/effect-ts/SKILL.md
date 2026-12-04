@@ -4,8 +4,8 @@ description: "Use when writing, reviewing, or setting up TypeScript code that us
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-30"
-  content_hash: "f162dbdcb8823d0d81d6b893080866728cea6d75616f2a80e06b0f11dc9f4414"
+  updated: "2026-12-03"
+  content_hash: "6d0b6db435b902dfd7fc0d2181211981115f0a0a7eef0b525a750ed779e71815"
 ---
 
 # Effect (TypeScript)
@@ -42,7 +42,7 @@ Effect diagnostics must fail a command that runs outside the editor. Agents and 
 | Lint rules that are not specific to Effect | `code-guardrails` |
 | A lint or type error that tempts you to add a suppression comment | `lint-no-suppressions` |
 | Slow CI jobs | `ci-speed` |
-| Tests for code that does not use Effect | `test-coverage` |
+| Tests for code that does not use Effect | `tests` |
 | A project on Effect 3 | This skill does not cover it. The route is the official `effect-v3-to-v4` skill in https://github.com/Effect-TS/skills |
 
 ## Workflow

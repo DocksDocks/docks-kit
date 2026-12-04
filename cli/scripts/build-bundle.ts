@@ -3,14 +3,23 @@
 // Builds the npm package's entry: one minified JavaScript bundle of the CLI
 // and its external source map in cli/dist. Identifiers stay unminified so a
 // stack trace keeps its names; the closing `//# debugId=` line ties a trace to
-// the map, which the release attaches instead of the package shipping it.
+// the map, which the release attaches instead of the package shipping it. The
+// map keeps the text of the cli/src sources only: the text of each dependency
+// source is left out, so the release asset holds no copy of a dependency.
 
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 /** The bundle path relative to the package root, as `bin` names it. */
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
+
+/** The comment that names the license notice of the bundled parser; Bun puts it after the shebang. */
+export const BUNDLE_BANNER =
+  "// Bundles @babel/parser (MIT); its license notice is THIRD_PARTY_NOTICES.md in this package.";
+
+/** A source map source with a `node_modules/` path segment: a dependency source. */
+export const DEPENDENCY_SOURCE = /(?:^|\/)node_modules\//;
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
@@ -31,7 +40,26 @@ const BUILD_ARGS: ReadonlyArray<string> = [
   "cli/dist",
   "--entry-naming",
   "docks-kit.js",
+  "--banner",
+  BUNDLE_BANNER,
 ];
+
+/** The parts of a source map that the build edits; the other fields are kept as they are. */
+interface SourceMapSources {
+  readonly sources: ReadonlyArray<string>;
+  sourcesContent?: Array<string | null>;
+}
+
+/** Set the `sourcesContent` entry of each dependency source to null; give the count of those sources. */
+function leaveOutDependencySources(map: SourceMapSources): number {
+  let count = 0;
+  map.sources.forEach((source, index) => {
+    if (!DEPENDENCY_SOURCE.test(source) || map.sourcesContent === undefined) return;
+    map.sourcesContent[index] = null;
+    count += 1;
+  });
+  return count;
+}
 
 /** Every `.js` or `.js.map` file under `srcDir`, relative to it with `/`. The
  * source holds none, so each one is a misplaced build output that git ignores
@@ -79,6 +107,12 @@ function main(): void {
   }
   const debugId = (bundle.trimEnd().split("\n").at(-1) ?? "").slice("//# debugId=".length);
   console.log(`[build-bundle] ${BUNDLE_PATH} and ${BUNDLE_PATH}.map, debug id ${debugId}`);
+  // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
+  const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
+  const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapSources;
+  const leftOut = leaveOutDependencySources(map);
+  writeFileSync(mapPath, JSON.stringify(map));
+  console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
 }
 
 if (import.meta.main) main();

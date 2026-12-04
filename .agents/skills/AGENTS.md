@@ -21,12 +21,12 @@ The Output Standard wins.
 Use `unslop` only for its pattern-detection lists.
 
 <constraint>
-When a kit-mechanic skill or its `references/` cites EngineNative internals, name the **module + exported/local function + semantic anchor** (e.g. `ompPlugins.ts syncPlugins, kit plugin link`) — never a raw `file:NNN` line number, which goes stale on every refactor. Keep exactly one coarse `metadata.source_files[].lines` range per skill file as the sole intentional line-number touchpoint.
+When a kit-mechanic skill or its `references/` cites EngineNative internals, name the **module + exported/local function + semantic anchor** (e.g. `ompPlugins.ts syncPlugins, kit plugin link`) — never a raw `file:NNN` line number, which goes stale on every refactor. A skill's `metadata.source_files` lists paths only, with no line range.
 </constraint>
 
 ## Owned elsewhere
 
-- The guard for `metadata.source_files[].lines`: `cli/test/unit/skillMetadata.test.ts` (probe: set one range end past the line count of its file; `bunx vitest run cli/test/unit/skillMetadata.test.ts` must fail and name it; revert).
+- The guards for skill citations: `cli/test/unit/skillMetadata.test.ts` for `metadata.source_files`, and `checkDurableAnchors` of `cli/scripts/pluginContent/references.ts` for a live `path:NN` anchor in a project skill or a file of its `references/`, and for a symbolic link in a skill folder (probe: replace one `metadata.source_files` entry `<path>` with `{ path: <path>, lines: "1-2" }`; `node_modules/.bin/vitest run --project unit cli/test/unit/skillMetadata.test.ts` must fail and name the skill; revert).
 - The `review-benchmark` suite: the vitest project `review-benchmark` in `vitest.config.ts` (Linux only: `keys.mjs` needs GNU tar, and one test needs the util-linux `script`), with tests in `.agents/skills/review-benchmark/tests/`.
 - The `unslop` pin: `skills-lock.json`.
 - The EngineNative rules that the kit-mechanic skills document: `cli/AGENTS.md`.
@@ -36,4 +36,4 @@ trust the stated purpose and re-locate it (grep the symbol) before acting.
 
 <!-- machine-readable drift aid — `audit` reads `sources:` to scope its content check -->
 ## tree (metadata)
-- sources: `.agents/skills/*/SKILL.md`, `skills-lock.json`, `.agents/skills/unslop/LICENSE`, `cli/test/unit/skillMetadata.test.ts`
+- sources: `.agents/skills/*/SKILL.md`, `skills-lock.json`, `.agents/skills/unslop/LICENSE`, `cli/test/unit/skillMetadata.test.ts`, `cli/scripts/pluginContent/references.ts`

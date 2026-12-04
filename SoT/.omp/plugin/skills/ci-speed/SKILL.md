@@ -1,11 +1,11 @@
 ---
 name: ci-speed
-description: "Use when CI or test runs are slow or costly, or a pull request needs its manual full CI gate before merge: queue time, routine runs, slow checkout or installs, cache misses, slow lint, type-check, or test jobs, sharding, affected-only feedback, pre-push hooks, or Checklane, Blacksmith, or other runners with a GitHub-hosted fallback. Measures queue, setup, and work. Not for writing tests (use test-coverage or tdd-workflow), lint rules (use code-guardrails), or CVEs (use dep-vuln-workflow)."
+description: "Use when CI or test runs are slow or costly, or a pull request needs its manual full CI gate before merge: queue time, routine runs, slow checkout or installs, cache misses, slow lint, type-check, or test jobs, sharding, affected-only feedback, pre-push hooks, or Checklane, Blacksmith, or other runners with a GitHub-hosted fallback. Measures queue, setup, and work. Not for writing tests (use tests), lint rules (use code-guardrails), or CVEs (use dep-vuln-workflow)."
 user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "b1b1884db976634fb8e4733295553e9d30efe7cc0620fdf282d1ce4d32e2d25b"
+  content_hash: "9ec0c89bf17628c4e1a7cba7ddb2ba08f8d927e1597a436afc8a75713d90696c"
 ---
 
 # CI Speed
@@ -46,7 +46,7 @@ Speed and cost move separately, so report both for each change. A tool swap or a
 
 | Task | Use instead |
 |---|---|
-| Write tests or add coverage | `test-coverage`, `tdd-workflow` |
+| Write tests or add coverage | `tests` |
 | Design lint rules and strictness | `code-guardrails` |
 | Suppression comments and the suppression hook | `lint-no-suppressions` |
 | Security advisories for dependencies | `dep-vuln-workflow` |
