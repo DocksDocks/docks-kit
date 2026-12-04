@@ -396,12 +396,21 @@ export const checkoutState = Effect.fn("plan.checkoutState")(function* (
 const SNAPSHOT_BATCH_BYTES = 64 * 1024 * 1024;
 // The largest blob that a run of its own returns within the output limit of a child process (MAX_OUTPUT_MIB): that
 // limit less room for the header line `<oid> blob <size>` and the line break after the bytes. A larger blob stops the
-// snapshot. `PLAN_CLI_SNAPSHOT_BLOB_LIMIT` (a test hook) sets a smaller limit in bytes.
+// snapshot.
 const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
-const snapshotBlobLimit = (): number => {
-  const hook = process.env["PLAN_CLI_SNAPSHOT_BLOB_LIMIT"];
-  return hook !== undefined && /^\d+$/.test(hook) ? Number(hook) : SNAPSHOT_BLOB_BYTES;
-};
+
+/**
+ * Test-only inputs of `writeSnapshot`, which the tests pass in-process; the `source-snapshot` command passes none, and
+ * no environment variable reaches them. `git` gives the folder and the environment of every git call. `blobLimit`
+ * and `batchBytes` can only lower SNAPSHOT_BLOB_BYTES and SNAPSHOT_BATCH_BYTES. `extraFile` writes one empty file
+ * that the listing does not hold, as a volume that merges two names gives one name that the commit does not hold.
+ */
+export interface SnapshotTestInputs {
+  readonly git?: ProcessOptions;
+  readonly blobLimit?: number;
+  readonly batchBytes?: number;
+  readonly extraFile?: string;
+}
 
 /** The kind that the snapshot manifest names for each tree entry mode. */
 const SNAPSHOT_KINDS: Readonly<Record<string, string>> = {
@@ -460,16 +469,14 @@ const snapshotFailure = (message: string): Effect.Effect<2> =>
  * Whether the repository is a partial clone: `extensions.partialClone` is set, or a `remote.<name>.promisor` reads
  * true. A missing object of such a clone is fetched on demand, so a snapshot of it is refused. 2: git failed.
  */
-const partialClone = Effect.fn("plan.partialClone")(function* () {
-  const extension = yield* runGit(["config", "--get", "extensions.partialClone"]);
+const partialClone = Effect.fn("plan.partialClone")(function* (git: ProcessOptions) {
+  const extension = yield* runGit(["config", "--get", "extensions.partialClone"], git);
   if (extension.ok) return true;
   if (extension.result.status !== 1) return 2 as const;
-  const promisors = yield* runGit([
-    "config",
-    "--type=bool",
-    "--get-regexp",
-    String.raw`^remote\..*\.promisor$`,
-  ]);
+  const promisors = yield* runGit(
+    ["config", "--type=bool", "--get-regexp", String.raw`^remote\..*\.promisor$`],
+    git,
+  );
   if (!promisors.ok && promisors.result.status !== 1) return 2 as const;
   return promisors.result.stdout.split("\n").some((line) => line.endsWith(" true"));
 });
@@ -478,8 +485,12 @@ const partialClone = Effect.fn("plan.partialClone")(function* () {
  * The contents of the blobs `oids` from one `git cat-file --batch` run, by object id, or 2 when git fails or a blob is
  * missing. The output is `<oid> blob <size>`, a line break, the bytes, and a line break for each blob.
  */
-const batchBlobs = Effect.fn("plan.batchBlobs")(function* (oids: ReadonlyArray<string>) {
+const batchBlobs = Effect.fn("plan.batchBlobs")(function* (
+  oids: ReadonlyArray<string>,
+  git: ProcessOptions,
+) {
   const read = yield* runGit(["cat-file", "--batch"], {
+    ...git,
     input: oids.map((oid) => `${oid}\n`).join(""),
   });
   if (!read.ok) return 2 as const;
@@ -516,27 +527,28 @@ const unsafeDestination = (tree: string, file: string): string | undefined => {
 
 /**
  * Write the snapshot of the tree of `commit` in the new folder `folder` (a byte string), as `source-snapshot` says.
- * Every check that needs no write runs before the first write.
+ * Every check that needs no write runs before the first write. `inputs` is for tests only (SnapshotTestInputs).
  */
-const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string, folder: string) {
-  const partial = yield* partialClone();
+export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
+  commit: string,
+  folder: string,
+  inputs: SnapshotTestInputs = {},
+) {
+  const git = inputs.git ?? {};
+  const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
+  const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
+  const partial = yield* partialClone(git);
   if (partial === 2) return 2 as const;
   if (partial)
     return yield* snapshotFailure(
       "this repository is a partial clone, which fetches missing objects on demand; use a full clone",
     );
-  const listed = yield* runGit([
-    "ls-tree",
-    "-r",
-    "-z",
-    "-l",
-    "--full-tree",
-    "--end-of-options",
-    commit,
-  ]);
+  const listed = yield* runGit(
+    ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit],
+    git,
+  );
   if (!listed.ok) return 2 as const;
   const tree = `${folder}/tree`;
-  const blobLimit = snapshotBlobLimit();
   const entries: Array<SnapshotEntry> = [];
   // A record is `<mode> <type> <object id> <size><tab><path>`; the size of a gitlink is `-`.
   for (const record of listed.result.stdout.split("\0")) {
@@ -574,7 +586,7 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
   let batchBytes = 0;
   for (const [oid, size] of sizes) {
     const last = batches.at(-1);
-    if (last !== undefined && batchBytes + size <= SNAPSHOT_BATCH_BYTES) {
+    if (last !== undefined && batchBytes + size <= batchLimit) {
       last.push(oid);
       batchBytes += size;
     } else {
@@ -590,16 +602,14 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
   yield* files.makeDirectory(bytesOf(tree));
   for (const name of [...folders].sort()) yield* files.makeDirectory(bytesOf(`${tree}/${name}`));
   for (const batch of batches) {
-    const blobs = yield* batchBlobs(batch);
+    const blobs = yield* batchBlobs(batch, git);
     if (blobs === 2) return 2 as const;
     for (const [oid, content] of blobs)
       for (const file of pathsByOid.get(oid) ?? [])
         yield* files.writeNewBytes(bytesOf(`${tree}/${file}`), bytesOf(content), 0o444);
   }
-  // `PLAN_CLI_SNAPSHOT_EXTRA_FILE` (a test hook) writes one file that the listing does not hold, as a volume that
-  // merges two names gives one name that the commit does not hold.
-  const extraFile = process.env["PLAN_CLI_SNAPSHOT_EXTRA_FILE"];
-  if (extraFile) yield* files.writeNewBytes(bytesOf(`${tree}/${extraFile}`), bytesOf(""), 0o444);
+  if (inputs.extraFile !== undefined)
+    yield* files.writeNewBytes(bytesOf(`${tree}/${inputs.extraFile}`), bytesOf(""), 0o444);
   // The written tree must hold exactly the folders and files of the listing, by their stored names, so a volume that
   // folds case or normalizes names cannot merge two committed paths into one.
   const expected = new Set([

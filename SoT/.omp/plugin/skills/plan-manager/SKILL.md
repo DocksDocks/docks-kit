@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "670615f1619213592bcbcd4beaa3891b87557e98410a15882262d76415edf521"
+  content_hash: "432b5040ba4a370e89e5342ef120c375b2b8b8093a30649dbfc2ada6f807c4cf"
 ---
 
 # Plan Manager
@@ -154,25 +154,47 @@ the delta diff with it.
 
 Each rule below fails closed: a local git setting can make a round input miss
 a committed change, so every block turns each such setting off. Every git read
-that builds the round runs with `GIT_NO_REPLACE_OBJECTS=1` and
-`GIT_NO_LAZY_FETCH=1`, so a local `refs/replace/` entry cannot change a commit,
-a tree, or a blob, and a missing object is an error, not a fetch; each block
-exports both, and the `docks-kit plan` helpers set both on their own. Every
+that builds the round runs with `GIT_NO_REPLACE_OBJECTS=1`,
+`GIT_NO_LAZY_FETCH=1`, and `GIT_ATTR_NOSYSTEM=1`, so a local `refs/replace/`
+entry cannot change a commit, a tree, or a blob, a missing object is an error,
+not a fetch, and the system attributes file plays no part; each block exports
+all three, and the `docks-kit plan` helpers set the first two on their own. Every
 patch runs `git diff --binary --no-ext-diff --no-textconv --no-relative
 --no-color --ignore-submodules=none --submodule=short`, and every path list
 runs `git diff --name-only --no-renames -z --no-relative
 --ignore-submodules=none`, so no external diff driver, text conversion,
 relative setting, submodule ignore setting, or submodule format
 (`diff.submodule`) can drop or shorten a committed change: a moved gitlink
-shows as `Subproject commit <full id>` lines. A partial clone cannot run a
-round,
-because it fetches missing objects on demand: run this check first, and when it
-fails, stop and build no input:
+shows as `Subproject commit <full id>` lines. Git attributes decide whether a
+patch shows a file as text or as binary, so only the committed
+`.gitattributes` files of the reviewed head may apply; they are part of the
+reviewed head. Run this check first. It stops the round, and you build no
+input, when the checkout is a partial clone, which fetches missing objects on
+demand; when `core.attributesFile` is set in any scope, or the default global
+attributes file (`$XDG_CONFIG_HOME/git/attributes`, else
+`~/.config/git/attributes`) is not empty; when the repository's
+`info/attributes` file is not empty; or when a `.gitattributes` file of the
+working tree differs from the head or is not tracked. No other rule of a round
+checks that the checkout is clean, so this check covers the attribute files:
 
 ```bash
-if git config --get extensions.partialClone > /dev/null ||
+if ! attributes=$(git rev-parse --git-path info/attributes) ||
+  ! changed=$(git status --porcelain --untracked-files=all --ignored -- ':(glob)**/.gitattributes'); then
+  echo "code review: git cannot read the attribute sources" >&2
+  false
+elif git config --get extensions.partialClone > /dev/null ||
   git config --type=bool --get-regexp '^remote\..*\.promisor$' | grep -q ' true$'; then
   echo "code review: this checkout is a partial clone; a round needs a full clone" >&2
+  false
+elif git config --get core.attributesFile > /dev/null ||
+  [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/git/attributes" ]; then
+  echo "code review: a global git attributes file applies; it can change the review patch" >&2
+  false
+elif [ -s "$attributes" ]; then
+  echo "code review: $attributes is not empty; it can change the review patch" >&2
+  false
+elif [ -n "$changed" ]; then
+  echo "code review: a .gitattributes file differs from the head; commit or restore it" >&2
   false
 fi
 ```
@@ -180,7 +202,7 @@ fi
 Then build the full diff:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
@@ -228,7 +250,7 @@ normalizes names fails the snapshot. The last write is the folder's
 dispatch the round:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
 src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX")/snapshot &&
   docks-kit plan source-snapshot "$head" "$src" ||
   { echo "source snapshot: a check, a read, or a write failed; ${src:-the folder} has no MANIFEST" >&2; false; }
@@ -268,7 +290,7 @@ folder without `MANIFEST`, which Teardown's worktree removal clears, so name
 the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
@@ -311,7 +333,7 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ATTR_NOSYSTEM=1
 review_patch() {
   git diff --binary --no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none \
     --submodule=short "$@"

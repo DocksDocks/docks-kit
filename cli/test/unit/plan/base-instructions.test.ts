@@ -21,7 +21,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { Effect, FileSystem, Layer } from "effect";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { type SnapshotTestInputs, writeSnapshot } from "../../../src/plan/checkout";
+import { PlanFiles, PlanProcess } from "../../../src/plan/services";
 
 import {
   PATHS_ARE_BYTES,
@@ -504,6 +508,52 @@ function buildPatches(
   return { result, focus: read("<lens>"), delta: read("delta") };
 }
 
+// Runs the plan-manager full-diff block of `repo`, with the branch `trunk` at the base as the default branch and the
+// repository itself as `origin`, and returns the full patch.
+function buildFullPatch({ repo, base, env }: Repo): {
+  readonly result: SpawnSyncReturns<string>;
+  readonly patch: string;
+} {
+  git(repo, "branch", "-f", "trunk", base);
+  git(repo, "remote", "add", "origin", repo);
+  const block = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
+    "<default>",
+    "trunk",
+  );
+  const result = sh(repo, block, env);
+  const file = join(repo, ".git", "docks-review", "code-review-<n>-round-<k>.diff");
+  return { result, patch: existsSync(file) ? readFileSync(file, "utf8") : "" };
+}
+
+// Runs `writeSnapshot` in this process with the test-only inputs `inputs` and git in `repo`, and returns its status
+// and what it printed on stderr.
+function snapshotInProcess(
+  repo: string,
+  folder: string,
+  inputs: SnapshotTestInputs,
+): { readonly status: number; readonly stderr: string } {
+  const printed: Array<string> = [];
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    printed.push(String(chunk));
+    return true;
+  });
+  try {
+    const status = Effect.runSync(
+      writeSnapshot("HEAD", folder, { ...inputs, git: { cwd: repo, env: GIT_ENV } }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            PlanProcess.layer,
+            PlanFiles.layer.pipe(Layer.provide(FileSystem.layerNoop({}))),
+          ),
+        ),
+      ),
+    );
+    return { status, stderr: printed.join("") };
+  } finally {
+    stderr.mockRestore();
+  }
+}
+
 // Runs the plan-manager source snapshot block of `repo` at its HEAD and returns the folder that it made.
 function buildSnapshot({ root, repo, env }: Repo): {
   readonly result: SpawnSyncReturns<string>;
@@ -637,6 +687,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         expect(patch).toContain("+export const b = 1;\n");
         expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
       }
+      const full = buildFullPatch(fixture);
+      expect(full.result.status, full.result.stderr).toBe(0);
+      expect(full.patch).toContain("+export const b = 1;\n");
+      expect(full.patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       const tree = join(snapshot.folder, "tree");
@@ -709,31 +763,49 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         );
         expect(existsSync(join(folder, "MANIFEST")), `${failure.name}: no MANIFEST`).toBe(false);
       }
-      // Each refusal of the partial-clone check and of the snapshot helper, in a repository with one 10-byte file. A
-      // refusal before the first write leaves no snapshot folder; the tree check leaves one without MANIFEST.
+      // Each refusal of the round's check block and of the snapshot helper, in a repository with a 10-byte and a 2-byte
+      // file. A refusal before the first write leaves no snapshot folder; the tree check leaves one without MANIFEST.
       const { root, repo, env } = newRepo();
       put(repo, "big.txt", "0123456789");
+      put(repo, "small.txt", "ab");
       git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "one file");
-      const snapshot = (name: string, commit = "HEAD", hooks: Env = {}) => {
+      git(repo, "commit", "-q", "-m", "two files");
+      const snapshot = (name: string, commit = "HEAD") => {
         const folder = join(root, name);
-        const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, {
-          ...env,
-          ...hooks,
-        });
+        const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, env);
         return { folder, result };
       };
+      // The check block runs with a global attributes folder of the fixture, so the caller's own files play no part.
       const check = skillSnippet("plan-manager", "extensions.partialClone");
-      expect(sh(repo, check, env).status, "a full clone passes the check").toBe(0);
+      const checkEnv = { ...env, XDG_CONFIG_HOME: join(root, "xdg") };
+      const refused = (reason: string, pattern: RegExp): void => {
+        const run = sh(repo, check, checkEnv);
+        expect(run.status, `the check refuses ${reason}`).not.toBe(0);
+        expect(run.stderr, reason).toMatch(pattern);
+      };
+      expect(sh(repo, check, checkEnv).status, "a full clone passes the check").toBe(0);
       git(repo, "config", "remote.origin.promisor", "true");
-      const checked = sh(repo, check, env);
-      expect(checked.status, "the check refuses a promisor remote").not.toBe(0);
-      expect(checked.stderr).toMatch(/this checkout is a partial clone/);
+      refused("a promisor remote", /this checkout is a partial clone/);
       const promisor = snapshot("promisor");
       expect(promisor.result.status, promisor.result.stderr).toBe(2);
       expect(promisor.result.stderr).toMatch(/source-snapshot: this repository is a partial clone/);
       expect(existsSync(promisor.folder)).toBe(false);
       git(repo, "config", "--unset", "remote.origin.promisor");
+      const infoAttributes = join(repo, ".git", "info", "attributes");
+      mkdirSync(dirname(infoAttributes), { recursive: true });
+      writeFileSync(infoAttributes, "*.mjs binary\n");
+      refused(
+        "a local info/attributes",
+        /info\/attributes is not empty; it can change the review patch/,
+      );
+      writeFileSync(infoAttributes, "");
+      git(repo, "config", "core.attributesFile", join(root, "attributes"));
+      refused("core.attributesFile", /a global git attributes file applies/);
+      git(repo, "config", "--unset", "core.attributesFile");
+      put(repo, ".gitattributes", "*.txt binary\n");
+      refused("an untracked .gitattributes", /a \.gitattributes file differs from the head/);
+      rmSync(join(repo, ".gitattributes"));
+      expect(sh(repo, check, checkEnv).status, "the check passes again").toBe(0);
       const blob = git(repo, "rev-parse", "HEAD:big.txt").trim();
       const unsafeTree = spawnSync("git", ["mktree"], {
         cwd: repo,
@@ -753,21 +825,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(unsafe.result.status, unsafe.result.stderr).toBe(2);
       expect(unsafe.result.stderr).toMatch(/the tree path \.\. has an empty, `\.`, or `\.\.` part/);
       expect(existsSync(unsafe.folder)).toBe(false);
-      const oversized = snapshot("oversized", "HEAD", { PLAN_CLI_SNAPSHOT_BLOB_LIMIT: "9" });
-      expect(oversized.result.status, oversized.result.stderr).toBe(2);
-      expect(oversized.result.stderr).toMatch(
-        /the blob of big\.txt has 10 bytes, more than the 9 bytes/,
-      );
-      expect(existsSync(oversized.folder)).toBe(false);
-      const merged = snapshot("merged", "HEAD", { PLAN_CLI_SNAPSHOT_EXTRA_FILE: "extra" });
-      expect(merged.result.status, merged.result.stderr).toBe(2);
-      expect(merged.result.stderr).toMatch(
-        /the written tree does not match the commit; it holds extra/,
-      );
-      expect(existsSync(join(merged.folder, "MANIFEST"))).toBe(false);
+      // The blob limit, the batch size, and a merged name reach the helper only through test-only inputs in this
+      // process; no environment variable reaches them.
+      const oversized = snapshotInProcess(repo, join(root, "oversized"), { blobLimit: 9 });
+      expect(oversized.status, oversized.stderr).toBe(2);
+      expect(oversized.stderr).toMatch(/the blob of big\.txt has 10 bytes, more than the 9 bytes/);
+      expect(existsSync(join(root, "oversized"))).toBe(false);
+      const merged = snapshotInProcess(repo, join(root, "merged"), { extraFile: "extra" });
+      expect(merged.status, merged.stderr).toBe(2);
+      expect(merged.stderr).toMatch(/the written tree does not match the commit; it holds extra/);
+      expect(existsSync(join(root, "merged", "MANIFEST"))).toBe(false);
+      // A blob above the batch size gets a batch of its own and is written byte for byte.
+      const batched = snapshotInProcess(repo, join(root, "batched"), { batchBytes: 4 });
+      expect(batched.status, batched.stderr).toBe(0);
+      expect(readFileSync(join(root, "batched", "tree", "big.txt"), "utf8")).toBe("0123456789");
+      expect(readFileSync(join(root, "batched", "tree", "small.txt"), "utf8")).toBe("ab");
       const plain = snapshot("plain");
       expect(plain.result.status, plain.result.stderr).toBe(0);
-      expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe("100644 file big.txt\n");
+      expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe(
+        "100644 file big.txt\n100644 file small.txt\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
