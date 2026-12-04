@@ -7,8 +7,9 @@
 - ci-speed: a required gate may run only the tasks that Nx or Turborepo
   selects by task inputs, when every full-run trigger is a global input; each
   push to the default branch runs the full suite (a merge queue adds a run,
-  never replaces it), and a release needs that push run to pass. A tooling
-  scan of each phase comes before any tuning.
+  never replaces it), a required check keeps CI-skip directives out of the
+  commit messages that land, and a release needs that push run to pass. A
+  tooling scan of each phase comes before any tuning.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
