@@ -1,6 +1,6 @@
 # Test speed and proof
 
-Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test: in an affected-only required gate, the unfiltered push run of the dedicated full-suite workflow runs every test that exists, and the ready review keeps each required suite. Find the slow phase before you change a setting.
+Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test: in an affected-only required gate, each unfiltered push run of the dedicated full-suite workflow runs every test that exists in the tree that it tests, and the ready review keeps each required suite. Find the slow phase before you change a setting.
 
 The runners and settings here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
 
@@ -139,7 +139,7 @@ Warning: the default pytest-split algorithm breaks with order-randomizing plugin
 
 ## Proof checklist
 
-Run these checks on the same commit before and after a test-speed change. For an affected-only gate, run checks 1 to 3 (the test file list, the counts, and the repeated runs) on the unfiltered push run of the dedicated full-suite workflow: the full runs of its rule catch each failure that a test of the full suite detects, and a passing full run does not prove that the selection was complete. Run checks 4 and 5 (the required check and the times) on the affected gate itself:
+Run these checks on the same commit before and after a test-speed change. For an affected-only gate, run checks 1 to 3 (the test file list, the counts, and the repeated runs) on two unfiltered push runs of the dedicated full-suite workflow: a baseline run of the commit before the speed change and a candidate run of a commit that adds only the speed change, so that the test and application sources of the two commits are identical (`git diff --stat <baseline> <candidate>` lists only the speed-change files). A re-run keeps the SHA of its run, so it measures the old setting again. Each full run detects failures only in the tree that it tests, and a passing full run does not prove that the selection was complete. Run checks 4 and 5 (the required check and the times) on the affected gate itself:
 
 1. The test file list is the same. Save the output of `vitest list --filesOnly`, `jest --listTests`, or `playwright test --list` before and after. Check that neither file is empty. Then `diff` the two files. For shards, combine the lists of all shards or read the merged report.
 2. The passed, skipped, and todo counts are the same.

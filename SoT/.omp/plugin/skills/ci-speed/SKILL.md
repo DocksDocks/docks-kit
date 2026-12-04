@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "5efe2d1ede845b4e79e1ebd63a6f0bc97c679371dc36132379823996f8f4993b"
+  content_hash: "9ac96fbcad4d68a1e3a02786754f3d0b09b7f591e085916abd78d6926ca37c63"
 ---
 
 # CI Speed
@@ -109,7 +109,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 | Browser tests | Shard by file. Install only the browsers that the suite uses. | Same test count over all shards | [references/tests.md](references/tests.md) |
 | Slow feedback before the request | Affected-only tests locally: `vitest run --changed origin/main` for a branch, `vitest run --since-last-run` for repeated edits. The gate stays unfiltered unless the affected-only gate rule holds. | A planted change in each area selects its suite; the gate test count is unchanged | [references/affected-and-hooks.md](references/affected-and-hooks.md#changed-file-test-modes) |
 | Full suite grows with every area of a monorepo | An affected-only required gate, only when its rule holds; without project boundaries, split the repository first | Planted changes select each area's suite and every dependent area; a change to each full-run trigger selects every target | [references/affected-and-hooks.md](references/affected-and-hooks.md#affected-only-required-gate) |
-| Slow agent feedback loop | Pre-push hook for format, lint, and type check on changed files | Hook time; the full gate, or under the affected-only rule the unfiltered push run of the full-suite workflow, still runs every check | [references/affected-and-hooks.md](references/affected-and-hooks.md#pre-push-hooks) |
+| Slow agent feedback loop | Pre-push hook for format, lint, and type check on changed files | Hook time; the full gate, or under the affected-only rule each unfiltered push run of the full-suite workflow, runs every check again on the tree that it tests | [references/affected-and-hooks.md](references/affected-and-hooks.md#pre-push-hooks) |
 | Docker builds | Order layers by change rate. Cache layers per image. | Build step falls; CI tests the image that it publishes | [references/github-actions.md](references/github-actions.md#caching), [references/blacksmith.md](references/blacksmith.md) |
 
 ## Runner choice
