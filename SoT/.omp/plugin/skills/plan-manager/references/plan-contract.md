@@ -670,7 +670,7 @@ pass response:
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 needs docks-kit 0.33.0 or later. Only code review, phase 6 of the
-`plan-manager` skill, needs docks-kit 0.33.10 or later, the first release with
+`plan-manager` skill, needs docks-kit 0.33.11 or later, the first release with
 `source-snapshot`, `quote-path`, and `export --out`; phase 6 stops before it
 builds inputs when the docks-kit on `PATH` lacks one of them. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.

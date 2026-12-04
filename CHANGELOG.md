@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-04 - docks-kit 0.33.10: plan edit advice reads the claimed owner, and code rounds name their head
+## 2026-12-04 - docks-kit 0.33.11: plan edit advice reads the claimed owner, and code rounds name their head
 
 ### Fixed
 
@@ -23,11 +23,22 @@
   their inputs in an isolated review repository that reads no
   `.gitattributes`, in a private folder for each dispatch, and stop on a patch
   that is not UTF-8 or holds a NUL byte. A repair that changes a binary file
-  gets no delta round. Code review needs docks-kit 0.33.10 or later.
+  gets no delta round. Code review needs docks-kit 0.33.11 or later.
   New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
   for the manifests, and new `docks-kit plan export <n> --out <file>` writes
   the plan body only to a new file. The plan helpers ignore local replacement
   objects (`refs/replace/`).
+
+## 2026-12-04 - docks-kit 0.33.10: skills cite source files by path, never by line number
+
+### Changed
+
+- `skill-maintenance`: the drift table finds a line-number citation; cite the
+  path and a named anchor instead. `metadata.source_files` lists paths only.
+- `write-skill` and `skill-agent-pipeline`: a line range in
+  `metadata.source_files` is an authoring trap. Each anchor self-check finds a
+  path with or without an extension, every anchor of a line, and a path that
+  resolves from the folder of the checked file.
 
 ## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
 

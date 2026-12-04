@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "730e7aae0b4ed7e9e8a6ff38fe1c2b1367ec4c3b9aa5614fae710347e660be12"
+  content_hash: "305f4b0dbc758e45068817e3fbe6c09e965f19c2503c82173955e7fe092ffc27"
 ---
 
 # Plan Manager
@@ -48,7 +48,7 @@ of that section holds.
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
 0.26.0 or later; `docks-kit update` installs it. Only phase 6 (code review)
-needs docks-kit 0.33.10 or later, as phase 6 says. Never copy a helper into the
+needs docks-kit 0.33.11 or later, as phase 6 says. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -162,7 +162,7 @@ documentation of each variable, the checks of the first block, the commands
 that write the snapshot and the base-instructions copies, and the patch rules.
 The first block checks that git is 2.45 or later and that the docks-kit on
 `PATH` has `plan source-snapshot`, `plan quote-path`, and `plan export --out`
-(docks-kit 0.33.10 or later). It fetches the default branch by its full ref
+(docks-kit 0.33.11 or later). It fetches the default branch by its full ref
 name, takes the base tip from the output of that fetch, never from a tracking
 ref such as `origin/<default>`, and resolves the reviewed head, as full object
 IDs. The second block makes the private folder `$run` of this dispatch attempt
@@ -196,7 +196,7 @@ esac &&
       { out=$(docks-kit plan export probe --out probe 2>&1); case $out in *'invalid plan issue: probe'*) ;; *) false ;; esac; } &&
       { usage=$(docks-kit plan source-snapshot 2>&1); test "$?" = 2; } &&
       case $usage in *'usage: docks-kit plan source-snapshot <commit> <folder>'*) ;; *) false ;; esac) ||
-    { echo "code review: this docks-kit has no plan source-snapshot, quote-path, or export --out; install docks-kit 0.33.10 or later" >&2; false; }; } &&
+    { echo "code review: this docks-kit has no plan source-snapshot, quote-path, or export --out; install docks-kit 0.33.11 or later" >&2; false; }; } &&
   { fetched=$(git fetch --porcelain origin "refs/heads/<default>") &&
       tip=$(printf '%s\n' "$fetched" | awk '$4 == "FETCH_HEAD" { print $3 }') &&
       tip=$(git rev-parse --verify --end-of-options "$tip^{commit}") &&
