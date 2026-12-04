@@ -442,7 +442,9 @@ builds every patch, path list, base-instructions copy, and source snapshot in
 an isolated review repository, a new bare repository that reads the objects of
 the checkout through `objects/info/alternates`, with an empty environment that
 turns off system, user, and repository settings, attribute files, replacement
-objects, and lazy fetches, as the `plan-manager` skill (phase 6) says. So no
+objects, and lazy fetches, as the `plan-manager` skill (phase 6) says. Each
+git command and `docks-kit plan` helper of the round runs in a private empty
+folder, so no `.env` file of the checkout reaches it. So no
 local git setting, attribute file, or working-tree file can change a round
 input; only the committed `.gitattributes` files of the reviewed head apply,
 because they are part of the reviewed head. A git older than 2.45 or a missing

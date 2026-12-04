@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "40535296701aca9408f1bb10bc4637a88e43596838e34224278c70ecf1da5397"
+  content_hash: "338cec022951728dec02b1ab0e0ebeede8b534eefc76f257bce073983cebabae"
 ---
 
 # Plan Manager
@@ -158,14 +158,15 @@ so no setting of the checkout, of the user, or of the system can change what
 the reviewer sees. The first block resolves the reviewed head, the base tip,
 and the merge base in the checkout, as full object IDs, with replacement
 objects off. The second block checks that git is 2.45 or later, then makes a
-new bare repository in the review scratch directory whose
-`objects/info/alternates` names the object folder of the checkout. That
-repository reads the same objects, and it has no refs, hooks,
-`info/attributes`, working tree, or settings beyond those of `git init`. Its
-function `in_review_repo` runs a command with an empty environment (`env -i`)
-that holds only `PATH` and these variables; the git 2.53 documentation
-(git(1), git-config(1), gitattributes(5)) describes each one, and git's release
-notes name the release that added it:
+new bare repository in the review scratch directory, with the object format of
+the checkout, whose `objects/info/alternates` names the object folder of the
+checkout (`git rev-parse --git-path objects`). That repository reads the same
+objects, and it has no refs, hooks, `info/attributes`, working tree, or
+settings beyond those of `git init`. Its function `in_review_repo` runs a
+command in a private empty folder, with absolute paths, and with an empty
+environment (`env -i`) that holds only `PATH` and these variables; the git
+2.53 documentation (git(1), git-config(1), gitattributes(5)) describes each
+one, and git's release notes name the release that added it:
 
 | Variable | Effect | Added in |
 |---|---|---|
@@ -183,18 +184,23 @@ notes name the release that added it:
 diff driver, `binary` setting, `attr.tree`, attribute file, or working-tree
 `.gitattributes` of the checkout applies; the committed `.gitattributes`
 files of the reviewed head do apply, because they are part of the reviewed
-head. A partial clone needs no refusal of its own: the isolated repository
-has no promisor remote and lazy fetches are off, so a missing object stops the
-round with a git error. Every patch also runs `git diff --binary --no-ext-diff
---no-textconv --no-relative --no-color --ignore-submodules=none
---submodule=short`, and every path list runs `git diff --name-only
---no-renames -z --no-relative --ignore-submodules=none`, so a moved gitlink
-shows as `Subproject commit <full id>` lines. Run the blocks below in one
-shell, in order, and when one fails, stop and build no further input:
+head. Every `docks-kit plan` helper of a round (`base-blob`,
+`source-snapshot`, `quote-path`) also runs through `in_review_repo`. Bun reads
+the `.env` files of the folder that it starts in, so the private empty folder
+keeps a `.env` file of the checkout away from the helpers and from the git
+commands that they run. A partial clone needs no refusal of its own: the
+isolated repository has no promisor remote and lazy fetches are off, so a
+missing object stops the round with a git error. Every patch also runs
+`git diff --binary --no-ext-diff --no-textconv --no-relative --no-color
+--ignore-submodules=none --submodule=short`, and every path list runs
+`git diff --name-only --no-renames -z --no-relative --ignore-submodules=none`,
+so a moved gitlink shows as `Subproject commit <full id>` lines. Run the
+blocks below in one shell, in order, and when one fails, stop and build no
+further input:
 
 ```bash
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
-scratch=$(git rev-parse --git-path docks-review)
+scratch=$(git rev-parse --path-format=absolute --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 head=$(git rev-parse HEAD)
@@ -204,18 +210,20 @@ prev="<full object ID of the previous reviewed head, or empty in round 1>"
 ```
 
 ```bash
-in_review_repo() {
-  env -i PATH="$PATH" GIT_DIR="$review_repo" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    XDG_CONFIG_HOME="$review_empty" GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head" \
-    GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 "$@"
-}
+in_review_repo() (
+  cd "$review_empty" &&
+    exec env -i PATH="$PATH" GIT_DIR="$review_repo" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      XDG_CONFIG_HOME="$review_empty" GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head" \
+      GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 "$@"
+)
 version=$(git --version) || version=
 case ${version#git version } in
   [3-9].* | [1-9][0-9].* | 2.4[5-9].* | 2.[5-9][0-9].* | 2.[1-9][0-9][0-9].*)
-    objects=$(git rev-parse --path-format=absolute --git-common-dir)/objects &&
+    format=$(git rev-parse --show-object-format) &&
+      objects=$(git rev-parse --path-format=absolute --git-path objects) &&
       review_repo=$(mktemp -d "$scratch/code-review-<n>-round-<k>-repo.XXXXXX") &&
       review_empty=$(mktemp -d "$scratch/code-review-<n>-round-<k>-empty.XXXXXX") &&
-      in_review_repo git init --bare -q --template="$review_empty" &&
+      in_review_repo git init --bare -q --object-format="$format" --template="$review_empty" &&
       printf '%s\n' "$objects" > "$review_repo/objects/info/alternates" &&
       in_review_repo git cat-file -e "$head^{commit}" ||
       { echo "code review: the isolated review repository cannot be set up" >&2; false; } ;;
@@ -246,10 +254,12 @@ tree. `$prev` is the object ID of the previous round's `Reviewed head:` line.
 
 The reviewer has no shell, so give it the files of the reviewed head as a
 source snapshot in a new folder of the review scratch directory. The
-`docks-kit plan source-snapshot` command runs in the isolated repository,
-reads the raw git objects of `$head` with one `git ls-tree` and one
-`git cat-file --batch` stream (one more stream for each further 64 MiB of
-blobs, and a stream of its own for a larger blob), and writes no git state.
+`docks-kit plan source-snapshot` command runs in the isolated repository. Run
+on its own, it also refuses a git older than 2.45 and a partial clone, so it
+never fetches an object. It reads the raw git objects of `$head` with one
+`git ls-tree` and one `git cat-file --batch` stream (one more stream for each
+further 64 MiB of blobs, and a stream of its own for a larger blob), and
+writes no git state.
 No attribute, filter, smudge, replacement object, or lazy fetch applies, so
 each file under `$src/tree`
 holds the committed blob, byte for byte. A blob that one read of a child
@@ -318,7 +328,7 @@ inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") 
   }
   manifest_path() {
     case $1 in
-      *[!\ -~]* | *\"* | *\\*) docks-kit plan quote-path "$1" ;;
+      *[!\ -~]* | *\"* | *\\*) in_review_repo docks-kit plan quote-path "$1" ;;
       *) printf '%s\n' "$1" ;;
     esac
   }

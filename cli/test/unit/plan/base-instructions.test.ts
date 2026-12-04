@@ -358,6 +358,33 @@ function blobOf(text: string): string {
 
 const NON_UTF8_SKIP = "the file system rejects a file name that is not UTF-8";
 
+// The isolated review repository and source-snapshot need git 2.45 or later (GIT_NO_LAZY_FETCH). With an older git,
+// their cases skip; the version refusals run with any git, through a git shim (gitShimEnv).
+const GIT_VERSION = /^git version (\d+)\.(\d+)/.exec(
+  spawnSync("git", ["--version"], { env: GIT_ENV, encoding: "utf8" }).stdout,
+);
+const REVIEW_GIT =
+  GIT_VERSION !== null &&
+  (Number(GIT_VERSION[1]) > 2 || (Number(GIT_VERSION[1]) === 2 && Number(GIT_VERSION[2]) >= 45));
+const REVIEW_GIT_SKIP =
+  "this git is older than 2.45, which the isolated review repository and source-snapshot need";
+
+/**
+ * PATH with a git shim of the fixture in `root/name` first: the shim runs the shell command `answer` when an argument
+ * is `--version`, and the real git otherwise.
+ */
+function gitShimEnv(root: string, name: string, answer: string, env: Env): Env {
+  const bin = join(root, name);
+  mkdirSync(bin);
+  const realGit = sh(root, "command -v git", env).stdout.trim();
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nfor arg do\n  [ "$arg" = --version ] && { ${answer}; }\ndone\nexec '${realGit}' "$@"\n`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+  return { PATH: `${bin}${delimiter}${env["PATH"] ?? ""}` };
+}
+
 // Names with the byte 0xff, which is no UTF-8 text. AGENTS.md links to `rules-\xff.md`, and `rules-\uFFFD.md` (the
 // name that a lossy decode gives) holds other rules, so a read that decodes the target reads the wrong file.
 // CLAUDE.md links to REVIEW.md in the folder `docs-\xff`. The head commit adds a root file.
@@ -487,7 +514,7 @@ function buildFolder(
   extraEnv: Env = {},
 ): { readonly result: SpawnSyncReturns<string>; readonly folder: string } {
   const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX");
-  const scratch = join(root, "scratch");
+  const scratch = join(repo, ".git", "docks-review");
   mkdirSync(scratch, { recursive: true });
   const instFile = join(root, "inst-path");
   const script = `${isolatedPrelude(scratch, base)}${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
@@ -583,7 +610,7 @@ function buildSnapshot({ root, repo, base, env }: Repo): {
   readonly folder: string;
 } {
   const block = skillSnippet("plan-manager", "-source.XXXXXX");
-  const scratch = join(root, "scratch");
+  const scratch = join(repo, ".git", "docks-review");
   mkdirSync(scratch, { recursive: true });
   const srcFile = join(root, "src-path");
   const script = `${isolatedPrelude(scratch, base)}${block}\nstatus=$?\nprintf '%s' "$src" > '${srcFile}'\nexit $status`;
@@ -645,9 +672,11 @@ function failingRepo(failure: GitFailure): Repo & { readonly failureEnv: Env } {
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
   // One case per fixture keeps the spawns of each case near one fixture (see spawnTimeout.ts).
-  it.each(FIXTURES)(
+  it.for(FIXTURES)(
     "the plan-manager base-instructions block copies the target text of each symlink: $name",
-    (fixture) => {
+    { timeout: SPAWN_TIMEOUT_MS },
+    (fixture, context) => {
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
       const { result, folder } = buildFolder(fixture.make());
       expect(result.status, `${fixture.name}: ${result.stderr}`).toBe(0);
       const manifest = [...fixture.expected]
@@ -666,7 +695,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         }
       }
     },
-    SPAWN_TIMEOUT_MS,
   );
 
   // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run. Before the
@@ -675,7 +703,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
   // blocks run in the isolated review repository, so none of them changes a round input.
   it(
     "two runs of the plan-manager block in one fixture keep two folders with a MANIFEST each",
-    () => {
+    (context) => {
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
       const fixture = instructionRepo();
       const { root, repo, base } = fixture;
       const first = buildFolder(fixture);
@@ -766,6 +795,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         git(repo, "checkout", "--", ".gitattributes");
       }
       for (const setting of settings) setting.apply();
+      // A .env file of the checkout sets GIT_TRACE. Bun reads it when a helper starts in the checkout, as the control
+      // call shows, but every helper of the blocks starts in a private empty folder.
+      const trace = join(root, "git-trace");
+      put(repo, ".env", `GIT_TRACE=${trace}\n`);
+      const leaked = sh(repo, `docks-kit plan base-blob '${base}' AGENTS.md`, fixture.env);
+      expect(leaked.status, leaked.stderr).toBe(0);
+      expect(existsSync(trace), "the control call reads the .env file and traces git").toBe(true);
+      rmSync(trace);
       // The path list keeps sub/mod, the copy keeps the base text, and each patch holds the committed text, the removed
       // line, and the new submodule commit, and follows the committed attribute that marks flags.dat binary.
       const second = buildFolder(fixture, callerEnv);
@@ -790,6 +827,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         );
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
+      expect(existsSync(trace), "no helper of the blocks reads the .env file").toBe(false);
+      rmSync(join(repo, ".env"));
       const tree = join(snapshot.folder, "tree");
       expect(readFileSync(join(tree, "src/lib/b.mjs"), "utf8")).toBe("export const b = 1;\n");
       expect(readFileSync(join(tree, "CLAUDE.md"), "utf8"), "a link holds its target").toBe(
@@ -850,7 +889,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
 
   it(
     "a git failure or a refused input stops the plan-manager blocks and the snapshot helper with an error and no MANIFEST",
-    () => {
+    (context) => {
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
       // A caller's GIT_DIR cannot reach the isolated repository, so only the missing objects apply here.
       for (const failure of GIT_FAILURES.filter(({ gitDir }) => gitDir === undefined)) {
         const fixture = failingRepo(failure);
@@ -881,22 +921,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       };
       const isolated = isolate("isolated", {});
       expect(isolated.status, `a supported git sets up the repository: ${isolated.stderr}`).toBe(0);
-      // A git shim of this fixture fails only `git --version`, as a git that the probe cannot read.
-      const oldGit = join(root, "old-git");
-      mkdirSync(oldGit);
-      const realGit = sh(repo, "command -v git", env).stdout.trim();
-      writeFileSync(
-        join(oldGit, "git"),
-        `#!/bin/sh\n[ "$1" = --version ] && exit 1\nexec '${realGit}' "$@"\n`,
-      );
-      chmodSync(join(oldGit, "git"), 0o755);
-      const unversioned = isolate("unversioned", {
-        PATH: `${oldGit}${delimiter}${env["PATH"] ?? ""}`,
-      });
-      expect(unversioned.status, "the block refuses a git without a readable version").toBe(3);
-      expect(unversioned.stderr).toContain(
-        "code review: the isolated review repository needs git 2.45 or later; this git reports no version\n",
-      );
+      // The isolated repository takes the object format of the checkout, so a SHA-256 checkout works too.
+      const sha256 = join(root, "sha256");
+      mkdirSync(sha256);
+      git(sha256, "init", "-q", "--object-format=sha256");
+      put(sha256, "a.txt", "a\n");
+      git(sha256, "add", "-A");
+      git(sha256, "commit", "-q", "-m", "sha256");
+      const sha256Scratch = join(root, "sha256-scratch");
+      mkdirSync(sha256Scratch);
+      const isolated256 = sh(sha256, isolatedPrelude(sha256Scratch, "HEAD"), env);
+      expect(isolated256.status, `a SHA-256 checkout: ${isolated256.stderr}`).toBe(0);
       const unreadable = isolate("unreadable", { GIT_DIR: join(root, "missing") });
       expect(unreadable.status, "the block refuses an unreadable checkout").toBe(3);
       expect(unreadable.stderr).toMatch(/the isolated review repository cannot be set up/);
@@ -939,6 +974,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe(
         "100644 file big.txt\n100644 file small.txt\n",
       );
+      // A missing blob fails the helper, and no call contacts the remote, whose upload-pack would leave a marker. In a
+      // partial clone, the helper refuses before it lists the tree.
+      const marker = join(root, "contacted");
+      const uploadPack = join(root, "upload-pack");
+      writeFileSync(uploadPack, `#!/bin/sh\n: > '${marker}'\nexec git upload-pack "$@"\n`);
+      chmodSync(uploadPack, 0o755);
+      git(repo, "config", "remote.origin.url", repo);
+      git(repo, "config", "remote.origin.uploadpack", uploadPack);
+      dropObject(repo, "HEAD:small.txt");
+      const missingBlob = snapshot("missing-blob");
+      expect(missingBlob.result.status, missingBlob.result.stderr).toBe(2);
+      expect(missingBlob.result.stderr).toMatch(
+        /source-snapshot: git cat-file cannot read the blob/,
+      );
+      expect(existsSync(join(missingBlob.folder, "MANIFEST"))).toBe(false);
+      git(repo, "config", "remote.origin.promisor", "true");
+      git(repo, "config", "extensions.partialClone", "origin");
+      const partial = snapshot("partial");
+      expect(partial.result.status, partial.result.stderr).toBe(2);
+      expect(partial.result.stderr).toBe(
+        "source-snapshot: this repository is a partial clone, which can fetch missing objects on demand; use a full clone\n",
+      );
+      expect(existsSync(partial.folder)).toBe(false);
+      expect(existsSync(marker), "no call contacts the remote").toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -956,22 +1015,45 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A helper that cannot start is a failure, not an absent file.
+  // A helper that cannot start is a failure, not an absent file. A git whose version the probe cannot read, or one
+  // older than 2.45, stops the isolated-repository block and the snapshot helper before they read an object; those
+  // cases run with any git, through a git shim of the fixture.
   it(
-    "a missing base-blob helper stops both reads with a status other than 0 and 1",
-    () => {
+    "a missing base-blob helper or an old git stops the reads, the isolated-repository block, and the snapshot helper",
+    (context) => {
       const fixture = instructionRepo();
       const missing = missingHelperEnv();
-      const { result, folder } = buildFolder(fixture, missing);
-      expect(result.status, "the block fails").not.toBe(0);
-      expect(result.stderr).toMatch(/base instructions: a read failed/);
-      expect(existsSync(join(folder, "MANIFEST")), "no MANIFEST").toBe(false);
       const read = sh(fixture.repo, baseRead(fixture.base, "AGENTS.md"), {
         ...fixture.env,
         ...missing,
       });
       expect([0, 1], `status ${read.status}`).not.toContain(read.status);
       expect(read.stdout).toBe("");
+      const scratch = join(fixture.root, "old-git-scratch");
+      mkdirSync(scratch);
+      for (const [name, answer, reported] of [
+        ["unversioned", "exit 1", "no version"],
+        ["old", "echo 'git version 2.44.0'; exit 0", "git version 2.44.0"],
+      ] as const) {
+        const shim = { ...fixture.env, ...gitShimEnv(fixture.root, name, answer, fixture.env) };
+        const block = sh(fixture.repo, isolatedPrelude(scratch, fixture.base), shim);
+        expect(block.status, `${name}: the block refuses`).toBe(3);
+        expect(block.stderr).toContain(
+          `code review: the isolated review repository needs git 2.45 or later; this git reports ${reported}\n`,
+        );
+        const folder = join(fixture.root, `${name}-snapshot`);
+        const helper = sh(fixture.repo, `docks-kit plan source-snapshot HEAD '${folder}'`, shim);
+        expect(helper.status, `${name}: the helper refuses`).toBe(2);
+        expect(helper.stderr).toBe(
+          `source-snapshot: this command needs git 2.45 or later; this git reports ${reported}\n`,
+        );
+        expect(existsSync(folder)).toBe(false);
+      }
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
+      const { result, folder } = buildFolder(fixture, missing);
+      expect(result.status, "the block fails").not.toBe(0);
+      expect(result.stderr).toMatch(/base instructions: a read failed/);
+      expect(existsSync(join(folder, "MANIFEST")), "no MANIFEST").toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -982,19 +1064,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const fixture = rawRepo();
       context.skip(fixture === undefined, NON_UTF8_SKIP);
       if (fixture === undefined) return;
+      for (const [file, text] of RAW_EXPECTED) {
+        const read = sh(fixture.repo, baseRead(fixture.base, file), fixture.env);
+        expect(read.status, `${file}: ${read.stderr}`).toBe(text === null ? 1 : 0);
+        expect(read.stdout, `${file} gives the base text of its target`).toBe(text ?? "");
+      }
+      context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
       const { result, folder } = buildFolder(fixture);
       expect(result.status, result.stderr).toBe(0);
       const manifest = [...RAW_EXPECTED]
         .map(([file, text]) => `${text === null ? "absent" : "copied"} ${manifestPath(file)}\n`)
         .join("");
       expect(readFileSync(join(folder, "MANIFEST"), "utf8")).toBe(manifest);
-      for (const [file, text] of RAW_EXPECTED) {
+      for (const [file, text] of RAW_EXPECTED)
         if (text !== null)
           expect(readFileSync(join(folder, file), "utf8"), `${file} in the folder`).toBe(text);
-        const read = sh(fixture.repo, baseRead(fixture.base, file), fixture.env);
-        expect(read.status, `${file}: ${read.stderr}`).toBe(text === null ? 1 : 0);
-        expect(read.stdout, `${file} gives the base text of its target`).toBe(text ?? "");
-      }
     },
     SPAWN_TIMEOUT_MS,
   );

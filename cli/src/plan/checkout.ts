@@ -465,6 +465,42 @@ interface SnapshotEntry {
 const snapshotFailure = (message: string): Effect.Effect<2> =>
   printError(`source-snapshot: ${message}`).pipe(Effect.as(2 as const));
 
+// git 2.45.0 added GIT_NO_LAZY_FETCH; an older git ignores it and can fetch a missing object of a partial clone.
+const NO_LAZY_FETCH_GIT = { major: 2, minor: 45 } as const;
+
+/**
+ * 2 with a message when `git --version` fails or reports a git older than NO_LAZY_FETCH_GIT, as the review round
+ * says; undefined when the git is new enough.
+ */
+const refuseOldGit = Effect.fn("plan.refuseOldGit")(function* (git: ProcessOptions) {
+  const probe = yield* runGit(["--version"], git);
+  const reported = probe.ok ? substituted(probe.result) : "";
+  const version = /^git version (\d+)\.(\d+)/.exec(reported);
+  const major = Number(version?.[1] ?? 0);
+  const minor = Number(version?.[2] ?? 0);
+  const { major: needMajor, minor: needMinor } = NO_LAZY_FETCH_GIT;
+  if (major > needMajor || (major === needMajor && minor >= needMinor)) return undefined;
+  return yield* snapshotFailure(
+    `this command needs git ${needMajor}.${needMinor} or later; this git reports ${reported || "no version"}`,
+  );
+});
+
+/**
+ * Whether the repository is a partial clone: `extensions.partialClone` is set, or a `remote.<name>.promisor` reads
+ * true. A missing object of such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed.
+ */
+const partialClone = Effect.fn("plan.partialClone")(function* (git: ProcessOptions) {
+  const extension = yield* runGit(["config", "--get", "extensions.partialClone"], git);
+  if (extension.ok) return true;
+  if (extension.result.status !== 1) return 2 as const;
+  const promisors = yield* runGit(
+    ["config", "--type=bool", "--get-regexp", String.raw`^remote\..*\.promisor$`],
+    git,
+  );
+  if (!promisors.ok && promisors.result.status !== 1) return 2 as const;
+  return promisors.result.stdout.split("\n").some((line) => line.endsWith(" true"));
+});
+
 /**
  * The contents of the blobs `oids` from one `git cat-file --batch` run, by object id, or 2 when git fails or a blob is
  * missing. The output is `<oid> blob <size>`, a line break, the bytes, and a line break for each blob.
@@ -521,6 +557,14 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
   const git = inputs.git ?? {};
   const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
   const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
+  const oldGit = yield* refuseOldGit(git);
+  if (oldGit !== undefined) return oldGit;
+  const partial = yield* partialClone(git);
+  if (partial === 2) return 2 as const;
+  if (partial)
+    return yield* snapshotFailure(
+      "this repository is a partial clone, which can fetch missing objects on demand; use a full clone",
+    );
   const listed = yield* runGit(
     ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit],
     git,
@@ -617,7 +661,8 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
  * holds only its target, and a gitlink gets no file. Each file is read-only and none is executable. The last write is
  * `<folder>/MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the kind `file`, `link`, or `gitlink`
  * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a commit that
- * is not UTF-8 text, an existing `<folder>`, a failed git read (a missing object is not fetched), an unknown entry
+ * is not UTF-8 text, a git older than 2.45 or one whose version cannot be read, a partial clone, an existing
+ * `<folder>`, a failed git read (a missing object is not fetched), an unknown entry
  * mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, a blob larger than the output limit of a
  * child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a failed write. Then
  * `<folder>` has no `MANIFEST`, and nothing that existed before the call is removed.
