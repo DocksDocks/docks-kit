@@ -16,7 +16,8 @@
   use the local check fallback; ultra-yolo keeps each verified grant.
 - New `docks-kit plan source-snapshot <commit> <folder>` writes the committed
   files of a code round's reviewed head into a new folder, with a manifest of
-  each path and its git mode, for the reviewers; it refuses a partial clone.
+  each path and its git mode, for the reviewers. The rounds build their
+  inputs in an isolated review repository, so no local git setting applies.
   New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
   for the manifests. The plan helpers ignore local replacement objects
   (`refs/replace/`) and never fetch a missing object.

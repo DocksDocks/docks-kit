@@ -437,19 +437,16 @@ tip once, and build every input of the round from those commits, never from the
 working tree, so a working-tree change stays out of the round: the full diff,
 each focus diff, and their changed paths come from
 `git diff <merge base> <head>`, and the delta diff and its changed paths come
-from `git diff <previous reviewed head> <head>`. These reads fail closed: they
-run without replacement objects, lazy fetches, external diff drivers, text
-conversion, relative paths, ignored submodules, a local submodule format, or
-system attributes, as the `plan-manager` skill (phase 6) says. Only the
-committed `.gitattributes` files of the reviewed head may decide how a patch
-shows a file, and they are part of the reviewed head: each block reads them
-from the reviewed head (`GIT_ATTR_SOURCE`), and a git without `--attr-source`,
-a set `attr.tree`, a set `core.attributesFile` or a non-empty default global
-attributes file, a non-empty `info/attributes` of the repository, a tracked
-`.gitattributes` file marked assume-unchanged or skip-worktree, a
-`.gitattributes` file of the working tree that differs from the head, and a
-partial clone each stop the round before any input is built. The source
-folder
+from `git diff <previous reviewed head> <head>`. These reads fail closed: git
+builds every patch, path list, base-instructions copy, and source snapshot in
+an isolated review repository, a new bare repository that reads the objects of
+the checkout through `objects/info/alternates`, with an empty environment that
+turns off system, user, and repository settings, attribute files, replacement
+objects, and lazy fetches, as the `plan-manager` skill (phase 6) says. So no
+local git setting, attribute file, or working-tree file can change a round
+input; only the committed `.gitattributes` files of the reviewed head apply,
+because they are part of the reviewed head. A git older than 2.45 or a missing
+object stops the round before the reviewer gets its inputs. The source folder
 holds the committed blobs of the reviewed head, read from its raw git objects
 as that skill says, with each symbolic link as a file of its target text, and
 the reviewer reads source files only there. Name one mode in each dispatch:

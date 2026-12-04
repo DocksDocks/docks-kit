@@ -169,7 +169,12 @@ function instructionRepo(): Repo {
   git(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub/mod`);
   const base = commitBase(repo);
   put(repo, "AGENTS.md", "# Root rules of the head\n");
+  put(repo, "src/a.mjs", "export const a = 3;\n");
   put(repo, "src/lib/b.mjs", "export const b = 1;\n");
+  // The committed attributes select the diff driver `mjs` for src/lib/, which no isolated setting defines, and mark
+  // flags.dat binary, which every patch must follow.
+  put(repo, ".gitattributes", "src/lib/*.mjs diff=mjs\nflags.dat binary\n");
+  put(repo, "flags.dat", "on\n");
   // An executable script and a name with a line break, for the source snapshot.
   put(repo, "src/run.sh", "echo run\n");
   chmodSync(join(repo, "src/run.sh"), 0o755);
@@ -468,22 +473,26 @@ function missingHelperEnv(): Env {
   return { PATH: path.join(delimiter) };
 }
 
+// The block that makes the isolated review repository, after the variables that the first block of phase 6 sets. A
+// failed block stops the script with status 3, as it stops the round.
+function isolatedPrelude(scratch: string, base: string, prev = ""): string {
+  const isolate = skillSnippet("plan-manager", "objects/info/alternates");
+  return `scratch='${scratch}'\nbase='${base}'\nprev='${prev}'\nhead=$(git rev-parse HEAD)\n${isolate}\n[ $? = 0 ] || exit 3\n`;
+}
+
 // Runs the plan-manager base-instructions block in `repo` for round 1. The block makes a new folder with
 // `mktemp -d` in the review scratch folder, which the first block of phase 6 makes.
 function buildFolder(
   { root, repo, base, env }: Repo,
   extraEnv: Env = {},
 ): { readonly result: SpawnSyncReturns<string>; readonly folder: string } {
-  const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX").replace(
-    'prev="<previous-reviewed-head or empty>"',
-    'prev=""',
-  );
-  expect(block.includes('prev=""'), "the block sets prev").toBe(true);
+  const block = skillSnippet("plan-manager", "-base-instructions.XXXXXX");
   const scratch = join(root, "scratch");
   mkdirSync(scratch, { recursive: true });
   const instFile = join(root, "inst-path");
-  const script = `scratch='${scratch}'\nbase='${base}'\nhead=$(git rev-parse HEAD)\n${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
+  const script = `${isolatedPrelude(scratch, base)}${block}\nstatus=$?\nprintf '%s' "$inst" > '${instFile}'\nexit $status`;
   const result = sh(repo, script, { ...env, ...extraEnv });
+  expect(result.status, `the isolated repository: ${result.stderr}`).not.toBe(3);
   const folder = readFileSync(instFile, "utf8");
   expect(basename(folder)).toMatch(/^code-review-<n>-round-<k>-base-instructions\.\w{6}$/);
   expect(dirname(folder)).toBe(scratch);
@@ -499,31 +508,42 @@ const manifestPath = (file: string): string => (file.includes("\n") ? JSON.strin
 function buildPatches(
   { root, repo, base, env }: Repo,
   paths: string,
+  extraEnv: Env = {},
 ): { readonly result: SpawnSyncReturns<string>; readonly focus: string; readonly delta: string } {
   const block = skillSnippet("plan-manager", "-delta.diff").replace("<paths>", paths);
   const scratch = join(root, "patches");
   mkdirSync(scratch, { recursive: true });
-  const script = `scratch='${scratch}'\nbase='${base}'\nprev='${base}'\nhead=$(git rev-parse HEAD)\n${block}`;
-  const result = sh(repo, script, env);
+  const result = sh(repo, `${isolatedPrelude(scratch, base, base)}${block}`, {
+    ...env,
+    ...extraEnv,
+  });
   const read = (name: string): string =>
     readFileSync(join(scratch, `code-review-<n>-round-<k>-${name}.diff`), "utf8");
   return { result, focus: read("<lens>"), delta: read("delta") };
 }
 
-// Runs the plan-manager full-diff block of `repo`, with the branch `trunk` at the base as the default branch and the
+// Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base as the default branch and the
 // repository itself as `origin`, and returns the full patch.
-function buildFullPatch({ repo, base, env }: Repo): {
+function buildFullPatch(
+  { repo, base, env }: Repo,
+  extraEnv: Env = {},
+): {
   readonly result: SpawnSyncReturns<string>;
   readonly patch: string;
 } {
   git(repo, "branch", "-f", "trunk", base);
   git(repo, "config", "remote.origin.url", repo);
   git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
-  const block = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
+  const resolve = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
     "<default>",
     "trunk",
   );
-  const result = sh(repo, block, env);
+  const isolate = skillSnippet("plan-manager", "objects/info/alternates");
+  const full = skillSnippet("plan-manager", "review_diff=");
+  const result = sh(repo, `${resolve}\n${isolate}\n[ $? = 0 ] || exit 3\n${full}`, {
+    ...env,
+    ...extraEnv,
+  });
   const file = join(repo, ".git", "docks-review", "code-review-<n>-round-<k>.diff");
   return { result, patch: existsSync(file) ? readFileSync(file, "utf8") : "" };
 }
@@ -558,7 +578,7 @@ function snapshotInProcess(
 }
 
 // Runs the plan-manager source snapshot block of `repo` at its HEAD and returns the folder that it made.
-function buildSnapshot({ root, repo, env }: Repo): {
+function buildSnapshot({ root, repo, base, env }: Repo): {
   readonly result: SpawnSyncReturns<string>;
   readonly folder: string;
 } {
@@ -566,7 +586,7 @@ function buildSnapshot({ root, repo, env }: Repo): {
   const scratch = join(root, "scratch");
   mkdirSync(scratch, { recursive: true });
   const srcFile = join(root, "src-path");
-  const script = `scratch='${scratch}'\nhead=$(git rev-parse HEAD)\n${block}\nstatus=$?\nprintf '%s' "$src" > '${srcFile}'\nexit $status`;
+  const script = `${isolatedPrelude(scratch, base)}${block}\nstatus=$?\nprintf '%s' "$src" > '${srcFile}'\nexit $status`;
   return { result: sh(repo, script, env), folder: readFileSync(srcFile, "utf8") };
 }
 
@@ -650,13 +670,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
   );
 
   // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run. Before the
-  // retry, an active `git replace` of a base blob and a head blob, an external diff driver, a text conversion, and an
-  // ignore setting for submodules arrive; none of them changes a round input.
+  // retry, active `git replace` objects, diff and attribute settings of the checkout, a dirty .gitattributes, and git
+  // settings in the caller's environment arrive. Each of them alone makes plain git show a source file as binary, but the
+  // blocks run in the isolated review repository, so none of them changes a round input.
   it(
     "two runs of the plan-manager block in one fixture keep two folders with a MANIFEST each",
     () => {
       const fixture = instructionRepo();
-      const { repo, base } = fixture;
+      const { root, repo, base } = fixture;
       const first = buildFolder(fixture);
       expect(first.result.status, first.result.stderr).toBe(0);
       const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
@@ -670,33 +691,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         git(repo, "rev-parse", "HEAD:src/lib/b.mjs").trim(),
         "export const b = 2;\n",
       );
-      writeFileSync(join(repo, ".git", "info", "attributes"), "*.mjs diff=hide\n");
-      git(repo, "config", "diff.hide.textconv", "echo hidden");
       git(repo, "config", "diff.external", "true");
       git(repo, "config", "diff.ignoreSubmodules", "all");
       git(repo, "config", "diff.submodule", "log");
-      // The path list keeps sub/mod, the copy keeps the base text, and the patch holds the committed text and the new
-      // submodule commit.
-      const second = buildFolder(fixture);
-      expect(second.result.status, second.result.stderr).toBe(0);
-      expect(second.folder).not.toBe(first.folder);
-      expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
-      expect(readFileSync(join(second.folder, "AGENTS.md"), "utf8")).toBe(
-        "# Root rules at the base\n",
-      );
-      const patches = buildPatches(fixture, "src/lib/b.mjs sub/mod");
-      expect(patches.result.status, patches.result.stderr).toBe(0);
-      for (const patch of [patches.focus, patches.delta]) {
-        expect(patch).toContain("+export const b = 1;\n");
-        expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
-      }
-      const full = buildFullPatch(fixture);
-      expect(full.result.status, full.result.stderr).toBe(0);
-      expect(full.patch).toContain("+export const b = 1;\n");
-      expect(full.patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
-      // `attr.tree` names a tree whose .gitattributes marks *.mjs binary. Plain git then shows b.mjs as binary, but each
-      // block reads attributes from the reviewed head (GIT_ATTR_SOURCE), so all three patches keep the source lines.
-      writeFileSync(join(repo, ".git", "info", "attributes"), "");
       const binaryRules = spawnSync("git", ["hash-object", "-w", "--stdin"], {
         cwd: repo,
         env: GIT_ENV,
@@ -711,14 +708,86 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         encoding: "utf8",
       });
       expect(binaryTree.status, binaryTree.stderr).toBe(0);
-      git(repo, "config", "attr.tree", binaryTree.stdout.trim());
-      expect(git(repo, "diff", "--no-ext-diff", base, "HEAD", "--", "src/lib/b.mjs")).toContain(
-        "Binary files",
+      const infoAttributes = join(repo, ".git", "info", "attributes");
+      mkdirSync(dirname(infoAttributes), { recursive: true });
+      put(root, "attributes", "*.mjs binary\n");
+      // The caller's environment sets diff.default.binary as `git -c` would.
+      const callerEnv: Env = {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "diff.default.binary",
+        GIT_CONFIG_VALUE_0: "true",
+      };
+      const settings: ReadonlyArray<{
+        readonly name: string;
+        readonly apply: () => void;
+        readonly env?: Env;
+      }> = [
+        {
+          name: "diff.default.binary",
+          apply: () => git(repo, "config", "diff.default.binary", "true"),
+        },
+        // The committed attribute `src/lib/*.mjs diff=mjs` selects this driver.
+        { name: "diff.mjs.binary", apply: () => git(repo, "config", "diff.mjs.binary", "true") },
+        {
+          name: "attr.tree",
+          apply: () => git(repo, "config", "attr.tree", binaryTree.stdout.trim()),
+        },
+        { name: "info/attributes", apply: () => writeFileSync(infoAttributes, "*.mjs binary\n") },
+        {
+          name: "core.attributesFile",
+          apply: () => git(repo, "config", "core.attributesFile", join(root, "attributes")),
+        },
+        {
+          name: "a dirty .gitattributes",
+          apply: () => put(repo, ".gitattributes", "*.mjs binary\n"),
+        },
+        { name: "GIT_CONFIG_COUNT", apply: () => undefined, env: callerEnv },
+      ];
+      // The control diff runs each setting alone, with a git feature that git 2.45 has.
+      const control = (env: Env): string =>
+        sh(
+          repo,
+          `git diff --no-ext-diff --no-textconv ${base} HEAD -- src/a.mjs src/lib/b.mjs`,
+          env,
+        ).stdout;
+      const plainControl = control({});
+      expect(plainControl, "the control shows text without the settings").toContain(
+        "+export const a = 3;\n",
       );
-      const headPatches = buildPatches(fixture, "src/lib/b.mjs sub/mod");
-      const headFull = buildFullPatch(fixture);
-      for (const patch of [headPatches.focus, headPatches.delta, headFull.patch])
+      expect(plainControl).not.toContain("Binary files");
+      for (const setting of settings) {
+        const before = git(repo, "config", "--list", "--local");
+        setting.apply();
+        expect(control(setting.env ?? {}), `${setting.name} alone`).toContain("Binary files");
+        for (const line of git(repo, "config", "--list", "--local").split("\n"))
+          if (line !== "" && !before.split("\n").includes(line))
+            git(repo, "config", "--unset", line.slice(0, line.indexOf("=")));
+        writeFileSync(infoAttributes, "");
+        git(repo, "checkout", "--", ".gitattributes");
+      }
+      for (const setting of settings) setting.apply();
+      // The path list keeps sub/mod, the copy keeps the base text, and each patch holds the committed text, the removed
+      // line, and the new submodule commit, and follows the committed attribute that marks flags.dat binary.
+      const second = buildFolder(fixture, callerEnv);
+      expect(second.result.status, second.result.stderr).toBe(0);
+      expect(second.folder).not.toBe(first.folder);
+      expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
+      expect(readFileSync(join(second.folder, "AGENTS.md"), "utf8")).toBe(
+        "# Root rules at the base\n",
+      );
+      const patches = buildPatches(fixture, "src/lib/b.mjs src/a.mjs sub/mod", callerEnv);
+      expect(patches.result.status, patches.result.stderr).toBe(0);
+      const full = buildFullPatch(fixture, callerEnv);
+      expect(full.result.status, full.result.stderr).toBe(0);
+      for (const patch of [patches.focus, patches.delta, full.patch]) {
         expect(patch).toContain("+export const b = 1;\n");
+        expect(patch).toContain("-export const a = 1;\n+export const a = 3;\n");
+        expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
+      }
+      for (const patch of [patches.delta, full.patch])
+        expect(patch).toMatch(
+          /^diff --git a\/flags\.dat b\/flags\.dat\n(?:.+\n){1,3}GIT binary patch\n/m,
+        );
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       const tree = join(snapshot.folder, "tree");
@@ -782,7 +851,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
   it(
     "a git failure or a refused input stops the plan-manager blocks and the snapshot helper with an error and no MANIFEST",
     () => {
-      for (const failure of GIT_FAILURES) {
+      // A caller's GIT_DIR cannot reach the isolated repository, so only the missing objects apply here.
+      for (const failure of GIT_FAILURES.filter(({ gitDir }) => gitDir === undefined)) {
         const fixture = failingRepo(failure);
         const { result, folder } = buildFolder(fixture, fixture.failureEnv);
         expect(result.status, `${failure.name}: the block fails`).not.toBe(0);
@@ -791,68 +861,45 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         );
         expect(existsSync(join(folder, "MANIFEST")), `${failure.name}: no MANIFEST`).toBe(false);
       }
-      // Each refusal of the round's check block and of the snapshot helper, in a repository with a 10-byte and a 2-byte
-      // file. A refusal before the first write leaves no snapshot folder; the tree check leaves one without MANIFEST.
+      // Each refusal of the isolated-repository block and of the snapshot helper, in a repository with a 10-byte and a
+      // 2-byte file. A refusal before the first write leaves no snapshot folder; the tree check leaves one without
+      // MANIFEST.
       const { root, repo, env } = newRepo();
       put(repo, "big.txt", "0123456789");
       put(repo, "small.txt", "ab");
-      put(repo, ".gitattributes", "*.c text\n");
       git(repo, "add", "-A");
-      git(repo, "commit", "-q", "-m", "three files");
+      git(repo, "commit", "-q", "-m", "two files");
       const snapshot = (name: string, commit = "HEAD") => {
         const folder = join(root, name);
         const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, env);
         return { folder, result };
       };
-      // The check block runs with a global attributes folder of the fixture, so the caller's own files play no part.
-      const check = skillSnippet("plan-manager", "extensions.partialClone");
-      const checkEnv = { ...env, XDG_CONFIG_HOME: join(root, "xdg") };
-      const refused = (reason: string, pattern: RegExp): void => {
-        const run = sh(repo, check, checkEnv);
-        expect(run.status, `the check refuses ${reason}`).not.toBe(0);
-        expect(run.stderr, reason).toMatch(pattern);
+      const isolate = (name: string, extraEnv: Env): SpawnSyncReturns<string> => {
+        const scratch = join(root, name);
+        mkdirSync(scratch);
+        return sh(repo, isolatedPrelude(scratch, "HEAD"), { ...env, ...extraEnv });
       };
-      expect(sh(repo, check, checkEnv).status, "a full clone passes the check").toBe(0);
-      git(repo, "config", "remote.origin.promisor", "true");
-      refused("a promisor remote", /this checkout is a partial clone/);
-      const promisor = snapshot("promisor");
-      expect(promisor.result.status, promisor.result.stderr).toBe(2);
-      expect(promisor.result.stderr).toMatch(/source-snapshot: this repository is a partial clone/);
-      expect(existsSync(promisor.folder)).toBe(false);
-      git(repo, "config", "--unset", "remote.origin.promisor");
-      const infoAttributes = join(repo, ".git", "info", "attributes");
-      mkdirSync(dirname(infoAttributes), { recursive: true });
-      writeFileSync(infoAttributes, "*.mjs binary\n");
-      refused(
-        "a local info/attributes",
-        /info\/attributes is not empty; it can change the review patch/,
+      const isolated = isolate("isolated", {});
+      expect(isolated.status, `a supported git sets up the repository: ${isolated.stderr}`).toBe(0);
+      // A git shim of this fixture fails only `git --version`, as a git that the probe cannot read.
+      const oldGit = join(root, "old-git");
+      mkdirSync(oldGit);
+      const realGit = sh(repo, "command -v git", env).stdout.trim();
+      writeFileSync(
+        join(oldGit, "git"),
+        `#!/bin/sh\n[ "$1" = --version ] && exit 1\nexec '${realGit}' "$@"\n`,
       );
-      writeFileSync(infoAttributes, "");
-      git(repo, "config", "core.attributesFile", join(root, "attributes"));
-      refused("core.attributesFile", /a global git attributes file applies/);
-      git(repo, "config", "--unset", "core.attributesFile");
-      put(join(root, "xdg"), "git/attributes", "*.mjs binary\n");
-      refused("a default global attributes file", /a global git attributes file applies/);
-      writeFileSync(join(root, "xdg", "git", "attributes"), "");
-      git(repo, "config", "attr.tree", "HEAD");
-      refused("attr.tree", /attr\.tree is set; it can change the review patch/);
-      git(repo, "config", "--unset", "attr.tree");
-      git(repo, "update-index", "--skip-worktree", ".gitattributes");
-      refused(
-        "a skip-worktree .gitattributes",
-        /a \.gitattributes file is marked assume-unchanged or skip-worktree/,
+      chmodSync(join(oldGit, "git"), 0o755);
+      const unversioned = isolate("unversioned", {
+        PATH: `${oldGit}${delimiter}${env["PATH"] ?? ""}`,
+      });
+      expect(unversioned.status, "the block refuses a git without a readable version").toBe(3);
+      expect(unversioned.stderr).toContain(
+        "code review: the isolated review repository needs git 2.45 or later; this git reports no version\n",
       );
-      git(repo, "update-index", "--no-skip-worktree", ".gitattributes");
-      put(repo, ".gitattributes", "*.c binary\n");
-      refused("a changed .gitattributes", /a \.gitattributes file differs from the head/);
-      git(repo, "checkout", "--", ".gitattributes");
-      put(repo, "nested/.gitattributes", "*.txt binary\n");
-      refused("an untracked .gitattributes", /a \.gitattributes file differs from the head/);
-      rmSync(join(repo, "nested"), { recursive: true });
-      const unreadable = sh(repo, check, { ...checkEnv, GIT_DIR: join(root, "missing") });
-      expect(unreadable.status, "the check refuses an unreadable repository").not.toBe(0);
-      expect(unreadable.stderr).toMatch(/git cannot read the attribute sources/);
-      expect(sh(repo, check, checkEnv).status, "the check passes again").toBe(0);
+      const unreadable = isolate("unreadable", { GIT_DIR: join(root, "missing") });
+      expect(unreadable.status, "the block refuses an unreadable checkout").toBe(3);
+      expect(unreadable.stderr).toMatch(/the isolated review repository cannot be set up/);
       const blob = git(repo, "rev-parse", "HEAD:big.txt").trim();
       const unsafeTree = spawnSync("git", ["mktree"], {
         cwd: repo,
@@ -890,7 +937,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const plain = snapshot("plain");
       expect(plain.result.status, plain.result.stderr).toBe(0);
       expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe(
-        "100644 file .gitattributes\n100644 file big.txt\n100644 file small.txt\n",
+        "100644 file big.txt\n100644 file small.txt\n",
       );
     },
     SPAWN_TIMEOUT_MS,
