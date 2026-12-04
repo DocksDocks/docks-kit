@@ -33,8 +33,15 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 type Env = Readonly<Record<string, string>>;
 
-// A git hook exports these, and they would point every command at the caller's repository.
-const INHERITED_GIT_KEYS: ReadonlyArray<string> = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+// A git hook exports the first three, and they would point every command at the caller's repository. The last two set
+// a replacement and fetch policy; each tested block and helper sets its own.
+const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_NO_LAZY_FETCH",
+];
 
 const GIT_ENV: Env = {
   ...Object.fromEntries(
@@ -101,6 +108,9 @@ const EXPECTED = new Map<string, string | null>([
   ["src/lib/AGENTS.md", SHARED],
   ["src/lib/CLAUDE.md", null],
   ["src/lib/REVIEW.md", null],
+  ["sub/AGENTS.md", "# Sub rules\n"],
+  ["sub/CLAUDE.md", null],
+  ["sub/REVIEW.md", null],
 ]);
 
 function newRepo(): { readonly root: string; readonly repo: string; readonly env: Env } {
@@ -145,7 +155,12 @@ function instructionRepo(): Repo {
   }
   link(repo, "deep/AGENTS.md", "a2");
   link(repo, "deep/CLAUDE.md", "a1");
+  // sub/mod is a gitlink (a submodule commit), which the head commit moves; its folder is empty, as for a submodule
+  // that is not checked out.
+  put(repo, "sub/AGENTS.md", "# Sub rules\n");
+  mkdirSync(join(repo, "sub/mod"));
   git(repo, "add", "-A");
+  git(repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub/mod`);
   const base = commitBase(repo);
   put(repo, "AGENTS.md", "# Root rules of the head\n");
   put(repo, "src/lib/b.mjs", "export const b = 1;\n");
@@ -154,6 +169,7 @@ function instructionRepo(): Repo {
   chmodSync(join(repo, "src/run.sh"), 0o755);
   put(repo, "src/lib/x\ny.mjs", "export const x = 1;\n");
   git(repo, "add", "-A");
+  git(repo, "update-index", "--cacheinfo", `160000,${"2".repeat(40)},sub/mod`);
   git(repo, "commit", "-q", "-m", "head");
   put(repo, "dirty/a.mjs", "export const a = 2;\n");
   put(repo, "untracked/new.mjs", "export const c = 1;\n");
@@ -468,6 +484,26 @@ function buildFolder(
   return { result, folder };
 }
 
+// A manifest path as the block writes it. The fixture names hold no byte that git quotes other than a line break, so
+// JSON quoting gives the same text as git's C quoting for them.
+const manifestPath = (file: string): string => (file.includes("\n") ? JSON.stringify(file) : file);
+
+// Runs the plan-manager focus and delta diff block of `repo` for the paths `paths` and round 2, whose previous reviewed
+// head is the base, and returns both patches.
+function buildPatches(
+  { root, repo, base, env }: Repo,
+  paths: string,
+): { readonly result: SpawnSyncReturns<string>; readonly focus: string; readonly delta: string } {
+  const block = skillSnippet("plan-manager", "-delta.diff").replace("<paths>", paths);
+  const scratch = join(root, "patches");
+  mkdirSync(scratch, { recursive: true });
+  const script = `scratch='${scratch}'\nbase='${base}'\nprev='${base}'\nhead=$(git rev-parse HEAD)\n${block}`;
+  const result = sh(repo, script, env);
+  const read = (name: string): string =>
+    readFileSync(join(scratch, `code-review-<n>-round-<k>-${name}.diff`), "utf8");
+  return { result, focus: read("<lens>"), delta: read("delta") };
+}
+
 // Runs the plan-manager source snapshot block of `repo` at its HEAD and returns the folder that it made.
 function buildSnapshot({ root, repo, env }: Repo): {
   readonly result: SpawnSyncReturns<string>;
@@ -542,8 +578,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const { result, folder } = buildFolder(fixture.make());
       expect(result.status, `${fixture.name}: ${result.stderr}`).toBe(0);
       const manifest = [...fixture.expected]
-        .map(([file, text]) => `${text === null ? "absent" : "copied"} ${file}\n`)
+        .map(([file, text]) => `${text === null ? "absent" : "copied"} ${manifestPath(file)}\n`)
         .join("");
+      expect(manifest.split("\n").length - 1, "one line per path").toBe(fixture.expected.size);
       expect(readFileSync(join(folder, "MANIFEST"), "utf8"), fixture.name).toBe(manifest);
       for (const [file, text] of fixture.expected) {
         const copy = join(folder, ...file.split("/"));
@@ -559,34 +596,46 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run. An active
-  // `git replace` of a base blob or a head blob changes neither the copied base file nor the source snapshot.
+  // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run. Before the
+  // retry, an active `git replace` of a base blob and a head blob, an external diff driver, a text conversion, and an
+  // ignore setting for submodules arrive; none of them changes a round input.
   it(
     "two runs of the plan-manager block in one fixture keep two folders with a MANIFEST each",
     () => {
       const fixture = instructionRepo();
+      const { repo, base } = fixture;
       const first = buildFolder(fixture);
-      const second = buildFolder(fixture);
-      for (const run of [first, second]) expect(run.result.status, run.result.stderr).toBe(0);
-      expect(second.folder).not.toBe(first.folder);
+      expect(first.result.status, first.result.stderr).toBe(0);
       const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
       expect(manifest).toMatch(/^copied AGENTS\.md$/m);
       expect(manifest, "no working-tree folder enters the manifest").not.toMatch(
         /^(?:copied|absent) (?:dirty|untracked)\//m,
       );
-      expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
-      const { repo, base } = fixture;
       replaceBlob(repo, git(repo, "rev-parse", `${base}:AGENTS.md`).trim(), "# Replaced rules\n");
       replaceBlob(
         repo,
         git(repo, "rev-parse", "HEAD:src/lib/b.mjs").trim(),
         "export const b = 2;\n",
       );
-      const replaced = buildFolder(fixture);
-      expect(replaced.result.status, replaced.result.stderr).toBe(0);
-      expect(readFileSync(join(replaced.folder, "AGENTS.md"), "utf8")).toBe(
+      writeFileSync(join(repo, ".git", "info", "attributes"), "*.mjs diff=hide\n");
+      git(repo, "config", "diff.hide.textconv", "echo hidden");
+      git(repo, "config", "diff.external", "true");
+      git(repo, "config", "diff.ignoreSubmodules", "all");
+      // The path list keeps sub/mod, the copy keeps the base text, and the patch holds the committed text and the new
+      // submodule commit.
+      const second = buildFolder(fixture);
+      expect(second.result.status, second.result.stderr).toBe(0);
+      expect(second.folder).not.toBe(first.folder);
+      expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
+      expect(readFileSync(join(second.folder, "AGENTS.md"), "utf8")).toBe(
         "# Root rules at the base\n",
       );
+      const patches = buildPatches(fixture, "src/lib/b.mjs sub/mod");
+      expect(patches.result.status, patches.result.stderr).toBe(0);
+      for (const patch of [patches.focus, patches.delta]) {
+        expect(patch).toContain("+export const b = 1;\n");
+        expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
+      }
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       const tree = join(snapshot.folder, "tree");
@@ -602,6 +651,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         "120000 link CLAUDE.md",
         "100755 file src/run.sh",
         '100644 file "src/lib/x\\ny.mjs"',
+        "160000 gitlink sub/mod",
       ])
         expect(lines, line).toContain(line);
       // The helpers ignore replacement objects also without GIT_NO_REPLACE_OBJECTS: a replaced root tree of the base
@@ -610,7 +660,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const baseTree = git(repo, "rev-parse", `${base}^{tree}`).trim();
       git(repo, "replace", baseTree, git(repo, "rev-parse", "HEAD^{tree}").trim());
       const direct = join(fixture.root, "direct");
-      mkdirSync(direct);
       const helpers = sh(
         repo,
         `docks-kit plan base-blob '${base}' AGENTS.md && docks-kit plan source-snapshot "$(git rev-parse HEAD)" '${direct}'`,
@@ -621,6 +670,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(readFileSync(join(direct, "tree", "src/lib/b.mjs"), "utf8")).toBe(
         "export const b = 1;\n",
       );
+      // A snapshot never reuses a folder: a second call refuses the existing path and leaves its MANIFEST as it was.
+      const kept = readFileSync(join(direct, "MANIFEST"), "utf8");
+      const again = sh(repo, `docks-kit plan source-snapshot HEAD '${direct}'`, fixture.env);
+      expect(again.status).toBe(2);
+      expect(readFileSync(join(direct, "MANIFEST"), "utf8")).toBe(kept);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -700,7 +754,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const { result, folder } = buildFolder(fixture);
       expect(result.status, result.stderr).toBe(0);
       const manifest = [...RAW_EXPECTED]
-        .map(([file, text]) => `${text === null ? "absent" : "copied"} ${file}\n`)
+        .map(([file, text]) => `${text === null ? "absent" : "copied"} ${manifestPath(file)}\n`)
         .join("");
       expect(readFileSync(join(folder, "MANIFEST"), "utf8")).toBe(manifest);
       for (const [file, text] of RAW_EXPECTED) {

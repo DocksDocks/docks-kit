@@ -167,8 +167,8 @@ export class PlanFiles extends Context.Service<
       mode?: number,
     ) => Effect.Effect<void, FileError>;
     readonly chmod: (path: FilePath, mode: number) => Effect.Effect<void, FileError>;
-    /** Create a directory; `recursive` also creates its parents and takes one that exists. */
-    readonly makeDirectory: (path: Buffer, recursive: boolean) => Effect.Effect<void, FileError>;
+    /** Create one new directory; its parent must exist, and an existing path is a failure. */
+    readonly makeDirectory: (path: Buffer) => Effect.Effect<void, FileError>;
     /** Create a new file that must not exist yet with the bytes `data`; `mode` applies to the new file. */
     readonly writeNewBytes: (
       path: Buffer,
@@ -177,6 +177,16 @@ export class PlanFiles extends Context.Service<
     ) => Effect.Effect<void, FileError>;
     /** Rename a file. */
     readonly rename: (from: Buffer, to: Buffer) => Effect.Effect<void, FileError>;
+    /**
+     * Every folder and file below the folder `path`, without following a link: the path relative to `path` as a byte
+     * string (latin1), and whether it is a folder.
+     */
+    readonly listTree: (
+      path: Buffer,
+    ) => Effect.Effect<
+      ReadonlyArray<{ readonly name: string; readonly directory: boolean }>,
+      FileError
+    >;
     readonly readFile: (path: FilePath) => Effect.Effect<string, FileError>;
     /** Create a new file that must not exist yet, write it, and close it. */
     readonly createExclusive: (
@@ -220,10 +230,26 @@ export class PlanFiles extends Context.Service<
             fs.writeFileSync(path, data, mode === undefined ? "utf8" : { encoding: "utf8", mode }),
           ),
         chmod: (path, mode) => fileOperation(() => fs.chmodSync(path, mode)),
-        makeDirectory: (path, recursive) => fileOperation(() => fs.mkdirSync(path, { recursive })),
+        makeDirectory: (path) => fileOperation(() => fs.mkdirSync(path)),
         writeNewBytes: (path, data, mode) =>
           fileOperation(() => fs.writeFileSync(path, data, { flag: "wx", mode })),
         rename: (from, to) => fileOperation(() => fs.renameSync(from, to)),
+        listTree: (path) =>
+          fileOperation(() => {
+            const found: Array<{ readonly name: string; readonly directory: boolean }> = [];
+            const walk = (folder: Buffer, prefix: string): void => {
+              // Bun gives no byte names with `withFileTypes`, so each entry is checked with lstat.
+              for (const entry of fs.readdirSync(folder, { encoding: "buffer" })) {
+                const full = Buffer.concat([folder, Buffer.from("/"), entry]);
+                const name = `${prefix}${entry.toString("latin1")}`;
+                const directory = fs.lstatSync(full).isDirectory();
+                found.push({ name, directory });
+                if (directory) walk(full, `${name}/`);
+              }
+            };
+            walk(path, "");
+            return found;
+          }),
         readFile: (path) => fileOperation(() => fs.readFileSync(path, "utf8")),
         createExclusive: (path, data, mode) =>
           fileOperation(() => {

@@ -4,8 +4,8 @@ description: "Use when plan-manager dispatches a read-only code-review round for
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "8eba9a84c4524b44ccc14e7c041af0f2fef7bec45a886605eec0a07e88da9bed"
+  updated: "2026-12-04"
+  content_hash: "994a7bc8f55a827a409a13be251c475f8a6394fac192a05906c45b54eb81f406"
 ---
 
 # Code Reviewer
@@ -56,7 +56,9 @@ The base-instructions folder holds a copy of each instruction file at the merge
 base, from the repository root and from each parent folder of a changed path.
 Each copy has the same relative path as in the repository. The file `MANIFEST`
 in the folder lists one line per checked path: `copied <path>` or
-`absent <path>`.
+`absent <path>`. A path in double quotes is quoted as `git ls-tree` prints it,
+with C escapes such as `\n` and `\` with three octal digits for one byte, as
+the dispatch says.
 
 - A path that `MANIFEST` lists as `absent` has no base rule. A file that the
   change adds there is changed text, not a rule.
