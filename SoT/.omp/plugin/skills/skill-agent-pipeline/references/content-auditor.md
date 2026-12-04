@@ -18,7 +18,7 @@ Per-finding reproduction is mandatory. Before a drift finding lands, re-open the
 
 - [What counts as a checkable claim](#what-counts-as-a-checkable-claim)
 - [Drift taxonomy (one verdict per claim)](#drift-taxonomy-one-verdict-per-claim)
-- [Procedure — per existing skill](#procedure--per-existing-skill-its-anchor-scope)
+- [Procedure — per existing skill](#procedure--per-existing-skill-skillmd--every-referencesmd)
 - [Agents (existing) — same loop, lighter](#agents-existing--same-loop-lighter)
 - [Prompt-style sub-check](#prompt-style-sub-check-every-existing-skill-and-agent-body)
 - [2a reconciliation (feedback to the delta)](#2a-reconciliation-feedback-to-the-delta)
@@ -46,12 +46,12 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
 | `stale-snippet` | snippet exists in source but the text has drifted |
 | `fictional-api` | identifier asserted to exist is NOT defined anywhere (e.g. `getEntry()`, `ApiClient.processPayment`) |
 | `drifted-description` | identifier exists but is shaped / behaves differently than described |
-| `line-anchor` | a live `path:NN` in the anchor scope of a skill, which is the whole `SKILL.md` (frontmatter included), each `AGENTS.md` in the skill folder, and every file at any depth below its `references/` folder, Markdown or not; the path has a `.` or `..` part, or names a file in the project or in the plan — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths (no such file in the project or in the plan, no `.` or `..` part) are exempt. |
+| `line-anchor` | a live `path:NN` that the anchor step below finds (the path has a `.` or `..` part, or names a file in the project or in the plan) — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths (no such file in the project or in the plan, no `.` or `..` part) are exempt. |
 | `unverifiable` | soft/heuristic claim, no source anchor — not counted as drift |
 
-## Procedure — per existing skill (its anchor scope)
+## Procedure — per existing skill (`SKILL.md` + every `references/*.md`)
 
-1. Enumerate EVERY checkable claim (the three types above) in the anchor scope of the skill: the whole `SKILL.md` (frontmatter included), each `AGENTS.md` in the skill folder, and every file at any depth below its `references/` folder, Markdown or not. **Count them.**
+1. Enumerate EVERY checkable claim (the three types above). **Count them.**
 2. For each, run its verification and assign a verdict. Audit **full** — every ref and every snippet, not a sample.
 3. Reproduce each drift before recording it; drop unreproducible ones.
 4. Derive `cited_source_files` = the set of source files actually opened. This is a *floor* (what the skill currently cites), not a complete set — a coverage gap is Phase 2a's job. It seeds the next run's git-delta pre-filter and Phase 3 frontmatter.
@@ -59,6 +59,8 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
    - `CLEAN` — zero drift (broken + stale + fictional + drifted + line-anchor = 0).
    - `REWRITE` — **any** `fictional-api`, OR drift ≥ 30% of claims checked.
    - `REFRESH` — otherwise, ≥1 drift.
+
+**Anchor step**, separate from the claim loop above and from the prompt-style sub-check (both keep their inputs): run the self-check of the `write-skill` skill (its `references/durable-anchors.md`) on each file of its Files to check list for the skill. Each live hit is a `line-anchor` finding and counts in the verdict of step 5. A finding in an `AGENTS.md` stays in the report, in a `#### Route to context-tree` block of the Phase 2c output, because `context-tree` owns that file: it does not count toward the skill verdict, and Phase 3 does not edit the file.
 
 Run this loop sequentially, in this context, one artifact at a time. This is the most expensive phase by design — that cost is the point; it is the only one that catches pre-baseline drift, so never substitute a sample to make it cheaper.
 

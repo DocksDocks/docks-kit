@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-04"
-  content_hash: "71ea1a35006b567700cd9ec506866e0e7c77810cbfc6d02470f4b11dc369ee2f"
+  content_hash: "294ca3f20450aad9d810a4bae52d5aaffe3371da125b4da58bde8c080ae91256"
 ---
 
 # Write a Skill (docks conventions)
@@ -82,7 +82,7 @@ metadata:
 5. **Trigger check.** Run the query set against the description (see "Behavioral checks").
 6. **Score check.** `docks-kit skill score --per-file <skills-root> | grep <name>` — the rubric the kit CI also scores with (one rubric, no mirror; without a root it reads `.agents/skills`). Validate one skill: `docks-kit skill guard <skill-dir>`. If < 14, find the missing point in the rubric.
 7. **Structural check.** In the docks-kit repository: `bunx vitest run cli/test/unit/plugin/skills.test.ts` (frontmatter rules + the reference checks: broken `references/` links, orphan reference files, the long-reference TOC rule below); `bun run check` runs the same tests. Elsewhere: `docks-kit skill guard --strict <skill-dir>` covers the portable subset. Failures are non-negotiable — fix them.
-8. **Docs check.** Run the self-check in `references/durable-anchors.md` on each file in the anchor scope of the skill: the whole `SKILL.md` (frontmatter included), each `AGENTS.md` in the skill folder, and every file at any depth below its `references/` folder, Markdown or not. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
+8. **Docs check.** Run the self-check in `references/durable-anchors.md` on each file of its Files to check list. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
 9. **Targeted checks while iterating.** In the docks-kit repository, run the plugin content tests after each meaningful change: `bunx vitest run cli/test/unit/plugin`. Do not rerun unrelated gates during the edit loop.
 10. **Full CI once.** Run `bun run check` in the docks-kit repository at the final pre-commit/release gate, or earlier only when shared/repo-wide files changed. It must be green before commit.
 11. **Stop when the behavioral checks pass.** Ship when the baseline check shows the step 0 gaps closed and the trigger check passes. The score is a minimum, not the goal: meet the per-file skills floor (`floors.skills` in `cli/src/skills/config.json` of the docks-kit repository), but do not add tables or constraint blocks only to gain points, because a format proxy does not tell you whether the agent behaves better.
