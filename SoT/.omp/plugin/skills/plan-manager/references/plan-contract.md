@@ -762,29 +762,38 @@ pass.
 A filing runs only in the session that posted the passing review block of the
 round, directly after Plan pass or Code pass decides that the pass files:
 
-1. Run the comment check, then post the pass response with the rating of each
+1. Before any post, resolve Bun as the `docks-kit` launcher does: the first of
+   `command -v bun`, `${BUN_INSTALL:-$HOME/.bun}/bin/bun`, `$HOME/.bun/bin/bun`,
+   and `$HOME/.local/bin/bun` that is an executable file, as `<bun>`, and check
+   that `<bun> --no-env-file -e 'process.exit(0)'` exits 0. When none runs,
+   post nothing and stop. Item 3 runs that `<bun>`.
+2. Run the comment check, then post the pass response with the rating of each
    open finding and the line `Follow-up issue: pending`. `gh issue comment`
    prints its URL; `<c>` is the number after `#issuecomment-`.
-2. Right before the issue, run one read that returns the acting login, the plan
-   body, and the assigned actors together. Bun, which docks-kit needs, runs it
-   and keeps the response and the body in memory, so no copy of the plan lands
-   on disk and no other tool is needed; `<oid>` is the blob ID of the round's
-   `Reviewed export:` line for a plan pass and `-` for a code pass:
+3. Right before the issue, run one read that returns the acting login, the plan
+   body, and the assigned actors together. `<bun>` runs it with
+   `--no-env-file`, as Startup of Ultra-yolo runs Bun, so no `.env` file
+   changes the `gh` environment, and keeps the response and the body in
+   memory, so no copy of the plan lands on disk and no other tool is needed.
+   `<host>` is the GitHub host of the plan repository, and `<oid>` is the blob
+   ID of the round's `Reviewed export:` line for a plan pass and `-` for a code
+   pass:
    ```sh
-   bun -e 'const [owner, repo, n, oid] = Bun.argv.slice(1); const q = "query($owner: String!, $repo: String!, $n: Int!) { viewer { login } repository(owner: $owner, name: $repo) { issue(number: $n) { body assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } } } }"; const read = Bun.spawnSync(["gh", "api", "graphql", "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "n=" + n, "-f", "query=" + q]); let r; try { r = JSON.parse(read.stdout.toString()); } catch {} const login = r?.data?.viewer?.login; const issue = r?.data?.repository?.issue; const actors = issue?.assignedActors; const owned = read.exitCode === 0 && !r.errors && typeof login === "string" && login !== "" && actors?.totalCount === 1 && actors.nodes?.length === 1 && actors.nodes[0]?.login === login; const blob = oid === "-" || (typeof issue?.body === "string" && Bun.spawnSync(["git", "--no-replace-objects", "hash-object", "--no-filters", "--stdin"], { stdin: Buffer.from(issue.body) }).stdout.toString().trim() === oid); console.log(owned && blob ? "final read: owner and reviewed bytes" : "final read refused"); process.exit(owned && blob ? 0 : 1);' <owner> <repo> <n> <oid>
+   <bun> --no-env-file -e 'const [host, owner, repo, n, oid] = Bun.argv.slice(1); const q = "query($owner: String!, $repo: String!, $n: Int!) { viewer { login } repository(owner: $owner, name: $repo) { issue(number: $n) { body assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } } } }"; const read = Bun.spawnSync(["gh", "api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "n=" + n, "-f", "query=" + q]); let r; try { r = JSON.parse(read.stdout.toString()); } catch {} const login = r?.data?.viewer?.login; const issue = r?.data?.repository?.issue; const actors = issue?.assignedActors; const owned = read.exitCode === 0 && !r.errors && typeof issue?.body === "string" && typeof login === "string" && login !== "" && actors?.totalCount === 1 && actors.nodes?.length === 1 && actors.nodes[0]?.login === login; const hashed = () => { const h = Bun.spawnSync(["git", "--no-replace-objects", "hash-object", "--no-filters", "--stdin"], { stdin: Buffer.from(issue.body) }); return h.exitCode === 0 && h.stdout.toString().trim() === oid; }; const ok = owned && (oid === "-" || hashed()); console.log(ok ? "final read: owner and reviewed bytes" : "final read refused"); process.exit(ok ? 0 : 1);' <host> <owner> <repo> <n> <oid>
    ```
    It exits 0 only when `gh api` exits 0 with one complete response without
-   `errors`, the viewer login is not empty and is the sole assigned actor, and,
-   for a plan pass, the body bytes, which are the bytes that `export` writes,
-   have the blob ID `<oid>`. When it exits otherwise, create nothing and stop,
-   and leave the pending response for the filing check, which stops every
-   later reader. Otherwise, in the same tool call (`&&`), create the issue in
-   the plan repository:
-   `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
+   `errors` that holds the body, the viewer login is not empty and is the sole
+   assigned actor, and, for a plan pass, the hash process exits 0 and the body
+   bytes, which are the bytes that `export` writes, have the blob ID `<oid>`.
+   When it exits otherwise, create nothing and stop, and leave the pending
+   response for the filing check, which stops every later reader. Otherwise,
+   in the same tool call (`&&`), with the same environment and host, create
+   the issue in the plan repository:
+   `gh issue create --repo <host>/<owner>/<repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
    where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
    body links the plan issue as `<owner>/<repo>#<n>` and lists each open
    finding with its round, its locator, and its rating.
-3. In the next tool call, run the comment check and post the receipt: a
+4. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
    `gh issue create` printed, and whose second line is `For: <c>`.
 

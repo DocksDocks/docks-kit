@@ -41,7 +41,9 @@
 - A pass creates its follow-up issue only after one read right before it
   shows the acting login as the sole assigned actor and, for a plan-review
   pass, a body with the blob ID of the reviewed export; a plan-review pass
-  also posts its pass response only for that blob ID.
+  also posts its pass response only for that blob ID. The filing finds Bun as
+  the launcher does before it posts anything, and the read and the issue use
+  the same GitHub host and credentials.
 - The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.16 or
   later and stop before their first write when `docks-kit --version` is older.
 - A plan-only run reports its open findings with the follow-up issue URL, and

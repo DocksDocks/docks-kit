@@ -1343,21 +1343,31 @@ test('escape draw keys a code finding as scoring reads it, through marks, bullet
 test('escape draw keys a list in any enclosing emphasis like the plain list', () => {
   const fixture = escapeFixture();
   fixture.repository.issues = [];
-  const list = '(`A - B.ts:9`, `C - D.ts:10`)';
+  const items = '`A - B.ts:9`, `C - D.ts:10`';
+  const list = `(${items})`;
   const round = (id, locator) => ({
     id,
     createdAt: `2026-01-0${id}T00:00:00Z`,
     body: `### Code review round ${id}\n${locator ? `- [HIGH] Bug - ${locator} - listed - fix it.` : 'None.'}`,
   });
   const units = (...later) => {
-    fixture.comments[10] = [round(1), round(2, list), round(3, `***${list}***`), round(4, `__${list}__`), round(5, list), ...later];
+    fixture.comments[10] = [
+      round(1),
+      round(2, list),
+      round(3, `***${list}***`),
+      round(4, `__${list}__`),
+      round(5, `__${items}__`),
+      round(6, `(**${items}**)`),
+      round(7, list),
+      ...later,
+    ];
     return escapes
       .buildDraw(fixture, 'test', DRAW_OPTIONS)
       .record.frozen.units.filter((unit) => unit.issue === 10)
       .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
   };
   assert.deepEqual(units(), []);
-  assert.deepEqual(units(round(6)), [[1, [2]]]);
+  assert.deepEqual(units(round(8)), [[1, [2]]]);
 });
 // A bare severity bullet is no finding, for the draw as for scoring, so its absence in a later old-format round
 // confirms no fix.

@@ -208,25 +208,53 @@ function foldWord(raw) {
   return trimEdges(raw.replace(/[`*_]+/g, ''), ...PROSE_EDGES);
 }
 
-// `text` without one balanced pair of parentheses or square brackets around all of it, outside code spans, also inside
-// the complete emphasis that wraps the pair (`unwrapEmphasis`), such as `` (`src/A - B.ts:9`, `src/C - D.ts:10`) `` or
-// the same list in `__` or `***`. Without such a pair, `text` stays as it is, its emphasis included; `(a) and (b)`
-// keeps its parentheses.
-function unwrapList(text) {
-  const marked = unwrapEmphasis(text.trim());
-  const open = marked[0];
+// The text of `text` outside its code spans.
+function proseOf(text) {
+  let prose = '';
+  let last = 0;
+  for (const span of codeSpans(text)) {
+    prose += text.slice(last, span.start);
+    last = span.end;
+  }
+  return prose + text.slice(last);
+}
+
+// The text inside emphasis that encloses all of `text`, or undefined: a run of one to three `*` or `_` at both ends whose
+// mark appears nowhere else outside code spans, so `**a**, **b**` keeps its separately emphasized items.
+function enclosingEmphasis(text) {
+  const match = /^(\*{1,3}|_{1,3})(?=\S)([\s\S]*\S)\1$/.exec(text);
+  return match && !proseOf(match[2]).includes(match[1][0]) ? match[2] : undefined;
+}
+
+// The text inside one balanced pair of parentheses or square brackets around all of `text`, outside code spans, or
+// undefined; `(a) and (b)` has no such pair.
+function enclosingBrackets(text) {
+  const open = text[0];
   const close = open === '(' ? ')' : open === '[' ? ']' : '';
-  if (!close || marked.length < 2 || marked.at(-1) !== close) return text;
-  const spans = codeSpans(marked);
+  if (!close || text.length < 2 || text.at(-1) !== close) return undefined;
+  const spans = codeSpans(text);
   let depth = 0;
   let span = 0;
-  for (let i = 0; i < marked.length; i += 1) {
+  for (let i = 0; i < text.length; i += 1) {
     while (span < spans.length && spans[span].end <= i) span += 1;
     if (span < spans.length && spans[span].start <= i) continue;
-    if (marked[i] === open) depth += 1;
-    else if (marked[i] === close && (depth -= 1) === 0 && i < marked.length - 1) return text;
+    if (text[i] === open) depth += 1;
+    else if (text[i] === close && (depth -= 1) === 0 && i < text.length - 1) return undefined;
   }
-  return depth === 0 ? marked.slice(1, -1) : text;
+  return depth === 0 ? text.slice(1, -1).trim() : undefined;
+}
+
+// `text` without every emphasis and balanced bracket pair that encloses all of it, in any order and nesting, such as
+// `` __`A - B.ts:9`, `C - D.ts:10`__ ``, `` (**`src/A - B.ts:9`, `src/C - D.ts:10`**) ``, or the same list in `***`
+// around parentheses. Separately emphasized items and marks inside code spans stay; without such a wrapper, `text`
+// stays as it is.
+function unwrapList(text) {
+  let inner = text.trim();
+  let unwrapped = false;
+  for (let bare; (bare = enclosingEmphasis(inner) ?? enclosingBrackets(inner)) !== undefined; unwrapped = true) {
+    inner = bare;
+  }
+  return unwrapped ? inner : text;
 }
 
 // What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded
