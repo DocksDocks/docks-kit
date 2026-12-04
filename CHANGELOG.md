@@ -14,20 +14,6 @@
 - Plan contract and skills: code rounds name their head and base tip; the
   merge polls the head and the test merge commit; only an attended merge can
   use the local check fallback; ultra-yolo keeps each verified grant.
-- New `docks-kit plan source-snapshot <commit> <folder>` writes the committed
-  files of a code round's reviewed head into a new folder, with a manifest of
-  each path and its git mode, for the reviewers; it refuses a git older than
-  2.45 and a partial clone, so it never fetches an object, creates each folder
-  and file exclusively, so a name that the volume stores as an existing one
-  fails, and refuses to run on Windows (run phase 6 in WSL). The rounds build
-  their inputs in an isolated review repository that reads no
-  `.gitattributes`, in a private folder for each dispatch, and stop on a patch
-  that is not UTF-8 or holds a NUL byte. A repair that changes a binary file
-  gets no delta round. Code review needs docks-kit 0.33.11 or later.
-  New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
-  for the manifests, and new `docks-kit plan export <n> --out <file>` writes
-  the plan body only to a new file. The plan helpers ignore local replacement
-  objects (`refs/replace/`).
 
 ## 2026-12-04 - docks-kit 0.33.10: skills cite source files by path, never by line number
 

@@ -281,9 +281,7 @@ Follow this practice for each subagent that the run dispatches, in every phase.
    worktree exists, as in plan review or in a plan-only run, the session
    checkout is the working folder: use the absolute path of the session
    checkout in this item. From the creation of the plan worktree on, use the
-   worktree. A code reviewer is the exception: give it the source snapshot
-   folder of its round (plan-manager phase 6), not the worktree, and require
-   that it reads each source file of the reviewed head only in that folder.
+   worktree.
 2. Items 3 to 8 apply only when the plan worktree exists and the session
    checkout and the plan worktree are different folders, as the contract's
    Linked branch says. When the session checkout holds the plan branch, plan

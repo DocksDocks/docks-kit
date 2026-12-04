@@ -8,7 +8,7 @@ import { PlanServicesLive } from "../plan/services";
 // the dispatcher refuses an unknown argument with the words of the plan contract.
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription(
-    "new|show|export|edit|status|step|list|archive|retire|reopen|base-blob|checkout-state|source-snapshot|quote-path and their arguments",
+    "new|show|export|edit|status|step|list|archive|retire|reopen|base-blob|checkout-state and their arguments",
   ),
   Argument.variadic(),
 );

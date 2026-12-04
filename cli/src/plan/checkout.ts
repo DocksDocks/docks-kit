@@ -1,28 +1,19 @@
 /**
- * `docks-kit plan base-blob`, `checkout-state`, `source-snapshot`, and `quote-path`: the first two
- * are the former shell helpers `base-blob.sh` and `checkout-state.sh`, over git, with their output and exit codes.
- * Paths are byte strings (`bytes.ts`): the arguments and git output keep each byte as one character, and each byte is
- * written back as the same byte. git prints its own errors on stderr, as it did under the shell scripts. Every git
- * call runs with `--no-replace-objects`, so a local `refs/replace/` entry cannot change an object that a helper reads.
+ * `docks-kit plan base-blob` and `docks-kit plan checkout-state`: the former shell helpers `base-blob.sh` and
+ * `checkout-state.sh`, over git, with their output and exit codes. Paths are byte strings (`bytes.ts`): the arguments
+ * and git output keep each byte as one character, and each byte is written back as the same byte. git prints its own
+ * errors on stderr, as it did under the shell scripts.
  */
 import path from "node:path";
 
 import { Effect } from "effect";
 
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
-import {
-  MAX_OUTPUT_MIB,
-  PlanFiles,
-  PlanProcess,
-  type ProcessOptions,
-  type ProcessResult,
-} from "./services";
+import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
 import type { FileError, SpawnError } from "./types";
 
 const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
-const SOURCE_SNAPSHOT_USAGE = "usage: docks-kit plan source-snapshot <commit> <folder>";
-const QUOTE_PATH_USAGE = "usage: docks-kit plan quote-path <path>";
 // The walk follows at most 40 links, as git and Linux do. This also ends a loop.
 const MAX_LINKS = 40;
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
@@ -35,19 +26,14 @@ const printError = (line: string): Effect.Effect<void> =>
     process.stderr.write(`${line}\n`);
   });
 
-/**
- * Run git without replacement objects and with GIT_NO_LAZY_FETCH, with its stderr passed through. Only git 2.45 and
- * later honor GIT_NO_LAZY_FETCH, so only `source-snapshot`, which refuses an older git, promises no fetch. A git that
- * could not start prints why.
- */
+/** Run git, with its stderr passed through. A git that could not start prints why. */
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
   options: ProcessOptions = {},
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", ["--no-replace-objects", ...args], {
+  const result = yield* processes.run("git", args, {
     ...options,
-    env: { ...(options.env ?? process.env), GIT_NO_LAZY_FETCH: "1" },
     encoding: "latin1",
     inheritStderr: true,
   });
@@ -388,346 +374,6 @@ export const checkoutState = Effect.fn("plan.checkoutState")(function* (
   const output = Buffer.from(listing.map((line) => `${line}\n`).join(""), "latin1");
   yield* Effect.sync(() => {
     process.stdout.write(output);
-  });
-  return 0;
-});
-
-// The blobs of one `git cat-file --batch` run hold at most this many bytes, so that a run needs no large buffer; a
-// tree whose blobs need more gets one run per such batch, and a larger blob gets a run of its own.
-const SNAPSHOT_BATCH_BYTES = 64 * 1024 * 1024;
-// The largest blob that a run of its own returns within the output limit of a child process (MAX_OUTPUT_MIB): that
-// limit less room for the header line `<oid> blob <size>` and the line break after the bytes. A larger blob stops the
-// snapshot.
-const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
-
-/**
- * Test-only inputs of `writeSnapshot`, which the tests pass in-process; the `source-snapshot` command passes none, and
- * no environment variable reaches them. `git` gives the folder and the environment of every git call. `blobLimit`
- * and `batchBytes` can only lower SNAPSHOT_BLOB_BYTES and SNAPSHOT_BATCH_BYTES. `extraFile` writes one empty file
- * after the folders and before the blobs, as a volume that folds case or normalizes names gives a second name the
- * file of the first: a tree path then fails its exclusive write, and another path fails the tree check.
- * `platform` replaces `process.platform` for the host check (POSIX only).
- */
-export interface SnapshotTestInputs {
-  readonly git?: ProcessOptions;
-  readonly blobLimit?: number;
-  readonly batchBytes?: number;
-  readonly extraFile?: string;
-  readonly platform?: NodeJS.Platform;
-}
-
-/** The kind that the snapshot manifest names for each tree entry mode. */
-const SNAPSHOT_KINDS: Readonly<Record<string, string>> = {
-  "100644": "file",
-  "100755": "file",
-  "120000": "link",
-  "160000": "gitlink",
-};
-
-// The C escapes of `git ls-tree` without `-z` for these bytes; another byte that needs quoting is `\ooo` in octal.
-const C_ESCAPES: Readonly<Record<string, string>> = {
-  "\u0007": "\\a",
-  "\b": "\\b",
-  "\t": "\\t",
-  "\n": "\\n",
-  "\v": "\\v",
-  "\f": "\\f",
-  "\r": "\\r",
-  '"': '\\"',
-  "\\": "\\\\",
-};
-
-/** Whether git quotes this byte: a control byte, `"`, `\`, DEL, or a byte from 0x80 on (core.quotePath). */
-const quotedByte = (char: string): boolean => {
-  const code = char.charCodeAt(0);
-  return code < 0x20 || code === 0x22 || code === 0x5c || code >= 0x7f;
-};
-
-/**
- * The byte string `file` as `git ls-tree` prints a path without `-z`: unchanged when no byte needs quoting, otherwise
- * in double quotes with C escapes, so each path is one line and decodes back to its bytes.
- */
-export const cQuotedPath = (file: string): string => {
-  const chars = [...file];
-  if (!chars.some(quotedByte)) return file;
-  const escaped = chars.map((char) =>
-    quotedByte(char)
-      ? (C_ESCAPES[char] ?? `\\${char.charCodeAt(0).toString(8).padStart(3, "0")}`)
-      : char,
-  );
-  return `"${escaped.join("")}"`;
-};
-
-/** One entry of the tree listing of a snapshot. */
-interface SnapshotEntry {
-  readonly mode: string;
-  readonly oid: string;
-  readonly size: number;
-  readonly file: string;
-}
-
-const snapshotFailure = (message: string): Effect.Effect<2> =>
-  printError(`source-snapshot: ${message}`).pipe(Effect.as(2 as const));
-
-// git 2.45.0 added GIT_NO_LAZY_FETCH; an older git ignores it and can fetch a missing object of a partial clone.
-const NO_LAZY_FETCH_GIT = { major: 2, minor: 45 } as const;
-
-/**
- * 2 with a message when `git --version` fails or reports a git older than NO_LAZY_FETCH_GIT, as the review round
- * says; undefined when the git is new enough.
- */
-const refuseOldGit = Effect.fn("plan.refuseOldGit")(function* (git: ProcessOptions) {
-  const probe = yield* runGit(["--version"], git);
-  const reported = probe.ok ? substituted(probe.result) : "";
-  const version = /^git version (\d+)\.(\d+)/.exec(reported);
-  const major = Number(version?.[1] ?? 0);
-  const minor = Number(version?.[2] ?? 0);
-  const { major: needMajor, minor: needMinor } = NO_LAZY_FETCH_GIT;
-  if (major > needMajor || (major === needMajor && minor >= needMinor)) return undefined;
-  return yield* snapshotFailure(
-    `this command needs git ${needMajor}.${needMinor} or later; this git reports ${reported || "no version"}`,
-  );
-});
-
-/**
- * Whether the repository is a partial clone, as git 2.45 `promisor_remote_config` reads it: `extensions.partialClone`
- * is set, a `remote.<name>.promisor` reads true, or a `remote.<name>.partialCloneFilter` is set. A missing object of
- * such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed. The probes run without
- * `GIT_CONFIG`, which makes `git config` read that one file instead of the configuration that the object reads use.
- */
-const partialClone = Effect.fn("plan.partialClone")(function* (options: ProcessOptions) {
-  const git: ProcessOptions = {
-    ...options,
-    env: Object.fromEntries(
-      Object.entries(options.env ?? process.env).filter(([key]) => key !== "GIT_CONFIG"),
-    ),
-  };
-  const extension = yield* runGit(["config", "--get", "extensions.partialClone"], git);
-  if (extension.ok) return true;
-  if (extension.result.status !== 1) return 2 as const;
-  const promisors = yield* runGit(
-    ["config", "--type=bool", "--get-regexp", String.raw`^remote\..*\.promisor$`],
-    git,
-  );
-  if (!promisors.ok && promisors.result.status !== 1) return 2 as const;
-  if (promisors.result.stdout.split("\n").some((line) => line.endsWith(" true"))) return true;
-  // git prints a config key with its section and its name in lower case.
-  const filters = yield* runGit(
-    ["config", "--get-regexp", String.raw`^remote\..*\.partialclonefilter$`],
-    git,
-  );
-  if (!filters.ok && filters.result.status !== 1) return 2 as const;
-  return filters.ok;
-});
-
-/**
- * The contents of the blobs `oids` from one `git cat-file --batch` run, by object id, or 2 when git fails or a blob is
- * missing. The output is `<oid> blob <size>`, a line break, the bytes, and a line break for each blob.
- */
-const batchBlobs = Effect.fn("plan.batchBlobs")(function* (
-  oids: ReadonlyArray<string>,
-  git: ProcessOptions,
-) {
-  const read = yield* runGit(["cat-file", "--batch"], {
-    ...git,
-    input: oids.map((oid) => `${oid}\n`).join(""),
-  });
-  if (!read.ok) return 2 as const;
-  const output = read.result.stdout;
-  const blobs = new Map<string, string>();
-  let at = 0;
-  for (const oid of oids) {
-    const end = output.indexOf("\n", at);
-    const [name, type, size] = output.slice(at, end < 0 ? undefined : end).split(" ");
-    if (end < 0 || name !== oid || type !== "blob" || size === undefined || !/^\d+$/.test(size))
-      return yield* snapshotFailure(`git cat-file cannot read the blob ${oid}`);
-    const start = end + 1;
-    at = start + Number(size);
-    if (output[at] !== "\n") return yield* snapshotFailure(`git cat-file gave a short blob ${oid}`);
-    blobs.set(oid, output.slice(start, at));
-    at += 1;
-  }
-  return blobs;
-});
-
-/**
- * Why the tree path `file` cannot be written under the snapshot root `tree` as the same literal path, or undefined
- * when it can: a path part that is empty, `.`, or `..` (an absolute path has an empty first part), or a destination
- * that resolves outside `tree`. The paths are byte strings, so they resolve without the working folder.
- */
-const unsafeDestination = (tree: string, file: string): string | undefined => {
-  if (file.split("/").some((part) => part === "" || part === "." || part === ".."))
-    return `the tree path ${cQuotedPath(file)} has an empty, \`.\`, or \`..\` part`;
-  const root = path.posix.normalize(tree);
-  return path.posix.normalize(`${root}/${file}`).startsWith(`${root}/`)
-    ? undefined
-    : `the tree path ${cQuotedPath(file)} resolves outside the snapshot`;
-};
-
-/**
- * Write the snapshot of the tree of `commit` in the new folder `folder` (a byte string), as `source-snapshot` says,
- * and return its exit code; a failed write or child process prints its message and gives 2. Every check that needs
- * no write runs before the first write. `inputs` is for tests only (SnapshotTestInputs).
- */
-export const writeSnapshot = Effect.fn("plan.writeSnapshot")(
-  function* (commit: string, folder: string, inputs: SnapshotTestInputs = {}) {
-    const git = inputs.git ?? {};
-    if ((inputs.platform ?? process.platform) === "win32")
-      return yield* snapshotFailure("this command needs a POSIX host; run phase 6 in WSL");
-    const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
-    const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
-    const oldGit = yield* refuseOldGit(git);
-    if (oldGit !== undefined) return oldGit;
-    const partial = yield* partialClone(git);
-    if (partial === 2) return 2 as const;
-    if (partial)
-      return yield* snapshotFailure(
-        "this repository is a partial clone, which can fetch missing objects on demand; use a full clone",
-      );
-    const listed = yield* runGit(
-      ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit],
-      git,
-    );
-    if (!listed.ok) return 2 as const;
-    const tree = `${folder}/tree`;
-    const entries: Array<SnapshotEntry> = [];
-    // A record is `<mode> <type> <object id> <size><tab><path>`; the size of a gitlink is `-`.
-    for (const record of listed.result.stdout.split("\0")) {
-      if (record === "") continue;
-      const tab = record.indexOf("\t");
-      const [mode = "", , oid = "", size = ""] = record.slice(0, tab).split(/ +/);
-      const file = record.slice(tab + 1);
-      if (tab < 0 || SNAPSHOT_KINDS[mode] === undefined)
-        return yield* snapshotFailure(`the tree entry ${cQuotedPath(file)} has the mode ${mode}`);
-      const unsafe = unsafeDestination(tree, file);
-      if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
-      const blobBytes = mode === "160000" ? 0 : Number(size);
-      if (blobBytes > blobLimit)
-        return yield* snapshotFailure(
-          `the blob of ${cQuotedPath(file)} has ${blobBytes} bytes, more than the ${blobLimit} bytes that one read of a child process can return`,
-        );
-      entries.push({ mode, oid, size: blobBytes, file });
-    }
-    const blobEntries = entries.filter((entry) => entry.mode !== "160000");
-    // Every folder of the snapshot, parents first; each one is created once, and an existing one is a failure.
-    const folders = new Set<string>();
-    for (const { file } of blobEntries)
-      for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
-        folders.add(file.slice(0, slash));
-    // The paths of each blob, so that each batch writes only its own paths.
-    const pathsByOid = new Map<string, Array<string>>();
-    const sizes = new Map<string, number>();
-    for (const { oid, size, file } of blobEntries) {
-      const paths = pathsByOid.get(oid);
-      if (paths === undefined) pathsByOid.set(oid, [file]);
-      else paths.push(file);
-      sizes.set(oid, size);
-    }
-    const batches: Array<Array<string>> = [];
-    let batchBytes = 0;
-    for (const [oid, size] of sizes) {
-      const last = batches.at(-1);
-      if (last !== undefined && batchBytes + size <= batchLimit) {
-        last.push(oid);
-        batchBytes += size;
-      } else {
-        batches.push([oid]);
-        batchBytes = size;
-      }
-    }
-    const files = yield* PlanFiles;
-    const bytesOf = (text: string): Buffer => Buffer.from(text, "latin1");
-    // The folder is new: its parent must exist, and an existing path is refused, so a failure removes nothing that
-    // existed before. Every folder and file is created exclusively, so a second name that the volume stores as an
-    // existing folder or file fails its write.
-    yield* files.makeDirectory(bytesOf(folder));
-    yield* files.makeDirectory(bytesOf(tree));
-    for (const name of [...folders].sort()) yield* files.makeDirectory(bytesOf(`${tree}/${name}`));
-    if (inputs.extraFile !== undefined)
-      yield* files.writeNewBytes(bytesOf(`${tree}/${inputs.extraFile}`), bytesOf(""), 0o444);
-    for (const batch of batches) {
-      const blobs = yield* batchBlobs(batch, git);
-      if (blobs === 2) return 2 as const;
-      for (const [oid, content] of blobs)
-        for (const file of pathsByOid.get(oid) ?? [])
-          yield* files.writeNewBytes(bytesOf(`${tree}/${file}`), bytesOf(content), 0o444);
-    }
-    // The written tree must hold exactly the folders and files of the listing, by their stored names, so a volume that
-    // folds case or normalizes names cannot merge two committed paths into one.
-    const expected = new Set([
-      ...[...folders].map((name) => `${name}/`),
-      ...blobEntries.map(({ file }) => file),
-    ]);
-    const written = (yield* files.listTree(bytesOf(tree))).map(({ name, directory }) =>
-      directory ? `${name}/` : name,
-    );
-    const extra = written.filter((name) => !expected.has(name));
-    if (extra.length > 0 || written.length !== expected.size)
-      return yield* snapshotFailure(
-        `the written tree does not match the commit${extra.length > 0 ? `; it holds ${extra.map(cQuotedPath).join(", ")}` : ""}; the volume may fold case or normalize names`,
-      );
-    const manifest = entries
-      .map(({ mode, file }) => `${mode} ${SNAPSHOT_KINDS[mode]} ${cQuotedPath(file)}\n`)
-      .join("");
-    yield* files.writeNewBytes(bytesOf(`${folder}/MANIFEST.part`), bytesOf(manifest), 0o444);
-    yield* files.rename(bytesOf(`${folder}/MANIFEST.part`), bytesOf(`${folder}/MANIFEST`));
-    return 0 as const;
-  },
-  Effect.catchTags({
-    FileError: (error) => snapshotFailure(error.message),
-    SpawnError: (error) => snapshotFailure(error.message),
-  }),
-);
-
-/**
- * `source-snapshot <commit> <folder>`: create the new folder `<folder>`, whose parent must exist, write the files of
- * the tree of `<commit>` under `<folder>/tree` from the raw git objects, so no attribute, filter, replacement object,
- * or lazy fetch applies, and return 0. A regular file holds its blob, a symbolic link becomes a regular file that
- * holds only its target, and a gitlink gets no file. Each file is read-only and none is executable. The last write is
- * `<folder>/MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the kind `file`, `link`, or `gitlink`
- * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a Windows host
- * (the command needs a POSIX host; phase 6 on Windows runs in WSL), a commit that is not UTF-8 text, a git older than
- * 2.45 or one whose version cannot be read, a partial clone, an existing `<folder>`, a failed listing of the tree, an
- * unknown entry mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, or a blob larger than the
- * output limit of a child process allows (SNAPSHOT_BLOB_BYTES); these checks run before the first write. After the
- * first write: a failed blob read (a missing object is not fetched), a folder or file that already exists, as when the
- * volume folds case or normalizes names, another failed write, or a written tree that differs from the listing. A
- * failed call publishes no new `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed
- * before the call; a failure after the first write leaves an incomplete `<folder>` without `MANIFEST`.
- */
-export const sourceSnapshot = Effect.fn("plan.sourceSnapshot")(function* (
-  args: ReadonlyArray<string>,
-) {
-  if (args.length !== 2 || !args[0] || !args[1]) {
-    yield* printError(SOURCE_SNAPSHOT_USAGE);
-    return 2;
-  }
-  const bytes = yield* argumentBytes(args);
-  if (!bytes.ok) return yield* snapshotFailure(bytes.cause);
-  const [commitBytes = "", folder = ""] = bytes.value;
-  const commit = utf8Text(commitBytes);
-  if (commit === undefined) return yield* snapshotFailure("the commit is not UTF-8 text");
-  return yield* writeSnapshot(commit, folder);
-});
-
-/**
- * `quote-path <path>`: print the path, read as bytes, as `git ls-tree` without `-z` quotes it (cQuotedPath), and a
- * line break, and return 0, so a shell block writes one manifest line per path. Exit 2: wrong arguments or an argument
- * whose bytes cannot be recovered.
- */
-export const quotePath = Effect.fn("plan.quotePath")(function* (args: ReadonlyArray<string>) {
-  if (args.length !== 1 || !args[0]) {
-    yield* printError(QUOTE_PATH_USAGE);
-    return 2;
-  }
-  const bytes = yield* argumentBytes(args);
-  if (!bytes.ok) {
-    yield* printError(`quote-path: ${bytes.cause}`);
-    return 2;
-  }
-  const line = Buffer.from(`${cQuotedPath(bytes.value[0] ?? "")}\n`, "latin1");
-  yield* Effect.sync(() => {
-    process.stdout.write(line);
   });
   return 0;
 });
