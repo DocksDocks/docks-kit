@@ -21,6 +21,7 @@ import {
   FIXER_SETTING,
   FULL_BLOCK,
   gitIn,
+  isolatedGitEnv,
   isolateGit,
   judgeAll,
   judgeLoop,
@@ -107,7 +108,7 @@ function camelCaseVariant(repo, tag) {
     '\n---\n',
     '\nautoloadSkills: plan-reviewer\nthinkingLevel: low\n---\n',
   );
-  const env = { ...process.env, GIT_INDEX_FILE: path.join(repo, '.git', 'camel-case-index') };
+  const env = { ...isolatedGitEnv(), GIT_INDEX_FILE: path.join(repo, '.git', 'camel-case-index') };
   const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
   const git = (args, input) => {
     const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8', env, input });

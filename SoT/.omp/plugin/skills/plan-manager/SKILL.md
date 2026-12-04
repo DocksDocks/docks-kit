@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "8101f38232d7be70b610170660528dba2a5a14877e0f8333f60e221e71d04706"
+  content_hash: "fd70c38938e09dff35b6ad86f7926f837839644d1613b65bb8e162fd715f163c"
 ---
 
 # Plan Manager
@@ -178,11 +178,14 @@ the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
 root and in each parent folder of a changed path. The changed paths are the
 paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
-only. Set `prev` to the head of the `Reviewed head:` line of the previous
-round's trusted round comment. Leave it empty in round 1, and also when no
-trusted round comment establishes the previous reviewed head, as in a fresh
-round after a missing `Reviewed head:` line; then the round builds no delta
-diff, runs as a `full` or `panel` round, and keeps its round number. The
+only. Set `prev` to the head of the record of the previous round's trusted
+round comment, read by the one rule of the contract's Code-review rounds: the
+one `Reviewed head:` line outside code fences and quotes, after the last
+reviewer block and before the manager response heading. Leave it empty in
+round 1, and also when no trusted round comment establishes the previous
+reviewed head, as when that comment has no such line or two; then the round
+builds no delta diff, runs as a `full` or `panel` round, and keeps its round
+number. The
 `docks-kit plan base-blob` command reads each file. A symlink,
 also a folder link on the path, gives the text of its target in the merge-base
 tree, under the path of the link. A path is absent when it is missing or names a

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "0d9afb23b77727d609b0f4a520c1b0e05882d2513b52bd62a2b7ab4ea2dd5c76"
+  content_hash: "919e99309ce5092cf96e72f4315e4e83ffae3467aaabcdc52e88e9bdebb5f9e9"
 ---
 
 # Ultra-yolo
@@ -69,7 +69,7 @@ with evidence against the finding itself, never because fixes failed.
 | Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
-| Grant check | At Startup, steps 1 to 4 write under the invoking message, step 5 is the pre-post authority read of the contract's Startup, and step 7 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
+| Grant check | At Startup, steps 1 to 4 write under the invoking message, except for a child whose post copies its parent's grant: right before each of its step 3 and step 4 writes, run the Grant check of that exact parent grant comment, and stop when it fails. Step 5 is the pre-post authority read of the contract's Startup, and step 7 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
 | Review loops | No stall question; block when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |

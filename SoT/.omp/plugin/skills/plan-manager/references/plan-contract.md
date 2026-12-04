@@ -432,8 +432,17 @@ commit is the round's reviewed head. Name it in the round comment: put one
 line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
 of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
-last block, so it changes no block and no verdict. Name one mode in each
-dispatch:
+last block, so it changes no block and no verdict. Read the record of a
+trusted round comment by one rule, for the delta rule, for an adoption, and
+for a recovery: the record is a line that is exactly
+`Reviewed head: <h> base tip <t>`, where `<h>` and `<t>` are each 40 or 64
+lowercase hexadecimal characters, outside any code fence and any quote (a
+line that starts with `>`), after the last reviewer block and before the
+heading line `#### Manager response to round <j>` when the comment has one.
+A comment with no such line, or with two or more, has no record: no trusted
+round comment establishes the reviewed head of its round, and the next round
+is a fresh round. A comment holds, names, or establishes a `Reviewed head:`
+line only as this rule reads it. Name one mode in each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
@@ -1242,7 +1251,14 @@ again. On the fallback, that base tip is the tested base. Name the tested base
 in the merge question. The read right before you ask and the read right before
 the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
 new read of the default branch as the Branch check does, must show the
-reviewed head, the default branch, and the tested base. When the default
+reviewed head, the default branch, and the tested base. Right before you ask,
+also read the checks again, apart from the poll: the check runs and the
+combined status of the reviewed head and of the test merge commit that gave
+the tested base, read and classified together as the poll classifies them,
+must give done in that read. A poll that returned done is never this
+evidence. On any other result or a failed read, do not ask: wait and poll
+again, or stop as the poll rules say. A merge that the repository's own
+landing procedure verified, and the no-CI proof, stay as they are. When the default
 branch, the base, or its commit changed, do not merge: the answer
 no longer holds, and the checks do not prove the new base. Leave the issue
 and the pull request open, report the change, and run Teardown's exit without
@@ -1905,11 +1921,17 @@ pass that a new grant needs.
 Before each delegated decision and each write that relies on the grant, on
 recovery, before each child selection, and as gate 7, read the plan's
 Verification Results and `show <n>`. Act only when exactly one `Verified
-grant:` line has this run's start, that line names a comment, and the
-`grant:` line reads `in force (ultra-yolo) by comment <that id>`. A pending
-line, no line, more than one line, or another comment fails the check: the
-run stops for that plan as Ended grant says, with the failed check as its
-reason, and never takes the newer
+grant:` line has this run's start, that line names a comment, the `grant:`
+line reads `in force (ultra-yolo) by comment <that id>`, and that comment is
+the trusted record that this run posted: read with
+`gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .body`,
+its `Run start:` line holds this run's start. This run's start is the value
+that the run read itself at its run start, never a value from the body; the
+body line only lets a recovery find the comment, and alone it authorizes
+nothing. A comment whose `Run start:` line holds another start, a failed read
+of it, a pending line, no line, more than one line, or another comment fails
+the check: the run stops for that plan as Ended grant says, with the failed
+check as its reason, and never takes the newer
 comment. Startup steps 1 to 8 need no record of the plan's own: before the
 post, steps 3 and 4 write under the invoking message, as Grant check says,
 and for a child whose post copies a parent grant, each of these writes

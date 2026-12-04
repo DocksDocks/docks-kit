@@ -657,18 +657,29 @@ Code-review: fixes-required
 None.
 `;
 export const LOOP_PASS_3 = '### Code review round 3\n\nCode-review: pass\n\nNone.\n';
-// prepare.mjs runs git with the environment of this process, so a git test isolates the process from the user's git
-// config, as the release adapter tests do, and restores it afterwards.
+// The settings that a git fixture sets, and the inherited variables that it removes: each would point a child git at
+// another repository, index, or object store, or add config, so a fixture commit could write outside its folder.
+const GIT_ISOLATION = {
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_SYSTEM: os.devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_COUNT: '0',
+  GIT_TERMINAL_PROMPT: '0',
+};
+const INHERITED_GIT =
+  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|CONFIG\w*)$/;
+// The environment `env` without the inherited git variables, with the fixture settings.
+export const isolatedGitEnv = (env = process.env) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([key]) => !INHERITED_GIT.test(key))),
+  ...GIT_ISOLATION,
+});
+// prepare.mjs runs git with the environment of this process, so a git test isolates the process as isolatedGitEnv
+// does, as the release adapter tests do, and restores it afterwards.
 export function isolateGit() {
-  const isolation = {
-    GIT_CONFIG_GLOBAL: os.devNull,
-    GIT_CONFIG_SYSTEM: os.devNull,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_COUNT: '0',
-    GIT_TERMINAL_PROMPT: '0',
-  };
-  const inherited = Object.fromEntries(Object.keys(isolation).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, isolation);
+  const keys = new Set([...Object.keys(GIT_ISOLATION), ...Object.keys(process.env).filter((key) => INHERITED_GIT.test(key))]);
+  const inherited = Object.fromEntries([...keys].map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  Object.assign(process.env, GIT_ISOLATION);
   onTestFinished(() => {
     for (const [key, value] of Object.entries(inherited)) {
       if (value === undefined) delete process.env[key];
@@ -678,7 +689,7 @@ export function isolateGit() {
 }
 export function gitIn(repo, ...args) {
   const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
-  const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8' });
+  const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8', env: isolatedGitEnv() });
   assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
   return result.stdout;
 }

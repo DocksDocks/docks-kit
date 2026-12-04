@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'vitest';
+import { onTestFinished, test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import * as prepare from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
@@ -449,8 +449,18 @@ test('renderAgent keeps a merge-key entry and refuses a copy whose merged mappin
 // one in an escaped spelling. Each copy keeps a block list, which only the repaired YAML parse reads as a list: the
 // line fallback of omp would read it as an empty text.
 test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
-  isolateGit();
   const root = neutralScratch();
+  // An inherited object store reaches no fixture git and no git of the CLI: the sentinel folder stays empty. Finished
+  // hooks run in reverse order, so this restore runs after the one of isolateGit.
+  const sentinel = path.join(root, 'sentinel-objects');
+  fs.mkdirSync(sentinel);
+  const inheritedObjects = process.env.GIT_OBJECT_DIRECTORY;
+  process.env.GIT_OBJECT_DIRECTORY = sentinel;
+  onTestFinished(() => {
+    if (inheritedObjects === undefined) delete process.env.GIT_OBJECT_DIRECTORY;
+    else process.env.GIT_OBJECT_DIRECTORY = inheritedObjects;
+  });
+  isolateGit();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
   const baselineDir = path.join(root, 'baseline-plugin');
@@ -492,6 +502,7 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
     env: fakeOmp().env,
   });
   assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(sentinel), [], 'no git wrote to the inherited object store');
   const agentDir = path.join(project, '.omp', 'agents');
   const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
   assert.ok(configs.length > 0);
