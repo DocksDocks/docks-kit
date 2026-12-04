@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
+import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { focusesForPath } from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
 import {
@@ -50,6 +52,7 @@ import {
   scoringFixture,
   sessionRecord,
   scratch,
+  SCRIPTS_DIR,
   SPEC_BLOCK,
   tableAfter,
   taskMessage,
@@ -199,6 +202,35 @@ test('findings command writes stable ids, blind ids, and every block including m
   }
   assert.deepEqual(doc.findings[0].files, [{ file: 'src/sync.mjs', start: 41, end: 41 }]);
   assert.deepEqual(findingsCommand(ws), { ...doc, removed: [] });
+});
+test('the findings command keeps the plan type, severity, kind, and locator of a rated plan finding, also through marks', () => {
+  const { ws } = workspace();
+  put(
+    ws,
+    'plan-3/P0/run-1/blocks/plan.md',
+    [
+      '### Plan review round 3',
+      '',
+      'Plan-review: pass',
+      '',
+      '- **[LOW]** `research_gap` - Research (plan.md:10-14) - The cited interface was removed - cite the current interface.',
+      '- [LOW] goal_fit - `_config.ts:9` - The default is wrong - fix it.',
+      '- **[LOW] goal_fit -** Goal - The output is missing - add it.',
+      '',
+    ].join('\n'),
+  );
+  const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
+  assert.equal(findings.status, 0, findings.stderr);
+  assert.deepEqual(
+    readJson(path.join(ws, 'findings.json'))
+      .findings.filter((finding) => finding.case === 'plan-3')
+      .map(({ type, severity, category, locator }) => ({ type, severity, category, locator })),
+    [
+      { type: 'plan', severity: 'LOW', category: 'research_gap', locator: 'Research (plan.md:10-14)' },
+      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: '`_config.ts:9`' },
+      { type: 'plan', severity: 'LOW', category: 'goal_fit', locator: 'Goal' },
+    ],
+  );
 });
 test('pairs keep code pairs that share a file and always keep plan pairs and pairs without a file', () => {
   const { ws, cases } = workspace();

@@ -325,6 +325,75 @@ test('escape draw accepts the old unnumbered plan review format with a later rev
   assert.equal(old.findings[0].category, 'goal_fit');
   assert.match(old.findings[0].text, /DEV_FINDING/);
 });
+test('escape draw command reads a marked rated plan finding as its first report and later reports as repeats', () => {
+  const root = scratch();
+  const fixture = escapeFixture();
+  const review = (id, day, ...lines) => ({
+    id,
+    createdAt: `2026-01-0${day}T00:00:00Z`,
+    url: `https://example.test/comments/${id}`,
+    body: ['### Plan review', ...lines].join('\n'),
+  });
+  // Round 2 reports two rated findings through marks; round 3 repeats them in the old format, round 4 as plain rated
+  // lines, and round 5 passes.
+  fixture.comments[20] = [
+    ...fixture.comments[20].filter((comment) => !comment.body.startsWith('### Plan review')),
+    review(211, 1, 'Plan-review: pass', 'None.'),
+    review(
+      212,
+      2,
+      '- **[LOW]** `goal_fit` - `_config.ts:9` - DEV_FINDING - add the missing output.',
+      '- **[LOW] goal_fit -** Goal - WRAPPED_FINDING - add the missing step.',
+    ),
+    review(
+      213,
+      3,
+      '- [goal_fit] `_config.ts:9` - DEV_FINDING - add the missing output.',
+      '- [goal_fit] Goal - WRAPPED_FINDING - add the missing step.',
+    ),
+    review(
+      214,
+      4,
+      '- [LOW] goal_fit - `_config.ts:9` - DEV_FINDING - add the missing output.',
+      '- [LOW] goal_fit - Goal - WRAPPED_FINDING - add the missing step.',
+    ),
+    review(215, 5, 'Plan-review: pass', 'None.'),
+  ];
+  put(root, 'source.json', fixture);
+  const record = path.join(root, 'record.json');
+  const draw = spawnSync(
+    BUN_RUNTIME,
+    [
+      path.join(REPO_ROOT, '.agents/skills/review-benchmark/scripts/escapes.mjs'),
+      'draw',
+      '--snapshot',
+      path.join(root, 'source.json'),
+      '--seed',
+      'test',
+      '--record',
+      record,
+    ],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  );
+  assert.equal(draw.status, 0, draw.stderr);
+  assert.deepEqual(
+    readJson(record)
+      .frozen.units.filter((unit) => unit.issue === 20 && unit.reviewer === 'plan')
+      .map((unit) => [
+        unit.missed_round,
+        unit.findings.map((finding) => [finding.found_round, finding.category, finding.locator]),
+      ]),
+    [
+      [
+        1,
+        [
+          [2, 'goal_fit', '`_config.ts:9`'],
+          [2, 'goal_fit', 'Goal'],
+        ],
+      ],
+    ],
+  );
+});
 test('escape snapshot captures complete input and all plan comments once, with cutoff and script commit', () => {
   const fixture = escapeFixture();
   const calls = [];

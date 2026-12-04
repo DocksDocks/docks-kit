@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parsePlan } from '../../../../cli/src/plan/records.ts';
-import { parseReviewComment } from '../../../../cli/src/plan/reviews.ts';
+import { parseReviewComment, ratedPlanFinding } from '../../../../cli/src/plan/reviews.ts';
 import { extractFrontmatter, parseFrontmatter } from '../../../../cli/src/skills/frontmatter.ts';
 import {
   ABORTED_STOP_REASON,
@@ -396,9 +396,17 @@ function splitFields(text, separators) {
   return fields;
 }
 
-// `- [SEVERITY] Category - locator - defect - fix` or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
+// `- [SEVERITY] goal_fit|research_gap|security_risk - locator - defect - fix`, `- [SEVERITY] Category - locator - defect
+// - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
 // The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash.
 export function parseFindingLine(line) {
+  // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
+  const rated = ratedPlanFinding(line);
+  if (rated) {
+    const fields = splitFields(rated.rest, 1);
+    const [locator, text] = fields.length === 1 ? ['', fields[0]] : fields;
+    return { type: 'plan', severity: rated.severity, category: rated.kind, locator, files: parseLocator(locator), text };
+  }
   const code = CODE_FINDING.exec(line);
   if (code) {
     const fields = splitFields(code[2], 2);
