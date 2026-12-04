@@ -989,14 +989,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         /source-snapshot: git cat-file cannot read the blob/,
       );
       expect(existsSync(join(missingBlob.folder, "MANIFEST"))).toBe(false);
-      git(repo, "config", "remote.origin.promisor", "true");
-      git(repo, "config", "extensions.partialClone", "origin");
-      const partial = snapshot("partial");
-      expect(partial.result.status, partial.result.stderr).toBe(2);
-      expect(partial.result.stderr).toBe(
-        "source-snapshot: this repository is a partial clone, which can fetch missing objects on demand; use a full clone\n",
-      );
-      expect(existsSync(partial.folder)).toBe(false);
+      // Each partial-clone indicator alone gives the refusal: a promisor remote, then extensions.partialClone.
+      for (const [name, key, value] of [
+        ["promisor", "remote.origin.promisor", "true"],
+        ["extension", "extensions.partialClone", "origin"],
+      ] as const) {
+        git(repo, "config", key, value);
+        const partial = snapshot(`partial-${name}`);
+        expect(partial.result.status, `${name}: ${partial.result.stderr}`).toBe(2);
+        expect(partial.result.stderr).toBe(
+          "source-snapshot: this repository is a partial clone, which can fetch missing objects on demand; use a full clone\n",
+        );
+        expect(existsSync(partial.folder)).toBe(false);
+        git(repo, "config", "--unset", key);
+      }
       expect(existsSync(marker), "no call contacts the remote").toBe(false);
     },
     SPAWN_TIMEOUT_MS,

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "338cec022951728dec02b1ab0e0ebeede8b534eefc76f257bce073983cebabae"
+  content_hash: "d683c45dfc8bba3506e7d341c11f99b73a61592df5e5936141b290964aadc555"
 ---
 
 # Plan Manager
@@ -155,9 +155,12 @@ the delta diff with it.
 One rule keeps every round input fail-closed: git builds each patch, path list,
 base-instructions copy, and source snapshot in an isolated review repository,
 so no setting of the checkout, of the user, or of the system can change what
-the reviewer sees. The first block resolves the reviewed head, the base tip,
-and the merge base in the checkout, as full object IDs, with replacement
-objects off. The second block checks that git is 2.45 or later, then makes a
+the reviewer sees. The first block runs in the checkout, because it needs the
+refs and the remote of the checkout: it fetches, and it resolves the reviewed
+head, the base tip, and the merge base as full object IDs, with replacement
+objects off; the ancestry check below also runs in the checkout. Every later
+command that builds a review artifact runs in the isolated repository. The
+second block checks that git is 2.45 or later, then makes a
 new bare repository in the review scratch directory, with the object format of
 the checkout, whose `objects/info/alternates` names the object folder of the
 checkout (`git rev-parse --git-path objects`). That repository reads the same
@@ -184,7 +187,7 @@ one, and git's release notes name the release that added it:
 diff driver, `binary` setting, `attr.tree`, attribute file, or working-tree
 `.gitattributes` of the checkout applies; the committed `.gitattributes`
 files of the reviewed head do apply, because they are part of the reviewed
-head. Every `docks-kit plan` helper of a round (`base-blob`,
+head. Every `docks-kit plan` helper that builds a review artifact (`base-blob`,
 `source-snapshot`, `quote-path`) also runs through `in_review_repo`. Bun reads
 the `.env` files of the folder that it starts in, so the private empty folder
 keeps a `.env` file of the checkout away from the helpers and from the git
