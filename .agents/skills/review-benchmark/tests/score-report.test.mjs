@@ -151,6 +151,24 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('./src/y.mjs:8:4.'), [{ file: 'src/y.mjs', start: 8, end: 8 }]);
   assert.deepEqual(parseLocator('Research, Decision 1; Steps 2'), []);
   assert.deepEqual(parseLocator('https://example.com/guide.md'), []);
+  // A quoted whole item is one path, also a root file with spaces; a code span inside prose gives only its path words.
+  assert.deepEqual(parseLocator('`A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`./A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('run `cat src/b.ts` first'), [{ file: 'src/b.ts', start: null, end: null }]);
+});
+test('the code-pair filter reads the path of a command span in a continuation line', () => {
+  const [finding] = score.parseFindings(
+    ['- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.', '  Reproduce with `cat src/b.ts` after the run.'].join(
+      '\n',
+    ),
+    'code',
+  );
+  assert.deepEqual(
+    finding.files.map((file) => file.file),
+    ['src/a.ts', 'src/b.ts'],
+  );
+  assert.equal(score.pairWanted('code', finding, { locator: 'src/b.ts:4' }), true);
+  assert.equal(score.pairWanted('code', finding, { locator: 'src/c.ts:4' }), false);
 });
 test('focus diffs classify test, prose, configuration, and production paths', () => {
   assert.deepEqual(focusesForPath('scripts/tests/unit/sync.test.mjs'), ['spec-and-tests']);

@@ -348,7 +348,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // holds backticks, the quoted locator `src/**/a.ts` where round 2 reported `src/*/a.ts`, and the locator `p` with the
   // defect `q - r` where round 2 reported the locator `p - q` with the defect `r`: each report is new. A second cycle
   // reports `Steps s18` with one more sentence after every round of the first cycle repeated it, and confirms no fix of
-  // the first cycle. A code review that holds or quotes a rated plan line gets no finding from it.
+  // the first cycle. A locator keeps its text: round 3 reports the locator `A` where round 2 reported `A `, and two
+  // spans `src/A` `B.ts` where round 2 reported one span `src/A B.ts`, so both are new; `Research, D4` repeats
+  // `**Research**, D4`, because only a mark pair that wraps a whole locator item goes. A code review that holds or
+  // quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -383,6 +386,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - `src/*/a.ts` - glob locator - fix it.',
       '- [LOW] goal_fit - `p - q` - r',
       '- [LOW] goal_fit - Steps s18 - stale claim - fix it.',
+      '- [LOW] goal_fit - `A ` - edge locator - fix it.',
+      '- [LOW] goal_fit - `src/A B.ts` - spaced path - fix it.',
+      '- [LOW] goal_fit - **Research**, D4 - bold locator - fix it.',
     ),
     review(
       213,
@@ -405,6 +411,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `src/**/a.ts` - glob locator - fix it.',
       '- [goal_fit] `p` - q - r',
       '- [goal_fit] Steps s18 - stale claim - fix it.',
+      '- [goal_fit] `A` - edge locator - fix it.',
+      '- [goal_fit] `src/A` `B.ts` - spaced path - fix it.',
+      '- [goal_fit] Research, D4 - bold locator - fix it.',
     ),
     review(
       214,
@@ -481,6 +490,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Steps s16'],
           [2, 'goal_fit', '`src/*/a.ts`'],
           [2, 'goal_fit', '`p - q`'],
+          [2, 'goal_fit', '`A `'],
+          [2, 'goal_fit', '`src/A B.ts`'],
+          [2, 'goal_fit', '**Research**, D4'],
         ],
       ],
       [
@@ -495,6 +507,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', 'Steps s16'],
           [3, 'goal_fit', '`src/**/a.ts`'],
           [3, 'goal_fit', '`p`'],
+          [3, 'goal_fit', '`A`'],
+          [3, 'goal_fit', '`src/A` `B.ts`'],
         ],
       ],
     ],

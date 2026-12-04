@@ -423,11 +423,13 @@ function normalizeFile(value) {
   if (file.startsWith('/') && snapshot !== -1) file = file.slice(snapshot + '/snapshot/'.length);
   return file;
 }
-// A quoted path, the text of a code span, can hold spaces, such as `src/A - B.ts:9`.
+// A quoted path, the text of a code span that is a whole locator item, can hold spaces, such as `src/A - B.ts:9` or the
+// root file `A - B.ts:9`.
 function isFilePath(value, quoted = false) {
   if (!(quoted ? /^[\w@.+~/ -]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
   const base = value.split('/').filter(Boolean).at(-1) ?? '';
-  return value.includes('/') ? base !== '' : /^[\w@+~-]*\.[A-Za-z][\w-]*$/.test(base);
+  if (value.includes('/')) return base !== '';
+  return (quoted ? /^[\w@+~ -]*\.[A-Za-z][\w-]*$/ : /^[\w@+~-]*\.[A-Za-z][\w-]*$/).test(base);
 }
 
 // The file and line range of one locator token, or undefined when the token names no file.
@@ -443,9 +445,10 @@ function locatedFile(raw, quoted) {
   return { file, start: startLine, end: end === undefined ? startLine : Number(end) };
 }
 
-// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none. A code
-// span that names one path with its line range is one token, also when the path holds spaces; other text splits at
-// white space and punctuation.
+// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none. A locator
+// item, the text between commas and semicolons outside code spans, that is one code span naming one path with its line
+// range is one token, also when the path holds spaces. Other text splits at white space and punctuation, so a code
+// span inside prose, such as `cat src/b.ts` in a continuation line, gives only the paths among its words.
 export function parseLocator(locator) {
   const text = String(locator ?? '');
   const files = new Map();
@@ -453,15 +456,27 @@ export function parseLocator(locator) {
   const addWords = (words) => {
     for (const raw of words.split(/[\s,;()[\]]+/)) add(locatedFile(raw, false));
   };
-  let last = 0;
-  for (const span of codeSpans(text)) {
-    addWords(text.slice(last, span.start));
-    const whole = locatedFile(span.text, true);
-    if (whole) add(whole);
-    else addWords(span.text);
-    last = span.end;
+  const spans = codeSpans(text);
+  const spanAt = new Map(spans.map((item) => [item.start, item]));
+  const addItem = (start, end) => {
+    const lead = text.slice(start, end).search(/\S/);
+    const span = spanAt.get(start + lead);
+    if (lead >= 0 && span && text.slice(span.end, end).trim() === '') {
+      const whole = locatedFile(span.text, true);
+      if (whole) return add(whole);
+    }
+    addWords(text.slice(start, end));
+  };
+  let start = 0;
+  let span = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    while (span < spans.length && spans[span].end <= i) span += 1;
+    if ((text[i] === ',' || text[i] === ';') && !(span < spans.length && spans[span].start <= i)) {
+      addItem(start, i);
+      start = i + 1;
+    }
   }
-  addWords(text.slice(last));
+  addItem(start, text.length);
   return [...files.values()];
 }
 

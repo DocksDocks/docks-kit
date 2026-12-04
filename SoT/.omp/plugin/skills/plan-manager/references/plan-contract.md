@@ -723,23 +723,34 @@ round, directly after Plan pass or Code pass decides that the pass files:
    comment whose first line is `Follow-up issue: <url>`, with the URL that
    `gh issue create` printed, and whose second line is `For: <c>`.
 
-A filing is resolved when its trusted pending response, comment `<c>`, has a
-later trusted receipt whose second line is `For: <c>`; any other receipt is
-not its receipt. A pass response that itself holds `Follow-up issue: <url>`,
-as earlier docks-kit versions wrote it, is resolved too.
+A filing is resolved when its trusted pending response, whose `fullDatabaseId`
+is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
+as decimal strings; any other receipt is not its receipt. A pass response that
+itself holds `Follow-up issue: <url>`, as earlier docks-kit versions wrote it,
+is resolved too.
 
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
 resume, an adoption, Startup of Ultra-yolo runs before its Goal write and
 grant post, the landing replay of a plan's dispositions, and recovery after
-compaction. The check stops the reader, with no post, no edit, and no issue,
-and reports the plan so that the user can check whether an issue exists,
-when:
+compaction. The check decides only from the records of one paginated read of
+the plan issue's timeline, with `-f` for the owner and the repository and `-F`
+for the issue number:
 
-- the timeline read below fails, a trusted comment of the plan issue was
-  edited (its `lastEditedAt` is not `null`), or a comment was deleted after
-  the first review round comment: an edit or a deletion can have removed a
-  filing record, so only unedited comments are read, as written;
+```sh
+gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } } } } } }'
+```
+
+Each comment record gives its ID (`fullDatabaseId`, a decimal string, which
+can exceed the 32-bit `databaseId`), its author, its creation time, its edit
+state, and its body. The round verdicts, the responses, the receipts, and
+their order come from those bodies and times, with no other read. The check
+stops the reader, with no post, no edit, and no issue, and reports the plan so
+that the user can check whether an issue exists, when:
+
+- the read fails or does not reach its last page, the timeline holds any
+  `CommentDeletedEvent`, which does not name the deleted comment, or a trusted
+  comment was edited (its `lastEditedAt` is not `null`);
 - a round of a phase from round 3 or later whose round comment reads as a
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round
@@ -751,18 +762,10 @@ when:
   `Landing: Code pass item 4` has no receipt bound to it and holds no
   `Follow-up issue: <url>` line.
 
-Read the comments and the deletions in one paginated read, with `-f` for the
-owner and the repository and `-F` for the issue number:
-
-```sh
-gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { databaseId author { login } lastEditedAt } ... on CommentDeletedEvent { createdAt } } } } } }'
-```
-
 Plan pass and Code pass count a `Plan pass: item 3` or
 `Landing: Code pass item 4` as complete only with a resolved filing. On a
-resolved filing, report its URL and create nothing. A failed read of the
-comments proves nothing: create nothing, and read again or stop. Report a stop
-in the in-session final report only.
+resolved filing, report its URL and create nothing. Report a stop in the
+in-session final report only.
 
 ## Helper commands and output
 

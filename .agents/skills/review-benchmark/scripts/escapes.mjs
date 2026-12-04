@@ -145,19 +145,36 @@ function splitLocator(text) {
   return first ? [text.slice(0, first.index).trim(), text.slice(first.index + first.length)] : [text.trim(), ''];
 }
 
-// A locator without its wrapping marks: a code span gives its text unchanged, and a prose word loses only the `*` that
-// wraps it, so a quoted and an unquoted form of one path match, `src/*/a.ts` and `src/**/a.ts` stay distinct, and case
-// stays.
-const locatorKey = (text) => {
-  const words = (part) => part.replace(/(^|\s)\*+|(?<!\*)\*+(?=\s|$)/g, '$1').replace(/\s+/g, ' ');
-  let out = '';
-  let last = 0;
-  for (const span of codeSpans(text)) {
-    out += words(text.slice(last, span.start)) + span.text;
-    last = span.end;
+// A locator keeps its text exactly, edges and code-span boundaries included, with two exceptions for each comma-separated
+// item outside code spans: a `**`, `*`, or `_` pair that wraps the whole item goes, and one backtick pair that wraps the
+// whole item goes when the item is a single path token, with an optional line range and no inner backtick. So
+// `**Research**, D4` equals `Research, D4` and `` `src/a.ts:9` `` equals `src/a.ts:9`, while `` `A ` `` and `` `A` ``,
+// `` `src/A B.ts` `` and `` `src/A` `B.ts` ``, or `src/*/a.ts` and `src/**/a.ts` stay distinct.
+const PATH_TOKEN = /^(?:\.\/)?[\w@+~-][\w@.+~/-]*(?::\d+(?:[-–]\d+)?)?$/;
+function unwrapItem(item) {
+  const lead = item.length - item.trimStart().length;
+  const trail = item.length - item.trimEnd().length;
+  let core = item.slice(lead, item.length - trail);
+  core = core.match(/^(\*\*|\*|_)(.+)\1$/s)?.[2] ?? core;
+  const quoted = core.match(/^`([^`]+)`$/)?.[1];
+  if (quoted && PATH_TOKEN.test(quoted) && /[/.]/.test(quoted)) core = quoted;
+  return item.slice(0, lead) + core + item.slice(item.length - trail);
+}
+function locatorKey(text) {
+  const spans = codeSpans(text);
+  const items = [];
+  let start = 0;
+  let span = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    while (span < spans.length && spans[span].end <= i) span += 1;
+    if (text[i] === ',' && !(span < spans.length && spans[span].start <= i)) {
+      items.push(unwrapItem(text.slice(start, i)));
+      start = i + 1;
+    }
   }
-  return (out + words(text.slice(last))).trim();
-};
+  items.push(unwrapItem(text.slice(start)));
+  return items.join(',');
+}
 
 const prose = (text) =>
   text
