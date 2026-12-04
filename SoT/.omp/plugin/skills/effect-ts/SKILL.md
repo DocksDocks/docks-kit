@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "44c6450d83549a1c3dc528929419db5053d9cecc2614d3550bd57b5c146c3f42"
+  content_hash: "fe71c94288deb699829cb0a70faaa94aeef0e79c81d6ad54d7539af4b99d6e96"
 ---
 
 # Effect (TypeScript)

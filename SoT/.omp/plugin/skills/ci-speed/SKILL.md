@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "79408cd169f38571500776a005cf0b0e2e0ffaee3c71e5794e206ada04b0553d"
+  content_hash: "3f23a2252a7d1d0311392563b9d252e78873d3e5bfe016e1443ca779b5cd0dea"
 ---
 
 # CI Speed
