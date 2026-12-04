@@ -1,6 +1,8 @@
 # Test speed and proof
 
-Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test. Find the slow phase before you change a setting.
+Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test: in an affected-only required gate, each unfiltered push run of the dedicated full-suite workflow runs every test that exists in the tree that it tests, and the ready review keeps each required suite. Find the slow phase before you change a setting.
+
+The runners and settings here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
 
 ## Contents
 
@@ -144,6 +146,8 @@ Run these checks on the same commit before and after a test-speed change:
 3. After an isolation or pool change, run the suite several times. Also run it in shuffled order with a fixed seed. Every run passes.
 4. The required check still reports. A matrix changes job names, so keep one aggregator job with the required name. It lists every matrix job in `needs` and fails unless each result is `success`.
 5. Wall time and billed time moved in the expected direction against the baseline from `measure.md`.
+
+With an affected-only gate, checks 1 and 2 run with affected selection disabled, for example the gate command without its selection, or the full-suite command.
 
 ## Sources
 

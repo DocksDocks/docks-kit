@@ -673,7 +673,7 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-and the body hashes of the `authority:` line need docks-kit 0.33.13 or later.
+and the body hashes of the `authority:` line need docks-kit 0.33.14 or later.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
