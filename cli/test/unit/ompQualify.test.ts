@@ -258,14 +258,16 @@ function releaseAfterTest(...files: string[]): string {
 }
 
 /**
- * Starts the command, waits until `ready` holds, then sends SIGINT to the command process alone, as a terminal
- * interrupt reaches it but not the process groups of its programs. Returns the exit code and standard error. Each
- * wait is bounded, and the command gets SIGKILL after the test when it still runs.
+ * Starts the command (`script`, by default the qualifier of the checkout), waits until `ready` holds, then sends
+ * SIGINT to the command process alone, as a terminal interrupt reaches it but not the process groups of its programs.
+ * Returns the exit code and standard error. Each wait is bounded, and the command gets SIGKILL after the test when it
+ * still runs.
  */
 async function interruptWhen(options: {
   readonly omp: string;
   readonly extra: readonly string[];
   readonly version: string;
+  readonly script?: string;
   readonly pathFirst?: string;
   readonly reportPath?: string;
   readonly ready: () => boolean;
@@ -274,7 +276,15 @@ async function interruptWhen(options: {
   const report = options.reportPath === undefined ? [] : ["--report", options.reportPath];
   const child = spawn(
     BUN_RUNTIME,
-    [SCRIPT, "--omp", options.omp, "--omp-version", options.version, ...report, ...options.extra],
+    [
+      options.script ?? SCRIPT,
+      "--omp",
+      options.omp,
+      "--omp-version",
+      options.version,
+      ...report,
+      ...options.extra,
+    ],
     {
       cwd: REPO_DIR,
       env: { ...process.env, HOME: home, TMPDIR: temporary, PATH: path },
@@ -1946,6 +1956,67 @@ describe.skipIf(WINDOWS)(
           basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""),
         ),
       ).toEqual(["omp-qualify-version"]);
+    });
+
+    it("on SIGINT while the plugin snapshot is made, starts no launcher call after the signal and releases the folders of the mode", async () => {
+      const calls = join(root, "interrupted-snapshot-launcher.txt");
+      const pids = join(root, "interrupted-snapshot-pids.txt");
+      const reportPath = join(root, "interrupted-snapshot-report.json");
+      const release = releaseAfterTest(pids);
+      const copy = smokeCopy(
+        { deadline: "60_000" },
+        stubDriver(join(root, "interrupted-snapshot-records.txt")),
+      );
+      // The launcher records each call. The `scratch new` of the plugin snapshot, after the scratch folder and the
+      // registry folder of the first mode exist, makes nothing and waits for the release file of the test.
+      wrapLauncher(copy, [
+        `printf '%s\\n' "$*" >> ${shellQuote(calls)}`,
+        `if [ "$1 $2 $3" = "scratch new omp-qualify-plugin" ]; then echo $$ >> ${shellQuote(pids)}; ${waitForRelease(shellQuote(release))}; exit 1; fi`,
+      ]);
+      const run = await interruptWhen({
+        omp: stubOmp({}),
+        extra: ["--checks", "smoke", "--no-talk"],
+        version: "9.9.9",
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        reportPath,
+        ready: () => fileLines(pids).length >= 1,
+      });
+      expect(run.code).toBe(130);
+      const lines = fileLines(calls);
+      const snapshotCall = lines.indexOf("scratch new omp-qualify-plugin");
+      expect(snapshotCall).toBeGreaterThan(0);
+      // After the signal, the only launcher calls are the removals of the release.
+      expect(
+        lines.slice(snapshotCall + 1).filter((call) => !call.startsWith("scratch remove ")),
+      ).toEqual([]);
+      expect(lines.filter((call) => call.startsWith("scratch new "))).toEqual([
+        "scratch new omp-qualify-version",
+        "scratch new omp-smoke",
+        "scratch new omp-qualify-plugin",
+      ]);
+      // The scratch folder and the registry folder of the mode went through the release: removed after the sweep.
+      const removed = lines
+        .slice(snapshotCall + 1)
+        .map((call) => call.slice("scratch remove ".length));
+      expect(removed.map((path) => basename(path).replace(/-[^-]+$/, "")).sort()).toEqual([
+        "dkt",
+        "omp-smoke",
+      ]);
+      expect(removed.filter((path) => existsSync(path))).toEqual([]);
+      const report = parseJson(readFileSync(reportPath, "utf8"));
+      expect(report).toMatchObject({
+        exitCode: 130,
+        interrupted: {
+          signal: "SIGINT",
+          problems: [
+            {
+              call: "scratch new omp-qualify-plugin",
+              held: "it was in flight when the run was interrupted",
+              folder: "not known: the call printed no folder path",
+            },
+          ],
+        },
+      });
     });
   },
 );

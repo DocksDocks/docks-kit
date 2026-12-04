@@ -86,8 +86,10 @@ looks up omp on `PATH`. Check `version` runs first: the trimmed output of
 as `omp/<x.y.z>-rc.1` fails. When it fails, no other check runs. `--checks`
 selects a comma-separated subset of the other checks; a check named twice is
 a usage error. Each check runs omp in a disposable home in a scratch folder
-that the checkout launcher `./docks-kit` creates and removes when the check
-ends, also after a setup error. For each smoke mode, the gate makes the
+that the checkout launcher `./docks-kit` creates. When the check ends, also
+after a setup error, the gate removes the home only when the group checks and
+the sweep below confirm that no process of the run is left; otherwise it
+keeps the folder and reports it. For each smoke mode, the gate makes the
 scratch folder of the V6 driver with the checkout launcher. Then it reads
 again the roots from which `docks-kit scratch remove` removes for the current
 HOME, the temporary root, `/tmp`, or `/var/tmp` first and the kit scratch root
@@ -95,7 +97,9 @@ last, and makes the private registry folder in the first root where the
 longest talk socket path fits in `sun_path`, that is on the filesystem of the
 root from which the launcher removes a folder in it, and where the folder can
 be made. When no root holds it, the mode is `invalid`, and the gate removes
-the scratch folder. The gate resolves the temporary root (`TMPDIR`) once, from
+the scratch folder only when the sweep confirms that no process of the run is
+left; otherwise it keeps the folder and reports it. The gate resolves the
+temporary root (`TMPDIR`) once, from
 the folder where it starts, and gives that absolute path as `TMPDIR` to the
 driver and to each launcher run. The gate and the V6 driver stop with exit 2
 when `PATH` is unset or empty. It passes both folders to the driver, and
@@ -111,8 +115,9 @@ keeps the read and search modes of its source and stays writable by the user,
 so that the launcher can remove it. A mode whose driver group is not
 confirmed empty, or whose started driver ends with a status other than 0 or 1
 (3, 130, 143, another code, a signal, or a timeout), keeps the snapshot;
-otherwise the gate removes it after the last mode under the rule for the
-folder of a home.
+otherwise, after the last mode, the gate removes it under the rule for the
+folder of a home: only when the sweep confirms that no process of the run is
+left, and otherwise it keeps the snapshot and reports it.
 Each program that the gate
 starts runs in its own process group, with a run marker in its environment
 that each descendant inherits: one marker for each home and for each smoke
@@ -156,7 +161,10 @@ each folder. The sweep scans every 100 ms, and back to back in its last
 of a `ps` list that still runs then takes its time from the removal slots,
 and the scan waits for that stop and reports it. A removal that has
 no time left keeps its folder. A folder counts as removed only when a lookup
-of its path fails with `ENOENT`. The V6 driver stops the units of the omp worker daemon with
+of its path fails with `ENOENT`. The deadlines bound each wait on a child
+process and on its process group; a local metadata read, such as the `lstat`
+of a folder or the read of a process identity below `/proc`, is synchronous
+and is not bounded by them. The V6 driver stops the units of the omp worker daemon with
 `omp ps stop`, so that the daemon exits by itself, only after each omp
 session of the run has ended; once its cleanup starts, it starts no new
 session. It stops a unit only while the most recent listing still shows it
@@ -173,7 +181,8 @@ call (`scratch new`) that ends with a process group that is not confirmed
 empty keeps the folder that it made. The `rules` and `discovery`
 checks start no new case after 20 minutes, and the cases that did not start
 make the check `invalid`. On SIGINT or SIGTERM, the gate starts no new
-program, stops each running program through its own process in the same
+program and no new launcher call, stops each running program through its own
+process in the same
 way, keeps each folder that a launcher call still running may have made (the
 stop of that call also shortens its group wait, and the report names the
 call), keeps or removes the other folders of the run in the same way, waits for the

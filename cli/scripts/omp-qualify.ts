@@ -571,12 +571,22 @@ function releaseFolders(
 /**
  * Runs one launcher call (`scratch new`, `--version`) through `startBounded` until `LAUNCHER_TIMEOUT_MS`. The call is
  * in `shutdown.calls` from before its start until `onSettle` has recorded its result, and after that while it is
- * held, so an interruption stops it (`abort`) and waits for it before it releases the folders of the run.
+ * held, so an interruption stops it (`abort`) and waits for it before it releases the folders of the run. Once an
+ * interruption began (`shutdown.cancelled`), no launcher call starts: the call fails at once and makes nothing.
  */
 function launcherCall(
   argv: readonly string[],
   onSettle: (result: BoundedResult, call: LauncherCall) => void = () => undefined,
 ): Promise<BoundedResult> {
+  if (shutdown.cancelled)
+    return Promise.resolve({
+      ok: false,
+      pid: undefined,
+      failure: "not started: the run was interrupted",
+      stdout: "",
+      stderr: "",
+      groupEmpty: true,
+    });
   const run = startBounded({
     program: launcher,
     argv,
@@ -1607,6 +1617,17 @@ async function smokeMode(
     };
   }
   const folders = [scratchFolder.folder, registry.folder];
+  // An interruption during the registry provisioning starts nothing more: the folders of the mode go back through
+  // the normal release, which removes them after the sweep or keeps and reports them.
+  if (shutdown.cancelled) {
+    const release = await releaseFolders(folders, [marker]);
+    return {
+      mode,
+      status: "invalid",
+      provision: "the run was interrupted before the driver started",
+      ...(release.length === 0 ? {} : { release }),
+    };
+  }
   const snapshot = await snapshotOnce();
   if (!("folder" in snapshot)) {
     const release = await releaseFolders(folders, [marker]);
@@ -1818,8 +1839,11 @@ async function smokeCheck(): Promise<CheckOutcome> {
   const input = pluginInput();
   if (!("plugin" in input)) return input;
   const snapshot: { made?: Promise<Snapshot | CheckOutcome> } = {};
+  // After an interruption the snapshot is not made: no launcher call starts then.
   const snapshotOnce = (): Promise<Snapshot | CheckOutcome> =>
-    (snapshot.made ??= pluginSnapshot(input.plugin));
+    (snapshot.made ??= shutdown.cancelled
+      ? Promise.resolve(invalid("the run was interrupted before the plugin snapshot was made"))
+      : pluginSnapshot(input.plugin));
   const modes: SmokeMode[] = [];
   for (const mode of SMOKE_MODES) {
     if (shutdown.cancelled) break;
