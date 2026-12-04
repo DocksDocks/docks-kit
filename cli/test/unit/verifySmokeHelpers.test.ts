@@ -18,7 +18,9 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
+  LATE_LOOKUP,
   makeRegistryFolder,
+  pathState,
   type RegistryFolder,
   registryCandidates,
   sameFolder,
@@ -151,5 +153,21 @@ describe("registry roots of the omp qualification gate", () => {
         : { dev: 7, ino: Number(first) };
     expect(sameFolder("/a", "/b", stat)).toBe(false);
     expect(sameFolder("/a", "/a", stat)).toBe(true);
+  });
+
+  it("pathState keeps a folder whose lookup does not settle by its cutoff", async () => {
+    const base = fixture();
+    const kept = join(base, "kept");
+    mkdirSync(kept);
+    // The cutoff is a real clock time: the lookup below never settles, so only the timer of `pathState` can end it.
+    const cutoff = Date.now() + 300;
+    const stalled = Promise.withResolvers<never>();
+    const state = await pathState(kept, cutoff, () => stalled.promise);
+    expect(Date.now() - cutoff).toBeLessThan(1_000);
+    expect(state).toEqual({ kind: "unconfirmed", code: LATE_LOOKUP, late: true });
+    expect(existsSync(kept)).toBe(true);
+    // A lookup that settles in time decides: present, or absent only on ENOENT.
+    expect(await pathState(kept, Date.now() + 10_000)).toEqual({ kind: "present" });
+    expect(await pathState(join(base, "gone"), Date.now() + 10_000)).toEqual({ kind: "absent" });
   });
 });

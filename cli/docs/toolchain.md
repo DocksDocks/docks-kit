@@ -161,12 +161,18 @@ each folder. The sweep scans every 100 ms, and back to back in its last
 of a `ps` list that still runs then takes its time from the removal slots,
 and the scan waits for that stop and reports it. A removal that has
 no time left keeps its folder. A folder counts as removed only when a lookup
-of its path fails with `ENOENT`. The deadlines are cutoffs for accepting a
-subprocess result or a process group observation: one that comes later counts
-as a failure and keeps the folders. They do not guarantee that a wait or the
-cleanup ends by that time, as a synchronous metadata read, such as the
-`lstat` of a folder or the Linux identity read below `/proc`, can delay their
-enforcement. The V6 driver stops the units of the omp worker daemon with
+of its path fails with `ENOENT`. The deadlines bound each wait, not the exit
+of a process: a program whose stop could not be verified can still run, and
+the report names it. A subprocess result, a process group observation, or a
+metadata read (the lookup of a folder, or the Linux identity read below
+`/proc`) that comes after its deadline counts as a failure. These reads do
+not block the gate, so a read that does not settle can delay only the exit of
+the gate: a late identity read sends no signal, and a late lookup leaves its
+folder unconfirmed. A late result or lookup before a removal starts prevents
+that removal and keeps the folder; after a removal started, a late result
+leaves that folder unconfirmed, as it may be partly or wholly gone. Either
+way no further removal starts, and the report names each folder that is left
+or unconfirmed. The V6 driver stops the units of the omp worker daemon with
 `omp ps stop`, so that the daemon exits by itself, only after each omp
 session of the run has ended; once its cleanup starts, it starts no new
 session. It stops a unit only while the most recent listing still shows it

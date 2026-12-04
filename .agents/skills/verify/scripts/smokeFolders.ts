@@ -3,7 +3,8 @@
  * where the gate makes the private talk registry folder of a smoke mode, when two paths name one folder, and when a
  * folder is confirmed gone. The module has no side effect at import.
  */
-import { lstatSync, mkdtempSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, statSync } from "node:fs";
+import { lstat as lstatAsync } from "node:fs/promises";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
@@ -82,12 +83,17 @@ export type RegistryFolder =
   | { readonly folder: string; readonly root: string; readonly refused: string[] }
   | { readonly failure: string; readonly refused: string[] };
 
+/** The failure of a `makeRegistryFolder` call whose caller stopped it. */
+const STOPPED = "the caller stopped the registry folder step before the folder was made";
+
 /**
  * Makes a private talk registry folder (mode 0700) as `<root>/dkt-XXXXXX`. It reads the removal roots of the
  * launcher for `home` again on each call (`allowedRemovalRoots`, the kit scratch root `scratch`, the temporary
  * root `tmp`), orders and checks them (`registryCandidates`), and makes the folder in the first candidate where
  * `mkdtemp` succeeds, which also proves that the root is a folder that the caller can write and search. Each
- * candidate where the folder cannot be made is refused too.
+ * candidate where the folder cannot be made is refused too. Once `signal` is aborted the call reads nothing more:
+ * it checks the signal before the lookup of the roots and after it, and the signal also ends that lookup at its next
+ * step, so the synchronous reads after it never run once the caller stopped.
  */
 export async function makeRegistryFolder(
   input: {
@@ -95,20 +101,28 @@ export async function makeRegistryFolder(
     readonly scratch: string;
     readonly tmp: string;
     readonly platform: NodeJS.Platform;
+    readonly signal?: AbortSignal;
   },
   readDev: (path: string) => bigint = realDev,
 ): Promise<RegistryFolder> {
+  // A function, so each check reads the signal again: an abort can come while the lookup of the roots runs.
+  const stopped = (): boolean => input.signal?.aborted === true;
+  if (stopped()) return { failure: STOPPED, refused: [] };
   let roots: readonly string[];
   try {
     roots = await Effect.runPromise(
       allowedRemovalRoots(input).pipe(Effect.provide(BunServices.layer)),
+      { signal: input.signal },
     );
   } catch (error) {
     return {
-      failure: `the removal roots of the launcher could not be read: ${errorCode(error)}`,
+      failure: stopped()
+        ? STOPPED
+        : `the removal roots of the launcher could not be read: ${errorCode(error)}`,
       refused: [],
     };
   }
+  if (stopped()) return { failure: STOPPED, refused: [] };
   let scratch = input.scratch;
   try {
     scratch = realpathSync(input.scratch);
@@ -161,23 +175,47 @@ export function sameFolder(a: string, b: string, stat: FolderStat = statSync): b
 
 /**
  * Whether `path` exists, by `lstat`: `absent` only when the lookup fails with `ENOENT`, `present` when it succeeds,
- * and `unconfirmed` with the error code for any other failure (such as `EACCES` on a parent folder), so a path that
- * cannot be looked up never counts as removed.
+ * and `unconfirmed` for any other failure (such as `EACCES` on a parent folder, with its error code) or for a lookup
+ * that does not settle by its cutoff (`late`), so a path that cannot be looked up never counts as removed.
  */
 export type PathState =
   | { readonly kind: "absent" }
   | { readonly kind: "present" }
-  | { readonly kind: "unconfirmed"; readonly code: string };
+  | { readonly kind: "unconfirmed"; readonly code: string; readonly late: boolean };
 
-export function pathState(path: string, lstat: (path: string) => unknown = lstatSync): PathState {
-  try {
-    lstat(path);
-    return { kind: "present" };
-  } catch (error) {
-    const code =
-      error instanceof Error && "code" in error && typeof error.code === "string"
-        ? error.code
-        : "no error code";
-    return code === "ENOENT" ? { kind: "absent" } : { kind: "unconfirmed", code };
-  }
+/** The reason of a lookup that did not settle by its cutoff. */
+export const LATE_LOOKUP = "the lookup did not end by its cutoff";
+
+/**
+ * The state of `path` by an asynchronous `lstat` that races `cutoff` (a `Date.now()` value). A lookup that cannot
+ * start before `cutoff`, or that is still pending at it, is `unconfirmed` and `late`: a timer settles it while the
+ * read runs, so a stalled lookup delays no deadline of the caller. The read may go on; its result no longer counts.
+ */
+export function pathState(
+  path: string,
+  cutoff: number,
+  lstat: (path: string) => Promise<unknown> = lstatAsync,
+): Promise<PathState> {
+  const late: PathState = { kind: "unconfirmed", code: LATE_LOOKUP, late: true };
+  if (Date.now() >= cutoff) return Promise.resolve(late);
+  const { promise, resolve } = Promise.withResolvers<PathState>();
+  const timer = setTimeout(() => resolve(late), cutoff - Date.now());
+  void lstat(path).then(
+    () => resolve(Date.now() <= cutoff ? { kind: "present" } : late),
+    (error: unknown) => {
+      const code =
+        error instanceof Error && "code" in error && typeof error.code === "string"
+          ? error.code
+          : "no error code";
+      resolve(
+        Date.now() > cutoff
+          ? late
+          : code === "ENOENT"
+            ? { kind: "absent" }
+            : { kind: "unconfirmed", code, late: false },
+      );
+    },
+  );
+  void promise.then(() => clearTimeout(timer));
+  return promise;
 }

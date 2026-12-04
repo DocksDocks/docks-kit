@@ -805,11 +805,38 @@ describe.skipIf(WINDOWS)(
     });
 
     /**
+     * Code for the start of `provisionRegistry` in a qualifier copy: it creates `<dir>/paused` (exclusively), then
+     * waits until the test creates `<dir>/release`, at most `LIFETIME_STEPS` steps of 0.1 s, so the copy pauses
+     * before it makes the registry folder of each smoke mode. Only the copy of one test has this code; it uses the
+     * `existsSync` and `writeFileSync` that the qualifier imports. The test is another process that reports through a
+     * file, so the copy polls for it.
+     */
+    function registryPause(dir: string): string {
+      const paused = JSON.stringify(join(dir, "paused"));
+      const release = JSON.stringify(join(dir, "release"));
+      return [
+        `  writeFileSync(${paused}, "", { flag: "wx" });`,
+        `  for (let step = 0; step < ${String(LIFETIME_STEPS)} && !existsSync(${release}); step += 1) {`,
+        "    const pause = Promise.withResolvers<void>();",
+        "    setTimeout(pause.resolve, 100);",
+        "    await pause.promise;",
+        "  }",
+        "",
+      ].join("\n");
+    }
+
+    /**
      * A copy of the checkout whose qualifier has the smoke deadline and grace time of `times` and, when `times.modes`
      * is given, only those smoke modes, and the V6 driver `driver`, or the real driver when `driver` is undefined.
+     * With `times.registryPause`, the qualifier of the copy pauses before each registry folder (`registryPause`).
      */
     function smokeCopy(
-      times: { deadline?: string; grace?: string; modes?: readonly string[] },
+      times: {
+        deadline?: string;
+        grace?: string;
+        modes?: readonly string[];
+        registryPause?: string;
+      },
       driver?: readonly string[],
     ): string {
       expectShortTemporaryRoot();
@@ -830,6 +857,13 @@ describe.skipIf(WINDOWS)(
           pattern,
           `const SMOKE_MODES = ${JSON.stringify(times.modes)} as const;`,
         );
+      }
+      if (times.registryPause !== undefined) {
+        const pause = registryPause(times.registryPause);
+        const pattern =
+          /async function provisionRegistry\(\): Promise<\{ folder\?: string; failure\?: string \}> \{\n/;
+        expect(qualifier).toMatch(pattern);
+        qualifier = qualifier.replace(pattern, (header) => `${header}${pause}`);
       }
       return checkoutCopy({
         "cli/scripts/omp-qualify.ts": qualifier,
@@ -2029,25 +2063,39 @@ describe.skipIf(WINDOWS)(
         },
       });
 
-      // The signal comes while the registry folder of the first mode is being made (a test-only pause of the
-      // qualifier): once the provisioning ends, neither the snapshot launcher call nor the driver starts, and the
-      // scratch folder and the registry folder of the mode go through the release.
+      // The signal comes at the start of the registry step of the first mode (a pause of the qualifier copy that
+      // waits for a release file in a private folder of the test). The step then reads nothing and makes no
+      // registry folder, neither the snapshot launcher call nor the driver starts, and the scratch folder of the mode
+      // goes through the release.
       const pausedCalls = join(root, "interrupted-registry-launcher.txt");
       const pausedRecords = join(root, "interrupted-registry-records.txt");
       const pausedReport = join(root, "interrupted-registry-report.json");
-      const pause = join(root, "interrupted-registry-pause");
-      writeFileSync(pause, "");
-      const pausedCopy = smokeCopy({ deadline: "60_000" }, stubDriver(pausedRecords));
+      const pauseDir = join(root, "interrupted-registry-pause");
+      mkdirSync(pauseDir, { mode: 0o700 });
+      // Each registry folder lies in the temporary root or the kit scratch root, so a new `dkt-` entry in either one
+      // shows a registry step that ran.
+      const registryEntries = (): string[] =>
+        [temporary, join(home, ".cache", "docks-kit", "scratch")].flatMap((dir) =>
+          existsSync(dir)
+            ? readdirSync(dir)
+                .filter((name) => name.startsWith("dkt-"))
+                .map((name) => join(dir, name))
+            : [],
+        );
+      const registriesBefore = new Set(registryEntries());
+      const pausedCopy = smokeCopy(
+        { deadline: "60_000", registryPause: pauseDir },
+        stubDriver(pausedRecords),
+      );
       wrapLauncher(pausedCopy, [`printf '%s\\n' "$*" >> ${shellQuote(pausedCalls)}`]);
       const paused = await interruptWhen({
         omp: stubOmp({}),
         extra: ["--checks", "smoke", "--no-talk"],
         version: "9.9.9",
         script: join(pausedCopy, "cli", "scripts", "omp-qualify.ts"),
-        env: { OMP_QUALIFY_TEST_PAUSE_REGISTRY: pause },
         reportPath: pausedReport,
-        ready: () => existsSync(`${pause}.paused`),
-        afterInterrupt: () => renameSync(pause, `${pause}.released`),
+        ready: () => existsSync(join(pauseDir, "paused")),
+        afterInterrupt: () => writeFileSync(join(pauseDir, "release"), "", { flag: "wx" }),
       });
       expect(paused.code).toBe(130);
       const pausedLines = fileLines(pausedCalls);
@@ -2059,10 +2107,11 @@ describe.skipIf(WINDOWS)(
       const pausedRemoved = pausedLines
         .slice(pausedLines.indexOf("scratch new omp-smoke") + 1)
         .map((call) => call.slice("scratch remove ".length));
-      expect(pausedRemoved.map((path) => basename(path).replace(/-[^-]+$/, "")).sort()).toEqual([
-        "dkt",
+      // Only the scratch folder of the mode is released: the registry step made no folder.
+      expect(pausedRemoved.map((path) => basename(path).replace(/-[^-]+$/, ""))).toEqual([
         "omp-smoke",
       ]);
+      expect(registryEntries().filter((path) => !registriesBefore.has(path))).toEqual([]);
       expect(pausedRemoved.filter((path) => existsSync(path))).toEqual([]);
       expect(parseJson(readFileSync(pausedReport, "utf8"))).toMatchObject({
         exitCode: 130,

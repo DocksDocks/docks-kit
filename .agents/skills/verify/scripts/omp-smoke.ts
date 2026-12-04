@@ -52,19 +52,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import * as nodeFs from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -162,6 +150,43 @@ import {
   toolResultText,
   withTimeout,
 } from "./smokeTalkTurns.ts";
+
+/**
+ * Set on SIGINT or SIGTERM. The smoke then starts no new omp session or scan (`assertRunning`), runs the one cleanup
+ * of the run (`reportCleanup`, also when the normal end already started it), and exits with 130 or 143. The
+ * qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns no folder and no
+ * process of the run, so it exits at once.
+ */
+let stopped: Promise<never> | undefined;
+/** Set when the cleanup starts; after that, no omp session or scan starts either (`assertRunning`). */
+let cleanupStarted = false;
+
+/**
+ * `call`, a synchronous call of `node:fs`, which first asserts that the run goes on (`assertRunning`). Each
+ * synchronous file system call of the smoke goes through it: once a signal came or the cleanup started, a step of
+ * the main flow that resumes then throws instead of reading or writing, so no synchronous call blocks the event loop
+ * while the cleanup waits. The cleanup itself reads only asynchronously.
+ */
+function whileRunning<F extends (...args: never[]) => unknown>(call: F): F {
+  return new Proxy(call, {
+    apply: (target, thisArg, args) => {
+      assertRunning();
+      return Reflect.apply(target, thisArg, args);
+    },
+  });
+}
+
+const cpSync = whileRunning(nodeFs.cpSync);
+const existsSync = whileRunning(nodeFs.existsSync);
+const lstatSync = whileRunning(nodeFs.lstatSync);
+const mkdirSync = whileRunning(nodeFs.mkdirSync);
+const mkdtempSync = whileRunning(nodeFs.mkdtempSync);
+const readdirSync = whileRunning(nodeFs.readdirSync);
+const readFileSync = whileRunning(nodeFs.readFileSync);
+const realpathSync = whileRunning(nodeFs.realpathSync);
+const renameSync = whileRunning(nodeFs.renameSync);
+const statSync = whileRunning(nodeFs.statSync);
+const writeFileSync = whileRunning(nodeFs.writeFileSync);
 
 /** The `name` of the kit plugin package, and of its npm row in `omp plugin list --json`. */
 const PACKAGE_NAME = "docks-kit-omp";
@@ -494,7 +519,7 @@ type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { rea
  * fails, times out, or leaves a process in its group is a failure, which keeps both folders.
  */
 async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
-  let stopped = 0;
+  let stoppedUnits = 0;
   let daemon = false;
   for (const [home, env] of ompHomes) {
     const call = (argv: readonly string[]) =>
@@ -538,10 +563,10 @@ async function stopDaemonUnits(deadline: number): Promise<DaemonStop> {
       const problem = stopProblem(units.units, after.units, id);
       if (problem !== undefined) return { failure: problem };
       current = after;
-      stopped += 1;
+      stoppedUnits += 1;
     }
   }
-  return { stopped, daemon: daemon || stopped > 0 };
+  return { stopped: stoppedUnits, daemon: daemon || stoppedUnits > 0 };
 }
 
 /** The lines of the cleanup, and whether it removed each folder of the run. */
@@ -558,12 +583,13 @@ interface CleanupReport {
  * signal, until no process with the run marker or with a HOME in the scratch folder or the registry folder is left
  * (`sweepRun`, up to the sweep cutoff; the stop of a late `ps` list takes its time from the removal slots). Only then
  * does it remove the folders with the checkout launcher, each in its slot of `REMOVAL_SLOT_MS`. Each folder gets one
- * line: `cleanup: removed` (`lstat` then fails with ENOENT), `cleanup: retained` (no removal was tried), or
- * `cleanup: unconfirmed` (the removal failed or did not end, or the folder cannot be looked up, so the folder can be
- * partly removed). A problem before the first removal keeps both folders: a process group that is not empty, a held
- * setup call (`setupCalls`: one in flight when the cleanup starts, or one whose process group its runner did not
- * confirm empty), a scan child group that was live at the end of its group wait (`liveScanGroups`), a failed daemon
- * call, or a failed sweep; a later one keeps the folders not yet removed.
+ * line: `cleanup: removed` (an `lstat` that settles by the end of the slot fails with ENOENT), `cleanup: retained` (no
+ * removal was tried), or `cleanup: unconfirmed` (the removal failed or did not end, or the folder cannot be looked up
+ * by the end of its slot, so the folder can be partly removed). A problem before the first removal keeps both
+ * folders: a process group that is not empty, a held setup call (`setupCalls`: one in flight when the cleanup starts,
+ * or one whose process group its runner did not confirm empty), a scan child group that was live at the end of its
+ * group wait (`liveScanGroups`), a failed daemon call, or a failed sweep; a later one keeps the folders not yet
+ * removed.
  */
 async function cleanup(): Promise<CleanupReport> {
   const started = Date.now();
@@ -652,15 +678,17 @@ async function cleanup(): Promise<CleanupReport> {
       complete = false;
       continue;
     }
+    const slotEnd = budget - (folders.length - 1 - index) * REMOVAL_SLOT_MS;
     const removed = await runBounded({
       program: launcher,
       argv: ["scratch", "remove", folder],
-      deadline: budget - (folders.length - 1 - index) * REMOVAL_SLOT_MS,
+      deadline: slotEnd,
       reserveMs: LEADER_RESERVE_MS,
       maxBytes: CLEANUP_MAX_BYTES,
       stop: "leader",
     });
-    const state = pathState(folder);
+    // The lookup races the end of the slot: one still pending then leaves the folder unconfirmed.
+    const state = await pathState(folder, slotEnd);
     if (removed.ok && removed.code === 0 && state.kind === "absent") {
       lines.push(`cleanup: removed ${folder}`);
       if (folder === scratch) scratch = null;
@@ -703,16 +731,6 @@ function reportCleanup(): Promise<CleanupReport> {
   });
   return cleanupDone;
 }
-
-/**
- * Set on SIGINT or SIGTERM. The smoke then starts no new omp session or scan (`assertRunning`), runs the one cleanup
- * of the run (`reportCleanup`, also when the normal end already started it), and exits with 130 or 143. The
- * qualifier gives a smoke mode a grace time after SIGTERM for this. A registry scan child owns no folder and no
- * process of the run, so it exits at once.
- */
-let stopped: Promise<never> | undefined;
-/** Set when the cleanup starts; after that, no omp session or scan starts either (`assertRunning`). */
-let cleanupStarted = false;
 
 function assertRunning(): void {
   if (stopped !== undefined) throw new Error("the smoke is stopping on a signal");
@@ -814,7 +832,9 @@ async function createScratch(): Promise<string> {
   let printed: string | undefined;
   const result = await shortCall(launcher, ["scratch", "new", SCRATCH_LABEL], {}, (settled) => {
     const path = settled.stdout.trim().split("\n").pop();
-    if (path && isAbsolute(path) && pathState(path).kind !== "absent") {
+    // The printed path is recorded without a lookup, so the settle of the call, which the cleanup waits for, reads
+    // no metadata; a path that does not exist fails the setup and the removal of the cleanup.
+    if (path && isAbsolute(path)) {
       scratch = path;
       printed = path;
     }
@@ -2759,6 +2779,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   // The same driver with a stand-in that prints the new folder as `<root>/./<name>`: scratch_remove must get
   // that path as printed, and the removal must still remove the folder and name its real path.
   const printedBin = join(scratch, "printed-bin");
+  // The stand-in writes synchronously, so the step asserts first that the run goes on, as `whileRunning` does.
+  assertRunning();
   writePrintedPathLauncher(printedBin, join(run.isolation.bin, LAUNCHER_NAME));
   const printed = await scratchSession("hygiene-tools-printed", { printedBin });
   const printedPath = callOutcome(printed.messages, SCRATCH_NEW_CALL)?.text.trim() ?? "";
@@ -5047,10 +5069,11 @@ try {
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup.
   const cleaned = await reportCleanup();
+  // The lookup gets one removal slot; one that does not settle by then leaves the folder not confirmed gone.
   const kept =
     outcome.registry === null
       ? "no registry folder was made"
-      : pathState(outcome.registry).kind !== "absent"
+      : (await pathState(outcome.registry, Date.now() + REMOVAL_SLOT_MS)).kind !== "absent"
         ? `the registry folder ${outcome.registry} is not confirmed gone`
         : "";
   console.log(checkLine("registry-removed", kept));

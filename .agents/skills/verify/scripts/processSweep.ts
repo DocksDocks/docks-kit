@@ -15,7 +15,6 @@
  * fails, does not end in time, or prints a line that it cannot read is a failed scan, never an empty one.
  */
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -86,10 +85,14 @@ interface Identity {
   readonly vsize?: string;
 }
 
-/** Where an identity check reads: the platform and the identity program outside Linux. */
+/**
+ * Where an identity check reads: the platform, the identity program outside Linux, and the reader of `/proc` on
+ * Linux (by default an asynchronous read, which a test can replace by one that never settles).
+ */
 interface IdentitySource {
   readonly platform?: NodeJS.Platform | undefined;
   readonly identityProgram?: string | undefined;
+  readonly readFile?: ProcReader | undefined;
 }
 
 /**
@@ -108,6 +111,25 @@ function errorCode(error: unknown): string {
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, Math.max(0, ms));
+  return promise;
+}
+
+/**
+ * `work`, or `late` once `cutoff` passes while `work` is pending. `cutoff` is read again every `PROBE_MS`, so a
+ * lowered cutoff also ends the wait. The read behind `work` may go on; its result no longer counts.
+ */
+function settleBy<T>(work: Promise<T>, cutoff: () => number, late: T): Promise<T> {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  const check = (): void => {
+    if (Date.now() >= cutoff()) resolve(late);
+  };
+  const timer = setTimeout(check, Math.max(0, cutoff() - Date.now()));
+  const watch = setInterval(check, PROBE_MS);
+  void work.then(resolve);
+  void promise.then(() => {
+    clearTimeout(timer);
+    clearInterval(watch);
+  });
   return promise;
 }
 
@@ -178,11 +200,15 @@ async function tracedToRun(
     );
 }
 
+/** The failure of a Linux identity read that did not settle by its cutoff. */
+const LATE_IDENTITY = "the identity read did not end by its cutoff";
+
 /**
- * Reads the parent and the start of `pid` until `cutoff`: on Linux from `/proc/<pid>/stat`, elsewhere with
- * `<identityProgram> -o ppid=,lstart= -p <pid>` (`identityProgramRead`). `cutoff` is read again while the read runs,
- * so a lowered deadline also ends a read that already started. A read that cannot start before `cutoff` or that ends
- * after it is a failure, so a late identity never authorizes a signal.
+ * Reads the parent and the start of `pid` until `cutoff`: on Linux from `/proc/<pid>/stat` with the asynchronous
+ * reader of `source`, raced against `cutoff`, elsewhere with `<identityProgram> -o ppid=,lstart= -p <pid>`
+ * (`identityProgramRead`). `cutoff` is read again while the read runs, so a lowered deadline also ends a read that
+ * already started. A read that cannot start before `cutoff`, that does not settle by it, or that ends after it is a
+ * failure, so a late identity never authorizes a signal.
  */
 async function readIdentity(
   pid: number,
@@ -193,7 +219,9 @@ async function readIdentity(
     return { failure: "no time was left for the identity read before its deadline" };
   const identity =
     (source.platform ?? process.platform) === "linux"
-      ? await procIdentity(pid, readFileSync)
+      ? await settleBy(procIdentity(pid, source.readFile ?? readProcFile), cutoff, {
+          failure: LATE_IDENTITY,
+        })
       : await identityProgramRead(pid, source.identityProgram ?? IDENTITY_PROGRAM, cutoff);
   if (!("failure" in identity) && Date.now() > cutoff())
     return { failure: "the identity read ended after its deadline" };

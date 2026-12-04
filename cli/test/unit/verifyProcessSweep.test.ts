@@ -9,6 +9,7 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -808,6 +809,50 @@ describe("process sweep of the omp qualification gate", () => {
       expect("failure" in scan).toBe(false);
       if ("failure" in scan) return;
       expect(scan.possible).toContain(holderProcess.pid);
+    },
+  );
+
+  it.skipIf(!LINUX)(
+    "runBounded sends no signal when the identity read before its stop does not settle",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      const dir = folder();
+      const pids = join(dir, "pids.log");
+      const release = releaseAfterTest(dir, () =>
+        existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number) : [],
+      );
+      // The read at the spawn is the real `/proc` read; the read before the stop never settles.
+      const reads: string[] = [];
+      const readFile = (path: string): Promise<Buffer> => {
+        reads.push(path);
+        return reads.length === 1 ? readFileAsync(path) : Promise.withResolvers<Buffer>().promise;
+      };
+      const deadline = Date.now() + 3_000;
+      const late = await runBounded({
+        program: BUN_RUNTIME,
+        argv: [
+          "-e",
+          `require("node:fs").appendFileSync(process.env.VPS_PIDS, process.pid + "\\n"); ${RELEASE_EXIT}`,
+        ],
+        env: holderEnv({ VPS_PIDS: pids, VPS_RELEASE: release }),
+        deadline,
+        reserveMs: 2_000,
+        maxBytes: 1_024,
+        stop: "leader",
+        platform: "linux",
+        readFile,
+      });
+      // The call reports by its deadline although its identity read is still pending.
+      expect(Date.now()).toBeLessThanOrEqual(deadline);
+      expect(late.ok).toBe(false);
+      if (late.ok) return;
+      expect(late.failure).toContain("the identity read did not end by its cutoff");
+      expect(late.failure).toContain("the runner sent no signal");
+      expect(late.groupEmpty).toBe(false);
+      expect(reads).toEqual([`/proc/${String(late.pid)}/stat`, `/proc/${String(late.pid)}/stat`]);
+      const child = Number(readFileSync(pids, "utf8").trim());
+      expect(child).toBe(late.pid);
+      expect(alive(child)).toBe(true);
     },
   );
 });

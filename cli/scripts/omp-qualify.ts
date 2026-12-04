@@ -307,14 +307,17 @@ interface LauncherCall {
 
 /**
  * The one owner of shutdown. `cancelled` is set on SIGINT or SIGTERM; after that, no program and no check starts.
- * `programs` holds each program that runs now. `folders` holds each folder that the gate must remove: each scratch
- * home, the plugin snapshot of the smoke check, and each scratch and registry folder of a smoke mode until its driver
- * starts, from the moment the gate has its path. The one that takes a folder out of the set releases it. `held` maps
- * each folder that the gate never removes to the reason (`hold`). `pending` holds each release that runs now.
- * `calls` holds each launcher call in flight or held.
+ * `stop` is aborted at the same moment, so a setup step in flight that interleaves asynchronous and synchronous reads
+ * (`makeRegistryFolder`) stops at its next step instead of reading on while the cleanup waits. `programs` holds each
+ * program that runs now. `folders` holds each folder that the gate must remove: each scratch home, the plugin snapshot
+ * of the smoke check, and each scratch and registry folder of a smoke mode until its driver starts, from the moment
+ * the gate has its path. The one that takes a folder out of the set releases it. `held` maps each folder that the gate
+ * never removes to the reason (`hold`). `pending` holds each release that runs now. `calls` holds each launcher call
+ * in flight or held.
  */
 const shutdown = {
   cancelled: false,
+  stop: new AbortController(),
   programs: new Set<LiveProgram>(),
   folders: new Set<string>(),
   held: new Map<string, string>(),
@@ -464,24 +467,40 @@ function runProgram(
 const scratchRoots = new Set<string>();
 
 /**
- * True unless `folder` is confirmed gone (`pathState`): a path whose lookup fails with an error other than ENOENT
- * counts as still there.
+ * The problem of a folder that stays for `reason`, or undefined when an `lstat` that settles by `cutoff` confirms it
+ * gone (`pathState`). A lookup that fails with an error other than ENOENT or that does not settle by `cutoff` counts
+ * as still there, and the problem names it.
  */
-function notGone(folder: string): boolean {
-  return pathState(folder).kind !== "absent";
+async function keptProblem(
+  folder: string,
+  reason: string,
+  cutoff: number,
+): Promise<ReleaseProblem | undefined> {
+  const state = await pathState(folder, cutoff);
+  if (state.kind === "absent") return undefined;
+  return {
+    folder,
+    kept:
+      state.kind === "unconfirmed"
+        ? `${reason}; the folder cannot be looked up (${state.code})`
+        : reason,
+  };
 }
 
-/** `reason`, with the lookup failure of `folder` when its absence cannot be confirmed. */
-function keptReason(folder: string, reason: string): string {
-  const state = pathState(folder);
-  return state.kind === "unconfirmed"
-    ? `${reason}; the folder cannot be looked up (${state.code})`
-    : reason;
+/** The problems of `folders` that stay for `reason` (`keptProblem`), looked up together until `cutoff`. */
+async function keptProblems(
+  folders: readonly string[],
+  reason: string,
+  cutoff: number,
+): Promise<ReleaseProblem[]> {
+  const problems = await Promise.all(folders.map((folder) => keptProblem(folder, reason, cutoff)));
+  return problems.filter((problem) => problem !== undefined);
 }
 
 /**
  * Removes a scratch folder with `./docks-kit scratch remove` through `runBounded`, which stops at `deadline`;
- * returns the failure, or undefined. Only an `lstat` that fails with ENOENT confirms the removal.
+ * returns the failure, or undefined. Only an `lstat` that fails with ENOENT by `deadline` confirms the removal; a
+ * lookup still pending then leaves the outcome of the removal unconfirmed.
  */
 async function removeScratch(folder: string, deadline: number): Promise<Failure | undefined> {
   const removed = await runBounded({
@@ -492,7 +511,7 @@ async function removeScratch(folder: string, deadline: number): Promise<Failure 
     maxBytes: LAUNCHER_MAX_BYTES,
     stop: "leader",
   });
-  const state = pathState(folder);
+  const state = await pathState(folder, deadline);
   if (removed.ok && removed.code === 0 && state.kind === "absent") return undefined;
   const record = launcherFailure(removed);
   return state.kind === "unconfirmed"
@@ -512,15 +531,17 @@ type ReleaseProblem =
 
 /**
  * Removes the folders `folders` of the run. Only the caller that takes a folder out of `shutdown.folders` releases
- * it, and a folder counts as removed only when `lstat` fails with ENOENT. A folder in `shutdown.held` stays, with its
- * reason as the problem. For the others, a sweep (`sweepRun`, which sends no signal) waits up to the sweep cutoff,
- * `SWEEP_CUTOFF_MS` after the start, for each
- * process with a marker of `markers` or a HOME in one of the folders to end. When it fails, the failure is a problem
- * also when no folder is left, and each folder that exists stays. Otherwise `./docks-kit scratch remove` removes each
- * one in its slot: the budget of the release is the cutoff plus `REMOVAL_SLOT_MS` for each folder, and slot k of n
- * ends n - k slots before the end of the budget. The stop of a `ps` list that runs past the cutoff takes its time
- * from the slots, so the budget holds; a removal that fails or that cannot start keeps its folder and each folder
- * after it. Returns the problems.
+ * it, and a folder counts as removed only when an `lstat` that settles in time fails with ENOENT. A folder in
+ * `shutdown.held` stays, with its reason as the problem. For the others, a sweep (`sweepRun`, which sends no signal)
+ * waits up to the sweep cutoff, `SWEEP_CUTOFF_MS` after the start, for each process with a marker of `markers` or a
+ * HOME in one of the folders to end. When it fails, the failure is a problem also when no folder is left, and each
+ * folder that exists stays. Otherwise `./docks-kit scratch remove` removes each one in its slot: the budget of the
+ * release is the cutoff plus `REMOVAL_SLOT_MS` for each folder, and slot k of n ends n - k slots before the end of
+ * the budget. The stop of a `ps` list that runs past the cutoff takes its time from the slots, so the budget holds.
+ * Each lookup races its cutoff (`pathState`). A lookup before a removal that does not settle while the removal could
+ * still start keeps that folder and each folder after it, and no removal starts; a removal that fails, that cannot
+ * start, or whose result or lookup comes late leaves its folder unconfirmed (it may be partly or wholly gone) and
+ * keeps each folder after it. Returns the problems.
  */
 function releaseFolders(
   folders: readonly string[],
@@ -531,36 +552,47 @@ function releaseFolders(
   return track(
     (async (): Promise<ReleaseProblem[]> => {
       const started = Date.now();
-      const problems: ReleaseProblem[] = taken.flatMap((folder) => {
-        const reason = shutdown.held.get(folder);
-        return reason !== undefined && notGone(folder)
-          ? [{ folder, kept: keptReason(folder, reason) }]
-          : [];
-      });
+      const sweepCutoff = started + SWEEP_CUTOFF_MS;
+      const problems: ReleaseProblem[] = (
+        await Promise.all(
+          taken.map((folder) => {
+            const reason = shutdown.held.get(folder);
+            return reason === undefined ? undefined : keptProblem(folder, reason, sweepCutoff);
+          }),
+        )
+      ).filter((problem) => problem !== undefined);
       const free = taken.filter((folder) => !shutdown.held.has(folder));
       if (free.length === 0) return problems;
-      const sweep = await sweepRun({ markers, folders: free }, started + SWEEP_CUTOFF_MS);
+      const budget = sweepCutoff + free.length * REMOVAL_SLOT_MS;
+      const sweep = await sweepRun({ markers, folders: free }, sweepCutoff);
       if (sweep !== undefined)
-        return [
-          ...problems,
-          { sweep },
-          ...free.filter(notGone).map((folder) => ({ folder, kept: keptReason(folder, sweep) })),
-        ];
-      const budget = started + SWEEP_CUTOFF_MS + free.length * REMOVAL_SLOT_MS;
+        return [...problems, { sweep }, ...(await keptProblems(free, sweep, budget))];
       for (const [index, folder] of free.entries()) {
-        if (!notGone(folder)) continue;
-        const removal = await removeScratch(
-          folder,
-          budget - (free.length - 1 - index) * REMOVAL_SLOT_MS,
-        );
+        const slotEnd = budget - (free.length - 1 - index) * REMOVAL_SLOT_MS;
+        // The lookup must settle while the removal could still start; a late one starts no removal.
+        const state = await pathState(folder, slotEnd - LEADER_RESERVE_MS);
+        if (state.kind === "absent") continue;
+        if (state.kind === "unconfirmed" && state.late) {
+          problems.push(
+            { folder, kept: `the folder cannot be looked up (${state.code})` },
+            ...(await keptProblems(
+              free.slice(index + 1),
+              "an earlier lookup of the release did not end in time",
+              budget,
+            )),
+          );
+          break;
+        }
+        const removal = await removeScratch(folder, slotEnd);
         if (removal === undefined) continue;
-        problems.push({ folder, removal });
-        for (const rest of free.slice(index + 1))
-          if (notGone(rest))
-            problems.push({
-              folder: rest,
-              kept: keptReason(rest, "an earlier removal of the release failed"),
-            });
+        problems.push(
+          { folder, removal },
+          ...(await keptProblems(
+            free.slice(index + 1),
+            "an earlier removal of the release failed",
+            budget,
+          )),
+        );
         break;
       }
       return problems;
@@ -618,8 +650,10 @@ function launcherCall(
 /**
  * Makes one folder with `./docks-kit scratch new <label>` (`launcherCall`). The folder goes into `shutdown.folders`
  * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call; when the call
- * is held, the folder goes into `shutdown.held` too. Returns the folder that exists, if any, and the failure of the
- * launcher, if any; a held call is a failure.
+ * is held, the folder goes into `shutdown.held` too. The printed absolute path is taken without a lookup, so the
+ * settle of the call, which an interruption waits for, reads no metadata; a release confirms later whether it
+ * exists. Returns the folder that the launcher printed, if any, and the failure of the launcher, if any; a held call
+ * is a failure.
  */
 async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
   let folder: string | undefined;
@@ -627,7 +661,7 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
   const created = await launcherCall(["scratch", "new", label], (result, call) => {
     held = call.held;
     const path = result.stdout.trim().split("\n").pop();
-    if (path && isAbsolute(path) && notGone(path)) {
+    if (path && isAbsolute(path)) {
       folder = path;
       call.folder = path;
       shutdown.folders.add(path);
@@ -643,12 +677,8 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
   };
 }
 
-/**
- * Test only: the file named by this variable makes `provisionRegistry` pause before it makes the registry folder. It
- * writes `<file>.paused` and waits until the file is gone, so a test can interrupt the run during the registry
- * provisioning of a smoke mode. A run without the variable never pauses.
- */
-const TEST_PAUSE_REGISTRY = "OMP_QUALIFY_TEST_PAUSE_REGISTRY";
+/** The provisioning result of a smoke mode that an interruption stopped before its driver started. */
+const INTERRUPTED_BEFORE_DRIVER = "the run was interrupted before the driver started";
 
 /**
  * Makes the private talk registry folder of a smoke mode (mode 0700) as `<root>/dkt-XXXXXX` (`makeRegistryFolder`).
@@ -656,25 +686,20 @@ const TEST_PAUSE_REGISTRY = "OMP_QUALIFY_TEST_PAUSE_REGISTRY";
  * `/var/tmp` first, the kit scratch root last. The root is the first one in which the longest talk socket path fits
  * in `sun_path`, that lies on the filesystem of the root from which the launcher removes a folder in it, and where
  * the folder can be made. When no root holds it, the mode is invalid. The folder goes into `shutdown.folders` at once.
+ * After an interruption the step reads nothing and makes no folder: `makeRegistryFolder` gets the stop signal of the
+ * run, which it checks before its first read and after its lookup of the roots, and which also ends that lookup.
  */
 async function provisionRegistry(): Promise<{ folder?: string; failure?: string }> {
-  const pause = process.env[TEST_PAUSE_REGISTRY];
-  if (pause !== undefined && pause !== "") {
-    writeFileSync(`${pause}.paused`, "");
-    while (existsSync(pause)) {
-      const step = Promise.withResolvers<void>();
-      setTimeout(step.resolve, 50);
-      await step.promise;
-    }
-  }
   const home = engineHome();
   const made = await makeRegistryFolder({
     home,
     scratch: scratchRoot(home),
     tmp: tmpdir(),
     platform: process.platform,
+    signal: shutdown.stop.signal,
   });
-  if ("failure" in made) return { failure: made.failure };
+  if ("failure" in made)
+    return { failure: shutdown.cancelled ? INTERRUPTED_BEFORE_DRIVER : made.failure };
   shutdown.folders.add(made.folder);
   return { folder: made.folder };
 }
@@ -1623,6 +1648,8 @@ async function smokeMode(
       ...(release.length === 0 ? {} : { release }),
     };
   }
+  // After an interruption the registry step reads nothing and makes no folder (`provisionRegistry`); its result
+  // settles with no step in between at which the signal handler could run, so a made folder means no interruption.
   const registry = await provisionRegistry();
   if (registry.folder === undefined) {
     const release = await releaseFolders([scratchFolder.folder], [marker]);
@@ -1634,17 +1661,6 @@ async function smokeMode(
     };
   }
   const folders = [scratchFolder.folder, registry.folder];
-  // An interruption during the registry provisioning starts nothing more: the folders of the mode go back through
-  // the normal release, which removes them after the sweep or keeps and reports them.
-  if (shutdown.cancelled) {
-    const release = await releaseFolders(folders, [marker]);
-    return {
-      mode,
-      status: "invalid",
-      provision: "the run was interrupted before the driver started",
-      ...(release.length === 0 ? {} : { release }),
-    };
-  }
   const snapshot = await snapshotOnce();
   if (!("folder" in snapshot)) {
     const release = await releaseFolders(folders, [marker]);
@@ -1711,11 +1727,14 @@ async function smokeMode(
       ...(release.length === 0 ? {} : { release }),
     };
   }
-  const present = folders.filter(notGone);
+  // The lookups race the sweep cutoff: one that does not settle by then counts as not confirmed gone.
+  const cutoff = Date.now() + SWEEP_CUTOFF_MS;
+  const states = await Promise.all(folders.map((folder) => pathState(folder, cutoff)));
+  const present = folders.filter((_, index) => states[index]!.kind !== "absent");
   const sweep =
     present.length === 0
       ? undefined
-      : await sweepRun({ markers: [marker], folders: present }, Date.now() + SWEEP_CUTOFF_MS);
+      : await sweepRun({ markers: [marker], folders: present }, cutoff);
   const release: ReleaseProblem[] =
     sweep === undefined ? [] : [{ sweep }, ...present.map((folder) => ({ folder, kept: sweep }))];
   const failures = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
@@ -1735,11 +1754,15 @@ async function smokeMode(
     ...(present.length === 0
       ? {}
       : {
-          present: present.map((folder) => {
-            const state = pathState(folder);
-            return state.kind === "unconfirmed"
-              ? `not confirmed gone after driver exit ${folder} (${state.code})`
-              : `present after driver exit ${folder}`;
+          present: folders.flatMap((folder, index) => {
+            const state = states[index]!;
+            return state.kind === "absent"
+              ? []
+              : [
+                  state.kind === "unconfirmed"
+                    ? `not confirmed gone after driver exit ${folder} (${state.code})`
+                    : `present after driver exit ${folder}`,
+                ];
           }),
         }),
     ...(release.length === 0 ? {} : { release }),
@@ -2028,6 +2051,7 @@ const ACTIVE_WAIT_MS = 60_000;
  */
 async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   shutdown.cancelled = true;
+  shutdown.stop.abort();
   console.error(
     `${signal}: stopping the running programs and removing the scratch folders of the run`,
   );
