@@ -255,7 +255,7 @@ Affected selection needs explicit project boundaries. Without them, split the re
 - Make each area a workspace package (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) with its own `package.json`, tests, and test task.
 - Name each dependency between areas in the depending `package.json` (`"workspace:*"`), so the graph has the edge. An import without an edge stays outside the selection: the canaries of a shared dependency find a missing edge that they plant, and an unfiltered full run catches a failure in a suite that the selector missed when it runs on a tree that still has that failure.
 - Keep each shared config in one root file that the tool lists as a global input.
-- Move one area at a time, and prove after each move that the full run keeps the test files and counts ([tests.md](tests.md#proof-checklist)).
+- Move one area at a time, and prove after each move that the test inventory of each changed job stays equal ([tests.md](tests.md#proof-checklist)).
 
 ## Changed-file test modes
 
@@ -316,7 +316,7 @@ Hooks never replace the full gate:
 - A check of changed files misses breakage in the files that import them. So the type check runs on the whole project.
 
 ```yaml
-# lefthook.yml: fast checks before a push. Use the project's own tools. The full gate, or each unfiltered push run of an affected-only gate's full-suite workflow, runs every check again on the tree that it tests.
+# lefthook.yml: fast checks before a push. Use the project's own tools. The full gate, or under an affected-only gate each unfiltered push run of its full-suite workflow, repeats a hook check on the tree that it tests only when its command runs that check: add format, lint, and type check to that command.
 pre-push:
   parallel: true
   commands:
