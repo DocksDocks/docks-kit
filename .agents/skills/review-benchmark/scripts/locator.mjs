@@ -1,6 +1,7 @@
 // The locator grammar of the benchmark, one for the draw (escapes.mjs) and for scoring (score.mjs): the code spans of a
-// line, the field separators outside them, the items of a locator, whole-item emphasis, and the path grammar that reads
-// one file with its line range. It imports nothing, so the draw code and a copy of the scoring scripts carry it whole.
+// line and the field separators outside them; for scoring, the items of a locator, wrapping marks, and the path grammar
+// that reads one file with its line range. It imports nothing, so the draw code and a copy of the scoring scripts carry
+// it whole.
 
 // The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
 // before the run escapes its first tick. Each character is read once.
@@ -69,7 +70,7 @@ export function fieldSeparators(text) {
 }
 
 // The [start, end) ranges of the items of a locator: the text between the commas and semicolons that stand outside the
-// code spans `spans` of `text`. The draw keys and the scored files of a locator read the same items.
+// code spans `spans` of `text`.
 export function locatorItems(text, spans = codeSpans(text)) {
   const items = [];
   let start = 0;
@@ -85,28 +86,9 @@ export function locatorItems(text, spans = codeSpans(text)) {
   return items;
 }
 
-// `text` without a `**`, `*`, or `_` pair that wraps all of it as one emphasis: the opening mark has no white space after
-// it, the closing mark has no white space and no escaping backslash before it, and no unescaped mark of the same
-// character outside code spans stands between them, so the opener pairs with the closer. `*D4\*` and `*D4* and *D5*`
-// stay as they are; `**`src/*/a.ts`**` gives its code span.
-export function unwrapEmphasis(text) {
-  const match = /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text);
-  if (!match) return text;
-  const [, marks, inner] = match;
-  const spans = codeSpans(inner);
-  let span = 0;
-  let slashes = 0;
-  for (let i = 0; i < inner.length; i += 1) {
-    if (span < spans.length && spans[span].start === i) {
-      i = spans[span].end - 1;
-      span += 1;
-      slashes = 0;
-      continue;
-    }
-    if (inner[i] === marks[0] && slashes % 2 === 0) return text;
-    slashes = inner[i] === '\\' ? slashes + 1 : 0;
-  }
-  return slashes % 2 === 0 ? inner : text;
+// `text` without a matching `**`, `*`, or `_` at both ends, such as the bold around `` **`src/a.ts`** ``.
+export function unwrapMarks(text) {
+  return /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text)?.[2] ?? text;
 }
 
 // `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
@@ -128,11 +110,13 @@ function isFilePath(value, quoted) {
   return (quoted ? /^[\w@+~ .-]*\.[A-Za-z][\w-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
 }
 
-// The file and line range that `token` names whole, or undefined when it names no file. A quoted token, the text of a
-// code span, can hold spaces.
+// The file and line range that `token` names whole, or undefined when it names no file, also when `LOCATION` does not
+// match it (a line separator inside it). A quoted token, the text of a code span, can hold spaces.
 export function pathLocation(token, quoted = false) {
   if (!token || token.includes('://')) return undefined;
-  const [, candidate, start, end] = LOCATION.exec(token);
+  const match = LOCATION.exec(token);
+  if (!match) return undefined;
+  const [, candidate, start, end] = match;
   const file = normalizeFile(candidate);
   if (!isFilePath(file, quoted)) return undefined;
   const startLine = start === undefined ? null : Number(start);
@@ -143,12 +127,4 @@ export function pathLocation(token, quoted = false) {
 export function wholeSpan(item) {
   const spans = codeSpans(item);
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === item.length ? spans[0].text : undefined;
-}
-
-// The text of the code span that is all of `item` when it reads, also without its backticks, as one path with its
-// range: the unquoted grammar takes no white space, so `src/a.ts:9` matches its quoted form, while `src/a.ts src/b.ts`,
-// several paths unquoted, and a padded span keep their backticks. Otherwise undefined.
-export function quotedPath(item) {
-  const text = wholeSpan(item);
-  return text !== undefined && pathLocation(text) ? text : undefined;
 }

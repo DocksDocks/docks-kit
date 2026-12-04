@@ -41,7 +41,7 @@ import {
   locatorItems,
   normalizeFile,
   pathLocation,
-  unwrapEmphasis,
+  unwrapMarks,
   wholeSpan,
 } from './locator.mjs';
 
@@ -360,8 +360,13 @@ export function caseFamily(kind) {
 }
 
 // A path word of prose, without the quotes, emphasis, and punctuation around it. The reviewer output uses `**` for
-// emphasis; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
-const wordFile = (raw) => pathLocation(raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*!?]+$/, ''));
+// emphasis; an underscore stays unless a matching pair at both ends wraps a path, so `_src/cache_key.ts_` gives
+// `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs.
+const wordFile = (raw) => {
+  const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*!?]+$/, '');
+  const inner = unwrapMarks(token);
+  return (inner !== token && pathLocation(inner)) || pathLocation(token);
+};
 
 // Every file of a locator with its line range; a locator without a file, such as a plan section, gives none. In an
 // explicit locator field (`field`), an item (`locatorItems`) that is one code span, also inside emphasis, whose text
@@ -389,7 +394,7 @@ export function parseLocator(locator, field = true) {
   if (!field) read(0, text.length);
   else {
     for (const [start, end] of locatorItems(text, spans)) {
-      const found = pathLocation(wholeSpan(unwrapEmphasis(text.slice(start, end).trim()))?.trim(), true);
+      const found = pathLocation(wholeSpan(unwrapMarks(text.slice(start, end).trim()))?.trim(), true);
       if (found === undefined) read(start, end);
       else {
         add(found);

@@ -161,6 +161,14 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('`src/cache.mjs#L7`'), [{ file: 'src/cache.mjs', start: 7, end: 7 }]);
   // Scoring reads a padded quoted path without its padding.
   assert.deepEqual(parseLocator('` src/A - B.ts:9 `'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  // A matching underscore pair goes around a path; a file name keeps its own underscores.
+  assert.deepEqual(parseLocator('_src/cache_key.ts_'), [{ file: 'src/cache_key.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('__init__.py'), [{ file: '__init__.py', start: null, end: null }]);
+  // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
+  assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
+    { file: 'src/A', start: null, end: null },
+    { file: 'B.ts', start: 9, end: 9 },
+  ]);
   // Continuation text is read word by word, the prose and each code span apart.
   assert.deepEqual(parseLocator('`cat src/b.ts`', false), [{ file: 'src/b.ts', start: null, end: null }]);
   assert.deepEqual(parseLocator('See `src/b.ts`!', false), [{ file: 'src/b.ts', start: null, end: null }]);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { codeSpans, fieldSeparators, locatorItems, quotedPath, unwrapEmphasis } from './locator.mjs';
+import { codeSpans, fieldSeparators } from './locator.mjs';
 import { cites, fetchRepository, landedPulls, planOutcomes } from './outcomes.mjs';
 
 const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
@@ -81,45 +81,36 @@ function splitLocator(text) {
 }
 
 // A Previous findings line, `- Round-<k> finding on <locator>: <state>`, as its round, its raw locator, and its state,
-// or undefined. The `: <state>` delimiter is the first one outside the code spans of the locator, so the locator
-// ``Research, `mode: open` `` stays whole.
+// or undefined. The state is the last `: open`, `: fixed`, or `: resolved` outside code spans that a spaced dash or the
+// end of the line follows, so `Research: open questions: resolved - done.` gives `resolved` for the locator
+// `Research: open questions`, and ``Research, `mode: open`: fixed`` gives `fixed`.
 function previousStatus(line) {
   const head = PREVIOUS.exec(line);
   if (!head) return undefined;
   const rest = line.slice(head[0].length);
   const spans = codeSpans(rest);
   let span = 0;
-  for (const match of rest.matchAll(/:\s*(open|fixed|resolved)\b/gi)) {
+  let status;
+  for (const match of rest.matchAll(/:\s*(open|fixed|resolved)(?=\s+[-–—]\s|\s*\.?\s*$)/gi)) {
     while (span < spans.length && spans[span].end <= match.index) span += 1;
     if (match.index === 0 || (span < spans.length && spans[span].start <= match.index)) continue;
-    return { round: Number(head[1]), locator: rest.slice(0, match.index), state: match[1].toLowerCase() };
+    status = { round: Number(head[1]), locator: rest.slice(0, match.index), state: match[1].toLowerCase() };
   }
-  return undefined;
+  return status;
 }
 
-// A locator keeps its text exactly, edges, escaped marks, separators, and code-span boundaries included, with two
-// exceptions for each item (`locatorItems`, the items that scoring reads): emphasis whose opener and closer pair with
-// each other around the whole item goes (`unwrapEmphasis`), and so do the backticks of a code span that is the whole
-// item when its text reads, also unquoted, as one path with its range (`quotedPath`). So `**Research**, D4` equals
-// `Research, D4`, and `` `src/a.ts:9` `` equals `src/a.ts:9`, as do the quoted and plain forms of `.github/ci.yml:9`
-// and, after a semicolon, `c/d.md#L4-L9`; `*D4\*` and `D4\`, `*D4* and *D5*` and `D4* and *D5`, `` `A ` `` and
-// `` `A` ``, `` `src/a.ts src/b.ts` `` and `src/a.ts src/b.ts`, `` `src/A B.ts` `` and `` `src/A` `B.ts` ``, or
-// `src/*/a.ts` and `src/**/a.ts` stay distinct.
-function locatorKey(text) {
-  let key = '';
-  let last = 0;
-  for (const [start, end] of locatorItems(text)) {
-    const item = text.slice(start, end);
-    const core = item.trim();
-    const lead = item.length - item.trimStart().length;
-    const unwrapped = unwrapEmphasis(core);
-    const itemKey =
-      core === '' ? item : item.slice(0, lead) + (quotedPath(unwrapped) ?? unwrapped) + item.slice(lead + core.length);
-    key += text.slice(last, start) + itemKey;
-    last = end;
-  }
-  return key;
-}
+// The draw key of a locator (D16): its text without backticks, `*`, and `_`, without the periods that end a word, with
+// one space after each comma or semicolon and none before it, and with its white space collapsed. Two different
+// locators can share a key, which only drops a candidate from the draw (the rejected part `#355/locator-merges`), but no
+// form of one locator, quoted or plain, bold or not, with or without a final period, gets a second key, which would
+// count a repeat as a fix and a new finding.
+const locatorKey = (text) =>
+  text
+    .replace(/[`*_]+/g, '')
+    .replace(/\.+(?=[\s,;]|$)/g, '')
+    .replace(/\s*([,;])\s*/g, '$1 ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 const prose = (text) =>
   text
@@ -788,31 +779,46 @@ function headCommit(cwd = process.cwd()) {
   return commit;
 }
 
-// The first file of the running draw code that is not the draw code of `commit` in the repository of the current folder,
-// or undefined when each running file (with the filters of its repository path) has the blob of that path at `commit`.
-// The files can run from a checkout or from a `git archive` of the commit.
-function drawCodeMismatch(commit) {
-  return DRAW_CODE.find((name) => {
+// How the running draw code compares with the draw code of `commit` in the repository of the current folder:
+// `unavailable` when the commit or the blob of a running file cannot be read there; otherwise `differing`, the first
+// file whose running blob (with the filters of its repository path) is not the blob of that path at `commit` (a path
+// missing at an available commit differs), or neither when every file matches. The files can run from a checkout or
+// from a `git archive` of the commit.
+function drawCodeCheck(commit) {
+  if (git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]) === null) return { unavailable: true };
+  const running = DRAW_CODE.map((name) => {
     const repositoryPath = `${REPOSITORY_SCRIPTS}/${name}`;
-    const committed = git(['rev-parse', '--verify', '--quiet', `${commit}:${repositoryPath}`]);
-    const running = git(['hash-object', `--path=${repositoryPath}`, path.join(SCRIPT_DIR, name)]);
-    return committed === null || running === null || committed !== running;
+    return {
+      name,
+      committed: git(['rev-parse', '--verify', '--quiet', `${commit}:${repositoryPath}`]),
+      blob: git(['hash-object', `--path=${repositoryPath}`, path.join(SCRIPT_DIR, name)]),
+    };
   });
+  if (running.some((file) => file.blob === null)) return { unavailable: true };
+  return { differing: running.find((file) => file.committed !== file.blob)?.name };
 }
 
-// The draw commit of the frozen part. A given `--commit` must hold the running draw code, else the draw refuses and
-// names the file that differs. Without it, the draw takes the commit of the current checkout, marked `-dirty` when the
-// running code differs from it.
+// The draw commit of the frozen part. A given `--commit` must hold the running draw code, else the draw refuses: it names
+// the file that differs only when the comparison establishes one, and otherwise says that the commit or the running
+// code cannot be read. Without `--commit`, the draw takes the commit of the current checkout, marked `-dirty` when the
+// running code differs from it or cannot be compared.
 function drawCommitOf(given) {
   if (given === undefined) {
     const head = headCommit();
-    return drawCodeMismatch(head) === undefined ? head : `${head}-dirty`;
+    const check = drawCodeCheck(head);
+    return check.unavailable || check.differing !== undefined ? `${head}-dirty` : head;
   }
   if (!/^[0-9a-f]{40}$/.test(given)) throw new Error('draw needs the commit of its script');
-  const differing = drawCodeMismatch(given);
-  if (differing !== undefined) {
+  const check = drawCodeCheck(given);
+  if (check.unavailable) {
     throw new Error(
-      `the running ${differing} differs from ${REPOSITORY_SCRIPTS} at ${given}; run the scripts of that commit`,
+      `cannot compare the running draw code with ${REPOSITORY_SCRIPTS} at ${given}: the commit or a running file ` +
+        'cannot be read here; fetch the commit or run the scripts of a commit this repository holds',
+    );
+  }
+  if (check.differing !== undefined) {
+    throw new Error(
+      `the running ${check.differing} differs from ${REPOSITORY_SCRIPTS} at ${given}; run the scripts of that commit`,
     );
   }
   return given;

@@ -334,31 +334,29 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports fifteen rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three
-  // in the old format, the bold one with hyphens, and round 4 as plain rated lines, the bold one with em dashes; round
-  // 5 passes. A separator glyph alone makes no new report, and a locator path matches with or without its backticks.
-  // Round 3 also reports `BUILD` where round 2 reported `BUILD_`, `src/**/a.ts` where round 2 reported `src/*/a.ts` in a
-  // single-tick span that holds a run of three ticks, `A – B` where round 2 reported `A - B` after an escaped tick,
-  // `build` where round 2 reported `BUILD`, `A B` where round 2 reported `A  B`, and `A` where round 2 reported `A `:
-  // an identifier keeps its underscore and a code span its text and its edges exactly, so those reports are new. Every
-  // later round repeats `Steps s6` with another separator glyph, so no round confirms its fix and it never enters the
-  // draw. Every later round reports the replacement literal of `Steps s10` and `Steps s12`, or a longer report of
+  // Round 2 reports rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three in the
+  // old format, the bold one with hyphens, and round 4 as plain rated lines, the bold one with em dashes; round 5
+  // passes. A separator glyph alone makes no new report. In the defect text, round 3 also reports `BUILD` where round 2
+  // reported `BUILD_`, `src/**/a.ts` where round 2 reported `src/*/a.ts` in a single-tick span that holds a run of three
+  // ticks, `A – B` where round 2 reported `A - B` after an escaped tick, `build` where round 2 reported `BUILD`, `A B`
+  // where round 2 reported `A  B`, `A` where round 2 reported `A `, and two spans `a` and `b` where round 2 reported one
+  // span that holds backticks: a code span of the defect keeps its text and its edges exactly, so those reports are new.
+  // Every later round repeats `Steps s6` with another separator glyph, so no round confirms its fix and it never enters
+  // the draw. Every later round reports the replacement literal of `Steps s10` and `Steps s12`, or a longer report of
   // `Steps s13`, so each original enters the draw and the still-open replacement does not. The locator of `Research`
-  // keeps the dash of its code span. Round 3 also reports two spans `a` and `b` where round 2 reported one span that
-  // holds backticks, the quoted locator `src/**/a.ts` where round 2 reported `src/*/a.ts`, and the locator `p` with the
-  // defect `q - r` where round 2 reported the locator `p - q` with the defect `r`: each report is new. A second cycle
-  // reports `Steps s18` with one more sentence after every round of the first cycle repeated it, and confirms no fix of
-  // the first cycle. A locator keeps its text: round 3 reports the locator `A` where round 2 reported `A `, and two
-  // spans `src/A` `B.ts` where round 2 reported one span `src/A B.ts`, so both are new; `Research, D4` repeats
-  // `**Research**, D4`, because only a mark pair that wraps a whole locator item goes. Round 3 also reports `D4\`
-  // where round 2 reported `*D4\*`, whose closing mark is escaped, so it is new; the plain `.github/ci.yml:9` and
-  // `src/cache.mjs#L7` repeat their quoted forms, which the path grammar reads as one path, and so does the plain
-  // `c/d.md#L4-L9` after a semicolon. Round 3 reports `D4* and *D5` where round 2 reported two emphasis spans
-  // `*D4* and *D5*`, and the quoted `src/m.ts src/n.ts` where round 2 reported those two paths unquoted: each is new.
-  // In the second cycle, round 3 marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that
-  // status does not name, and round 4 confirms its fix; round 3 also marks the finding at ``Research, `mode: open` ``
-  // fixed, with the state after the code span. A code review that holds or quotes a rated plan line gets no finding
-  // from it.
+  // keeps the dash of its code span, and the locator `p` with the defect `q - r` is new where round 2 reported the
+  // locator `p - q` with the defect `r`. A draw key (D16) reads a locator without backticks, `*`, `_`, and the periods
+  // that end a word, so each round 3 locator below repeats its round 2 form and only the round 2 report is drawn:
+  // `src/**/a.ts` and `src/*/a.ts`, `A` and `A `, `src/A` `B.ts` and `src/A B.ts`, `Research, D4` and
+  // `**Research**, D4`, `D4\` and `*D4\*`, the plain `.github/ci.yml:9`, `src/cache.mjs#L7`, and `c/d.md#L4-L9` after a
+  // semicolon and their quoted forms, `D4* and *D5` and `*D4* and *D5*`, the quoted `src/m.ts src/n.ts` and its
+  // unquoted form, `src/t.ts` and `src/t.ts.`, and `src/cache_key.ts` and `_src/cache_key.ts_`. Some of these merge
+  // different locators, which can only drop a candidate (`#355/locator-merges`). A second cycle reports `Steps s18`
+  // with one more sentence after every round of the first cycle repeated it, and confirms no fix of the first cycle.
+  // There, round 3 marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not
+  // name, and round 4 confirms its fix; round 3 also marks the findings at ``Research, `mode: open` `` and at
+  // `Research: open questions` fixed and resolved, by the last state word that a dash or the end of the line follows.
+  // A code review that holds or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -402,6 +400,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s19; `c/d.md#L4-L9` - semicolon path - fix it.',
       '- [LOW] goal_fit - *D4* and *D5* - two spans - fix it.',
       '- [LOW] goal_fit - src/m.ts src/n.ts - two paths - fix it.',
+      '- [LOW] goal_fit - src/t.ts. - trailing period - fix it.',
+      '- [LOW] goal_fit - _src/cache_key.ts_ - underscore pair - fix it.',
     ),
     review(
       213,
@@ -433,6 +433,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] Steps s19; c/d.md#L4-L9 - semicolon path - fix it.',
       '- [goal_fit] D4* and *D5 - two spans - fix it.',
       '- [goal_fit] `src/m.ts src/n.ts` - two paths - fix it.',
+      '- [goal_fit] `src/t.ts` - trailing period - fix it.',
+      '- [goal_fit] src/cache_key.ts - underscore pair - fix it.',
     ),
     review(
       214,
@@ -470,6 +472,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '### Plan review round 2',
         '- [LOW] goal_fit - src/a.ts:9 - NINE - fix it.',
         '- [LOW] goal_fit - Research, `mode: open` - MODE - fix it.',
+        '- [LOW] goal_fit - Research: open questions - QUESTIONS - fix it.',
       ].join('\n'),
     },
     {
@@ -481,6 +484,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
         'Previous findings:',
         '- Round-2 finding on src/a.ts:9: open - still there.',
         '- Round-2 finding on Research, `mode: open`: fixed - done.',
+        '- Round-2 finding on Research: open questions: resolved - done.',
         '- [LOW] goal_fit - src/a.ts:90 - NINETY - fix it.',
       ].join('\n'),
     },
@@ -551,6 +555,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Steps s19; `c/d.md#L4-L9`'],
           [2, 'goal_fit', '*D4* and *D5*'],
           [2, 'goal_fit', 'src/m.ts src/n.ts'],
+          [2, 'goal_fit', 'src/t.ts.'],
+          [2, 'goal_fit', '_src/cache_key.ts_'],
         ],
       ],
       [
@@ -563,16 +569,16 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', 'Steps s9'],
           [3, 'goal_fit', 'Steps s11'],
           [3, 'goal_fit', 'Steps s16'],
-          [3, 'goal_fit', '`src/**/a.ts`'],
           [3, 'goal_fit', '`p`'],
-          [3, 'goal_fit', '`A`'],
-          [3, 'goal_fit', '`src/A` `B.ts`'],
-          [3, 'goal_fit', 'D4\\'],
-          [3, 'goal_fit', 'D4* and *D5'],
-          [3, 'goal_fit', '`src/m.ts src/n.ts`'],
         ],
       ],
-      [1, [[2, 'goal_fit', 'Research, `mode: open`']]],
+      [
+        1,
+        [
+          [2, 'goal_fit', 'Research, `mode: open`'],
+          [2, 'goal_fit', 'Research: open questions'],
+        ],
+      ],
       [2, [[3, 'goal_fit', 'src/a.ts:90']]],
     ],
   );
@@ -750,8 +756,10 @@ test('escape CLI writes restricted frozen data and the public manifest, and neve
   assert.match(record.frozen.draw_commit, /^[0-9a-f]{40}(?:-dirty)?$/);
   assert.equal(record.frozen.script_commit, 'a'.repeat(40));
   assert.ok(expected.includes(`- Draw script commit: ${record.frozen.draw_commit}\n`));
-  // A commit that does not hold the running draw code is refused (see the git-archive test below for a match).
-  assert.throws(() => escapes.main([...args, '--commit', 'e'.repeat(40)]), { message: /differs from .* at e{40}/ });
+  // A commit that this repository does not hold is refused (see the git-archive test below for a match and a mismatch).
+  assert.throws(() => escapes.main([...args, '--commit', 'e'.repeat(40)]), {
+    message: /^cannot compare the running draw code with .* at e{40}:/,
+  });
   assert.throws(() => escapes.main([...args, '--commit', 'HEAD']), { message: 'draw needs the commit of its script' });
   assert.throws(() => escapes.buildDraw(escapeFixture(), 'test'), { message: 'draw needs the commit of its script' });
   assert.throws(() => escapes.main([...args, '--record', path.join(root, 'record.json')]), /EEXIST/);
@@ -1382,26 +1390,30 @@ test('escape draw takes a --commit only when the running draw code is the code o
   const extracted = draw(path.join(archive, scriptsPath, 'escapes.mjs'), commit);
   assert.equal(extracted.status, 0, extracted.stderr);
   assert.equal(extracted.stdout, matched.stdout);
-  // A running locator.mjs, the only changed file, that differs from the commit is refused with its name, and an unknown
-  // commit is refused at the first file of the draw code.
-  fs.appendFileSync(path.join(repo, scriptsPath, 'locator.mjs'), '// changed\n');
-  for (const [given, name] of [
-    [commit, 'locator.mjs'],
-    ['f'.repeat(40), 'escapes.mjs'],
-  ]) {
-    const refused = draw(checkout, given);
-    assert.equal(refused.status, 1);
-    assert.ok(refused.stderr.includes(`the running ${name} differs from ${scriptsPath} at ${given};`), refused.stderr);
-    assert.equal(refused.stdout, '');
-  }
-  // Without --commit, the draw takes the commit of the checkout and marks the changed code.
-  const head = spawnSync(
-    BUN_RUNTIME,
-    [checkout, 'draw', '--snapshot', path.join(root, 'source.json'), '--seed', 'test'],
-    {
+  // Each file of the draw code alone: when only it differs from the commit, `--commit` refuses and names it, and the
+  // draw without `--commit` marks its commit `-dirty`.
+  const headDraw = () =>
+    spawnSync(BUN_RUNTIME, [checkout, 'draw', '--snapshot', path.join(root, 'source.json'), '--seed', 'test'], {
       cwd: repo,
       encoding: 'utf8',
-    },
-  );
-  assert.ok(head.stdout.includes(`- Draw script commit: ${commit}-dirty\n`));
+    });
+  for (const name of ['locator.mjs', 'outcomes.mjs']) {
+    const file = path.join(repo, scriptsPath, name);
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, '// changed\n');
+    const refused = draw(checkout, commit);
+    assert.equal(refused.status, 1);
+    assert.ok(refused.stderr.includes(`the running ${name} differs from ${scriptsPath} at ${commit};`), refused.stderr);
+    assert.equal(refused.stdout, '');
+    assert.ok(headDraw().stdout.includes(`- Draw script commit: ${commit}-dirty\n`));
+    fs.writeFileSync(file, original);
+  }
+  // A commit that this repository does not hold is refused without naming a file.
+  const unknown = draw(checkout, 'f'.repeat(40));
+  assert.equal(unknown.status, 1);
+  assert.ok(unknown.stderr.includes(`cannot compare the running draw code with ${scriptsPath} at ${'f'.repeat(40)}:`));
+  assert.ok(!unknown.stderr.includes('differs from'), unknown.stderr);
+  assert.equal(unknown.stdout, '');
+  // With every file restored, the draw without `--commit` takes the clean commit.
+  assert.ok(headDraw().stdout.includes(`- Draw script commit: ${commit}\n`));
 });
