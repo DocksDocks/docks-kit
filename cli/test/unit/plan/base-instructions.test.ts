@@ -621,6 +621,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       git(repo, "config", "diff.hide.textconv", "echo hidden");
       git(repo, "config", "diff.external", "true");
       git(repo, "config", "diff.ignoreSubmodules", "all");
+      git(repo, "config", "diff.submodule", "log");
       // The path list keeps sub/mod, the copy keeps the base text, and the patch holds the committed text and the new
       // submodule commit.
       const second = buildFolder(fixture);
@@ -697,7 +698,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
   );
 
   it(
-    "a git failure stops the plan-manager block with an error and no MANIFEST",
+    "a git failure or a refused input stops the plan-manager blocks and the snapshot helper with an error and no MANIFEST",
     () => {
       for (const failure of GIT_FAILURES) {
         const fixture = failingRepo(failure);
@@ -708,6 +709,65 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         );
         expect(existsSync(join(folder, "MANIFEST")), `${failure.name}: no MANIFEST`).toBe(false);
       }
+      // Each refusal of the partial-clone check and of the snapshot helper, in a repository with one 10-byte file. A
+      // refusal before the first write leaves no snapshot folder; the tree check leaves one without MANIFEST.
+      const { root, repo, env } = newRepo();
+      put(repo, "big.txt", "0123456789");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "one file");
+      const snapshot = (name: string, commit = "HEAD", hooks: Env = {}) => {
+        const folder = join(root, name);
+        const result = sh(repo, `docks-kit plan source-snapshot '${commit}' '${folder}'`, {
+          ...env,
+          ...hooks,
+        });
+        return { folder, result };
+      };
+      const check = skillSnippet("plan-manager", "extensions.partialClone");
+      expect(sh(repo, check, env).status, "a full clone passes the check").toBe(0);
+      git(repo, "config", "remote.origin.promisor", "true");
+      const checked = sh(repo, check, env);
+      expect(checked.status, "the check refuses a promisor remote").not.toBe(0);
+      expect(checked.stderr).toMatch(/this checkout is a partial clone/);
+      const promisor = snapshot("promisor");
+      expect(promisor.result.status, promisor.result.stderr).toBe(2);
+      expect(promisor.result.stderr).toMatch(/source-snapshot: this repository is a partial clone/);
+      expect(existsSync(promisor.folder)).toBe(false);
+      git(repo, "config", "--unset", "remote.origin.promisor");
+      const blob = git(repo, "rev-parse", "HEAD:big.txt").trim();
+      const unsafeTree = spawnSync("git", ["mktree"], {
+        cwd: repo,
+        env: GIT_ENV,
+        input: `100644 blob ${blob}\t..\n`,
+        encoding: "utf8",
+      });
+      expect(unsafeTree.status, unsafeTree.stderr).toBe(0);
+      const unsafeCommit = git(
+        repo,
+        "commit-tree",
+        unsafeTree.stdout.trim(),
+        "-m",
+        "dot-dot",
+      ).trim();
+      const unsafe = snapshot("unsafe", unsafeCommit);
+      expect(unsafe.result.status, unsafe.result.stderr).toBe(2);
+      expect(unsafe.result.stderr).toMatch(/the tree path \.\. has an empty, `\.`, or `\.\.` part/);
+      expect(existsSync(unsafe.folder)).toBe(false);
+      const oversized = snapshot("oversized", "HEAD", { PLAN_CLI_SNAPSHOT_BLOB_LIMIT: "9" });
+      expect(oversized.result.status, oversized.result.stderr).toBe(2);
+      expect(oversized.result.stderr).toMatch(
+        /the blob of big\.txt has 10 bytes, more than the 9 bytes/,
+      );
+      expect(existsSync(oversized.folder)).toBe(false);
+      const merged = snapshot("merged", "HEAD", { PLAN_CLI_SNAPSHOT_EXTRA_FILE: "extra" });
+      expect(merged.result.status, merged.result.stderr).toBe(2);
+      expect(merged.result.stderr).toMatch(
+        /the written tree does not match the commit; it holds extra/,
+      );
+      expect(existsSync(join(merged.folder, "MANIFEST"))).toBe(false);
+      const plain = snapshot("plain");
+      expect(plain.result.status, plain.result.stderr).toBe(0);
+      expect(readFileSync(join(plain.folder, "MANIFEST"), "utf8")).toBe("100644 file big.txt\n");
     },
     SPAWN_TIMEOUT_MS,
   );

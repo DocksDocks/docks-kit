@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "5255ac30b8933885c9afa085aa51a6a5db5aed75aa075ab125263d786d32a31e"
+  content_hash: "670615f1619213592bcbcd4beaa3891b87557e98410a15882262d76415edf521"
 ---
 
 # Plan Manager
@@ -159,10 +159,13 @@ that builds the round runs with `GIT_NO_REPLACE_OBJECTS=1` and
 a tree, or a blob, and a missing object is an error, not a fetch; each block
 exports both, and the `docks-kit plan` helpers set both on their own. Every
 patch runs `git diff --binary --no-ext-diff --no-textconv --no-relative
---no-color --ignore-submodules=none`, and every path list runs
-`git diff --name-only --no-renames -z --no-relative --ignore-submodules=none`,
-so no external diff driver, text conversion, relative setting, or submodule
-ignore setting can drop a committed change. A partial clone cannot run a round,
+--no-color --ignore-submodules=none --submodule=short`, and every path list
+runs `git diff --name-only --no-renames -z --no-relative
+--ignore-submodules=none`, so no external diff driver, text conversion,
+relative setting, submodule ignore setting, or submodule format
+(`diff.submodule`) can drop or shorten a committed change: a moved gitlink
+shows as `Subproject commit <full id>` lines. A partial clone cannot run a
+round,
 because it fetches missing objects on demand: run this check first, and when it
 fails, stop and build no input:
 
@@ -186,7 +189,7 @@ tip=$(git rev-parse origin/<default>)
 base=$(git merge-base "$tip" HEAD)
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
 git diff --binary --no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none \
-  "$base" "$head" > "$review_diff"
+  --submodule=short "$base" "$head" > "$review_diff"
 ```
 
 The inputs hold only when `git rev-parse HEAD` still prints `$head` and
@@ -203,11 +206,13 @@ The reviewer has no shell, so give it the files of the reviewed head as a
 source snapshot in a new folder of the review scratch directory. The
 `docks-kit plan source-snapshot` command refuses a partial clone, reads the raw
 git objects of `$head` with one `git ls-tree` and one `git cat-file --batch`
-stream (one more stream for each further 64 MiB of blobs), and writes no git
-state. No attribute, filter, smudge, replacement object, or lazy fetch applies,
-so each file under `$src/tree` holds the committed blob, byte for byte. A blob
-larger than 64 MiB stops the command with a message that names its path and
-size. The command creates `$src` itself and refuses an existing path, so a
+stream (one more stream for each further 64 MiB of blobs, and a stream of its
+own for a larger blob), and writes no git state. No attribute, filter, smudge,
+replacement object, or lazy fetch applies, so each file under `$src/tree`
+holds the committed blob, byte for byte. A blob that one read of a child
+process cannot return (256 MiB, less its header line) stops the command with
+a message that names its path and size. The command creates `$src` itself and
+refuses an existing path, so a
 failed call removes nothing that existed before. It refuses a tree path with an
 empty, `.`, or `..` part, or one that resolves outside the snapshot, before it
 writes. It creates each folder once. A symbolic link becomes a regular file
@@ -307,7 +312,10 @@ round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
-review_patch() { git diff --binary --no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none "$@"; }
+review_patch() {
+  git diff --binary --no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none \
+    --submodule=short "$@"
+}
 review_patch "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
 review_patch "$prev" "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff"
 ```

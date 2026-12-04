@@ -10,7 +10,13 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
-import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
+import {
+  MAX_OUTPUT_MIB,
+  PlanFiles,
+  PlanProcess,
+  type ProcessOptions,
+  type ProcessResult,
+} from "./services";
 import type { FileError, SpawnError } from "./types";
 
 const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
@@ -385,10 +391,17 @@ export const checkoutState = Effect.fn("plan.checkoutState")(function* (
   return 0;
 });
 
-// The blobs of one `git cat-file --batch` run hold at most this many bytes, so its output fits the output limit of a
-// child process (MAX_OUTPUT_MIB); a tree whose blobs need more gets one run per such batch. A larger blob stops the
-// snapshot.
+// The blobs of one `git cat-file --batch` run hold at most this many bytes, so that a run needs no large buffer; a
+// tree whose blobs need more gets one run per such batch, and a larger blob gets a run of its own.
 const SNAPSHOT_BATCH_BYTES = 64 * 1024 * 1024;
+// The largest blob that a run of its own returns within the output limit of a child process (MAX_OUTPUT_MIB): that
+// limit less room for the header line `<oid> blob <size>` and the line break after the bytes. A larger blob stops the
+// snapshot. `PLAN_CLI_SNAPSHOT_BLOB_LIMIT` (a test hook) sets a smaller limit in bytes.
+const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
+const snapshotBlobLimit = (): number => {
+  const hook = process.env["PLAN_CLI_SNAPSHOT_BLOB_LIMIT"];
+  return hook !== undefined && /^\d+$/.test(hook) ? Number(hook) : SNAPSHOT_BLOB_BYTES;
+};
 
 /** The kind that the snapshot manifest names for each tree entry mode. */
 const SNAPSHOT_KINDS: Readonly<Record<string, string>> = {
@@ -523,6 +536,7 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
   ]);
   if (!listed.ok) return 2 as const;
   const tree = `${folder}/tree`;
+  const blobLimit = snapshotBlobLimit();
   const entries: Array<SnapshotEntry> = [];
   // A record is `<mode> <type> <object id> <size><tab><path>`; the size of a gitlink is `-`.
   for (const record of listed.result.stdout.split("\0")) {
@@ -535,9 +549,9 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
     const unsafe = unsafeDestination(tree, file);
     if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
     const blobBytes = mode === "160000" ? 0 : Number(size);
-    if (blobBytes > SNAPSHOT_BATCH_BYTES)
+    if (blobBytes > blobLimit)
       return yield* snapshotFailure(
-        `the blob of ${cQuotedPath(file)} has ${blobBytes} bytes, more than the ${SNAPSHOT_BATCH_BYTES} bytes that a snapshot reads in one batch`,
+        `the blob of ${cQuotedPath(file)} has ${blobBytes} bytes, more than the ${blobLimit} bytes that one read of a child process can return`,
       );
     entries.push({ mode, oid, size: blobBytes, file });
   }
@@ -582,6 +596,10 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
       for (const file of pathsByOid.get(oid) ?? [])
         yield* files.writeNewBytes(bytesOf(`${tree}/${file}`), bytesOf(content), 0o444);
   }
+  // `PLAN_CLI_SNAPSHOT_EXTRA_FILE` (a test hook) writes one file that the listing does not hold, as a volume that
+  // merges two names gives one name that the commit does not hold.
+  const extraFile = process.env["PLAN_CLI_SNAPSHOT_EXTRA_FILE"];
+  if (extraFile) yield* files.writeNewBytes(bytesOf(`${tree}/${extraFile}`), bytesOf(""), 0o444);
   // The written tree must hold exactly the folders and files of the listing, by their stored names, so a volume that
   // folds case or normalizes names cannot merge two committed paths into one.
   const expected = new Set([
@@ -612,7 +630,8 @@ const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (commit: string,
  * `<folder>/MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the kind `file`, `link`, or `gitlink`
  * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a commit that
  * is not UTF-8 text, a partial clone, an existing `<folder>`, a failed git read, an unknown entry mode, a tree path
- * with an empty, `.`, or `..` part or outside the snapshot, a blob larger than SNAPSHOT_BATCH_BYTES, a written tree
+ * with an empty, `.`, or `..` part or outside the snapshot, a blob larger than the output limit of a child process
+ * allows (SNAPSHOT_BLOB_BYTES), a written tree
  * that differs from the listing, or a failed write. Then `<folder>` has no `MANIFEST`, and nothing that existed
  * before the call is removed.
  */

@@ -439,8 +439,9 @@ each focus diff, and their changed paths come from
 `git diff <merge base> <head>`, and the delta diff and its changed paths come
 from `git diff <previous reviewed head> <head>`. These reads fail closed: they
 run without replacement objects, lazy fetches, external diff drivers, text
-conversion, relative paths, or ignored submodules, as the `plan-manager` skill
-(phase 6) says, and a partial clone cannot run a round. The source folder
+conversion, relative paths, ignored submodules, or a local submodule format,
+as the `plan-manager` skill (phase 6) says, and a partial clone cannot run a
+round. The source folder
 holds the committed blobs of the reviewed head, read from its raw git objects
 as that skill says, with each symbolic link as a file of its target text, and
 the reviewer reads source files only there. Name one mode in each dispatch:
