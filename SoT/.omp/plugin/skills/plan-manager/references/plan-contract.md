@@ -508,10 +508,12 @@ Before the repairs of a panel round, treat findings of different lens blocks
 whose file and line ranges overlap as candidate duplicates. Merge two reports
 only when the reproduction shows the same defect: the same failure and the
 same fix. The merged finding takes the highest severity of its reports and
-gets one `Repaired` or `Rejected` line. That line names each merged locator
-(round, lens, and line). Separate defects at one location keep their own
-evidence and their own `Repaired` or `Rejected` lines. The posted lens blocks
-stay unchanged.
+gets one `Repaired` or `Rejected` line, or both when a redesign fixes one part
+and rejects another (`Redesigned`). Each of its lines names each merged locator
+that it covers (round, lens, and line), and every merged locator stays on at
+least one line. Separate defects at one location keep their own evidence and
+their own `Repaired` or `Rejected` lines. The posted lens blocks stay
+unchanged.
 
 A later round k is a `delta` round only when all of these hold:
 
