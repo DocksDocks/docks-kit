@@ -221,6 +221,7 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
       '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
       '- [LOW] goal_fit - `src/stamp_` - The stamp is wrong - fix it.',
+      '- [LOW] goal_fit - Research, `A - B` - The split is wrong - fix it.',
       '',
     ].join('\n'),
   );
@@ -317,6 +318,14 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         locator: '`src/stamp_`',
         files: [{ file: 'src/stamp_', start: null, end: null }],
         text: 'The stamp is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Research, `A - B`',
+        files: [],
+        text: 'The split is wrong - fix it.',
       },
     ],
   );

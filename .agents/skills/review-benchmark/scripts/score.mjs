@@ -44,10 +44,72 @@ const RUN_DIR = /^run-(\d+)$/;
 const ROUND_DIR = /^round-([1-9]\d*)$/;
 const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
 const PLAN_FINDING = /^\s*[-*+]\s+(?:\*\*|`)?(goal_fit|research_gap|security_risk)(?:\*\*|`)?(?=[\s:]|$)\s*:?\s*(.*)$/i;
-// Fields of a finding line are separated by a dash with spaces around it, so `plan-reviewer` and `12-30` stay whole.
-const FIELD_SEPARATOR = /\s+[-–—]\s+/;
 // `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
 const LOCATION = /^(.*?)(?:(?::|#L)(\d+)(?:[-–]L?(\d+))?(?::\d+)?)?$/;
+
+// A copy of `backtickRuns`, `codeSpans`, and `fieldSeparators` of escapes.mjs, the source: score.mjs also runs where
+// only prepare.mjs, score.mjs, and omp.mjs are copied, so it imports no other script. The separators of a finding line
+// stand outside its code spans (CommonMark: a backslash-escaped tick opens no span, and a run closes on the next run of
+// the same length), so `Research, `A - B`` keeps its dash; a separator is a dash with white space around it, so
+// `plan-reviewer` and `12-30` stay whole.
+function backtickRuns(text) {
+  const runs = [];
+  let slashes = 0;
+  for (let i = 0; i < text.length; ) {
+    if (text[i] !== '`') {
+      slashes = text[i] === '\\' ? slashes + 1 : 0;
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (text[end] === '`') end += 1;
+    runs.push({ start: i, length: end - i, escaped: slashes % 2 === 1 });
+    slashes = 0;
+    i = end;
+  }
+  return runs;
+}
+
+function codeSpans(text) {
+  const runs = backtickRuns(text);
+  const byLength = new Map();
+  runs.forEach((run, index) => {
+    if (!byLength.has(run.length)) byLength.set(run.length, []);
+    byLength.get(run.length).push(index);
+  });
+  const cursors = new Map();
+  const spans = [];
+  for (let index = 0; index < runs.length; ) {
+    const run = runs[index];
+    const length = run.escaped ? run.length - 1 : run.length;
+    const closers = byLength.get(length) ?? [];
+    let cursor = cursors.get(length) ?? 0;
+    while (cursor < closers.length && closers[cursor] <= index) cursor += 1;
+    cursors.set(length, cursor);
+    if (length === 0 || cursor === closers.length) {
+      index += 1;
+      continue;
+    }
+    const close = runs[closers[cursor]];
+    const start = run.start + run.length - length;
+    spans.push({ start, end: close.start + close.length });
+    index = closers[cursor] + 1;
+  }
+  return spans;
+}
+
+function fieldSeparators(text) {
+  const spans = codeSpans(text);
+  const separators = [];
+  let span = 0;
+  for (const match of text.matchAll(/(?<!\s)\s+[-–—]\s+/g)) {
+    while (span < spans.length && spans[span].end <= match.index) span += 1;
+    if (span < spans.length && spans[span].start < match.index + match[0].length) continue;
+    separators.push({ index: match.index, length: match[0].length });
+  }
+  return separators;
+}
+
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const RATINGS = new Set(['valid', 'wrong', 'unknown']);
 // A round is as bad as its worst block, the rule that the plan helper applies to a comment with several blocks.
@@ -385,16 +447,16 @@ export function parseLocator(locator) {
   return [...files.values()];
 }
 
+// The first `separators` fields of a finding line and the rest. A separator inside a code span, such as the dash of
+// `A - B`, is part of its field (`fieldSeparators`).
 function splitFields(text, separators) {
   const fields = [];
-  let rest = text;
-  while (fields.length < separators) {
-    const match = FIELD_SEPARATOR.exec(rest);
-    if (!match) break;
-    fields.push(rest.slice(0, match.index).trim());
-    rest = rest.slice(match.index + match[0].length);
+  let start = 0;
+  for (const { index, length } of fieldSeparators(text).slice(0, separators)) {
+    fields.push(text.slice(start, index).trim());
+    start = index + length;
   }
-  fields.push(rest.trim());
+  fields.push(text.slice(start).trim());
   return fields;
 }
 

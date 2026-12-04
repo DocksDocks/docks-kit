@@ -25,13 +25,14 @@
   only in the session that posted the passing review, right after it: the pass
   response with `Follow-up issue: pending`, then the issue, then a receipt with
   the URL and `For: <comment id>` of that response. Every later run, before
-  its first write, stops for the user when a passing review from round 3 with
-  findings has no pass response, when a pending response has no receipt, or
-  when a comment of the plan issue was deleted after its first review round or
-  the deletions cannot be read. That stop also covers a run that stopped under
-  docks-kit 0.33.14 or earlier, which created the issue before its pass
-  response. The run never searches issues, never reads another issue's text,
-  and never edits or closes an issue.
+  its first write, stops for the user when any round from round 3 that passes
+  by its whole verdict and holds findings has no manager response, when a pass
+  response that files has neither its receipt nor its URL, whatever its
+  pending line says, or when a comment of the plan issue was deleted after its
+  first review round or the deletions cannot be read. That stop also covers a
+  run that stopped under docks-kit 0.33.14 or earlier, which created the issue
+  before its pass response. The run never searches issues, never reads another
+  issue's text, and never edits or closes an issue.
 - A plan-only run reports its open findings with the follow-up issue URL, and
   a refactor revision builds its assignment from the plan export it verified.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "6fc71a954cf39f8280db043ab9537ad965c32095ef00b1a0ce9ef45c8e712e88"
+  content_hash: "535780827229a0fceae95223259e41c458c5638014bb34f1d8f9bb5653ae431a"
 ---
 
 # Yolo
@@ -73,9 +73,9 @@ practice.
 | Decide | Apply Existing plans and incomplete requests below. Otherwise the path is a new plan with Mode `plan-and-implement`. Ask nothing. | The run adopted a plan, or the goal fits in one sentence |
 | Draft | Skip when the run adopted a plan. Run the preflight, create the issue, and set up the linked branch, or for a parent create its children, as Draft below says | The run adopted a plan, or `show <n>` reads drafting and the branch is listed, or for a parent each child is listed |
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
-| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says: `plan=pass`, verified and current review evidence of that round, and its `Plan pass:` line. On adoption or recovery, follow Plan pass: a current `plan=pass` without that line resumes that round; missing, invalid, or stale evidence, or a new grant, starts a fresh round. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues decides; when it stops, the run stops |
+| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says, and on adoption or recovery Plan pass picks the round to resume or the fresh round to run. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | Code review is done as the contract's Code pass says. On adoption or recovery, a raw `code=pass` without that pass continues Review loops at that round once the filing check of the contract's Follow-up issues passes; when it stops, the run stops |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says, and on adoption or recovery Code pass picks the round to resume or the fresh round on the current head. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the

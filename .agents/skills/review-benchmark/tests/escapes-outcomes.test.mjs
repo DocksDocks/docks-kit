@@ -334,15 +334,17 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports ten rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three in
-  // the old format, the bold one with hyphens, and round 4 as plain rated lines, the bold one with em dashes; round 5
-  // passes. A separator glyph alone makes no new report. Round 3 also reports `BUILD` where round 2 reported `BUILD_`,
-  // `src/**/a.ts` where round 2 reported `src/*/a.ts` in a single-tick span that holds a run of three ticks, `A – B`
-  // where round 2 reported `A - B` after an escaped tick, `build` where round 2 reported `BUILD`, and `A B` where round 2
-  // reported `A  B`: an identifier keeps its underscore and a code span its text exactly, so those reports are new. Every
+  // Round 2 reports fifteen rated findings, three through marks, one in `**` bold with en dashes; round 3 repeats three
+  // in the old format, the bold one with hyphens, and round 4 as plain rated lines, the bold one with em dashes; round
+  // 5 passes. A separator glyph alone makes no new report, and a locator path matches with or without its backticks.
+  // Round 3 also reports `BUILD` where round 2 reported `BUILD_`, `src/**/a.ts` where round 2 reported `src/*/a.ts` in a
+  // single-tick span that holds a run of three ticks, `A – B` where round 2 reported `A - B` after an escaped tick,
+  // `build` where round 2 reported `BUILD`, `A B` where round 2 reported `A  B`, and `A` where round 2 reported `A `:
+  // an identifier keeps its underscore and a code span its text and its edges exactly, so those reports are new. Every
   // later round repeats `Steps s6` with another separator glyph, so no round confirms its fix and it never enters the
-  // draw. Every later round reports the replacement literal of `Steps s10`, so the original enters the draw and the
-  // still-open replacement does not. A code review that holds or quotes a rated plan line gets no finding from it.
+  // draw. Every later round reports the replacement literal of `Steps s10` and `Steps s12`, or a longer report of
+  // `Steps s13`, so each original enters the draw and the still-open replacement does not. The locator of `Research`
+  // keeps the dash of its code span. A code review that holds or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -368,6 +370,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s8 - wrong case - set `BUILD`',
       '- [LOW] goal_fit - Steps s9 - wrong spacing - use `A  B`',
       '- [LOW] goal_fit - Steps s10 - wrong token - use `X - Y`',
+      '- [LOW] goal_fit - Steps s11 - wrong edge - use `A `',
+      '- [LOW] goal_fit - Steps s12 - wrong name - use `X`',
+      '- [LOW] goal_fit - Steps s13 - wrong call - add `X`',
+      '- [LOW] goal_fit - `src/Widget.ts:9` - wrong default - fix it.',
+      '- [LOW] goal_fit - Research, `A - B` - wrong split - fix it.',
     ),
     review(
       213,
@@ -382,6 +389,10 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] Steps s8 - wrong case - set `build`',
       '- [goal_fit] Steps s9 - wrong spacing - use `A B`',
       '- [goal_fit] Steps s10 - wrong token - use `X – Y`',
+      '- [goal_fit] Steps s11 - wrong edge - use `A`',
+      '- [goal_fit] Steps s12 - wrong name - use `XX`',
+      '- [goal_fit] Steps s13 - wrong call - add `X` and its test',
+      '- [goal_fit] src/Widget.ts:9 - wrong default - fix it.',
     ),
     review(
       214,
@@ -391,6 +402,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit — Steps s2 — BOLD_FINDING — add it.',
       '- [LOW] goal_fit — Steps s6 — STAY_FINDING — keep it.',
       '- [LOW] goal_fit - Steps s10 - wrong token - use `X – Y`',
+      '- [LOW] goal_fit - Steps s12 - wrong name - use `XX`',
+      '- [LOW] goal_fit - Steps s13 - wrong call - add `X` and its test',
     ),
     review(
       215,
@@ -398,6 +411,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
       'Plan-review: pass',
       '- [LOW] goal_fit – Steps s6 – STAY_FINDING – keep it.',
       '- [LOW] goal_fit - Steps s10 - wrong token - use `X – Y`',
+      '- [LOW] goal_fit - Steps s12 - wrong name - use `XX`',
+      '- [LOW] goal_fit - Steps s13 - wrong call - add `X` and its test',
     ),
   ];
   put(root, 'source.json', fixture);
@@ -438,6 +453,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Steps s8'],
           [2, 'goal_fit', 'Steps s9'],
           [2, 'goal_fit', 'Steps s10'],
+          [2, 'goal_fit', 'Steps s11'],
+          [2, 'goal_fit', 'Steps s12'],
+          [2, 'goal_fit', 'Steps s13'],
+          [2, 'goal_fit', '`src/Widget.ts:9`'],
+          [2, 'goal_fit', 'Research, `A - B`'],
         ],
       ],
       [
@@ -448,6 +468,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', 'Steps s7'],
           [3, 'goal_fit', 'Steps s8'],
           [3, 'goal_fit', 'Steps s9'],
+          [3, 'goal_fit', 'Steps s11'],
         ],
       ],
     ],

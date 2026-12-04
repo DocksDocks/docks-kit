@@ -65,12 +65,13 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-// Matching reads finding text through code marks and `*` emphasis, so a bold report and its plain repeat match. The
-// reviewer output uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as
-// `research_gap`. A code span keeps its text exactly, so `src/*/a.ts` and `src/**/a.ts`, `a - b` and `a – b`, `BUILD`
-// and `build`, or `a  b` and `a b` stay distinct. Only prose is lowercased, loses its `*` and backticks, reads a spaced
-// hyphen, en dash, or em dash between fields as one separator, and collapses its white space, so a repeat that changes
-// only the separator glyph or the case of prose matches. The frozen record keeps the raw text.
+// Matching reads finding text through `*` emphasis, so a bold report and its plain repeat match. The reviewer output
+// uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as `research_gap`. A code span
+// keeps its text and its boundaries exactly, so `src/*/a.ts` and `src/**/a.ts`, `a - b` and `a – b`, `BUILD` and
+// `build`, `a  b` and `a b`, or `A ` and `A` stay distinct. Only prose is lowercased, loses its `*` and stray
+// backticks, collapses its white space, and reads a spaced hyphen, en dash, or em dash as one separator, so a repeat
+// that changes only the separator glyph or the case of prose matches; only the outer prose is trimmed. The locator is
+// compared through `locatorKey`, which keeps its case with or without backticks. The frozen record keeps the raw text.
 
 // The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
 // before the run escapes its first tick. Each character is read once.
@@ -123,20 +124,46 @@ function codeSpans(text) {
   return spans;
 }
 
+// The separators of a line that stand outside its code spans, in order: where a finding line splits into fields. A
+// separator is a dash with white space around it, so `plan-reviewer` and `12-30` stay whole; it starts at the start of
+// its run of white space, so each run is tried once.
+function fieldSeparators(text) {
+  const spans = codeSpans(text);
+  const separators = [];
+  let span = 0;
+  for (const match of text.matchAll(/(?<!\s)\s+[-–—]\s+/g)) {
+    while (span < spans.length && spans[span].end <= match.index) span += 1;
+    if (span < spans.length && spans[span].start < match.index + match[0].length) continue;
+    separators.push({ index: match.index, length: match[0].length });
+  }
+  return separators;
+}
+
+// The locator and the rest of a finding, split at its first field separator outside code spans.
+function splitLocator(text) {
+  const [first] = fieldSeparators(text);
+  return first ? [text.slice(0, first.index).trim(), text.slice(first.index + first.length)] : [text.trim(), ''];
+}
+
+const locatorKey = (text) => text.replace(/[`*]+/g, '').replace(/\s+/g, ' ').trim();
+
 const prose = (text) =>
   text
     .toLowerCase()
     .replace(/[`*]+/g, '')
-    .replace(/\s+[-–—]\s+/g, ' - ')
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ')
+    .replace(/ [-–—] /g, ' - ');
 const normalized = (text) => {
+  const spans = codeSpans(text);
   let out = '';
   let last = 0;
-  for (const span of codeSpans(text)) {
-    out += prose(text.slice(last, span.start)) + span.text;
+  spans.forEach((span, index) => {
+    const lead = prose(text.slice(last, span.start));
+    out += `${index === 0 ? lead.trimStart() : lead}\`${span.text}\``;
     last = span.end;
-  }
-  return (out + prose(text.slice(last))).trim();
+  });
+  const tail = prose(text.slice(last));
+  return out + (spans.length === 0 ? tail.trim() : tail.trimEnd());
 };
 
 // Canonical JSON, including its final newline, is the byte format of the frozen record and its hash.
@@ -247,7 +274,6 @@ function reviewRounds(comments, cutoff) {
             kind: `${reviewer}${/\bdelta\b/i.test(heading[2]) ? '-delta' : ''}`,
             findings: [],
             previous: [],
-            body: [],
             modern: false,
           };
           sequence.push(block);
@@ -255,13 +281,12 @@ function reviewRounds(comments, cutoff) {
         continue;
       }
       if (!block) continue;
-      block.body.push(normalized(line));
       if (/^(?:#{1,6}\s+)?Previous findings\s*:?\s*$/i.test(line.trim())) block.modern = true;
       const previous = line.match(PREVIOUS);
       if (previous) {
         block.previous.push({
           round: Number(previous[1]),
-          locator: normalized(previous[2]),
+          locator: locatorKey(previous[2]),
           state: previous[3].toLowerCase(),
         });
         continue;
@@ -275,14 +300,15 @@ function reviewRounds(comments, cutoff) {
       const rest = rated
         ? rated.rest
         : finding[3].replace(/^(?:Bug|Spec|Security|Performance|Maintainability)\s+-\s+/i, '');
+      const [locator, defect] = splitLocator(rest);
       const item = {
         text: line,
-        locator: rest.split(rated ? /\s+[-–—]\s+/ : /\s+-\s+/)[0].trim(),
+        locator,
         category: rated ? rated.kind : (finding[1] ?? finding[2]).toLowerCase(),
         class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
         source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
       };
-      cores.set(item, normalized(rated ? rated.rest : finding[3]));
+      cores.set(item, `${locatorKey(locator)} - ${normalized(defect)}`);
       block.findings.push(item);
     }
   }
@@ -290,7 +316,7 @@ function reviewRounds(comments, cutoff) {
 }
 
 function matchesStatus(finding, status) {
-  return normalized(finding.text).includes(status.locator) || normalized(finding.locator).includes(status.locator);
+  return locatorKey(finding.text).includes(status.locator) || locatorKey(finding.locator).includes(status.locator);
 }
 
 // The findings of `round` that the round before it did not report. The format with Previous findings marks a repeat
@@ -323,20 +349,20 @@ function newFindings(round, earlier) {
   );
 }
 
-// The text of each finding without its list marker and its severity or kind tag, its comparison key across rounds. A
-// rated plan finding and the same finding in the old format share one core. `reviewRounds` computes each core once
-// and keeps it out of the frozen record.
+// The comparison key of each finding across rounds: its locator through `locatorKey` and its text after the locator
+// through `normalized`, without its list marker and its severity or kind tag. A rated plan finding and the same finding
+// in the old format share one core. `reviewRounds` computes each core once and keeps it out of the frozen record.
 const cores = new WeakMap();
 const findingCore = (finding) => cores.get(finding);
 
 // A later round confirms the fix of `finding` of `round`. In the format with Previous findings, a later round of the
-// same cycle marks it fixed or resolved. In the old format, a later old-format review no longer reports it: its text
-// is absent from that review.
+// same cycle marks it fixed or resolved. In the old format, a later old-format review no longer reports it: no finding
+// of that review has its complete core, so a longer or changed report is no repeat.
 function confirmed(finding, round, later) {
   return later.some((next) => {
     if (!round.modern && !next.modern) {
       const core = findingCore(finding);
-      return !next.body.some((line) => line.includes(core));
+      return !next.findings.some((item) => findingCore(item) === core);
     }
     if (next.cycle !== round.cycle) return false;
     return next.previous.some(
