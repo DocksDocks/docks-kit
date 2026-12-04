@@ -11,7 +11,7 @@ No artifact may be reported accurate without stating how many claims were opened
 </constraint>
 
 <constraint>
-Per-finding reproduction is mandatory. Before a drift finding lands, re-open the cited source and confirm the mismatch at the current `file:line`. A `line-anchor` finding reproduces in the skill text: re-read the anchor there and confirm what makes it live. A path with a `.` or `..` part needs no source lookup; any other path must name a file in the project or in the plan. DROP anything you cannot reproduce under a `#### Dropped (failed reproduction)` block inside the Phase 2c subheading, with a reason.
+Per-finding reproduction is mandatory. Before a drift finding lands, re-open the cited source and confirm the mismatch at the current `file:line`. DROP anything you cannot reproduce under a `#### Dropped (failed reproduction)` block inside the Phase 2c subheading, with a reason.
 </constraint>
 
 ## Contents
@@ -46,7 +46,7 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
 | `stale-snippet` | snippet exists in source but the text has drifted |
 | `fictional-api` | identifier asserted to exist is NOT defined anywhere (e.g. `getEntry()`, `ApiClient.processPayment`) |
 | `drifted-description` | identifier exists but is shaped / behaves differently than described |
-| `line-anchor` | a live `path:NN` that the anchor step below finds (the path has a `.` or `..` part, or names a file in the project or in the plan) — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths (no such file in the project or in the plan, no `.` or `..` part) are exempt. |
+| `line-anchor` | a live `path:NN` in a long-lived body (the path resolves in the project) — even if currently accurate, it rots on the next edit; fix = CONVERT to a durable anchor (`path` — `symbol` — purpose — `verify:` command), not just re-point the number. Fictional example paths are exempt. |
 | `unverifiable` | soft/heuristic claim, no source anchor — not counted as drift |
 
 ## Procedure — per existing skill (`SKILL.md` + every `references/*.md`)
@@ -56,17 +56,15 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
 3. Reproduce each drift before recording it; drop unreproducible ones.
 4. Derive `cited_source_files` = the set of source files actually opened. This is a *floor* (what the skill currently cites), not a complete set — a coverage gap is Phase 2a's job. It seeds the next run's git-delta pre-filter and Phase 3 frontmatter.
 5. Roll per-claim verdicts into the artifact verdict (deterministic, so two runs agree):
-   - `CLEAN` — zero drift (broken + stale + fictional + drifted + line-anchor = 0).
+   - `CLEAN` — zero drift (broken + stale + fictional + drifted = 0).
    - `REWRITE` — **any** `fictional-api`, OR drift ≥ 30% of claims checked.
    - `REFRESH` — otherwise, ≥1 drift.
-
-**Anchor step**, separate from the claim loop above and from the prompt-style sub-check (both keep their inputs): run the self-check of the `write-skill` skill (its `references/durable-anchors.md`) on each file of its Files to check list for the skill. Each live hit is a `line-anchor` finding and counts in the verdict of step 5. A finding in an `AGENTS.md` stays in the report, in a `#### Route to context-tree` block of the Phase 2c output, because `context-tree` owns that file: it does not count toward the skill verdict, and Phase 3 does not edit the file.
 
 Run this loop sequentially, in this context, one artifact at a time. This is the most expensive phase by design — that cost is the point; it is the only one that catches pre-baseline drift, so never substitute a sample to make it cheaper.
 
 ## Agents (existing) — same loop, lighter
 
-Run the identical enumerate → verify → taxonomy over each on-disk agent body (`.omp/agents/*.md`). A legacy `.claude/agents/*.md` is not a live omp agent: Phase 1 routes it to `agent-first-setup` (`convert-agent`), so do not audit it here. A non-`CLEAN` agent escalates to **regenerate** in Phase 5 (agents are not part of the Phase 2a skills delta). The `line-anchor` verdict applies to skills only: an agent's `file:line` citation (the `## Patterns` of `references/agents-builder.md` asks for them) gets `confirmed` or `broken-ref` by its accuracy, and its row shows `-` under `line-anchor`.
+Run the identical enumerate → verify → taxonomy over each on-disk agent body (`.omp/agents/*.md`). A legacy `.claude/agents/*.md` is not a live omp agent: Phase 1 routes it to `agent-first-setup` (`convert-agent`), so do not audit it here. A non-`CLEAN` agent escalates to **regenerate** in Phase 5 (agents are not part of the Phase 2a skills delta).
 
 ## Prompt-style sub-check (every existing skill and agent body)
 
@@ -111,8 +109,8 @@ Write this subheading inside `## Research`. Use `####` or lower for every block 
 
 One row per skill and per agent:
 
-| Artifact | claims checked | confirmed | broken-ref | stale-snippet | fictional-api | drifted-desc | line-anchor | verdict |
-|---|---|---|---|---|---|---|---|---|
+| Artifact | claims checked | confirmed | broken-ref | stale-snippet | fictional-api | drifted-desc | verdict |
+|---|---|---|---|---|---|---|---|
 
 Then a roll-up line — total claims checked / total drift / skills CLEAN·REFRESH·REWRITE / agents CLEAN·REGEN — and a `#### Dropped (failed reproduction)` block. Every artifact gets a row even when CLEAN (with its non-zero claims-checked count); if the whole tree is clean, still write the table — never "no changes" without the counts.
 

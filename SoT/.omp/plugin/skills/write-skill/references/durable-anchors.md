@@ -158,14 +158,6 @@ To run the block, save it to a file such as `anchor-check.sh`, load it with
 `block=$(cat anchor-check.sh)`, and pass the doc path as one quoted argument:
 `bash -c "$block" _ 'docs/guide.md'`. The `<doc.md>` above names that argument; it is not shell syntax.
 
-**Files to check.** For a skill, run the block on each file of this list. The list is the one
-definition of the files an anchor check reads; it follows the anchor gate of the docks-kit
-repository (`checkDurableAnchors`), and every other step points here:
-
-- A kit plugin skill (a folder below `SoT/.omp/plugin/skills/`): every file whose name ends in `.md` at any depth below the skill folder, `assets/` included, and every file at any depth below its `references/` folder, whatever its name.
-- Any other skill (such as a folder below `.agents/skills/`): its `SKILL.md`, each `AGENTS.md` at any depth below the skill folder, and every file at any depth below its `references/` folder, whatever its name.
-- A file whose path has a symbolic link in any component is refused and not read; the block refuses it.
-
 Then read each number, version, and list in the doc: it needs a `verify:` cue, a rule that
 produces it, an owning file it points to, or a check that compares it with disk. Leave
 fictional teaching paths without a `.` or `..` part (`src/api/users.ts:87`) alone — they do not resolve and cannot drift.
