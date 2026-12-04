@@ -33,13 +33,15 @@ interface Replay {
   readonly calls: string;
 }
 
-function bashBlock(file: string, heading: string): string {
+/** The bash block number `index` (from 0) after `heading` in a reference file. */
+function bashBlock(file: string, heading: string, index = 0): string {
   const text = readFileSync(join(REFERENCES, file), "utf8");
   const section = text.indexOf(`\n${heading}\n`);
   if (section < 0) throw new Error(`missing heading "${heading}" in ${file}`);
   const fence = "\n```bash\n";
-  const open = text.indexOf(fence, section);
-  if (open < 0) throw new Error(`missing bash block after "${heading}" in ${file}`);
+  let open = text.indexOf(fence, section);
+  for (let skip = index; skip > 0 && open >= 0; skip--) open = text.indexOf(fence, open + 1);
+  if (open < 0) throw new Error(`missing bash block ${index} after "${heading}" in ${file}`);
   const body = open + fence.length;
   return text.slice(body, text.indexOf("\n```", body));
 }
@@ -419,4 +421,257 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     );
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
   });
+
+  it("runs every target when only the root ignore rules that Nx reads match a changed path", () => {
+    const pr = merge(
+      (repo) => {
+        write(repo, ".gitignore", "dist/\n*.gen.ts\n");
+        write(repo, "src/.gitignore", "!keep.gen.ts\n"); // git re-includes the file; Nx reads no nested file
+        write(repo, "src/keep.gen.ts", "k\n");
+      },
+      (repo) => write(repo, "src/keep.gen.ts", "l\n"),
+    );
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+});
+
+/**
+ * A `pnpm` stub for the canary scripts: `pnpm exec nx ...` and `pnpm exec turbo ...` answer from the
+ * fixture. A full task list comes from `graph.json` (Nx) or `dry.json` (Turborepo) in the current
+ * folder, so the base copy of the script answers with the base list. A dry run of a throwaway commit
+ * answers with the tasks that `select.json` maps to the one file that the commit changes.
+ */
+const PNPM_STUB = `#!/usr/bin/env bash
+set -eo pipefail
+test "$1" = exec
+shift
+d=$STUB_DATA
+echo "$*" >>"$d/calls"
+case " $* " in *"$STUB_FAIL"*) test -z "$STUB_FAIL" || { echo "stub failure" >&2; exit 1; } ;; esac
+case "$1 $2" in
+  "nx run-many") cat graph.json ;;
+  "nx affected")
+    for a in "$@"; do case "$a" in --head=*) h=\${a#--head=} ;; esac; done
+    f=$(git diff --name-only HEAD "$h")
+    jq --arg f "$f" '{tasks: {tasks: ((.[$f] // []) | map({key: ., value: {id: ., target: {project: split(":")[0], target: split(":")[1]}}}) | from_entries)}}' "$d/select.json" ;;
+  "nx show") jq --arg t "$5" '{files: .[$t]}' "$d/inputs.json" ;;
+  "turbo --version") cat "$d/version" ;;
+  "turbo run")
+    if test -n "$TURBO_SCM_HEAD"; then
+      f=$(git diff --name-only "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD")
+      jq --arg f "$f" '{tasks: ((.[$f] // []) | map({taskId: ., package: split("#")[0], task: split("#")[1], command: "run"}))}' "$d/select.json"
+    else
+      cat dry.json
+    fi ;;
+  "turbo ls")
+    if test "$3" = --output=json; then jq '{packages: {items: [.[] | {name, path}]}}' "$d/ls.json"; else jq --arg p "$3" '{packages: [.[$p]]}' "$d/ls.json"; fi ;;
+  *) echo "unexpected: $*" >&2; exit 2 ;;
+esac
+`;
+
+const GATED = ["lint", "test", "build"] as const;
+const ROOTS: Readonly<Record<string, string>> = { core: "libs/core", web: "apps/web" };
+const CORE_SOURCE = "libs/core/src/index.ts";
+const WEB_SOURCE = "apps/web/src/main.ts";
+const SOURCES: Readonly<Record<string, string>> = { core: CORE_SOURCE, web: WEB_SOURCE };
+
+type Selection = Readonly<Record<string, ReadonlyArray<string>>>;
+
+interface CanaryCase {
+  readonly tool: "nx" | "turbo";
+  /** The installed version: Nx in `node_modules/nx/package.json`, Turborepo from `turbo --version`. */
+  readonly version?: string;
+  /** Maps the complete selection to the one that the stub answers with. */
+  readonly select?: (complete: Selection) => Selection;
+  /** A gated task that the candidate drops from its full task list. */
+  readonly drop?: string;
+  /** A word of the stub arguments that makes the stub fail. */
+  readonly fail?: string;
+}
+
+interface CanaryRun {
+  readonly status: number | null;
+  readonly stderr: string;
+  readonly calls: string;
+}
+
+/**
+ * Runs the extracted canary script of `tool` on a two-commit repository: `web` depends on `core`,
+ * `global.json` is the one global input, and each project has the lint, test, and build tasks.
+ */
+function canary({
+  tool,
+  version,
+  select = (complete) => complete,
+  drop,
+  fail = "",
+}: CanaryCase): CanaryRun {
+  const root = tempDir("ci-speed-canary-");
+  const repo = join(root, "repo");
+  const data = join(root, "data");
+  const bin = join(root, "bin");
+  for (const dir of [repo, data, bin]) mkdirSync(dir);
+  const sep = tool === "nx" ? ":" : "#";
+  const tasksOf = (projects: ReadonlyArray<string>) =>
+    projects.flatMap((p) => GATED.map((t) => `${p}${sep}${t}`));
+  const every = tasksOf(["core", "web"]);
+  const listing = (ids: ReadonlyArray<string>) =>
+    tool === "nx"
+      ? {
+          graph: {
+            nodes: {
+              core: { data: { root: ROOTS["core"] } },
+              web: { data: { root: ROOTS["web"] } },
+            },
+            dependencies: { core: [], web: [{ source: "web", target: "core", type: "static" }] },
+          },
+          tasks: {
+            tasks: Object.fromEntries(
+              ids.map((id) => {
+                const [project, target] = id.split(":");
+                return [id, { id, target: { project, target } }];
+              }),
+            ),
+          },
+        }
+      : {
+          tasks: ids.map((id) => {
+            const [pkg = "", task] = id.split("#");
+            const dir = ROOTS[pkg] ?? "";
+            const source = (SOURCES[pkg] ?? "").slice(dir.length + 1);
+            return {
+              taskId: id,
+              task,
+              package: pkg,
+              command: `echo ${task}`,
+              directory: dir,
+              inputs: { [source]: "0" },
+            };
+          }),
+        };
+  const list = tool === "nx" ? "graph.json" : "dry.json";
+  git(repo, "init", "-q", "-b", "main");
+  write(repo, ".gitignore", "node_modules/\n");
+  write(repo, "global.json", "{}\n");
+  write(repo, CORE_SOURCE, "a\n");
+  write(repo, WEB_SOURCE, "b\n");
+  write(
+    repo,
+    tool === "nx" ? "nx.json" : "turbo.json",
+    tool === "nx"
+      ? '{ "namedInputs": { "sharedGlobals": ["{workspaceRoot}/global.json"] } }\n'
+      : '{ "futureFlags": { "affectedUsingTaskInputs": true }, "globalDependencies": ["global.json"] }\n',
+  );
+  write(repo, list, JSON.stringify(listing(every)));
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  write(repo, list, JSON.stringify(listing(every.filter((id) => id !== drop))));
+  write(repo, "README.md", "candidate\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "candidate");
+  if (tool === "nx") {
+    write(repo, "node_modules/nx/package.json", JSON.stringify({ version: version ?? "24.1.1" }));
+  } else {
+    write(data, "version", `${version ?? "2.11.13"}\n`);
+  }
+  const complete: Selection = {
+    "global.json": every,
+    [CORE_SOURCE]: every,
+    [WEB_SOURCE]: tasksOf(["web"]),
+  };
+  write(data, "select.json", JSON.stringify(select(complete)));
+  write(
+    data,
+    "inputs.json",
+    JSON.stringify(Object.fromEntries(every.map((id) => [id, [CORE_SOURCE, WEB_SOURCE]]))),
+  );
+  write(
+    data,
+    "ls.json",
+    JSON.stringify({
+      core: { name: "core", path: ROOTS["core"], dependents: ["web"] },
+      web: { name: "web", path: ROOTS["web"], dependents: [] },
+    }),
+  );
+  write(data, "calls", "");
+  writeFileSync(join(bin, "pnpm"), PNPM_STUB, { mode: 0o755 });
+  const script = bashBlock(
+    "affected-and-hooks.md",
+    "### Canaries on every gate run",
+    tool === "nx" ? 0 : 1,
+  );
+  const run = spawnSync("bash", ["-c", script], {
+    cwd: repo,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      ...GIT_ENV,
+      PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
+      STUB_DATA: data,
+      STUB_FAIL: fail,
+      TMPDIR: root,
+    },
+  });
+  if (run.error) throw run.error;
+  return {
+    status: run.status,
+    stderr: run.stderr,
+    calls: readFileSync(join(data, "calls"), "utf8"),
+  };
+}
+
+const without = (selection: Selection, file: string, keep: (id: string) => boolean): Selection => ({
+  ...selection,
+  [file]: (selection[file] ?? []).filter(keep),
+});
+
+describe.skipIf(process.platform === "win32")("affected-and-hooks.md canary step", () => {
+  for (const [tool, name, old] of [
+    ["nx", "Nx", "23.4.0"],
+    ["turbo", "Turborepo", "2.11.11"],
+  ] as const) {
+    const web = tool === "nx" ? "web:" : "web#";
+
+    it(`${name}: passes a complete selection`, () => {
+      const run = canary({ tool });
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+    });
+
+    it(`${name}: runs every target when a global input does not select a gated task`, () => {
+      const run = canary({
+        tool,
+        select: (s) => without(s, "global.json", (id) => id !== `${web}build`),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("a change to global.json does not select");
+    });
+
+    it(`${name}: runs every target when a shared dependency does not select a direct dependent`, () => {
+      const run = canary({
+        tool,
+        select: (s) => without(s, CORE_SOURCE, (id) => !id.startsWith(web)),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(`a change to ${CORE_SOURCE} does not select`);
+    });
+
+    it(`${name}: runs every target when the candidate drops a gated task of the base`, () => {
+      const run = canary({ tool, drop: `${web}build` });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("the candidate drops gated tasks of the base");
+    });
+
+    it(`${name}: runs every target with an unsupported version`, () => {
+      const run = canary({ tool, version: old });
+      expect(run.status).not.toBe(0);
+      expect(run.calls).not.toContain("affected");
+    });
+
+    it(`${name}: runs every target when a selector command fails`, () => {
+      const run = canary({ tool, fail: "affected" });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("stub failure");
+    });
+  }
 });
