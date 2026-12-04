@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "d80912a05a83c1fd36675b6fdc1c7157e70b9005195b4d87d81445627a5c78f2"
+  content_hash: "bfababa762b231b1940b3b80d68330c9a64076b2829ded740e577f96fae6cb2b"
 ---
 
 # Refactor (sequential pipeline)

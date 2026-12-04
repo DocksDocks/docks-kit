@@ -222,24 +222,24 @@ risk. The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 Run this review loop for plan review and for code review:
 
 1. Give each round fresh input: a fresh export, the issue number, and the round
-   number. For plan review, `<hex>` is the line of the `.origin` file that
-   `docks-kit plan export <n>` writes beside the export: the SHA-256 of the
-   export bytes. Copy the export to `plan-review-<n>-round-<k>-<hex>.md` in
-   the review scratch directory, and store its bytes in the plan repository:
-   `git hash-object --no-filters -w <kept file>` prints `<oid>`, the Git blob
-   ID of those bytes. Git runs on every supported host, and a blob ID names
-   the bytes themselves. Keep the blob with the local ref
-   `git update-ref refs/docks-review/plan-<n>-round-<k> <oid>`, so that
-   garbage collection keeps it; the landing flow pushes only the linked
-   branch, so the ref never leaves the checkout. Give the reviewer the kept
-   file. Code review also gets the fresh diffs that Code-review rounds names.
+   number. For plan review, copy the export to `plan-review-<n>-round-<k>.md`
+   in the review scratch directory, and store its bytes in the plan
+   repository: `git hash-object --no-filters -w <kept file>` prints `<oid>`,
+   the Git blob ID of those bytes and the only identity of the reviewed
+   export. Git runs on every supported host, and a blob ID names the bytes
+   themselves. Keep the blob with the local ref
+   `git update-ref refs/docks-review/plan-<n>-<phase>-round-<k> <oid>`, where
+   `<phase>` is `plan`, so that garbage collection keeps it and no round of
+   the other phase moves it; the landing flow pushes only the linked branch,
+   so the ref never leaves the checkout, and Teardown removes it. Give the
+   reviewer the kept file. Code review also gets the fresh diffs that
+   Code-review rounds names.
 2. Post the blocks that the round returned unchanged in one issue comment. Put
    the lens blocks of a panel round in the lens order of Code-review rounds.
    For plan review, first check that `git hash-object --no-filters <kept file>`
    still prints `<oid>`. When it does not, post nothing and run the round
-   again. Then put the line
-   `Reviewed export: plan-review round <k> sha256 <hex> blob <oid>` after the
-   blocks.
+   again. Then put the line `Reviewed export: plan-review round <k> blob <oid>`
+   after the blocks.
    From round 2, put the manager response to the previous round after the
    blocks and that line. Never store a review in the body. Run the comment
    check below right before the post.
@@ -609,16 +609,20 @@ The pass response of a pass that completes holds the line
 `Plan pass: item <i>, round <k>`, where `<i>` is the item that completes it
 and `<k>` is the round of the pass. The review evidence of round `<k>` is
 verified and current when the trusted round comment of round `<k>` holds
-`Reviewed export: plan-review round <k> sha256 <hex> blob <oid>`, and a fresh
-export differs from the reviewed bytes only by the edits that need no round
-(Phases and review comments). Read the reviewed bytes raw, with Git object
-replacement off: `git --no-replace-objects cat-file -e <oid>` finds the blob,
-and `git --no-replace-objects diff --no-ext-diff --no-textconv --exit-code <oid> <fresh oid>`
-compares it with `<fresh oid>`, what `git hash-object --no-filters -w` prints
-for the fresh export. Exit 0 means the same bytes, and exit 1 shows the edits
-to judge. Any other result, or a comparison that did not run to its end, is
-invalid evidence. A kept file, a sidecar, or a local copy is no proof of the
-reviewed bytes. Plan review is done, also on
+`Reviewed export: plan-review round <k> blob <oid>`,
+`git --no-replace-objects cat-file -t <oid>` prints `blob`, and a fresh export
+is the same bytes or differs only by the edits that need no round (Phases and
+review comments). The fresh export is the same bytes when
+`git --no-replace-objects hash-object --no-filters <fresh file>` prints
+`<oid>`; a blob ID is the only identity of the reviewed bytes, and the check
+needs no diff and no SHA-256 tool. Only when the IDs differ, store the fresh
+export with `git hash-object --no-filters -w <fresh file>`, which prints
+`<fresh oid>`, and run, from the repository root,
+`git --no-replace-objects -c diff.relative=false diff --no-relative --no-ext-diff --no-textconv --exit-code <oid> <fresh oid>`.
+It must exit 1 with a complete patch between the two blobs, and the edits come
+from that patch. Any other exit, an empty patch, or a comparison that did not
+run to its end is invalid evidence. A kept file, a sidecar, or a local copy is
+no proof of the reviewed bytes. Plan review is done, also on
 an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, and the trusted pass response to round `<k>` holds its `Plan pass:`
@@ -697,12 +701,16 @@ round 1, or the first round after the latest earlier pass of that phase whose
 pass response holds its `Plan pass:` or `Landing:` line. A pass response
 counts here only when its author was the sole assignee of the plan when it
 was posted, as the `assigned` and `unassigned` events of the plan timeline
-show (`gh api --paginate repos/<owner>/<repo>/issues/<n>/timeline`); ignore
+show (`gh api --paginate repos/<owner>/<repo>/issues/<n>/timeline`), and its
+comment was never edited: its `updated_at` equals its `created_at`. Ignore
 every other comment. Such a response marks the boundary only and is no review
-evidence. When the timeline cannot be read, or it leaves the sole assignee
-unclear when a pass response of that phase was posted, `<s>` is unresolved:
-create nothing, stop, and report that. Every round of one loop has the same
-`<s>`, the title is exactly
+evidence. `<s>` is unresolved when the timeline cannot be read, or when a
+comment posted after the latest response that counts could change the
+boundary: a comment whose author's sole assignment at its time is unclear, or
+an edited comment by a login that was the sole assignee when it was posted.
+Then create nothing, stop, and report that. An unclear or edited comment before
+the latest response that counts changes nothing. Every round of one loop has
+the same `<s>`, the title is exactly
 `Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
 starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
 A loop match is an issue of the plan repository, by any creator and without a
@@ -710,9 +718,11 @@ A loop match is an issue of the plan repository, by any creator and without a
 with that `Follow-up record:` line under another title, a retitled match; or,
 in code review only, whose title is exactly
 `Follow-up review findings (#<n>, code round <k>)`, the title of an earlier
-docks-kit version, for a round `<k>` of the current loop. A loop match is
-verified when its body links the plan issue (`#<n>` or the issue URL). A
-retitled match is never reused: it stops the run, as items 2 and 4 say.
+docks-kit version, for a round `<k>` of the current loop. An accepted title is
+that title, or in code review that legacy title; a retitled match has neither.
+A loop match is verified when its body links the plan issue (`#<n>` or the
+issue URL). A retitled match blocks both creation and reuse: it stops the run,
+as items 2 and 4 say.
 
 1. List every issue of the plan repository, by any creator, so that a filing
    of a former owner also counts:
@@ -724,9 +734,9 @@ retitled match is never reused: it stops the run, as items 2 and 4 say.
    says. A comment by any other author is no record, also when its text looks
    the same. A failed read of the comments proves nothing: create nothing, and
    read again or stop. When that response records a follow-up issue URL,
-   reuse it only when the loop matches are exactly that issue and it is
-   verified, and its title is exact. In every other case with a recorded URL,
-   create nothing, stop, and report the recorded URL and the matches.
+   reuse it only when the loop matches are exactly that issue, it is verified,
+   and its title is accepted. In every other case with a recorded URL, create
+   nothing, stop, and report the recorded URL and the matches.
 3. With no recorded URL and exactly one loop match that is verified and not
    retitled, reuse it. Right before the comment, run the comment check on the
    plan issue: the acting login must be its sole assignee, and the follow-up
@@ -1503,15 +1513,21 @@ Run these steps in order after `archive <n> --pr <pr>` succeeds:
 6. Run `git branch -d <branch>`. When git refuses, keep the branch and list it.
    Git refuses after a squash or rebase merge once the remote branch is gone.
    Never run `git branch -D` or add `--force`, even when the git hint suggests it.
-7. Report Kept resources.
+7. Remove the plan's review refs: the landing gates that read the reviewed
+   blobs ran before the merge. For each ref that
+   `git for-each-ref --format='%(refname)' 'refs/docks-review/plan-<n>-*'`
+   prints, run `git update-ref -d <ref>`. The refs are shared by every
+   worktree of the repository, so run this once.
+8. Report Kept resources.
 
 #### Exit without a merge
 
 The plan can stop without the landing merge: on `Leave pull request open`, on a
 blocked plan, on a stalled yolo run, or without an answer. Then stop each local
 process and compose stack that the plan started, as above. Keep the worktree,
-the branch, and every remote resource. Report them under Kept resources with
-the reason, such as `pull request open` or `plan blocked`.
+the branch, the review refs `refs/docks-review/plan-<n>-*`, and every remote
+resource. Report them under Kept resources with the reason, such as
+`pull request open` or `plan blocked`.
 
 #### Production resources
 

@@ -10,12 +10,14 @@
   check completes plan review, and those findings go to one follow-up issue,
   as code review does. A `security_risk` finding, and a finding that a stated
   requirement or an Acceptance proof depends on, keeps plan review from
-  completing. Each round stores the export that it reviewed as a Git blob and
-  records its SHA-256 and blob ID, kept by a local ref; a body edit that the
-  contract does not exempt needs a new review, checked against the raw stored
-  blob with object replacement, external diff, and text conversion off, and the
-  refactor executor checks the blob ID of the plan that it reads with
-  `git hash-object`, on every supported host.
+  completing. Each round stores the export that it reviewed as a Git blob,
+  records its blob ID as the only identity of the reviewed bytes, and keeps it
+  by a local ref of the plan and phase that teardown removes after archive. A
+  fresh export with the same blob ID needs no review; a body edit that the
+  contract does not exempt needs a new review, judged from a complete raw patch
+  of the two blobs with object replacement, relative paths, external diff, and
+  text conversion off, and the refactor executor checks the blob ID of the plan
+  that it reads with `git hash-object`, on every supported host.
 - One session works on a plan at a time. Under that rule, plan and code review
   make one follow-up issue per review loop: its title names the first round of
   the loop, and its body starts with a record line. Before it creates one, the
@@ -23,9 +25,11 @@
   of the loop, under another title by its record line, or, in code review,
   under the older code round title. A recorded URL counts first. With no
   recorded URL and no match, the run creates the issue. It reuses one verified
-  match with a comment that lists the open findings, and in every other case
-  stops without a write, also when the ownership history leaves the start of
-  the loop unresolved. It never edits or closes an existing issue.
+  match that has an accepted title, with a comment that lists the open
+  findings. A match under another title blocks both creation and reuse, and in
+  every other case the run stops without a write, also when an unclear owner
+  or an edited pass response could change the start of the loop. It never
+  edits or closes an existing issue.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.

@@ -53,7 +53,8 @@ Check all before dispatching:
   is the path that `docks-kit plan export <n>` prints. The command hashes the
   raw bytes of the file and reads no stored object, so no replacement, filter,
   external diff, or text conversion takes part. Git runs on every supported
-  host.
+  host, and the blob ID is the only identity of the bytes, so no SHA-256 tool
+  is needed.
   Repeat this precondition before each fresh executor attempt (REVISE).
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
