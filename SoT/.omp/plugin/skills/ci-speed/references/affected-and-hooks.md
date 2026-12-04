@@ -203,7 +203,7 @@ jobs:
       - run: test "${{ needs.full.result }}" = success
 ```
 
-The release checks of condition 4, in the release workflow, which sets no permissions at the top level (`permissions: {}`). `<release tag>` is the tag of a tag push (`github.ref_name`) or the tag input of a dispatch, never the dispatch ref. `git show-ref --verify` accepts only the exact tag ref, so a revision expression or a missing tag fails. `gh api` fills `{owner}` and `{repo}` from `GH_REPO` ([`gh api`](https://cli.github.com/manual/gh_api)), the branch endpoint returns the current commit as `commit.sha` ([Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)), and `gh run list --commit` filters by the exact SHA ([`gh run list`](https://cli.github.com/manual/gh_run_list)). The `publish` job repeats the push-run check through a YAML alias ([anchors and aliases](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases)):
+The release checks of condition 4, in the release workflow, which sets no permissions at the top level (`permissions: {}`). `<release tag>` is the tag of a tag push (`github.ref_name`) or the tag input of a dispatch, never the dispatch ref. `git show-ref --verify` accepts only the exact tag ref, so a revision expression or a missing tag fails. `gh api` fills `{owner}` and `{repo}` from `GH_REPO` ([`gh api`](https://cli.github.com/manual/gh_api)), the branch endpoint returns the current commit as `commit.sha` ([Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)), and `gh run list --commit` filters by the exact SHA ([`gh run list`](https://cli.github.com/manual/gh_run_list)). Each job that runs the push-run check declares `contents: read` for the branch lookup and `actions: read` for the run list ([permissions per endpoint](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)): a job that declares permissions sets each one that it omits to `none` ([`permissions`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)). The `publish` job repeats the push-run check through a YAML alias ([anchors and aliases](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases)):
 
 ```yaml
   release-commit: # resolves the released commit once; every later job uses its output
@@ -223,7 +223,7 @@ The release checks of condition 4, in the release workflow, which sets no permis
   full-on-main:
     needs: release-commit
     runs-on: ubuntu-latest
-    permissions: { actions: read }
+    permissions: { contents: read, actions: read } # the branch lookup needs contents, the run list needs actions
     steps:
       - &push-run-check # publish repeats this step
         shell: bash
@@ -251,7 +251,7 @@ The release checks of condition 4, in the release workflow, which sets no permis
       - run: pnpm exec nx run-many --targets=lint,test,build --skip-nx-cache # Turborepo: pnpm exec turbo run lint test build --force
   publish:
     needs: [release-commit, full-on-main, full-suite] # it builds and publishes needs.release-commit.outputs.sha
-    permissions: <the publish permissions and actions read> # publish credentials only in publish jobs
+    permissions: { contents: read, actions: read, <the publish permissions> } # contents read or higher for the branch lookup; publish credentials only in publish jobs
     steps:
       - *push-run-check # each attempt reads both push results again: a partial re-run keeps the full-on-main result
       - <build and publish needs.release-commit.outputs.sha>
