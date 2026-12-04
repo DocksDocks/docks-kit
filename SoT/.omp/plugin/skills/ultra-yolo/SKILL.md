@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "7799a7be322d6e914dc734b6dd5cb809ef95671d68ff68d6564afca01f5a54a0"
+  content_hash: "d5f9df8a8317a84ad04f5b024900bb876dfe915a700a175e4a13a57c9ebc0d6e"
 ---
 
 # Ultra-yolo
@@ -69,7 +69,7 @@ with evidence against the finding itself, never because fixes failed.
 | Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
-| Grant check | At Startup, act only while the line reads `in force (ultra-yolo)`; after Startup, and before the merge, act only while the Verified-grant check passes | Grant check, Verified-grant check |
+| Grant check | At Startup, steps 1 to 4 write under the invoking message, step 5 is the pre-post authority read of the contract's Startup, and step 7 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
 | Review loops | No stall question; block when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |
@@ -116,9 +116,10 @@ with evidence against the finding itself, never because fixes failed.
    make no Goal edit and no post on an existing child that the request
    reaches only through Continuation and that it does not select; a child
    that the run creates gets its Startup post under the parent Grant check.
-   An adopted `code=pass` counts as done only with the `Landing:` line of the
-   contract's Code pass for the current reviewed head, as the yolo Run order
-   says.
+   An adopted `code=pass` counts as done only as the contract's Code pass
+   says: with the `Landing:` line for the current reviewed head and the
+   round's `Reviewed head:` line with that head and a base tip. When a record
+   is missing, dispatch a fresh round on the current head.
 
 ## Grant events
 
@@ -129,8 +130,9 @@ post included, run `show <n>` and read its `authority:` line.
 helper's parser decides which comment is an authority event. When the prior
 event is not strictly older than the run start, or its time cannot be read,
 another event has superseded this invocation: post nothing, and stop for that
-plan as the contract's Startup says. Otherwise post the event, exactly these
-three lines:
+plan as the contract's Startup says. After that time read, run `show <n>`
+again right before the post; when its `authority:` line changed, stop in the
+same way. Otherwise post the event, exactly these three lines:
 
 ```text
 Ultra-yolo grant: <quote>

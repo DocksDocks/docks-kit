@@ -85,8 +85,9 @@ type Repo = {
 
 // The base commit holds a root AGENTS.md and a CLAUDE.md link to it, as the benchmark fixture does, and links that
 // resolve from the link's folder, a two-link chain, and links that are dangling, outside the tree, absolute, or a
-// loop. The head commit changes AGENTS.md and adds src/lib/b.mjs; the working tree changes src/a.mjs and adds an
-// untracked file, which the block reads from no commit.
+// loop. The head commit changes AGENTS.md and adds src/lib/b.mjs. The working tree changes dirty/a.mjs and adds the
+// untracked untracked/new.mjs; both folders hold their own base rules, which the block must not copy, because it reads
+// changed paths from commits only.
 // deep/ holds a chain of 8 links and a chain of 9 links, which both resolve; no changed path is in deep/.
 const SHARED = "# Shared rules\n";
 const EXPECTED = new Map<string, string | null>([
@@ -131,6 +132,9 @@ function instructionRepo(): Repo {
   link(repo, "src/CLAUDE.md", "../../outside.md");
   put(repo, "src/REVIEW.md", "# Review rules at the base\n");
   put(repo, "src/a.mjs", "export const a = 1;\n");
+  put(repo, "dirty/AGENTS.md", "# Dirty rules at the base\n");
+  put(repo, "dirty/a.mjs", "export const a = 1;\n");
+  put(repo, "untracked/AGENTS.md", "# Untracked rules at the base\n");
   link(repo, "src/lib/AGENTS.md", "../AGENTS.md");
   link(repo, "src/lib/CLAUDE.md", "/etc/hosts");
   link(repo, "src/lib/REVIEW.md", "REVIEW.md");
@@ -146,8 +150,8 @@ function instructionRepo(): Repo {
   put(repo, "src/lib/b.mjs", "export const b = 1;\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "head");
-  put(repo, "src/a.mjs", "export const a = 2;\n");
-  put(repo, "src/lib/new.mjs", "export const c = 1;\n");
+  put(repo, "dirty/a.mjs", "export const a = 2;\n");
+  put(repo, "untracked/new.mjs", "export const c = 1;\n");
   return { root, repo, base, env };
 }
 
@@ -535,6 +539,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(second.folder).not.toBe(first.folder);
       const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
       expect(manifest).toMatch(/^copied AGENTS\.md$/m);
+      expect(manifest, "no working-tree folder enters the manifest").not.toMatch(
+        /^(?:copied|absent) (?:dirty|untracked)\//m,
+      );
       expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
     },
     SPAWN_TIMEOUT_MS,

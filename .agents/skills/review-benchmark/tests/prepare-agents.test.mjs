@@ -354,7 +354,9 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
 });
 // Plan #340: renderAgent reads the key of each frontmatter entry as omp 19.4.1 reads it, so a removed key in a quoted
 // spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry. The pins replace the whole name
-// value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry.
+// value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry. The copy keeps the
+// source bytes of each kept entry: a comment marker that a dropped comment builds stays as omp reads it, and a skill
+// path in a quoted frontmatter value stays, so a plugin root with an apostrophe changes only the body.
 test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
   const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
     .concat(['', 'Body.', ''])
@@ -373,7 +375,25 @@ test('renderAgent removes a removed key in a quoted spelling that only the YAML 
     .join('\n');
   assert.equal(
     onBun('prepare.mjs', 'renderAgent', [commented, options]).result,
-    ['---', '', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+    ['---', '<!--', 'name: commented-reviewer', '-->', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join(
+      '\n',
+    ),
+  );
+  const nested = ['---', 'name: plan-reviewer', 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', '']
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [nested, options]).result,
+    ['---', ...pins, 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', ''].join('\n'),
+  );
+  const quoted = ['---', 'name: plan-reviewer', `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---']
+    .concat(['', 'Follow `skill://plan-reviewer/SKILL.md`.', ''])
+    .join('\n');
+  const apostrophe = { ...options, pluginRoot: "/team's plugin" };
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [quoted, apostrophe]).result,
+    ['---', ...pins, `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---', '']
+      .concat(["Follow `/team's plugin/skills/plan-reviewer/SKILL.md`.", ''])
+      .join('\n'),
   );
 });
 // Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy

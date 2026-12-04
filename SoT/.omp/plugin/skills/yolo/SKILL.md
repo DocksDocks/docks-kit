@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-03"
-  content_hash: "01fee2036013adbd9cda8953591f9a35158f62a4456aaebee2bee95077d93b3e"
+  updated: "2026-12-04"
+  content_hash: "8699d7be9b27cb35250be698753d8a52d5f04640a3282d41f0475f72fbdbab6d"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | `show <n>` reads `code=pass`, and the trusted pass response of that round holds the `Landing:` line of the contract's Code pass for the current reviewed head. On adoption or recovery, a raw `code=pass` without that line continues Review loops as the contract's Code pass says |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says: `show <n>` reads `code=pass`, the trusted pass response of that round holds the `Landing:` line for the current reviewed head, and the trusted round comment holds the `Reviewed head:` line with that head and a base tip. On adoption or recovery, a raw `code=pass` without both records continues Review loops as the contract's Code pass says, with a fresh round on the current head |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the

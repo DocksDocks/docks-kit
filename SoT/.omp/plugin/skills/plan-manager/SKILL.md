@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "2df11e9cbbc82cafc382b59106d99917d1367ad8254ff7642402d9f4a755b6c0"
+  content_hash: "201d62993d7e9ccf3738c2549d50daa88f927fc2d574a36dde9e4bdeac0005a7"
 ---
 
 # Plan Manager
@@ -171,9 +171,29 @@ before the dispatch, read
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`,
 with the host of the plan target; when it differs from `$tip`, fetch and build
 the inputs again. Every later diff and path list of the round reads `$base`,
-`$head`, and `$prev` only, never the working tree, and each dispatch names
-`$head` as the commit whose files the reviewer reads for context
-(`git show <head>:<path>`).
+`$head`, and `$prev` only, never the working tree.
+
+The reviewer has no shell, so give it the files of the reviewed head as a
+source snapshot. Extract `$head` into a new folder of the review scratch
+directory; `git archive` reads the commit and writes no git state. The block
+takes the write permission from each file, so the reviewers and the repairs of
+the round cannot change the snapshot. When it fails, it prints an error and
+exits with a non-zero status; then do not dispatch the round:
+
+```bash
+src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX") && (
+  set -o pipefail
+  git archive --format=tar "$head" | tar -x -C "$src" &&
+    find "$src" -type f -exec chmod a-w {} +
+) || { echo "source snapshot: the extraction failed; ${src:-the folder} is incomplete" >&2; false; }
+```
+
+`git archive` leaves out a path with the `export-ignore` attribute and expands
+`export-subst` placeholders of the head's `.gitattributes`; name such paths in
+the dispatch as missing or changed in the snapshot. Name `$src` in every
+dispatch as the source folder: the reviewer reads each source file of the
+reviewed head there, with its read tools, and never in the worktree. The
+base-instructions folder below stays a separate folder.
 
 Build the base-instructions folder for every round too. It holds the
 merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
@@ -267,9 +287,11 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`, and the trusted pass response of
-that round holds the `Landing:` line of the contract's Code pass for the
-current reviewed head.
+Done when: code review is done as the contract's Code pass says: `show <n>`
+reports `code=pass`, the trusted pass response of that round holds the
+`Landing:` line for the current reviewed head, and the trusted round comment
+holds the `Reviewed head:` line with that head and a base tip. When a record
+is missing, dispatch a fresh round on the current head.
 
 ## Landing and reporting
 

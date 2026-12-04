@@ -433,16 +433,20 @@ line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
 of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
 last block, so it changes no block and no verdict. Read the head and the base
-tip once, and build every input of the round from those commits: the full
-diff, each focus diff, the delta diff, and the changed paths come from
-`git diff <merge base> <head>`, never from the working tree, so a working-tree
-change stays out of the round. Name one mode in each dispatch:
+tip once, and build every input of the round from those commits, never from the
+working tree, so a working-tree change stays out of the round: the full diff,
+each focus diff, and their changed paths come from
+`git diff <merge base> <head>`, and the delta diff and its changed paths come
+from `git diff <previous reviewed head> <head>`. The source folder holds the
+files of the reviewed head, extracted from that commit as the `plan-manager`
+skill (phase 6) says, and the reviewer reads source files only there. Name one
+mode in each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
-| `full` | One `code-reviewer` that covers every lens | The full diff, the base-instructions folder, the plan export, the issue number, and the round number |
-| `panel` | Three `code-reviewer` dispatches in one message, one per lens: `correctness`, `spec-and-tests`, `text-and-safety` | The full diff, a focus diff for the lens, the base-instructions folder, the plan export, the issue number, and the round number |
-| `delta` | One `code-reviewer` | The delta diff, the previous round's comment file, the rejection comment file and the repair record file of that round if they exist, the base-instructions folder, the plan export, the issue number, and the round number |
+| `full` | One `code-reviewer` that covers every lens | The full diff, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
+| `panel` | Three `code-reviewer` dispatches in one message, one per lens: `correctness`, `spec-and-tests`, `text-and-safety` | The full diff, a focus diff for the lens, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
+| `delta` | One `code-reviewer` | The delta diff, the previous round's comment file, the rejection comment file and the repair record file of that round if they exist, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
 
 The full diff holds the candidate since the merge base with the default branch.
 A focus diff holds the changed paths in the scope of its lens:
@@ -1859,11 +1863,14 @@ that the request names directly, parents first, it runs this sequence once:
    publish the edit.
 4. Record a pending grant: an `edit` of the plan's Verification Results adds
    the line `Verified grant: pending, run start <the Run start: value>`.
-5. Right before the post, read the prior event from the `authority:` line.
+5. Read the prior event from the `authority:` line.
    When it names a comment, read the time of that comment with
    `gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .created_at`.
    When that time is not strictly earlier than the run start, or the read
    fails, an event has superseded this invocation or the order is not proven:
+   post nothing, and stop for that plan as Ended grant says. Then run
+   `show <n>` again, right before the post: when its `authority:` line differs
+   from the line that the run read first, an event arrived during the read, so
    post nothing, and stop for that plan as Ended grant says.
 6. Post the one grant event of this plan.
 7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
