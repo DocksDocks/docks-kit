@@ -1184,9 +1184,10 @@ unchanged, and check it again. The job reads every page of
 `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs` for the test
 merge commit and for the reviewed head, whose run count must equal
 `total_count`. The check-runs list covers only the 1,000 most recent check
-suites of a commit, so the job also reads
-`gh api "repos/<owner>/<repo>/commits/<sha>/check-suites?per_page=1"` for
-both commits: a `total_count` of 1,000 or more, a missing count, or a failed
+suites of a commit, so every check-run read of Checks and merge, the poll, the
+fresh read before the merge question, and the no-CI proof, also reads
+`gh api "repos/<owner>/<repo>/commits/<sha>/check-suites?per_page=1"` for the
+same commit: a `total_count` of 1,000 or more, a missing count, or a failed
 read is a query failure. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
 the test merge commit and for the reviewed head, where `total_count` 0 means no
 status, not a pending one. For a commit with a nonzero `total_count`, the poll
@@ -1256,7 +1257,8 @@ read right before the merge question, `total_count` 0 from
 `gh api repos/<owner>/<repo>/commits/<sha>/status` for each of the current
 test merge commit (`merge_commit_sha`), the reviewed head, and the
 default-branch tip, and `total_count` 0 from
-`gh api repos/<owner>/<repo>/commits/<sha>/check-runs` for each of them; the
+`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`, with its check-suite
+count, for each of them; the
 last classified poll is no evidence for it. Any commit status or check run
 there makes the fallback unavailable. GitHub lists no external status
 producer, so the merge question then states `no CI result exists; a check
