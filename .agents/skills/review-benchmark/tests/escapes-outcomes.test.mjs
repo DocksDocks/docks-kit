@@ -334,15 +334,18 @@ test('escape draw command reads a marked rated plan finding as its first report 
     url: `https://example.test/comments/${id}`,
     body: ['### Plan review', ...lines].join('\n'),
   });
-  // Round 2 reports three rated findings through marks, one in bold with en dashes; round 3 repeats them in the old
-  // format, round 4 as plain rated lines, and round 5 passes. A code review that quotes a rated plan line gets no
-  // finding from it.
+  // Round 2 reports four rated findings through marks, one in `**` bold and one in `__` bold, both with en dashes;
+  // round 3 repeats them in the old format, round 4 as plain rated lines, and round 5 passes. A code review that holds
+  // or quotes a rated plan line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
       .map((comment) =>
         comment.id === 205
-          ? { ...comment, body: `${comment.body}\n> - [LOW] goal_fit - src/dev.mjs:1 - QUOTED_PLAN - add it.` }
+          ? {
+              ...comment,
+              body: `${comment.body}\n> - [LOW] goal_fit - src/dev.mjs:1 - QUOTED_PLAN - add it.\n- [LOW] goal_fit - src/dev.mjs:1 - PLAIN_PLAN - add it.`,
+            }
           : comment,
       ),
     review(211, 1, 'Plan-review: pass', 'None.'),
@@ -352,6 +355,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- **[LOW]** `goal_fit` - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- **[LOW] goal_fit -** Goal - WRAPPED_FINDING - add the missing step.',
       '- **[LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.**',
+      '- __[LOW] goal_fit – Steps s3 – UNDERSCORE_FINDING – add it.__',
     ),
     review(
       213,
@@ -359,6 +363,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [goal_fit] Goal - WRAPPED_FINDING - add the missing step.',
       '- [goal_fit] Steps s2 – BOLD_FINDING – add it.',
+      '- [goal_fit] Steps s3 – UNDERSCORE_FINDING – add it.',
     ),
     review(
       214,
@@ -366,6 +371,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - `_config.ts:9` - DEV_FINDING - add the missing output.',
       '- [LOW] goal_fit - Goal - WRAPPED_FINDING - add the missing step.',
       '- [LOW] goal_fit – Steps s2 – BOLD_FINDING – add it.',
+      '- [LOW] goal_fit – Steps s3 – UNDERSCORE_FINDING – add it.',
     ),
     review(215, 5, 'Plan-review: pass', 'None.'),
   ];
@@ -401,6 +407,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', '`_config.ts:9`'],
           [2, 'goal_fit', 'Goal'],
           [2, 'goal_fit', 'Steps s2'],
+          [2, 'goal_fit', 'Steps s3'],
         ],
       ],
     ],

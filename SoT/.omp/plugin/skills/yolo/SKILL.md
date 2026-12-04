@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "e8094f31a0cacfe7209dc66345e4399f4dfd50d09376e80e4234ab606f21cdaa"
+  content_hash: "98a49c1909ab6076ecf11002802effd58b25660f5ec10ef1e9f871d690aba2f3"
 ---
 
 # Yolo
@@ -104,14 +104,15 @@ To adopt a plan:
    says. Adopt only an open plan. When the helper reports that
    another login owns the plan, stop and report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
-   step 5. Then get a plan pass that covers the current parent body: when
-   plan review is not done (the contract's Plan pass), follow Plan pass: resume
-   the round whose pass response is missing, or run a fresh plan-review round
-   when its review evidence is missing, invalid, or stale. Run Research first
-   only when `show <n>` does not read planned or ongoing. When, after
-   `plan=pass`, step 2 replaced a delegation line or step 4 changed the parent,
-   run the re-review round that the step names, and wait for its pass. The
-   earlier pass does not cover the edited body.
+   step 5. Then, after the edits of steps 2 and 4, get a plan pass that covers
+   the current parent body: when plan review is not done (the contract's Plan
+   pass), Plan pass is the only route that resumes or dispatches a review. It
+   resumes a round only for a current `plan=pass` whose pass response is
+   missing, keeps the review-loop route of a `repair` or `blocked` verdict,
+   and starts a fresh round when the review evidence is missing, invalid, or
+   stale, as an edit of step 2 or 4 that needs a round makes it. Run Research
+   first only when `show <n>` does not read planned or ongoing. The earlier
+   pass does not cover an edited body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no

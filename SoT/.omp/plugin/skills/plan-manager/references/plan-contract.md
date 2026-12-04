@@ -204,6 +204,13 @@ login inside the same write. Each write that claims a plan refuses with
 write shows another assignee. Read the issue again before each write. The helper
 compares remote state before writing and checks the body after an edit.
 
+One session works on a plan at a time. The assignee check binds a plan to a
+login, not to a session, and GitHub makes no issue title unique, so no check
+can stop two sessions of one login. Do not start a session on a plan that
+another session works on. The kept review exports (review loop items 1 and 2)
+and Follow-up issues rely on this rule; Follow-up issues says how a session
+repairs a duplicate that a broken rule left.
+
 ## Phases and review comments
 
 The six phases are decide, draft, research, plan review, implement, and code review.
@@ -215,16 +222,22 @@ risk. The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 Run this review loop for plan review and for code review:
 
 1. Give each round fresh input: a fresh export, the issue number, and the round
-   number. For plan review, also keep that export as
-   `plan-review-<n>-round-<k>-export.md` in the review scratch directory. Code
-   review also gets the fresh diffs that Code-review rounds names.
+   number. For plan review, hash that export at dispatch, keep it as
+   `plan-review-<n>-round-<k>-<hex>.md` in the review scratch directory, where
+   `<hex>` is its SHA-256, and give the reviewer that kept file. The SHA-256
+   of a file is the output of
+   `bun --no-env-file -e 'console.log(Bun.CryptoHasher.hash("sha256", await Bun.file(process.argv[1]).bytes(), "hex"))' <file>`
+   on every supported host. Code review also gets the fresh diffs that
+   Code-review rounds names.
 2. Post the blocks that the round returned unchanged in one issue comment. Put
    the lens blocks of a panel round in the lens order of Code-review rounds.
-   For plan review, put the line
-   `Reviewed export: plan-review round <k> sha256 <hex>` of the kept export
-   after the blocks. From round 2, put the manager response to the previous
-   round after the blocks and that line. Never store a review in the body. Run
-   the comment check below right before the post.
+   For plan review, first check that the kept file still has the SHA-256 of
+   its name; when it does not, post nothing and run the round again. Then put
+   the line `Reviewed export: plan-review round <k> sha256 <hex>` after the
+   blocks.
+   From round 2, put the manager response to the previous round after the
+   blocks and that line. Never store a review in the body. Run the comment
+   check below right before the post.
 3. Run `show <n>` and read the verdict. A plan pass ends the loop only when it
    completes, as Plan pass says, and a code pass only when it lands, as Code
    pass says; otherwise continue with item 4.
@@ -592,8 +605,9 @@ The pass response of a pass that completes holds the line
 and `<k>` is the round of the pass. The review evidence of round `<k>` is
 verified and current when the trusted round comment of round `<k>` holds
 `Reviewed export: plan-review round <k> sha256 <hex>`, the kept export of that
-round has that sha256, and a fresh export differs from it only by the edits
-that need no round (Phases and review comments). Plan review is done, also on
+round, `plan-review-<n>-round-<k>-<hex>.md`, has that sha256, and a fresh
+export differs from it only by the edits that need no round (Phases and review
+comments). Plan review is done, also on
 an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, and the trusted pass response to round `<k>` holds its `Plan pass:`
@@ -664,12 +678,14 @@ others, and no known defect escaped.
 
 Create at most one follow-up issue for each review loop, plan or code, and only
 for a pass that ends the loop: a code pass that lands or a plan pass that
-completes. Create it right before the pass response. `<phase>` is `plan` or
-`code`. `<s>` is the first round of the review loop: round 1, or the first
-round after the latest earlier pass of that phase whose trusted pass response
-holds its `Plan pass:` or `Landing:` line. Every round of one loop has the same
-`<s>`, and the title is exactly
-`Follow-up review findings (#<n>, <phase> review from round <s>)`:
+completes. Under the one-session rule (Status, ownership, and frozen state),
+the items below make at most one issue for each loop. Create it right before
+the pass response. `<phase>` is `plan` or `code`. `<s>` is the first round of
+the review loop: round 1, or the first round after the latest earlier pass of
+that phase whose trusted pass response holds its `Plan pass:` or `Landing:`
+line. Every round of one loop has the same `<s>`, the title is exactly
+`Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
+starts with the line `Follow-up record: #<n>, <phase> review from round <s>`:
 
 1. On a resume, find the trusted comment that holds the manager response to
    the round of the pass: its author is the sole assignee of the issue, as the
@@ -677,36 +693,45 @@ holds its `Plan pass:` or `Landing:` line. Every round of one loop has the same
    reuse the URL and create nothing. A comment by any other author is no
    record, also when its text looks the same. A failed read of the comments
    proves nothing: create nothing, and read again or stop.
-2. Then look for an earlier attempt of the loop, also one that an earlier
-   round of the loop left. List every issue of the plan repository that the
-   acting login created:
+2. Then look for a filing record of the loop, also one that an earlier round
+   of the loop or an earlier docks-kit version left. List every issue of the
+   plan repository that the acting login created:
    `gh api --paginate 'repos/<owner>/<repo>/issues?creator=<login>&state=all&per_page=100'`.
-   An entry without a `pull_request` field whose title is exactly the title
-   above is an earlier attempt: edit the body of the oldest one with
-   `gh issue edit <url> --repo <owner/repo> --body-file <file>` so that it
-   lists the open findings of the current pass, then post the pass response
-   with its URL, and create nothing. An earlier attempt is a filing record,
-   not review evidence: Plan pass and Code pass still decide whether the
-   current pass ends the loop. A failed read proves nothing: create nothing,
-   and read again or stop.
-3. Create the issue only after both reads succeed and find nothing. Then run
-   the comment check, and create the issue only when it passes. Create it in
-   the plan repository with `gh issue create --repo <owner/repo>` and the title
-   above. The body links the plan issue and lists each finding with its round,
-   its locator, and its rating. Then list the issues again as item 2 says.
-   When more than one issue has the title, as when another session of the
-   same login filed one at the same time, `<url>` is the URL of the oldest
-   one. In the next tool call, run the comment check again and post the pass
+   A filing record of the loop is an entry without a `pull_request` field
+   whose title is exactly the title above and whose body starts with the line
+   above, or a legacy record: a code-review entry titled exactly
+   `Follow-up review findings (#<n>, code round <k>)` for a round `<k>` of the
+   current loop, whose body links the plan issue. An entry with one of these
+   titles that fails these checks is no filing record: leave it untouched,
+   stop, and report it. A failed read proves nothing: create nothing, and read
+   again or stop.
+3. When item 2 finds filing records, read the plan issue again, and stop unless
+   the acting login is still its sole assignee. Keep the oldest record. Close
+   each other one, which only a broken one-session rule leaves, with
+   `gh issue close <url> --repo <owner/repo> --reason duplicate --comment "Duplicate of <oldest url>"`.
+   Edit the oldest one with
+   `gh issue edit <url> --repo <owner/repo> --title <title> --body-file <file>`
+   so that it has the title and the first line above and lists the open
+   findings of the current pass, then post the pass response with its URL, and
+   create nothing. A filing record is not review evidence: Plan pass and Code
+   pass still decide whether the current pass ends the loop.
+4. Create the issue only after both reads succeed and find no filing record.
+   Then run the comment check, and create the issue only when it passes.
+   Create it in the plan repository with `gh issue create --repo <owner/repo>`
+   and the title above. The body starts with the line above, links the plan
+   issue, and lists each finding with its round, its locator, and its rating.
+   In the next tool call, run the comment check again and post the pass
    response with the line `Follow-up issue: <url>`.
-4. Close no issue. Item 2 finds an issue that a stop between the create and
-   the post left. Before the in-session final report, read the
-   cross-references of the plan issue (`CROSS_REFERENCED_EVENT` items of its
-   timeline). In that report only, name each issue of the plan repository
-   whose title holds `(#<n>, <phase> review from round <s>)` and whose URL
-   differs from the recorded one, so that the user can check it. Ignore
-   cross-references from other repositories. Never name such an issue in the
-   run summary or the pull request body: the run summary is the pull request
-   description, and such an issue can be private.
+5. Close no issue other than a duplicate of item 3. Item 2 finds an issue that
+   a stop between the create and the post left. Before the in-session final
+   report, read the cross-references of the plan issue
+   (`CROSS_REFERENCED_EVENT` items of its timeline). In that report only, name
+   each issue of the plan repository whose title holds
+   `(#<n>, <phase> review from round <s>)` and whose URL differs from the
+   recorded one, so that the user can check it. Ignore cross-references from
+   other repositories. Never name such an issue in the run summary or the pull
+   request body: the run summary is the pull request description, and such an
+   issue can be private.
 
 ## Helper commands and output
 

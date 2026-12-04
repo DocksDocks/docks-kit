@@ -220,14 +220,27 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '- **[MEDIUM] research_gap** **-** Research - The claim is stale - update it.',
       '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
       '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
+      '- __[LOW] goal_fit - src/b.ts:4__ - The limit is wrong - fix it.',
       '',
     ].join('\n'),
   );
-  // A code review that quotes a rated plan line gets no finding from it.
+  // A code review that holds, quotes, or fences a rated plan line gets no finding from it.
   put(
     ws,
     'code-7/C3/run-2/blocks/text-and-safety.md',
-    '### Code review round 1, lens text-and-safety\n\nCode-review: pass\n\n> - [LOW] goal_fit - Goal - quoted - fix it.\n',
+    [
+      '### Code review round 1, lens text-and-safety',
+      '',
+      'Code-review: pass',
+      '',
+      '> - [LOW] goal_fit - Goal - quoted - fix it.',
+      '- [LOW] goal_fit - Goal - plain - fix it.',
+      '',
+      '```',
+      '- [LOW] research_gap - Research - fenced - fix it.',
+      '```',
+      '',
+    ].join('\n'),
   );
   const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
   assert.equal(findings.status, 0, findings.stderr);
@@ -261,6 +274,13 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         category: 'goal_fit',
         locator: 'src/a.ts:9**',
         files: [{ file: 'src/a.ts', start: 9, end: 9 }],
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'src/b.ts:4__',
+        files: [{ file: 'src/b.ts', start: 4, end: 4 }],
       },
     ],
   );

@@ -371,8 +371,7 @@ function isFilePath(value) {
 export function parseLocator(locator) {
   const files = new Map();
   for (const raw of String(locator ?? '').split(/[\s,;()[\]]+/)) {
-    // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path.
-    const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
+    const token = fileToken(raw);
     if (!token || token.includes('://')) continue;
     const [, candidate, start, end] = LOCATION.exec(token);
     const file = normalizeFile(candidate);
@@ -382,6 +381,15 @@ export function parseLocator(locator) {
     files.set(`${file}:${startLine}:${endLine}`, { file, start: startLine, end: endLine });
   }
   return [...files.values()];
+}
+
+// A locator token without the marks around a file. `*` runs and quotes go; a `_` run goes when it pairs with a run at
+// the other end or closes the token, as in a bold rated prefix `__[LOW] goal_fit - src/a.ts:9__` that spans its
+// locator. A leading `_` alone stays, because a file name such as `_config.ts` can start with it.
+function fileToken(raw) {
+  const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
+  const paired = /^(_+)(.+?)\1$/.exec(token);
+  return (paired ? paired[2] : token.replace(/(?<=[^_])_+$/, '')).replace(/[`'".:>*]+$/, '');
 }
 
 function splitFields(text, separators) {
@@ -400,10 +408,12 @@ function splitFields(text, separators) {
 // `- [SEVERITY] goal_fit|research_gap|security_risk - locator - defect - fix`, `- [SEVERITY] Category - locator - defect
 // - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
 // The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. Only a
-// plan block (`family`) reads the rated plan form, so a code review that quotes a plan finding gets no plan finding.
+// plan block (`family`) reads the rated plan form; a code review that holds or quotes a rated plan line gets no finding
+// from it, also not through `CODE_FINDING`.
 export function parseFindingLine(line, family) {
   // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
-  const rated = family === 'plan' ? ratedPlanFinding(line) : undefined;
+  const rated = ratedPlanFinding(line);
+  if (rated && family !== 'plan') return undefined;
   if (rated) {
     const fields = splitFields(rated.rest, 1);
     const [locator, text] = fields.length === 1 ? ['', fields[0]] : fields;

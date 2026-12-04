@@ -10,13 +10,18 @@
   check completes plan review, and those findings go to one follow-up issue,
   as code review does. A `security_risk` finding, and a finding that a stated
   requirement or an Acceptance proof depends on, keeps plan review from
-  completing. Each round records the sha256 of the export that it reviewed; a
-  body edit that the contract does not exempt needs a new review, and the
-  refactor executor checks the sha256 of the plan that it reads.
-- Follow-up issues of plan and code review: one issue per review loop, whose
-  title names the first round of the loop. Before it creates one, the run
-  looks for an earlier issue with the same title, also from an earlier round
-  of the loop, so a resumed run does not create a second one.
+  completing. Each round keeps the export that it reviewed under a name that
+  holds its SHA-256 and records that SHA-256; a body edit that the contract
+  does not exempt needs a new review, and the refactor executor checks the
+  SHA-256 of the plan that it reads. Both sides hash with the same Bun command
+  on every supported host.
+- One session works on a plan at a time. Under that rule, plan and code review
+  make one follow-up issue per review loop: its title names the first round of
+  the loop, and its body starts with a record line. Before it creates one, the
+  run looks for a record of the loop, also from an earlier round of the loop
+  or under the older code round title, and checks that it still owns the
+  plan, so a resumed run does not create a second one. A duplicate that two
+  sessions left is closed as a duplicate of the oldest.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
   finding line does not start with `[LOW]` and a kind other than
   `security_risk`, or when a `LOW` finding stands before round 3.
