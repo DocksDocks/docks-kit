@@ -32,8 +32,10 @@ Choose the path before any other work:
 | Plan | The work needs explicit planning, multiple commits, cross-repository work, scheduling, cold handoff, unresolved decisions, public-contract or cross-subsystem changes, security-sensitive or destructive work, or a non-local effect. |
 
 Work that needs more than one landing pull request uses one parent plan and one
-child plan per pull request. `new --parent <n>` creates each child as a GitHub
-sub-issue of parent `<n>`; a parent holds at most 100 children
+child plan per pull request. Independent areas of a plan, as the practices Split
+by area defines them (`practices.md`), land in separate pull requests.
+`new --parent <n>` creates each child as a GitHub sub-issue of parent `<n>`; a
+parent holds at most 100 children
 (<https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues>).
 The parent holds the Goal, the shared Research and decisions, the Acceptance for
 the whole goal, and one Steps row per child, with Files `-`, Effect `local`, and
@@ -103,6 +105,16 @@ observable completion, not activity. Acceptance rows identify a command and its
 expected result. They cover the goal, not just individual steps. Acceptance also
 holds one row for each check that the repository instructions require for the
 paths in Files. Use repository-relative paths and portable commands.
+
+A test row, an Acceptance row that runs selected tests to prove a named outcome,
+names each test by its file and its full name. It passes only when a fresh run
+of the project's own locked runner exits 0 with a configuration that lets a
+run-level error fail it, its report file holds exactly one report that shows no
+failed test or suite, and each named test appears once and passed. It does not
+assert the total count of tests, so a test that a repair adds does not change
+the row. A gate that the repository instructions require for every change is not
+a test row. The practices Test rows (`practices.md`) gives the rule and a Vitest
+example.
 
 When a step's Files cell changes the code or configuration of a surface that a
 user or another program drives, such as a CLI command, a hook, a service, or a
@@ -210,12 +222,16 @@ Run this review loop for plan review and for code review:
 3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
    pass ends the loop only when it lands, as Code pass says; otherwise
    continue with item 4.
-4. Otherwise reproduce each finding. Fix confirmed defects as Repairs says, and
-   reject the others with evidence. Write the manager response to round k.
-   Then start the next round.
+4. Otherwise, in plan review from round 3, first apply the practices Split by
+   area (`practices.md`) when a plan that is not a parent holds more than one
+   independent area. Then reproduce each finding that stays in the plan. Fix
+   confirmed defects as Repairs says, and reject the others with evidence. Write
+   the manager response to round k. Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
-   `Redesigned`. The ceiling of a phase is 10 rounds, plus 10 for each
+   `Redesigned`. When the same finding returns after two different approaches,
+   the next approach follows the practices Redesign order (`practices.md`). The
+   ceiling of a phase is 10 rounds, plus 10 for each
    extension. A phase stalls when the same finding returns after two
    different approaches, the last round of the phase's ceiling ends without a
    pass that ends the loop (item 3), or dispatch fails twice without a
@@ -241,9 +257,11 @@ these lists:
   class instance that the repair fixed (Repairs).
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
-- `Redesigned`: one entry per finding that returned after a repair (item 5):
-  the new approach, the approaches that you rejected with their reasons, and
-  the evidence. The finding also gets its `Repaired` line.
+- `Redesigned`: one entry per finding that returned after a repair (item 5): the
+  new approach, the approaches that you rejected with their reasons, and the
+  evidence. The finding also gets its `Repaired` line for the part that a change
+  fixed, and its `Rejected` line for the part that the redesign rejects with
+  evidence (practices Redesign order).
 - `Models`: the models of round k. For each dispatch of the round, write
   `Reviewer model: <provider/model>, <agent>, lens <lens>` and
   `Effort: <level>` from the runtime record of that dispatch. In omp, that
@@ -1564,7 +1582,9 @@ says. Under a grant, the first stall of a phase, or of a landing check, is a
 delegated decision:
 
 1. Research the class again. Choose an approach that has not run and that has
-   evidence. For two failed dispatches, the new approach is a different
+   evidence. For a finding that returned after two different approaches, choose
+   in the order of the practices Redesign order (`practices.md`). For two failed
+   dispatches, the new approach is a different
    dispatch path that keeps the reviewer agent of the phase, such as a fresh
    dispatch with smaller focus diffs or the other round mode. Code review
    keeps the `code-reviewer` agent, as Code-review rounds says. A fresh
