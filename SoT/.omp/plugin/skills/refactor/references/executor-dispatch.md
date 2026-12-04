@@ -48,10 +48,9 @@ Check all before dispatching:
   section of the plan contract says, for a fresh export of the plan made right
   before the dispatch. Otherwise follow Plan pass: resume that round or run a
   fresh plan-review round, as it says, and dispatch only after plan review is
-  done. Record `<digest>`, the SHA-256 of that export file, the file whose
-  path `docks-kit plan export <n>` prints, from the command of the plan
-  contract (review loop item 1), on every supported host:
-  `bun --no-env-file -e 'console.log(Bun.CryptoHasher.hash("sha256", await Bun.file(process.argv[1]).bytes(), "hex"))' <file>`.
+  done. Record `<digest>`, the line in the `<file>.origin` file that
+  `docks-kit plan export <n>` writes beside the export `<file>`: the SHA-256 of
+  the export bytes, the same on every supported host, with no hash command.
   Repeat this precondition before each fresh executor attempt (REVISE).
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
@@ -72,14 +71,14 @@ The subagent gets no conversation history and no `AGENTS.md`, so the item must
 contain:
 
 1. The canonical plan issue reference (`<owner>/<repo>#<n>`), `<digest>`, the
-   SHA-256 command above, the union of its Steps `Files` cells, and the Steps
-   `Id` values the executor must complete. The executor first runs
-   `docks-kit plan show <n>` and checks that the issue URL at the end of its
-   first output line names `<owner>/<repo>`, and stops otherwise. Then it runs
-   `docks-kit plan export <n>`, runs that command on the file whose path the
-   export prints, checks that the result equals `<digest>`, and stops
-   otherwise, because a changed body did not pass review. It reads the plan
-   only from that file; do not inline a second copy.
+   union of its Steps `Files` cells, and the Steps `Id` values the executor
+   must complete. The executor first runs `docks-kit plan show <n>` and checks
+   that the issue URL at the end of its first output line names
+   `<owner>/<repo>`, and stops otherwise. Then it runs
+   `docks-kit plan export <n>`, reads the line in the `.origin` file beside the
+   file whose path the export prints, checks that it equals `<digest>`, and
+   stops otherwise, because a changed body did not pass review. It reads the
+   plan only from that file; do not inline a second copy.
 2. An executor preamble: *before the first edit, read the root `AGENTS.md` and
    every `AGENTS.md` in a directory on the path to each file in the Steps
    `Files` union; follow the plan step by step; run every verification command

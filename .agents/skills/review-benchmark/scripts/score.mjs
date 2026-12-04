@@ -371,7 +371,9 @@ function isFilePath(value) {
 export function parseLocator(locator) {
   const files = new Map();
   for (const raw of String(locator ?? '').split(/[\s,;()[\]]+/)) {
-    const token = fileToken(raw);
+    // Emphasis around a file, such as a bold rated prefix that spans its locator, is no part of the path. The reviewer
+    // output uses `**`; an underscore stays, because a file name such as `_config.ts` or `src/stamp_` can hold one.
+    const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
     if (!token || token.includes('://')) continue;
     const [, candidate, start, end] = LOCATION.exec(token);
     const file = normalizeFile(candidate);
@@ -381,15 +383,6 @@ export function parseLocator(locator) {
     files.set(`${file}:${startLine}:${endLine}`, { file, start: startLine, end: endLine });
   }
   return [...files.values()];
-}
-
-// A locator token without the marks around a file. `*` runs and quotes go; a `_` run goes when it pairs with a run at
-// the other end or closes the token, as in a bold rated prefix `__[LOW] goal_fit - src/a.ts:9__` that spans its
-// locator. A leading `_` alone stays, because a file name such as `_config.ts` can start with it.
-function fileToken(raw) {
-  const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*]+$/, '');
-  const paired = /^(_+)(.+?)\1$/.exec(token);
-  return (paired ? paired[2] : token.replace(/(?<=[^_])_+$/, '')).replace(/[`'".:>*]+$/, '');
 }
 
 function splitFields(text, separators) {
@@ -447,6 +440,11 @@ export function parseFindings(text, family) {
   const findings = [];
   let current;
   for (const line of text.split(/\r?\n/)) {
+    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it.
+    if (family !== 'plan' && ratedPlanFinding(line)) {
+      current = undefined;
+      continue;
+    }
     const finding = parseFindingLine(line, family);
     if (finding) {
       findings.push(finding);

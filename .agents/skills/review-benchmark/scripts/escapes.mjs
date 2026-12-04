@@ -65,20 +65,10 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-// Matching reads finding text through code marks and emphasis, so a bold report and its plain repeat match: every `*`,
-// each paired `_` or `__` run around words, and a closing `_` run at the end whose opening run lies before the text,
-// as in the rest of `- __[LOW] goal_fit - Goal - x.__`. An underscore inside a word, as in `research_gap`, stays. The
-// frozen record keeps the raw text.
-const UNDERSCORE_PAIR = /(^|[\s([>])(_{1,2})(?=\S)(.*?\S)\2(?=$|[\s).,;:!?\]])/g;
-const CLOSING_UNDERSCORES = /(?<=\S)_{1,2}$/;
-const normalized = (text) =>
-  text
-    .replace(/[`*]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(UNDERSCORE_PAIR, '$1$3')
-    .replace(CLOSING_UNDERSCORES, '')
-    .toLowerCase();
+// Matching reads finding text through code marks and `*` emphasis, so a bold report and its plain repeat match. The
+// reviewer output uses `**` for emphasis; an underscore stays, because it belongs to identifiers such as
+// `research_gap`. The frozen record keeps the raw text.
+const normalized = (text) => text.toLowerCase().replace(/[`*]/g, '').replace(/\s+/g, ' ').trim();
 
 // Canonical JSON, including its final newline, is the byte format of the frozen record and its hash.
 export function frozenJson(value) {

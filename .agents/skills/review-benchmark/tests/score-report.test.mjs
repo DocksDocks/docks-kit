@@ -220,18 +220,19 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '- **[MEDIUM] research_gap** **-** Research - The claim is stale - update it.',
       '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
       '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
-      '- __[LOW] goal_fit - src/b.ts:4__ - The limit is wrong - fix it.',
+      '- [LOW] goal_fit - `src/stamp_` - The stamp is wrong - fix it.',
       '',
     ].join('\n'),
   );
-  // A code review that holds, quotes, or fences a rated plan line gets no finding from it.
+  // A code review that holds, quotes, or fences a rated plan line gets no finding from it, and an indented rated plan
+  // line below a code finding is no part of that finding.
   put(
     ws,
     'code-7/C3/run-2/blocks/text-and-safety.md',
     [
       '### Code review round 1, lens text-and-safety',
       '',
-      'Code-review: pass',
+      'Code-review: fixes-required',
       '',
       '> - [LOW] goal_fit - Goal - quoted - fix it.',
       '- [LOW] goal_fit - Goal - plain - fix it.',
@@ -239,6 +240,9 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
       '```',
       '- [LOW] research_gap - Research - fenced - fix it.',
       '```',
+      '',
+      '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
+      '  - [LOW] goal_fit - src/b.ts:4 - an example plan finding - fix it.',
       '',
     ].join('\n'),
   );
@@ -279,14 +283,25 @@ test('the findings command keeps the plan type, severity, kind, and locator of a
         type: 'plan',
         severity: 'LOW',
         category: 'goal_fit',
-        locator: 'src/b.ts:4__',
-        files: [{ file: 'src/b.ts', start: 4, end: 4 }],
+        locator: '`src/stamp_`',
+        files: [{ file: 'src/stamp_', start: null, end: null }],
       },
     ],
   );
   assert.deepEqual(
-    written.filter((finding) => finding.id.startsWith('code-7/C3/run-2/text-and-safety#')),
-    [],
+    written
+      .filter((finding) => finding.id.startsWith('code-7/C3/run-2/text-and-safety#'))
+      .map(({ type, severity, category, locator, files, text }) => ({ type, severity, category, locator, files, text })),
+    [
+      {
+        type: 'code',
+        severity: 'HIGH',
+        category: 'Bug',
+        locator: 'src/a.ts:1',
+        files: [{ file: 'src/a.ts', start: 1, end: 1 }],
+        text: 'The lock stays held - release it.',
+      },
+    ],
   );
 });
 test('pairs keep code pairs that share a file and always keep plan pairs and pairs without a file', () => {
