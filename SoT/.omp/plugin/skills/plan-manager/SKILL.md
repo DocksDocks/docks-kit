@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "5fec0b2d6f5d65f5b821324d9deb2eaf4c26c83286dfdda053bd2d806acf9433"
+  content_hash: "73f5bd257fd4d690a6858dec06f72b38814c70cb10c783ab532553e64937abc5"
 ---
 
 # Plan Manager
@@ -160,19 +160,16 @@ tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
 review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
-( set -o pipefail
-  status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
-  review_patch "$base" > "$review_diff" &&
-  git ls-files --others --exclude-standard -z |
-  while IFS= read -r -d '' file; do
-    review_patch --no-index -- /dev/null "$file"; [ $? -le 1 ] || exit 1
-  done >> "$review_diff"
-) || { echo "review inputs: a status read or a patch failed, or the tree is not clean" >&2; false; }
+status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
+  untracked=$(git ls-files --others --exclude-standard) && [ -z "$untracked" ] &&
+  review_patch "$base" > "$review_diff" ||
+  { echo "review inputs: a read or the patch failed, or the tree holds an uncommitted or untracked file" >&2; false; }
 ```
 
-`git diff --no-index` exits 1 when the files differ, so the block accepts exit
-1 only there; the status read and every other patch command must exit 0. When
-the block fails, stop: dispatch nothing and post no round comment. Every patch
+A code round reviews only committed bytes, so the block builds no patch of an
+untracked file: the status read, the untracked listing, and the patch must
+exit 0, and the status and the listing must print nothing. When the block
+fails, stop: dispatch nothing and post no round comment. Every patch
 of the round comes from `review_patch`, so each build has the same `a/` and
 `b/` prefixes and runs no external diff driver or text conversion, whatever the
 Git configuration says.
@@ -184,8 +181,9 @@ diff is built and again right before the round comment is posted, so the
 inputs are the bytes of `$head`; otherwise stop, and post no round comment.
 Right before the post, also build `review_patch "$base" "$head"` and each
 focus patch and delta patch again from the commits, with `"$head"` in place of
-the working tree; that status read and each of these commands must exit 0,
-or the round stops. Compare each patch with the file that the reviewers got by
+the working tree; that status read, the untracked listing, and each of these
+commands must exit 0, and the listing must print nothing, or the round stops.
+Compare each patch with the file that the reviewers got by
 `cmp`; any difference stops the round: post no round comment. They
 also hold only when `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch

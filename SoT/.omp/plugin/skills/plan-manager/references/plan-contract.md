@@ -2011,14 +2011,14 @@ that the request names directly, parents first, it runs this sequence once:
 5. Read the prior event from the `authority:` line.
    When it names a comment, read the time of that comment with
    `gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .created_at`.
-   When that time is not strictly earlier than the run start, an event has
-   superseded this invocation; when the read fails, the order is unproven.
-   In both cases, post nothing, report that reason, and stop for that plan as
-   Ended grant says. Then run `show <n>` again, right before the post: when
-   its `authority:` line differs from the line that the run read first, a new
-   event or a changed authority record (another hash for the same comment)
-   came during the read, so post nothing, report which one, and stop for that
-   plan as Ended grant says. For a linked
+   When that time is later than the run start, an event has superseded this
+   invocation; when it equals the run start (GitHub gives whole seconds) or
+   the read fails, the order is unproven. In each case, post nothing, report
+   that reason, and stop for that plan as Ended grant says. Then run
+   `show <n>` again, right before the post: when its `authority:` line
+   differs from the line that the run read first, report that the authority
+   record changed, without a guess at the cause, post nothing, and stop for
+   that plan as Ended grant says. For a linked
    child, the last read before the post is `show <p>` of the parent: it must
    read `grant: in force (ultra-yolo) by comment <id>` and
    `authority: latest comment <id> sha256 <hash>` with the comment ID and the

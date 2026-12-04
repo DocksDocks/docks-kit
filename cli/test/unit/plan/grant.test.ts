@@ -828,6 +828,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(show(context, child).grant).toBe(
         `grant: in force (ultra-yolo) by comment ${relinked}`,
       );
+      // A detach that only the last read sees: it lands after the comment-bearing re-read.
+      context.updateIssue(child, (entry) => {
+        entry.pendingChanges = [
+          {
+            afterReads: (entry.graphqlReads ?? 0) + 2,
+            otherIssues: {
+              [String(plan)]: { subIssues: linkedChildren.filter((number) => number !== child) },
+            },
+          },
+        ];
+      });
+      refusedFor("the parent link");
+      context.updateIssue(plan, (entry) => {
+        entry.subIssues = linkedChildren;
+      });
+      expect(show(context, child).grant).toBe(
+        `grant: in force (ultra-yolo) by comment ${relinked}`,
+      );
       atParentRead({
         comments: (context.issue(child).comments ?? []).filter(
           (comment) => String(comment.id) !== prior,
