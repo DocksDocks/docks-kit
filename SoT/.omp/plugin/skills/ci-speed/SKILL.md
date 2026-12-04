@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "d0161707fd73896843767260178259fd066eae5baffb15548c87057338b3abcc"
+  content_hash: "1997e6ad3d176727823a9ef9fcb79b345c2bc5e2143c9df473a752b39e3dadbd"
 ---
 
 # CI Speed
@@ -23,7 +23,7 @@ Measure before and after each change. Measure each job, and split its time into 
 </constraint>
 
 <constraint>
-A speed change must not lose coverage. The required check must still report. The same test files and the same test count must still run. An affected-only required gate is the one exception: under [its rule](references/affected-and-hooks.md#affected-only-required-gate), the ready review of the exact head and base protects each required suite, the proof checklist compares the test files and counts on the full run before each release, and the full runs catch the failures in the suites that they run. A suite that the gate must run must never be skipped while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
+A speed change must not lose coverage. The required check must still report. The same test files and the same test count must still run. An affected-only required gate is the one exception: under [its rule](references/affected-and-hooks.md#affected-only-required-gate), the ready review of the exact head and base protects each required suite, the proof checklist compares the test files and counts on the unfiltered push run of the dedicated full-suite workflow, and the full runs catch the failures in the suites that they run. A suite that the gate must run must never be skipped while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
 </constraint>
 
 <constraint>
@@ -109,7 +109,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 | Browser tests | Shard by file. Install only the browsers that the suite uses. | Same test count over all shards | [references/tests.md](references/tests.md) |
 | Slow feedback before the request | Affected-only tests locally: `vitest run --changed origin/main` for a branch, `vitest run --since-last-run` for repeated edits. The gate stays unfiltered unless the affected-only gate rule holds. | A planted change in each area selects its suite; the gate test count is unchanged | [references/affected-and-hooks.md](references/affected-and-hooks.md#changed-file-test-modes) |
 | Full suite grows with every area of a monorepo | An affected-only required gate, only when its rule holds; without project boundaries, split the repository first | Planted changes select each area's suite and every dependent area; a change to each full-run trigger selects every target | [references/affected-and-hooks.md](references/affected-and-hooks.md#affected-only-required-gate) |
-| Slow agent feedback loop | Pre-push hook for format, lint, and type check on changed files | Hook time; the full gate, or under the affected-only rule the full release run, still runs every check | [references/affected-and-hooks.md](references/affected-and-hooks.md#pre-push-hooks) |
+| Slow agent feedback loop | Pre-push hook for format, lint, and type check on changed files | Hook time; the full gate, or under the affected-only rule the unfiltered push run of the full-suite workflow, still runs every check | [references/affected-and-hooks.md](references/affected-and-hooks.md#pre-push-hooks) |
 | Docker builds | Order layers by change rate. Cache layers per image. | Build step falls; CI tests the image that it publishes | [references/github-actions.md](references/github-actions.md#caching), [references/blacksmith.md](references/blacksmith.md) |
 
 ## Runner choice

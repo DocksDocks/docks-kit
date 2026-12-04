@@ -144,7 +144,7 @@ The strict gate above is the default. A repository owner can opt in to re-runs o
 | Workflow | Triggers |
 |---|---|
 | Full gate (the manual pull-request workflow) | `pull_request: types: [ready_for_review]` only |
-| Full run of an affected-only required gate | `push` to the default branch, plus `merge_group` where a merge queue is used. Only under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate). |
+| Full run of an affected-only required gate | `push` to the default branch, plus `merge_group` where a merge queue is used, in its own [full-suite workflow](affected-and-hooks.md#full-suite-workflow). Only under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate). |
 | Diagnostics (one runner, one test filter) | `workflow_dispatch` only. It never gates. |
 | Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. An affected-only required gate only adds the [release check](affected-and-hooks.md#release-check) to each job that publishes, as its last step before the write, and makes each write step run only when that check succeeded. |
 
