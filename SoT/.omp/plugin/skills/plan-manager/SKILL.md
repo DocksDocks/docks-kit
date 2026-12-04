@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "3267fb8d1283e6ad5451a618695f500a2b83d072641901c9addd973ea43e3958"
+  content_hash: "78acc226a55e48b99df055f8e8b7fdd1f0d7a30d69f5458563f1629240ab2294"
 ---
 
 # Plan Manager
@@ -73,9 +73,10 @@ Complete the preflight in
 Create the issue with `new` and the settled mode. Report its number. Draft the
 outcome, research hypothesis, provisional steps, scope, and acceptance proof. Keep
 the plan drafting while those claims remain provisional. When the work needs more
-than one landing pull request, draft a parent plan with no linked branch, and
-create one child per pull request with `new --parent <n>`, as the contract's
-Record and mode says. The parent runs phases 3 and 4 only. Each child runs these
+than one landing pull request, also for independent areas (the practices Split
+by area), draft a parent plan with no linked branch, and create one child per
+pull request with `new --parent <n>`, as the contract's Record and mode says.
+The parent runs phases 3 and 4 only. Each child runs these
 six phases as its own plan, and starts only after the parent passes plan review.
 
 Done when: `show <n>` prints the header strip with status `drafting`, and for a
@@ -88,7 +89,8 @@ Decisions and corrections, and Engineering standards. Bind research findings to
 repository paths and symbols or official URLs. Name the durable fix and the
 temporary approach it replaces. Make the Files cells cover the intended scope.
 
-Fill acceptance with runnable proof, then use `edit` to publish the export.
+Fill acceptance with runnable proof, with each test row as the practices Test
+rows says, then use `edit` to publish the export.
 Read all advice and resolve any decision it exposes. A defaulted plan-only
 mode never authorizes implementation. Use a fresh export for each later body
 edit, and keep its provenance sidecar intact.
@@ -235,19 +237,22 @@ After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response
 follows it as its own comment, as the contract's review loop says. Before the
 next round, fix or reject every finding of the round, as the contract's
-Repairs says. When a finding returns after a repair, redesign the fix yourself
+Repairs says. When a finding returns after a repair, redesign the fix yourself,
+in the practices Redesign order when it returned after two different approaches,
 and ask the user only in the cases that item 5 of the contract's review loop
 names.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
-a test that fails when that branch is removed. When a repair changes a parser
-or a matcher, list its input forms, such as delimiters, white space, quotes,
-`--`, aliases, and nested fields, and test each form before the commit. Prefer
-a property test with generated inputs for those forms, for example with
-fast-check, Hypothesis, or proptest. Test round-trip and idempotency first. In
-recorded plans, more than half of the later code findings were faults in the
-repair of an earlier finding.
+a case that fails when that branch is removed: a row in the data provider of
+the test of that behavior, or a new test for a new behavior. Each case meets
+the test-purpose rule of the `tests` skill (`references/test-purpose.md`).
+When a repair changes a parser or a matcher, list its input forms, such as
+delimiters, white space, quotes, `--`, aliases, and nested fields, and test
+each form before the commit. Prefer a property test with generated inputs for
+those forms, for example with fast-check, Hypothesis, or proptest. Test
+round-trip and idempotency first. In recorded plans, more than half of the
+later code findings were faults in the repair of an earlier finding.
 
 When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before

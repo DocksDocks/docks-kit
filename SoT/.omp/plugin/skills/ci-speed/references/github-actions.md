@@ -19,7 +19,7 @@ Snippets pin action majors. The release marked Latest can be an older major. So 
 
 ## Manual full CI gate
 
-The full gate runs only when a maintainer marks a draft pull request ready for review. One aggregate job, `Full CI`, is the required context. The operating procedure is in SKILL.md, section Full CI gate.
+The manual pull-request workflow of the full gate runs only when a maintainer marks a draft pull request ready for review. One aggregate job, `Full CI`, is the required context. Under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), a separate full-suite workflow with an unfiltered `push` trigger on the default branch, and a `merge_group` trigger where a queue is used, is also required; GitHub can suppress a push run, and the release check then blocks publication of that SHA; see [Triggers and concurrency](#triggers-and-concurrency). The operating procedure is in SKILL.md, section Full CI gate.
 
 - Trigger on `pull_request: types: [ready_for_review]` only. Opening, pushing, synchronizing, labeling, or reviewing a pull request then creates no run and no check suite for the workflow, so no unrelated event can replace the gate result ([`pull_request`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)). A pull request opened as ready never starts the gate: convert it to draft first ([stages](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/changing-the-stage-of-a-pull-request)). Drafts must be available on the plan of the repository ([`gh pr ready`](https://cli.github.com/manual/gh_pr_ready)).
 - The run checks out the test merge commit (`GITHUB_SHA`, the merge of the head into the base) and runs the workflow file of that commit. A pull request that changes a workflow, a composite action, or a script that CI runs changes the gate. The maintainer reviews those files at the exact head and base before the ready event.
@@ -143,12 +143,14 @@ The strict gate above is the default. A repository owner can opt in to re-runs o
 
 | Workflow | Triggers |
 |---|---|
-| Full gate | `pull_request: types: [ready_for_review]` only |
+| Full gate (the manual pull-request workflow) | `pull_request: types: [ready_for_review]` only |
+| Full run of an affected-only required gate | `push` to the default branch, plus `merge_group` where a merge queue is used, in its own [full-suite workflow](affected-and-hooks.md#full-suite-workflow). Only under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate). |
 | Diagnostics (one runner, one test filter) | `workflow_dispatch` only. It never gates. |
-| Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. |
+| Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. An affected-only required gate only adds the [release check](affected-and-hooks.md#release-check) to each job that publishes, as its last step before the write, and makes each write step run only when that check succeeded. |
 
-- Remove `push` (all branches, also the default branch), the default `pull_request` types (`opened`, `synchronize`, `reopened`), `labeled`, and `schedule` from CI workflows ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Bot and `schedule` runs use the same minutes: find them in the usage metrics first.
-- With the strict up-to-date rule, the tree that merges is the tree that the gate tested. On one repository, 33 of 35 default-branch pushes had the tree of a tested pull request head, so a push run repeats a passed run.
+- Remove `push` (all branches, also the default branch), the default `pull_request` types (`opened`, `synchronize`, `reopened`), `labeled`, and `schedule` from CI workflows, except the full run of an affected-only required gate in the table above ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Bot and `schedule` runs use the same minutes: find them in the usage metrics first.
+- An affected-only required gate keeps the unfiltered `push` trigger of its full-suite workflow on the default branch, plus a merge-queue run where a queue is used: an addition, never a replacement, because the release check reads only push runs ([its rule](affected-and-hooks.md#affected-only-required-gate)); every other rule here stays. When GitHub suppresses a push run, the release check blocks publication of that SHA ([suppressed push runs](affected-and-hooks.md#full-suite-workflow)).
+- With the strict up-to-date rule and an unfiltered pull-request gate, the tree that merges is the tree that the gate tested. On one repository, 33 of 35 default-branch pushes had the tree of a tested pull request head, so a push run repeats a passed run. Under an affected-only gate, the push run can be the first run of a suite on that tree.
 - A diagnostics workflow can cancel its own stale runs per ref. Keep `github.workflow` in the group: without it, two workflows cancel each other. A group can use only the `github`, `inputs`, and `vars` contexts ([concurrency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)). In one group, GitHub replaces an older pending run with the newer one, even with `cancel-in-progress: false`, so the full gate never joins a group.
 
 ```yaml
@@ -165,7 +167,7 @@ concurrency: # diagnostics only; never on the full gate
 | Job skipped by `if:` | "Success" |
 | Job skipped because a needed job failed | It may not block the merge |
 
-- The full gate has no `paths` filter and no job that a change can skip. Every job in it runs on each request, and the aggregate accepts only `success` ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks)). Affected-only selection is feedback before the request: read [affected-and-hooks.md](affected-and-hooks.md).
+- The full gate has no `paths` filter and no job that a change can skip. Every job in it runs on each request, and the aggregate accepts only `success` ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks)). Affected-only selection is feedback before the request, except under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), inside a job that never skips.
 
 ## Job graph
 
@@ -231,4 +233,4 @@ concurrency: # diagnostics only; never on the full gate
 - Standard runner specs differ for public and private repositories. Read the [spec table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) before you set worker counts.
 - [Larger runners](https://docs.github.com/en/actions/reference/runners/larger-runners) need a Team or Enterprise Cloud plan, and GitHub bills them in public repositories too. Their pools are smaller than standard pools, so a job can wait for a new virtual machine.
 - `ubuntu-latest` moves to newer Ubuntu releases over time. If the image matters, pin a label such as `ubuntu-24.04`.
-- The manual gate does not use a merge queue. A `merge_group` trigger runs CI for each queued entry without a ready request ([`merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group)). The strict up-to-date rule gives each merge a tested tree.
+- The manual gate does not use a merge queue, except the queue variant of the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), whose queue run reports `Full CI` after the full suite passes. That variant requires the queue setting **Only merge non-failing pull requests** (ruleset `grouping_strategy: ALLGREEN`). A `merge_group` trigger runs CI for each queued entry without a ready request ([`merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group)). The strict up-to-date rule gives each merge a tested tree.

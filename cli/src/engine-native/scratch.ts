@@ -174,6 +174,16 @@ export const allowedRemovalRoots = Effect.fnUntraced(function* (input: {
   return allowed;
 });
 
+/**
+ * The root from which `removeTemporaryPath` removes `target`: undefined when `roots` holds `target` itself, else the
+ * first root of `roots` that strictly holds it, or undefined when none does.
+ */
+export function removalRootOf(target: string, roots: ReadonlyArray<string>): string | undefined {
+  return roots.includes(target)
+    ? undefined
+    : roots.find((candidate) => isStrictlyInside(candidate, target));
+}
+
 export type RemovalOutcome =
   | { readonly kind: "removed"; readonly path: string }
   | { readonly kind: "refused"; readonly path: string; readonly reason: string };
@@ -211,9 +221,7 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   if (linked.success) return refuse("is a symbolic link");
   return yield* Effect.gen(function* () {
     const target = yield* nodeFs(() => realpathSync(entry));
-    const root = roots.includes(target)
-      ? undefined
-      : roots.find((candidate) => isStrictlyInside(candidate, target));
+    const root = removalRootOf(target, roots);
     if (root === undefined) {
       return refuse("is outside the scratch root, the system temporary directory, and /var/tmp");
     }

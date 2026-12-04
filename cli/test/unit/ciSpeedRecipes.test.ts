@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { tempDir } from "../lib/extensions/harness";
 
@@ -287,5 +288,194 @@ describe.skipIf(process.platform === "win32")("measure.md run recipes", () => {
     });
     expect(failedRun.stderr).toContain("run 11: read failed");
     expect(failedRun.stdout).toBe("12\tlint\tsuccess\t60\n");
+  });
+});
+
+/**
+ * The script of the gitlink step of the affected-only gate runs as users copy it, with git that
+ * has no user or system configuration and a fixed identity, so that each case starts alike.
+ */
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+
+/**
+ * The one child environment of fixture setup and the scan. Like `cli/test/lib/gitSandbox.ts`, it
+ * clears the inherited git variables before it sets its own: a git hook exports `GIT_DIR` and
+ * `GIT_INDEX_FILE`, and they would point each fixture command at the caller's repository. It
+ * clears every `GIT_*` name, so the repository-selection, index, and configuration overrides
+ * (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) go too.
+ */
+function gitEnv(extra: Readonly<Record<string, string | undefined>> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("GIT_")) env[key] = value;
+  }
+  return { ...env, ...GIT_ENV, ...extra };
+}
+
+function git(cwd: string, ...args: ReadonlyArray<string>): string {
+  const run = spawnSync("git", ["-c", "protocol.file.allow=always", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: gitEnv(),
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
+  return run.stdout.trim();
+}
+
+function write(dir: string, file: string, text: string): void {
+  const full = join(dir, file);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, text);
+}
+
+interface Merge {
+  readonly root: string;
+  readonly repo: string;
+  readonly base: string;
+  readonly head: string;
+}
+
+/**
+ * A test merge commit as a `pull_request` run checks it out: `base` sets up the base commit of
+ * `main`, `change` makes the pull request commit, and `git merge --no-ff` joins them.
+ */
+function merge(base: (repo: string) => void, change: (repo: string) => void): Merge {
+  const root = tempDir("ci-speed-mode-scan-");
+  const sub = join(root, "sub");
+  mkdirSync(sub);
+  git(sub, "init", "-q", "-b", "main");
+  git(sub, "commit", "-q", "--allow-empty", "-m", "sub");
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  write(repo, "src/a.ts", "a\n");
+  base(repo);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "checkout", "-q", "-b", "pr");
+  change(repo);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "change");
+  const baseSha = git(repo, "rev-parse", "main");
+  const headSha = git(repo, "rev-parse", "pr");
+  git(repo, "checkout", "-q", "main");
+  git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr");
+  return { root, repo, base: baseSha, head: headSha };
+}
+
+/**
+ * Runs the mode scan; an absent `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined
+ * values. `BASH_ENV` and `ENV` are unset too, so that no inherited startup file runs before it.
+ */
+function scan(
+  { base, head }: { readonly base: string; readonly head?: string },
+  cwd: string,
+): number | null {
+  const run = spawnSync("bash", ["-c", bashBlock("affected-and-hooks.md", "### Mode scan")], {
+    cwd,
+    encoding: "utf8",
+    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, BASH_ENV: undefined, ENV: undefined }),
+  });
+  if (run.error) throw run.error;
+  return run.status;
+}
+
+const AFFECTED = 0;
+const noBase = () => undefined;
+const addSubmodule = (repo: string) => git(repo, "submodule", "add", "-q", "../sub", "vendor/sub");
+const editSource = (repo: string) => write(repo, "src/a.ts", "b\n");
+/** A submodule that `.gitmodules` hides from a default diff with `ignore = all`. */
+const addIgnoredSubmodule = (repo: string) => {
+  addSubmodule(repo);
+  git(repo, "config", "-f", ".gitmodules", "submodule.vendor/sub.ignore", "all");
+};
+/** A new commit in the submodule, staged as the new gitlink of `vendor/sub`. */
+const updateSubmodule = (repo: string) => {
+  const sub = join(repo, "vendor", "sub");
+  git(sub, "commit", "-q", "--allow-empty", "-m", "next");
+  git(repo, "update-index", "--cacheinfo", `160000,${git(sub, "rev-parse", "HEAD")},vendor/sub`);
+};
+
+describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan", () => {
+  it("takes the affected branch for a clean source diff", () => {
+    const pr = merge(noBase, editSource);
+    expect(scan(pr, pr.repo)).toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command when the pull request adds a gitlink", () => {
+    const pr = merge(noBase, addSubmodule);
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command when the pull request removes a gitlink", () => {
+    const pr = merge(addSubmodule, (repo) => git(repo, "rm", "-q", "vendor/sub"));
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command for a gitlink update that .gitmodules ignores", () => {
+    const pr = merge(addIgnoredSubmodule, updateSubmodule);
+    expect(git(pr.repo, "diff", "--raw", "HEAD^1", "HEAD")).toBe(""); // hidden from a default diff
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it.each([
+    ["the base", (pr: Merge) => ({ base: pr.head, head: pr.head })],
+    ["the head", (pr: Merge) => ({ base: pr.base, head: pr.base })],
+  ])("selects the unfiltered command when %s of the event is not its parent", (_, event) => {
+    const pr = merge(noBase, editSource);
+    expect(git(pr.repo, "rev-parse", "HEAD^1", "HEAD^2")).toBe(`${pr.base}\n${pr.head}`);
+    expect(scan(event(pr), pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command when the diff cannot read the base", () => {
+    const pr = merge(noBase, editSource);
+    const shallow = join(pr.root, "shallow");
+    git(pr.root, "clone", "-q", "--depth", "1", pathToFileURL(pr.repo).href, shallow);
+    expect(scan(pr, shallow)).not.toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command when the diff fails although both parents resolve", () => {
+    const pr = merge(noBase, editSource);
+    const tree = git(pr.repo, "rev-parse", "HEAD^1:src"); // only the base holds this tree
+    unlinkSync(join(pr.repo, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
+    expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("selects the unfiltered command on a checkout without a second parent when HEAD_SHA is unset", () => {
+    const pr = merge(noBase, editSource);
+    git(pr.repo, "checkout", "-q", "pr"); // the branch tip: parent 1 is the base, no parent 2
+    expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
+    expect(scan({ base: pr.base }, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  /** The caller has a staged file, so that a write through `GIT_INDEX_FILE` changes its index. */
+  it("keeps an inherited GIT_DIR away from the calling repository", () => {
+    const caller = tempDir("ci-speed-caller-");
+    git(caller, "init", "-q", "-b", "main");
+    git(caller, "commit", "-q", "--allow-empty", "-m", "caller");
+    write(caller, "staged.txt", "staged\n");
+    git(caller, "add", "staged.txt");
+    const index = join(caller, ".git", "index");
+    const before = { head: git(caller, "rev-parse", "HEAD"), index: readFileSync(index) };
+    vi.stubEnv("GIT_DIR", join(caller, ".git"));
+    vi.stubEnv("GIT_INDEX_FILE", index);
+    try {
+      const pr = merge(noBase, editSource);
+      expect(scan(pr, pr.repo)).toBe(AFFECTED);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(index).equals(before.index)).toBe(true);
+    expect(git(caller, "rev-parse", "HEAD")).toBe(before.head);
+    expect(git(caller, "rev-list", "--all", "--count")).toBe("1");
   });
 });

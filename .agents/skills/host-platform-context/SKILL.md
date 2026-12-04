@@ -5,34 +5,20 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: cli/src/engine-native/exec.ts
-      lines: "1-726"
-    - path: cli/src/engine-native/deps.ts
-      lines: "1-262"
-    - path: cli/src/engine-native/os/types.ts
-      lines: "1-40"
-    - path: cli/src/engine-native/os/index.ts
-      lines: "1-41"
-    - path: cli/src/engine-native/os/posix.ts
-      lines: "1-38"
-    - path: cli/src/engine-native/os/linux.ts
-      lines: "1-12"
-    - path: cli/src/engine-native/os/darwin.ts
-      lines: "1-12"
-    - path: cli/src/engine-native/os/windows.ts
-      lines: "1-134"
-    - path: cli/src/engine-native/os/targets.ts
-      lines: "1-64"
-    - path: cli/src/engine-native/atomicWrite.ts
-      lines: "1-216"
-    - path: cli/src/engine-native/processes.ts
-      lines: "1-20"
-    - path: cli/src/engine-native/logger.ts
-      lines: "1-480"
-    - path: cli/src/engine-native/services.ts
-      lines: "1-101"
-    - path: cli/src/services.ts
-      lines: "1-42"
+    - cli/src/engine-native/exec.ts
+    - cli/src/engine-native/deps.ts
+    - cli/src/engine-native/os/types.ts
+    - cli/src/engine-native/os/index.ts
+    - cli/src/engine-native/os/posix.ts
+    - cli/src/engine-native/os/linux.ts
+    - cli/src/engine-native/os/darwin.ts
+    - cli/src/engine-native/os/windows.ts
+    - cli/src/engine-native/os/targets.ts
+    - cli/src/engine-native/atomicWrite.ts
+    - cli/src/engine-native/processes.ts
+    - cli/src/engine-native/logger.ts
+    - cli/src/engine-native/services.ts
+    - cli/src/services.ts
   updated: "2026-12-03"
 ---
 

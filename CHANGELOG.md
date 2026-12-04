@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-03 - docks-kit 0.33.9: a plan helper for the disposition gate
+## 2026-12-04 - docks-kit 0.33.14: a plan helper for the disposition gate
 
 ### Added
 
@@ -10,6 +10,101 @@
   `### Dispositions` list names. After the rows run, `--results` maps their
   exit statuses to the findings of each issue that the Goal closes and exits
   0 only when each is fixed or rejected.
+
+## 2026-12-04 - docks-kit 0.33.13: ci-speed allows an affected-only required gate
+
+### Changed
+
+- ci-speed: a required gate may run only the tasks that Nx or Turborepo
+  selects by task inputs, when every full-run trigger is a global input; a
+  full-suite workflow keeps an unfiltered push trigger on the default branch
+  (a merge queue adds a run, never replaces it), and a release needs a
+  passing push run of its exact commit, so a commit whose push run GitHub
+  suppressed cannot be released. A tooling scan of each phase comes before
+  any tuning.
+
+## 2026-12-04 - docks-kit 0.33.12: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
+
+### Changed
+
+- plan-manager, Test rows: a row that runs selected tests names each test by
+  its file and full name and needs a fresh run of the locked runner that
+  exits 0 and a report file with exactly one report in which each named test
+  passed once. It no longer asserts the total count. A required gate such as
+  `bun run check` is not such a row. A Vitest example row comes with its
+  preconditions and writes its report into a new private folder for each run.
+- plan-manager, Redesign order: when the same finding returns after two
+  different approaches, the next approach follows a fixed order: a fail-closed
+  rule, then a narrower scope (in tests, in-process seams in place of real
+  processes, FIFOs, and signals), then a rejection with evidence of the part
+  beyond the requirement, and last a more complete model. A later option
+  applies only when each earlier option cannot meet the stated requirement.
+  A finding with a repaired part and a rejected part keeps both records, and
+  the next review round is not a delta round.
+- plan-manager, Split by area: areas that share no changed file and no
+  Acceptance row become children of one parent at drafting; from plan review
+  round 3, a child splits into siblings only when no existing child depends on
+  an area that moves. In any review round, areas that cannot split get a split
+  proposal in the manager response. A finding that moves gets one `Transferred`
+  line for each sibling that receives a part of it, with only the locators of
+  that sibling, and each locator has one owner: that sibling, or the plan that
+  keeps it, where a redesign can give it both a repair and a rejection. Each
+  sibling reproduces its part and repairs or rejects it before its work starts.
+  The child gets a full plan review, and a parent that passed review gets a new
+  review. The yolo `Plan repair` row follows the same review loop.
+
+## 2026-12-04 - docks-kit 0.33.11: one tests skill, a test-purpose rule, and a test guard
+
+### Added
+
+- `docks-kit tests guard <path>...` parses Vitest and Bun tests and refuses
+  literal-only assertions, assertion-count marks, and unconditional skip and
+  focus marks; it names other test APIs as unsupported.
+- The test-purpose rule (`tests` skill, `references/test-purpose.md`): a test
+  stays only when a plausible defect in the code makes it fail. The global
+  guidance, plan-manager, and code-reviewer cite it.
+
+### Changed
+
+- The `tests` skill replaces `tdd-workflow` and `test-coverage`. Sync removes
+  the two old skill folders.
+- The checkout launchers reinstall dependencies when `bun.lock` changed.
+
+## 2026-12-04 - docks-kit 0.33.10: skills cite source files by path, never by line number
+
+### Changed
+
+- `skill-maintenance`: the drift table finds a line-number citation; cite the
+  path and a named anchor instead. `metadata.source_files` lists paths only.
+- `write-skill` and `skill-agent-pipeline`: a line range in
+  `metadata.source_files` is an authoring trap. Each anchor self-check finds a
+  path with or without an extension, every anchor of a line, and a path that
+  resolves from the folder of the checked file.
+
+## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
+
+### Fixed
+
+- `omp-qualify.ts` resolves `TMPDIR` once and gives the absolute path to the
+  V6 driver and each launcher run. For each smoke mode it reads the removal
+  roots again and makes the registry folder only on the filesystem of the root
+  that removes it, trying the next root when the folder cannot be made.
+- The catalog check reads one snapshot of the shipped files and stops as
+  `invalid` on a malformed selector list; it reports a role alias, a candidate
+  list, `:auto`, `:inherit`, and a selector with `*` as `unsupported`. A
+  symbolic link or special file in `SoT/.omp/plugin`, or a manifest entry
+  that is absolute, outside it, or a folder, makes the rules, discovery, and
+  smoke checks `invalid`.
+- The gate and the V6 smoke stop with exit 2 when `PATH` is unset or empty,
+  instead of letting the checkout launcher install Bun.
+- The gate never signals a process group: at a deadline or a stop it signals
+  only the program's own process, then waits for the group to be empty, and a
+  group that keeps a process makes the check `invalid` and keeps its folders.
+  The V6 smoke stops the units of the omp worker daemon with `omp ps stop`.
+  The cleanup reads process environments from `/proc` on Linux and signals
+  no listed process; a process of the run that it can identify (by its
+  environment, its parent chain, or its command line), or whose parent chain
+  or command line cannot be read, keeps the folders while it runs.
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
