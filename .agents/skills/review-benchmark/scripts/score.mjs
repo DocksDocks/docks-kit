@@ -359,12 +359,16 @@ export function caseFamily(kind) {
   return kind.startsWith('plan') ? 'plan' : 'code';
 }
 
-// A path word of prose, without the quotes, emphasis, and punctuation around it. The reviewer output uses `**` for
-// emphasis; an underscore stays unless a matching pair at both ends wraps a path, so `_src/cache_key.ts_` gives
-// `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs.
-const wordFile = (raw) => {
-  const token = raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*!?]+$/, '');
-  const inner = unwrapMarks(token);
+// A path word, without the quotes and punctuation around it. In prose (`prose`), emphasis goes too: the reviewer output
+// uses `**`, and an underscore pair goes only when both ends wrap a path, so `_src/cache_key.ts_` gives
+// `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs. A word of a code span keeps its
+// `*` and `_`, so `_cache.ts_` stays.
+const PROSE_EDGES = [/^[`'"<*]+/, /[`'".:>*!?]+$/];
+const CODE_EDGES = [/^[`'"<]+/, /[`'".:>!?]+$/];
+const wordFile = (raw, prose) => {
+  const [head, tail] = prose ? PROSE_EDGES : CODE_EDGES;
+  const token = raw.replace(head, '').replace(tail, '');
+  const inner = prose ? unwrapMarks(token) : token;
   return (inner !== token && pathLocation(inner)) || pathLocation(token);
 };
 
@@ -377,8 +381,8 @@ export function parseLocator(locator, field = true) {
   const text = String(locator ?? '');
   const files = new Map();
   const add = (found) => found && files.set(`${found.file}:${found.start}:${found.end}`, found);
-  const addWords = (words) => {
-    for (const raw of words.split(/[\s,;()[\]]+/)) add(wordFile(raw));
+  const addWords = (words, prose = true) => {
+    for (const raw of words.split(/[\s,;()[\]]+/)) add(wordFile(raw, prose));
   };
   const spans = codeSpans(text);
   let span = 0;
@@ -386,7 +390,7 @@ export function parseLocator(locator, field = true) {
     let last = start;
     for (; span < spans.length && spans[span].end <= end; span += 1) {
       addWords(text.slice(last, spans[span].start));
-      addWords(spans[span].text);
+      addWords(spans[span].text, false);
       last = spans[span].end;
     }
     addWords(text.slice(last, end));
