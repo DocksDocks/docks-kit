@@ -93,12 +93,13 @@ const DISPOSITION = new RegExp(
 // A heading of level 1 to 3 ends a Research subsection.
 const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
-// A call of the helper at a command position of a shell command: `docks-kit`, `./docks-kit`, or a path that ends in
-// `/docks-kit`, then `plan dispositions` and the issue as `parseIssueNumber` reads it, bare or in one pair of quotes.
-const GATE_CALL =
-  /^(?:[^\s'"`;&|()<>]*\/)?docks-kit[ \t]+plan[ \t]+dispositions[ \t]+(['"]?)#?([1-9][0-9]*)\1(?=[ \t;&|)]|$)/;
-// The characters that end a shell command, so that the next word is a command again.
-const COMMAND_SEPARATORS = ";&|()\n";
+// The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
+// wrapper checks that the reviewed head, the export digest, and the code round are set, and the call reads the export
+// and writes the results in the review folder of the checkout.
+const gateCommand = (number: number): string =>
+  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+// A code span that names the helper. Only the gate row may hold one, so no other spelling can stand in for it.
+const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
 
 // A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
 function escapeControls(text: string): string {
@@ -177,35 +178,11 @@ function cellCommand(cell: string): string | undefined {
     : undefined;
 }
 
-/**
- * Whether `command` calls `docks-kit plan dispositions <number>` at a command position: the start, or after `;`, `&`,
- * `|`, `(`, `)`, or a line end outside quotes. A word that only prints or quotes the text is no call.
- */
-function callsGate(command: string, number: number): boolean {
-  let quote: string | undefined;
-  let commandStart = true;
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index];
-    if (quote !== undefined) {
-      if (char === quote) quote = undefined;
-      else if (quote === '"' && char === "\\") index += 1;
-      continue;
-    }
-    if (commandStart && !/\s/.test(char)) {
-      const call = GATE_CALL.exec(command.slice(index));
-      if (call !== null && Number(call[2]) === number) return true;
-      commandStart = false;
-    }
-    if (char === "'" || char === '"') quote = char;
-    else if (char === "\\") index += 1;
-    else if (COMMAND_SEPARATORS.includes(char)) commandStart = true;
-  }
-  return false;
-}
-
-/** Whether an Acceptance row's Command cell holds a code span that calls the helper for the plan. */
+/** Whether an Acceptance row is the gate row: its Command cell is one code span of exactly the gate row form. */
 const isGateRow = (row: ReadonlyArray<string>, number: number): boolean =>
-  codeSpans(row[1] ?? "").some((span) => callsGate(spanText(span).replaceAll("\\|", "|"), number));
+  cellCommand(row[1] ?? "") === gateCommand(number);
+
+const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
 
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
@@ -225,10 +202,21 @@ function rawPlan(text: string, label: string): ParsedPlan {
 function gateClosures(exported: ParsedPlan, number: number, nameWithOwner: string): Array<string> {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
   const closures = [
-    ...closingReferences(blankFencedRegions(exported.sections.get("Goal") ?? ""), nameWithOwner),
+    ...closingReferences(
+      blankFencedRegions(exported.sections.get("Goal") ?? "", true),
+      nameWithOwner,
+    ),
   ].filter((identity) => identity !== self);
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
+  for (const row of exported.acceptance)
+    if (
+      !isGateRow(row, number) &&
+      codeSpans(row[1] ?? "").some((span) =>
+        HELPER_NAME.test(spanText(span).replaceAll("\\|", "|")),
+      )
+    )
+      refused(`row ${rowId(row)} names plan dispositions outside the gate-row form`);
   const gateRows = exported.acceptance.filter((row) => isGateRow(row, number));
   if (gateRows.length !== 1) refused(`the reviewed export has ${gateRows.length} gate rows`);
   return closures;
@@ -347,7 +335,7 @@ function checkCodeRecord(
 /** The lines of a Research subsection under `heading`, to the next heading of level 1 to 3. */
 function subsection(research: string, heading: string): Array<string> {
   const raw = research.split("\n");
-  const scan = blankFencedRegions(research).split("\n");
+  const scan = blankFencedRegions(research, true).split("\n");
   const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
   if (starts.length === 0) refused(`the reviewed export has no ${heading}`);
   if (starts.length > 1) refused(`the reviewed export has ${starts.length} ${heading} headings`);
@@ -437,7 +425,6 @@ function mappedRows(
   number: number,
 ): Array<{ readonly id: string; readonly command: string }> {
   const named = new Set(entries.flatMap((entry) => (entry.kind === "fixed" ? entry.rows : [])));
-  const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
   const mapped: Array<{ readonly id: string; readonly command: string }> = [];
   for (const id of named) {
     const rows = exported.acceptance.filter((row) => rowId(row) === id);
@@ -568,8 +555,13 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     rawPlan(exportBytes.toString("utf8"), "the reviewed export"),
   );
   // b. The plan and its repository.
+  // An issue read that fails refuses as each check of the helper does.
   const { issue } = yield* readPlanIssue(gate.issue, { comments: true, parent: true }).pipe(
-    Effect.mapError((error) => (error._tag === "PlanRefusal" ? refusal(error.message) : error)),
+    Effect.catchTags({
+      PlanRefusal: (error) => Effect.fail(refusal(error.message)),
+      GhError: (error) => Effect.fail(refusal(error.message)),
+      GraphqlError: (error) => Effect.fail(refusal(error.message)),
+    }),
   );
   const { nameWithOwner } = yield* currentRepository();
   const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));

@@ -956,9 +956,16 @@ each the only row with its ID and named in the Done when of a Steps row with
 Effect `local`; `` - `<id>` rejected: <evidence> `` names the record that
 rejects it. A part of a requirement that the plan rejects gets its own line
 `` - `<issue>/<name>` rejected: <evidence> ``, such as `#352/sandbox`, and is
-checked like a rejected ID. Acceptance holds one gate row:
+checked like a rejected ID. Acceptance holds one gate row, whose Command is
+one code span of exactly this text, with `<n>` the plan's issue number in
+digits:
 
-`docks-kit plan dispositions <n> --export <file> --head <reviewed-head> --export-sha256 <hex> --round <K> --results <file>`
+`(: "${R:?reviewed head}" "${S:?export sha256}" "${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions <n> --export "$D/plan-<n>-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-<n>-results.txt")`
+
+Set `R` to the reviewed head, `S` to the sha256 of the reviewed export, and
+`K` to the code round. The helper refuses any other Acceptance row whose
+command names `docks-kit plan dispositions`, so no other spelling can stand in
+for the gate row.
 
 A gated plan without the inventory, the list, or the gate row gets them and
 a new plan-review round before the push. Plan review checks that the
@@ -1007,7 +1014,8 @@ that no plan review has passed.
 The gate row is no pre-code-review Acceptance: phase 5, every rerun of
 Acceptance before a code pass lands, and the tested-locally Checklist item
 skip it. Right after the code pass lands, on the reviewed head and before
-the landing push, run the gate row with `--list` in place of `--results`.
+the landing push, run the gate row with `--list` in place of
+`--results "$D/dispositions-<n>-results.txt"`.
 The helper runs no row: it checks the records, the head, and a clean
 checkout, then prints the closure set, each mapped row with its command, and
 a results header that names the head, the digest, and the code round. Run

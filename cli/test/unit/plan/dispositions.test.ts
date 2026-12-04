@@ -54,9 +54,10 @@ const ROWS = [
   `| pass_b | \`${PASS_B_COMMAND.replace("|", "\\|")}\` | Prints \`a—b  c\` |`,
   "| fail_c | `false` | Exit 1 |",
 ];
-// The gate row in the form of a plan's own row: a wrapper that checks its inputs, then the call with a quoted issue.
-const gateRow = (number: number): string =>
-  `| gate | \`(: "\${R:?reviewed head}"; ./docks-kit plan dispositions '#${number}' --export plan.md --head "$R" --export-sha256 S --round 1 --results results.txt)\` | Exit 0 |`;
+// The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the helper.
+const gateCommand = (number: number): string =>
+  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ./docks-kit plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+const gateRow = (number: number): string => `| gate | \`${gateCommand(number)}\` | Exit 0 |`;
 const OTHER_DIGEST = "0".repeat(64);
 const OTHER_HEAD = "1".repeat(40);
 const RUN_INSTRUCTION =
@@ -334,6 +335,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       // A results file with CRLF line endings holds the same lines.
       writeFileSync(g.resultsFile, [g.header, "pass_a 0", "pass_b 0", ""].join("\r\n"));
       passed(dispositions(g, ["--results", g.resultsFile]));
+      // An export with CRLF line endings is hashed as written and read line by line.
+      const crlf = gate(planCliContext(), {
+        text: (number) => planText(number).replaceAll("\n", "\r\n"),
+      });
+      const crlfResult = results(crlf);
+      passed(crlfResult);
+      expect(crlfResult.stdout).toMatch(/^#41-2 fixed: pass_a, pass_b$/m);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -479,6 +487,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
       });
       refused(list(unreadable), "unreadable plan contract: #1");
+      // A failed GitHub read refuses with the prefix of the helper too.
+      const failed = gate(planCliContext());
+      failed.context.updateIssue(failed.number, (entry) => {
+        entry.readError = "HTTP 502: Bad Gateway";
+      });
+      const read = list(failed);
+      expect(read.status).toBe(1);
+      expect(read.stderr).toMatch(/^dispositions: refused: [^\n]*HTTP 502: Bad Gateway\n$/);
+      expect(read.stdout).toBe("");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -733,18 +750,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         text: (number) => planText(number, { acceptance: ROWS }),
       });
       refused(list(g), "the reviewed export has 0 gate rows");
-      // A row that only prints or quotes the call is no gate row.
-      const mention = gate(planCliContext(), {
-        text: (number) =>
-          planText(number, {
-            acceptance: [
-              ...ROWS,
-              `| echo_gate | \`echo docks-kit plan dispositions ${number} --help\` | Prints the text |`,
-              `| quote_gate | \`printf '%s; docks-kit plan dispositions ${number} x' a\` | Prints the text |`,
-            ],
-          }),
-      });
-      refused(list(mention), "the reviewed export has 0 gate rows");
+      // Each other row that names the helper refuses the plan, whatever the shell would do with it: a printed or
+      // quoted call, a call after a comment mark, and the gate row form with an unquoted `#<n>`.
+      const others: ReadonlyArray<(number: number) => readonly [string, string]> = [
+        (number) => ["echo_gate", `echo docks-kit plan dispositions ${number} --help`],
+        (number) => ["quote_gate", `printf '%s; docks-kit plan dispositions ${number} x' a`],
+        (number) => ["comment_gate", `true # note; docks-kit plan dispositions ${number} --help`],
+        (number) => [
+          "gate",
+          gateCommand(number).replace(
+            `plan dispositions ${number} `,
+            `plan dispositions #${number} `,
+          ),
+        ],
+      ];
+      for (const other of others) {
+        const [id] = other(1);
+        const mention = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              acceptance: [...ROWS, `| ${other(number)[0]} | \`${other(number)[1]}\` | Exit 0 |`],
+            }),
+        });
+        refused(list(mention), `row ${id} names plan dispositions outside the gate-row form`);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );

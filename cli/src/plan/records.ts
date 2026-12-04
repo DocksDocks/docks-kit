@@ -186,16 +186,19 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-// A backtick fence has no backtick in its info string (GFM), so a line such as ```` ```git status``` ```` is an inline
-// code span, not a fence.
-export function blankFencedRegions(text: string): string {
+// With `strictInfo`, a backtick fence whose info string holds a backtick does not open (GFM), so a line such as
+// ```` ```git status``` ```` is an inline code span, not a fence. The disposition gate reads plans so; the plan
+// commands keep the reading of their contract.
+export function blankFencedRegions(text: string, strictInfo = false): string {
   let fence: string | undefined;
   return text
     .split("\n")
     .map((line) => {
       const opener = fence ? undefined : /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
       const openingFence =
-        opener && !(opener[1][0] === "`" && opener[2].includes("`")) ? opener : undefined;
+        opener && !(strictInfo && opener[1][0] === "`" && opener[2].includes("`"))
+          ? opener
+          : undefined;
       if (openingFence) fence = openingFence[1];
       else if (!fence) return line;
       else if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
@@ -223,8 +226,8 @@ export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array
 export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
-function sectionMap(body: string): Map<string, string> {
-  const headings = [...blankFencedRegions(body).matchAll(/^ {0,3}##[ \t]+([^\n]+)$/gm)];
+function sectionMap(body: string, strictInfo = false): Map<string, string> {
+  const headings = [...blankFencedRegions(body, strictInfo).matchAll(/^ {0,3}##[ \t]+([^\n]+)$/gm)];
   const sections = new Map<string, string>();
   headings.forEach((heading, index) => {
     const title = heading[1].trim();
@@ -267,9 +270,9 @@ interface Table {
   readonly rows: Array<Array<string>>;
 }
 
-function table(text: string, header: string): Table {
+function table(text: string, header: string, strictInfo = false): Table {
   const lines = text.split("\n");
-  const scan = blankFencedRegions(text)
+  const scan = blankFencedRegions(text, strictInfo)
     .split("\n")
     .map((line) => (/^(?: {4}|\t)/.test(line) ? "" : line));
   const cells = (line: string): Array<string> => splitCells(line.trim()).map((cell) => cell.trim());
@@ -465,12 +468,13 @@ export function parsePlan(text: string): ParsedPlan {
  * plan write: each cell keeps its text, trimmed at its ends.
  */
 export function parseRawPlan(text: string): ParsedPlan {
-  return parsedSections(text);
+  // Lines end at LF or CRLF; the text of each line stays as written.
+  return parsedSections(text.replaceAll("\r\n", "\n"), true);
 }
 
-function parsedSections(body: string): ParsedPlan {
-  const sections = sectionMap(body);
-  const steps = table(sections.get("Steps") ?? "", STEPS_HEADER).rows;
+function parsedSections(body: string, strictInfo = false): ParsedPlan {
+  const sections = sectionMap(body, strictInfo);
+  const steps = table(sections.get("Steps") ?? "", STEPS_HEADER, strictInfo).rows;
   return {
     sections,
     malformedSteps: steps
@@ -559,14 +563,19 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
-// The Steps section with each Status cell of its table blank, so that a step status edit is no change.
+// The Steps section with the Status cell of each table row left out, so that a step status edit is no change. The
+// section is read as the disposition gate reads it (`parseRawPlan`).
 function stepsWithoutStatus(plan: ParsedPlan): string {
-  const sections = new Map([["Steps", plan.sections.get("Steps") ?? ""]]);
-  const rows = table(sections.get("Steps") ?? "", STEPS_HEADER).rows.map((row) =>
-    row.length === 8 ? row.map((cell, index) => (index === 6 ? "" : cell)) : row,
+  const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
+  if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
+  const rows = parsed.rows.map((row) =>
+    row.length === 8 ? row.filter((_, index) => index !== 6) : row,
   );
-  replaceTable(sections, "Steps", STEPS_HEADER, STEPS_SEPARATOR, rows);
-  return sections.get("Steps") ?? "";
+  return [
+    ...parsed.lines.slice(0, parsed.start),
+    JSON.stringify(rows),
+    ...parsed.lines.slice(parsed.end),
+  ].join("\n");
 }
 
 /**
