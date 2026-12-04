@@ -438,8 +438,9 @@ working tree, so a working-tree change stays out of the round: the full diff,
 each focus diff, and their changed paths come from
 `git diff <merge base> <head>`, and the delta diff and its changed paths come
 from `git diff <previous reviewed head> <head>`. The source folder holds the
-files of the reviewed head, extracted from that commit as the `plan-manager`
-skill (phase 6) says, and the reviewer reads source files only there. Name one
+committed blobs of the reviewed head, read from its raw git objects as the
+`plan-manager` skill (phase 6) says, with each symbolic link as a file of its
+target text, and the reviewer reads source files only there. Name one
 mode in each dispatch:
 
 | Mode | Reviewers | Input |

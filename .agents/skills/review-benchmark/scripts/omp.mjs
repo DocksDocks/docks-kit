@@ -60,8 +60,9 @@ const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
 const HTML_COMMENTS = /<!--[\s\S]*?-->/g;
 
 // The parts of `text` as omp reads them: `metadata`, the raw text between the opening line and the closing line;
-// `closing`, the normalized text from the closing line on; and `body`, the body that omp gives the agent. A text
-// without a frontmatter gives undefined.
+// `after`, the normalized text right after the three dashes that close the frontmatter, the rest of the closing line
+// included; and `body`, that text trimmed, the body that omp gives the agent. A text without a frontmatter gives
+// undefined.
 export function ompFrontmatterParts(text) {
   const lf = text.replace(/\r\n?/g, '\n');
   const comments = LEADING_HTML_COMMENTS.exec(lf);
@@ -70,13 +71,26 @@ export function ompFrontmatterParts(text) {
   if (!normalized.startsWith('---')) return undefined;
   const end = normalized.indexOf('\n---', 3);
   if (end === -1) return undefined;
-  return { metadata: normalized.slice(4, end), closing: normalized.slice(end + 1), body: normalized.slice(end + 4).trim() };
+  const after = normalized.slice(end + 4);
+  return { metadata: normalized.slice(4, end), after, body: after.trim() };
 }
 
-// `metadata` with each HTML comment that omp drops replaced by spaces, line breaks kept, so each line keeps its place
-// and a line in a comment holds no key.
-export const ompMaskedMetadata = (metadata) =>
-  metadata.replace(HTML_COMMENTS, (comment) => comment.replace(/[^\n]/g, ' '));
+// The lines of `metadata` as omp parses them, each with the raw bytes that it comes from. omp drops each HTML comment
+// before it splits lines, so a line break inside a comment joins two raw lines; a line break outside every comment
+// ends a line. Each item holds `raw`, the raw text of the line, and `text`, that text without its comments. The raw
+// texts joined with line breaks give `metadata` again, and the texts joined give what omp parses.
+export function ompMetadataLines(metadata) {
+  const comments = Array.from(metadata.matchAll(HTML_COMMENTS), (match) => [match.index, match.index + match[0].length]);
+  const lines = [];
+  let start = 0;
+  for (let at = metadata.indexOf('\n'); at !== -1; at = metadata.indexOf('\n', at + 1)) {
+    if (comments.some(([from, to]) => from <= at && at < to)) continue;
+    lines.push(metadata.slice(start, at));
+    start = at + 1;
+  }
+  lines.push(metadata.slice(start));
+  return lines.map((raw) => ({ raw, text: raw.replace(HTML_COMMENTS, '') }));
+}
 
 // The camelCase spelling of a frontmatter key, as omp stores each key: `thinking-level` gives `thinkingLevel`.
 export const ompKey = (key) => key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());

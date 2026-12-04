@@ -356,7 +356,9 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
 // spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry. The pins replace the whole name
 // value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry. The copy keeps the
 // source bytes of each kept entry: a comment marker that a dropped comment builds stays as omp reads it, and a skill
-// path in a quoted frontmatter value stays, so a plugin root with an apostrophe changes only the body.
+// path in a quoted frontmatter value stays, so a plugin root with an apostrophe changes only the body. An HTML comment
+// right before `name:` on its line hides no key, and the body starts right after the three closing dashes, so a skill
+// path on the closing line names the plugin copy.
 test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
   const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
     .concat(['', 'Body.', ''])
@@ -394,6 +396,19 @@ test('renderAgent removes a removed key in a quoted spelling that only the YAML 
     ['---', ...pins, `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---', '']
       .concat(["Follow `/team's plugin/skills/plan-reviewer/SKILL.md`.", ''])
       .join('\n'),
+  );
+  const sameLine = ['---', '<!-- the reviewer -->name: plan-reviewer', 'description: Reviews.', '---', '', 'Body.', '']
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [sameLine, options]).result,
+    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+  );
+  const closingLine = ['---', 'name: plan-reviewer', 'description: Reviews.', '--- Follow `skill://plan-reviewer/SKILL.md`.']
+    .concat([''])
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [closingLine, options]).result,
+    ['---', ...pins, 'description: Reviews.', '--- Follow `/plugin/skills/plan-reviewer/SKILL.md`.', ''].join('\n'),
   );
 });
 // Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy

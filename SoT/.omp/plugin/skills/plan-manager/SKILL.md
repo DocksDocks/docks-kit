@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "201d62993d7e9ccf3738c2549d50daa88f927fc2d574a36dde9e4bdeac0005a7"
+  content_hash: "c53984dbcec5acd6a6778f8e4e72900e8e114e7699eab25357bfaf76109404bb"
 ---
 
 # Plan Manager
@@ -174,26 +174,44 @@ the inputs again. Every later diff and path list of the round reads `$base`,
 `$head`, and `$prev` only, never the working tree.
 
 The reviewer has no shell, so give it the files of the reviewed head as a
-source snapshot. Extract `$head` into a new folder of the review scratch
-directory; `git archive` reads the commit and writes no git state. The block
-takes the write permission from each file, so the reviewers and the repairs of
-the round cannot change the snapshot. When it fails, it prints an error and
+source snapshot in a new folder of the review scratch directory. The block
+reads the raw git objects of `$head` (`git ls-tree`, `git cat-file blob`), so
+no attribute, filter, or smudge applies: each file under `$src/tree` holds the
+committed blob, byte for byte, and the block writes no git state. A symbolic
+link becomes a regular file that holds only the text of its target, so a read
+never leaves the snapshot. A gitlink (a submodule commit) gets no file. The
+folder's `MANIFEST` lists each path as `file <path>`, `link <path>`, or
+`gitlink <path>`. The block then takes the write permission from each file, so
+the reviewers and the repairs of the round cannot change the snapshot. When a
+read or a write fails, the block writes no `MANIFEST`, prints an error, and
 exits with a non-zero status; then do not dispatch the round:
 
 ```bash
-src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX") && (
+src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX") && mkdir "$src/tree" && (
   set -o pipefail
-  git archive --format=tar "$head" | tar -x -C "$src" &&
-    find "$src" -type f -exec chmod a-w {} +
-) || { echo "source snapshot: the extraction failed; ${src:-the folder} is incomplete" >&2; false; }
+  git ls-tree -r -z --full-tree "$head" |
+  while IFS= read -r -d '' entry; do
+    meta=${entry%%$'\t'*} path=${entry#*$'\t'}
+    mode=${meta%% *} oid=${meta##* }
+    case $mode in
+      100644 | 100755 | 120000)
+        copy="$src/tree/$path"
+        mkdir -p "${copy%/*}" && git cat-file blob "$oid" > "$copy" || exit 1
+        if [ "$mode" = 120000 ]; then printf 'link %s\n' "$path"; else printf 'file %s\n' "$path"; fi ;;
+      160000) printf 'gitlink %s\n' "$path" ;;
+      *) exit 1 ;;
+    esac
+  done > "$src/MANIFEST.part"
+) && find "$src/tree" -type f -exec chmod a-w {} + && chmod a-w "$src/MANIFEST.part" &&
+  mv "$src/MANIFEST.part" "$src/MANIFEST" ||
+  { echo "source snapshot: a read or a write failed; ${src:-the folder} has no MANIFEST" >&2; false; }
 ```
 
-`git archive` leaves out a path with the `export-ignore` attribute and expands
-`export-subst` placeholders of the head's `.gitattributes`; name such paths in
-the dispatch as missing or changed in the snapshot. Name `$src` in every
-dispatch as the source folder: the reviewer reads each source file of the
-reviewed head there, with its read tools, and never in the worktree. The
-base-instructions folder below stays a separate folder.
+Name `$src/tree` and its `MANIFEST` in every dispatch as the source folder:
+the reviewer reads each source file of the reviewed head there, with its read
+tools, and never in the worktree; a `link` path holds the target text of the
+link, and a `gitlink` path has no file. The base-instructions folder below
+stays a separate folder.
 
 Build the base-instructions folder for every round too. It holds the
 merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
