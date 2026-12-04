@@ -35,15 +35,9 @@ import {
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
-import {
-  codeSpans,
-  fieldSeparators,
-  locatorItems,
-  normalizeFile,
-  pathLocation,
-  unwrapMarks,
-  wholeSpan,
-} from './locator.mjs';
+import { fieldSeparators, normalizeFile, parseLocator } from './locator.mjs';
+
+export { parseLocator };
 
 const USAGE =
   'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | names <ws>';
@@ -357,56 +351,6 @@ export const runLabel = (caseId, arm, run) => `R-${hash(`${caseId}/${arm}/${run}
 export function caseFamily(kind) {
   if (!CASE_KINDS.has(kind)) fail(`unknown case kind: ${kind}`);
   return kind.startsWith('plan') ? 'plan' : 'code';
-}
-
-// A path word, without the quotes and punctuation around it. In prose (`prose`), emphasis goes too: the reviewer output
-// uses `**`, and an underscore pair goes only when both ends wrap a path, so `_src/cache_key.ts_` gives
-// `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs. A word of a code span keeps its
-// `*` and `_` and reads as a quoted path, so `_cache.ts_` and `src/cache*.ts` are files.
-const PROSE_EDGES = [/^[`'"<*]+/, /[`'".:>*!?]+$/];
-const CODE_EDGES = [/^[`'"<]+/, /[`'".:>!?]+$/];
-const wordFile = (raw, prose) => {
-  if (!prose) return pathLocation(raw.replace(CODE_EDGES[0], '').replace(CODE_EDGES[1], ''), true);
-  const token = raw.replace(PROSE_EDGES[0], '').replace(PROSE_EDGES[1], '');
-  const inner = unwrapMarks(token);
-  return (inner !== token && pathLocation(inner)) || pathLocation(token);
-};
-
-// Every file of a locator with its line range; a locator without a file, such as a plan section, gives none. In an
-// explicit locator field (`field`), an item (`locatorItems`) that is one code span, also inside emphasis, whose text
-// without its padding the path grammar of locator.mjs reads as one path is one file, also when the path holds spaces.
-// Other text, and all of a continuation line, is read word by word, the prose and the text of each code span apart:
-// `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives `src/b.ts`.
-export function parseLocator(locator, field = true) {
-  const text = String(locator ?? '');
-  const files = new Map();
-  const add = (found) => found && files.set(`${found.file}:${found.start}:${found.end}`, found);
-  const addWords = (words, prose = true) => {
-    for (const raw of words.split(/[\s,;()[\]]+/)) add(wordFile(raw, prose));
-  };
-  const spans = codeSpans(text);
-  let span = 0;
-  const read = (start, end) => {
-    let last = start;
-    for (; span < spans.length && spans[span].end <= end; span += 1) {
-      addWords(text.slice(last, spans[span].start));
-      addWords(spans[span].text, false);
-      last = spans[span].end;
-    }
-    addWords(text.slice(last, end));
-  };
-  if (!field) read(0, text.length);
-  else {
-    for (const [start, end] of locatorItems(text, spans)) {
-      const found = pathLocation(wholeSpan(unwrapMarks(text.slice(start, end).trim()))?.trim(), true);
-      if (found === undefined) read(start, end);
-      else {
-        add(found);
-        while (span < spans.length && spans[span].end <= end) span += 1;
-      }
-    }
-  }
-  return [...files.values()];
 }
 
 // The first `separators` fields of a finding line and the rest. A separator inside a code span, such as the dash of

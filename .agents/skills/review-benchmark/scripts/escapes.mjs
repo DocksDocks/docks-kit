@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { codeSpans, fieldSeparators, pathLocation } from './locator.mjs';
+import { codeSpans, fieldSeparators, readLocator } from './locator.mjs';
 import { cites, fetchRepository, landedPulls, planOutcomes } from './outcomes.mjs';
 
 const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
@@ -63,7 +63,7 @@ function ratedPlanFinding(rawLine) {
 }
 const PREVIOUS = /^-\s+Round-(\d+)\s+.*?finding on\s+/i;
 // A state field: the state word, then a spaced dash or the end of the line (an optional period before it).
-const STATE = /^\s*:\s*(open|fixed|resolved|rejected)(?=\s[-–—]\s|\.?\s*$)/i;
+const STATE = /^\s*:\s*(open|fixed|resolved|rejected)(?=\s+[-–—]\s|\.?\s*$)/i;
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
@@ -110,23 +110,28 @@ function statusOf(status, named) {
   return found;
 }
 
-// The draw key of a locator (D16). First each path that the path grammar of locator.mjs reads, the text of a code span
-// or a word of prose, also inside quotes, parentheses, or emphasis, is written in one spelling (`spelled`: no leading
-// `./`, a line range as `:N` or `:N-M`); then backticks, `*`, and `_` go; then each run of periods that white space, a
-// comma, a semicolon, or the end follows; then white space collapses, with one space after each comma or semicolon. So
-// `` `./A - B.ts:9` `` and `` `A - B.ts:9` ``, `(./src/a.ts#L9)` and `(src/a.ts:9)`, `./src/_:9` and `src/_:9`, or
-// `Research . D4` and `Research D4` share a key. Two different locators can share a key, which can drop a candidate
-// from the draw (the rejected part `#355/locator-merges`), but no supported spelling of one locator gets a second key,
-// which would count a repeat as a fix and a new finding. Each run of white space or periods is read once.
+// The draw key of a locator (D16). A locator that names files has the key that scoring reads from it (`readLocator` of
+// locator.mjs, the reader of `score.mjs`): its sorted, distinct files with their line ranges in one spelling (`spelled`:
+// no leading `./`, a range as `:N` or `:N-M`), then its other words, folded. So two spellings that scoring reads as the
+// same files and words, such as `` `./src/p.ts#L9.` `` and `` `src/p.ts:9` `` or `(./src/p.ts#L9.)` and
+// `(src/p.ts:9)`, share a key. A locator without a file has its folded text (`foldedText`). Two different locators can
+// share a key, which can drop a candidate from the draw (the rejected part `#355/locator-merges`), but a spelling that
+// scoring reads like the original never gets a second key, which would count a repeat as a fix and a new finding.
 function locatorKey(text) {
-  let canonical = '';
-  let last = 0;
-  for (const span of codeSpans(text)) {
-    const found = pathLocation(span.text.trim(), true);
-    canonical += spelledWords(text.slice(last, span.start)) + (found ? spelled(found) : span.text);
-    last = span.end;
-  }
-  return (canonical + spelledWords(text.slice(last)))
+  const { files, words } = readLocator(text);
+  if (files.length === 0) return foldedText(text);
+  return `${[...new Set(files.map(spelled))].sort().join(' ')} | ${words.join(' ')}`;
+}
+
+// A path and its line range in one spelling.
+const spelled = ({ file, start, end }) =>
+  `${file}${start === null ? '' : end === start ? `:${start}` : `:${start}-${end}`}`;
+
+// Text without backticks, `*`, and `_`, without each run of periods that white space, a comma, a semicolon, or the end
+// follows, and with white space collapsed and one space after each comma or semicolon, so `Research . D4` and
+// `Research D4` match. Each run of white space or periods is read once.
+const foldedText = (text) =>
+  text
     .replace(/[`*_]+/g, '')
     .replace(/\.+/g, (run, at, all) => {
       const next = all[at + run.length];
@@ -135,22 +140,6 @@ function locatorKey(text) {
     .replace(/\s+/g, ' ')
     .replace(/ ?([,;]) ?/g, '$1 ')
     .trim();
-}
-
-// A path and its line range in one spelling.
-const spelled = ({ file, start, end }) =>
-  `${file}${start === null ? '' : end === start ? `:${start}` : `:${start}-${end}`}`;
-
-// Prose with each word that reads as a path, without the emphasis and final periods around it, in one spelling.
-const spelledWords = (prose) =>
-  prose.replace(/[^\s()[\]{}"'<>,;]+/g, (word) => {
-    let head = 0;
-    while (head < word.length && '*_'.includes(word[head])) head += 1;
-    let tail = word.length;
-    while (tail > head && '*_.'.includes(word[tail - 1])) tail -= 1;
-    const found = pathLocation(word.slice(head, tail));
-    return found ? word.slice(0, head) + spelled(found) + word.slice(tail) : word;
-  });
 
 const prose = (text) =>
   text
@@ -318,21 +307,28 @@ function reviewRounds(comments, cutoff) {
 }
 
 // The repeat and fix evidence of the status lines of one review sequence. Each status is read once, against the
-// latest earlier round of its cycle with the round number that it names (`statusOf`). `opens` holds, for each round,
-// every finding that its `open` statuses name, ties included. `fixed` holds each finding that a `fixed` or `resolved`
-// status names alone and whose key no other finding of its round shares, so a merged or tied key never proves a fix.
-// A `rejected` status is neither.
+// latest earlier round of its cycle with the round number that it names (`statusOf`). A status counts only when the
+// round that holds it or the round that it names has the Previous findings format: between two old-format rounds, C2's
+// rule that a fixed finding is no longer reported decides. `opens` holds, for each round, every finding that its `open`
+// statuses name, ties included, each group of tied findings once. `fixed` holds each finding that a `fixed` or
+// `resolved` status names alone and whose key no other finding of its round shares, so a merged or tied key never
+// proves a fix. A `rejected` status is neither.
 function statusEvidence(sequence) {
   const latest = new Map();
   const opens = new Map();
   const fixed = new Set();
   for (const round of sequence) {
     const repeats = [];
+    const groups = new Set();
     for (const status of round.previous) {
       const named = latest.get(`${round.cycle}:${status.round}`);
+      if (!named || (!round.modern && !named.modern)) continue;
       const found = statusOf(status, named);
-      if (found?.state === 'open') repeats.push(...found.findings);
-      else if ((found?.state === 'fixed' || found?.state === 'resolved') && found.findings.length === 1) {
+      if (found?.state === 'open') {
+        const group = `${named.sequence}\n${found.locator}`;
+        if (!groups.has(group)) repeats.push(...found.findings);
+        groups.add(group);
+      } else if ((found?.state === 'fixed' || found?.state === 'resolved') && found.findings.length === 1) {
         const [finding] = found.findings;
         if (keyCounts(named).get(cores.get(finding).key) === 1) fixed.add(finding);
       }
@@ -827,10 +823,12 @@ const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPOSITORY_SCRIPTS = '.agents/skills/review-benchmark/scripts';
 const DRAW_CODE = ['escapes.mjs', 'locator.mjs', 'outcomes.mjs'];
 
-// The output of a git command in `cwd`, or null when it fails.
-function git(args, cwd = process.cwd()) {
+// The output of a git command in `cwd`, or null when it fails. The output is trimmed, unless `raw`: then only Git's
+// final newline goes, so a path that ends in a space keeps it.
+function git(args, cwd = process.cwd(), raw = false) {
   const result = spawnSync('git', args, { encoding: 'utf8', cwd });
-  return result.error || result.status !== 0 ? null : result.stdout.trim();
+  if (result.error || result.status !== 0) return null;
+  return raw ? result.stdout.replace(/\n$/, '') : result.stdout.trim();
 }
 
 // The commit of the checkout of `cwd`.
@@ -847,7 +845,7 @@ function headCommit(cwd = process.cwd()) {
 // running blob (with the filters of its repository path) is not the blob of that path, or neither when every file
 // matches. The files can run from a checkout or from a `git archive` of the commit.
 function drawCodeCheck(commit) {
-  const root = git(['rev-parse', '--show-toplevel']);
+  const root = git(['rev-parse', '--show-toplevel'], process.cwd(), true);
   if (root === null || git(['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], root) === null) {
     return { unavailable: true };
   }

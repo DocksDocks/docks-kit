@@ -1,7 +1,7 @@
 // The locator grammar of the benchmark, one for the draw (escapes.mjs) and for scoring (score.mjs): the code spans of a
-// line and the field separators outside them; for scoring, the items of a locator, wrapping marks, and the path grammar
-// that reads one file with its line range. It imports nothing, so the draw code and a copy of the scoring scripts carry
-// it whole.
+// line, the field separators outside them, the path grammar that reads one file with its line range, and the one
+// reader of a locator (`readLocator`) whose files scoring pairs and the draw keys. It imports nothing, so the draw code
+// and a copy of the scoring scripts carry it whole.
 
 // The backtick runs of a line, in order, with their start, their length, and whether an odd number of backslashes right
 // before the run escapes its first tick. Each character is read once.
@@ -71,7 +71,7 @@ export function fieldSeparators(text) {
 
 // The [start, end) ranges of the items of a locator: the text between the commas and semicolons that stand outside the
 // code spans `spans` of `text`.
-export function locatorItems(text, spans = codeSpans(text)) {
+function locatorItems(text, spans = codeSpans(text)) {
   const items = [];
   let start = 0;
   let span = 0;
@@ -87,7 +87,7 @@ export function locatorItems(text, spans = codeSpans(text)) {
 }
 
 // `text` without a matching `**`, `*`, or `_` at both ends, such as the bold around `` **`src/a.ts`** ``.
-export function unwrapMarks(text) {
+function unwrapMarks(text) {
   return /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text)?.[2] ?? text;
 }
 
@@ -102,13 +102,13 @@ export function normalizeFile(value) {
   return file;
 }
 
-// A path with a folder, or a root file name with an extension, such as `.env`, `a.test.ts`, or, quoted, `A - B.ts` or
-// `src/cache*.ts`: a quoted path can hold spaces and literal stars.
+// A path with a folder, or a root file name with an extension, such as `.env`, `a.test.ts`, or, quoted, `A - B.ts`,
+// `src/cache*.ts`, or `cache.ts*`: a quoted path can hold spaces and literal stars.
 function isFilePath(value, quoted) {
   if (!(quoted ? /^[\w@.+~/ *-]+$/ : /^[\w@.+~/-]+$/).test(value) || /^[\d.]+$/.test(value)) return false;
   const base = value.split('/').filter(Boolean).at(-1) ?? '';
   if (value.includes('/')) return base !== '';
-  return (quoted ? /^[\w@+~ .*-]*\.[A-Za-z][\w-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
+  return (quoted ? /^[\w@+~ .*-]*\.[A-Za-z][\w*-]*$/ : /^[\w@+~.-]*\.[A-Za-z][\w-]*$/).test(base);
 }
 
 // The file and line range that `token` names whole, or undefined when it names no file, also when `LOCATION` does not
@@ -126,7 +126,76 @@ export function pathLocation(token, quoted = false) {
 }
 
 // The text of the code span that is all of `item`, or undefined.
-export function wholeSpan(item) {
+function wholeSpan(item) {
   const spans = codeSpans(item);
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === item.length ? spans[0].text : undefined;
 }
+
+// A path word, without the quotes and punctuation around it. In prose (`prose`), emphasis goes too: the reviewer output
+// uses `**`, and an underscore pair goes only when both ends wrap a path, so `_src/cache_key.ts_` gives
+// `src/cache_key.ts`, while `_config.ts`, `src/stamp_`, and `__init__.py` keep theirs. A word of a code span keeps its
+// `*` and `_` and reads as a quoted path, so `_cache.ts_` and `src/cache*.ts` are files.
+const PROSE_EDGES = [/^[`'"<*]+/, /[`'".:>*!?]+$/];
+const CODE_EDGES = [/^[`'"<]+/, /[`'".:>!?]+$/];
+function wordFile(raw, prose) {
+  if (!prose) return pathLocation(raw.replace(CODE_EDGES[0], '').replace(CODE_EDGES[1], ''), true);
+  const token = raw.replace(PROSE_EDGES[0], '').replace(PROSE_EDGES[1], '');
+  const inner = unwrapMarks(token);
+  return (inner !== token && pathLocation(inner)) || pathLocation(token);
+}
+
+// A word that names no file, as the draw folds it: without backticks, `*`, `_`, and its final periods.
+function foldWord(raw) {
+  const word = raw.replace(/[`*_]+/g, '');
+  let end = word.length;
+  while (end > 0 && word[end - 1] === '.') end -= 1;
+  return word.slice(0, end);
+}
+
+// What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded
+// (`foldWord`). In an explicit locator field (`field`), an item, the text between commas and semicolons outside code
+// spans, that is one code span, also inside emphasis, whose text without its padding the path grammar reads as one path
+// is one file, also when the path holds spaces. Other text, and all of a continuation line, is read word by word, the
+// prose and the text of each code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives
+// `src/b.ts`. Scoring (`parseLocator`) and the draw key of escapes.mjs read locators only through this function.
+export function readLocator(locator, field = true) {
+  const text = String(locator ?? '');
+  const files = new Map();
+  const words = [];
+  const add = (found) => files.set(`${found.file}:${found.start}:${found.end}`, found);
+  const addWords = (part, prose = true) => {
+    for (const raw of part.split(/[\s,;()[\]]+/)) {
+      const found = wordFile(raw, prose);
+      const word = found ? '' : foldWord(raw);
+      if (found) add(found);
+      else if (word) words.push(word);
+    }
+  };
+  const spans = codeSpans(text);
+  let span = 0;
+  const read = (start, end) => {
+    let last = start;
+    for (; span < spans.length && spans[span].end <= end; span += 1) {
+      addWords(text.slice(last, spans[span].start));
+      addWords(spans[span].text, false);
+      last = spans[span].end;
+    }
+    addWords(text.slice(last, end));
+  };
+  if (!field) read(0, text.length);
+  else {
+    for (const [start, end] of locatorItems(text, spans)) {
+      const found = pathLocation(wholeSpan(unwrapMarks(text.slice(start, end).trim()))?.trim(), true);
+      if (found === undefined) read(start, end);
+      else {
+        add(found);
+        while (span < spans.length && spans[span].end <= end) span += 1;
+      }
+    }
+  }
+  return { files: [...files.values()], words };
+}
+
+// Every file of a locator with its line range (`readLocator`); a locator without a file, such as a plan section, gives
+// none.
+export const parseLocator = (locator, field = true) => readLocator(locator, field).files;

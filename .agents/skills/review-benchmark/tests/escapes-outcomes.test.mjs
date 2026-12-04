@@ -342,29 +342,35 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // where round 2 reported `A  B`, `A` where round 2 reported `A `, and two spans `a` and `b` where round 2 reported one
   // span that holds backticks: a code span of the defect keeps its text and its edges exactly, so those reports are new.
   // Every later round repeats `Steps s6` with another separator glyph, so no round confirms its fix and it never enters
-  // the draw. Every later round reports the replacement literal of `Steps s10` and `Steps s12`, or a longer report of
-  // `Steps s13`, so each original enters the draw and the still-open replacement does not. The locator of `Research`
+  // the draw, also when round 3, in the old format, holds a status-shaped bullet that marks it fixed: between two
+  // old-format rounds only the disappearance of a report confirms a fix. Every later round reports the replacement
+  // literal of `Steps s10` and `Steps s12`, or a longer report of `Steps s13`, so each original enters the draw and the
+  // still-open replacement does not. The locator of `Research`
   // keeps the dash of its code span, and the locator `p` with the defect `q - r` is new where round 2 reported the
-  // locator `p - q` with the defect `r`. A draw key (D16) reads a locator without backticks, `*`, `_`, and the periods
-  // that end a word, so each round 3 locator below repeats its round 2 form and only the round 2 report is drawn:
-  // `src/**/a.ts` and `src/*/a.ts`, `A` and `A `, `src/A` `B.ts` and `src/A B.ts`, `Research, D4` and
-  // `**Research**, D4`, `D4\` and `*D4\*`, the plain `.github/ci.yml:9`, `src/cache.mjs#L7`, and `c/d.md#L4-L9` after a
-  // semicolon and their quoted forms, `D4* and *D5` and `*D4* and *D5*`, the quoted `src/m.ts src/n.ts` and its
-  // unquoted form, `src/t.ts` and `src/t.ts.`, `src/cache_key.ts` and `_src/cache_key.ts_`, and the aliases
-  // `src/alias.ts:4-9` and `./src/alias.ts#L4–L9`, `` `A - B.ts:9` `` and `` `./A - B.ts:9` ``, `(src/p.ts:9)` and
-  // `(./src/p.ts#L9)`, `src/_:9` and `./src/_:9`, and `Research D4` and `Research . D4`. Some of these merge different
-  // locators, which can only drop a candidate (`#355/locator-merges`). A second cycle reports `Steps s18` with one more
-  // sentence after every round of the first cycle repeated it, and confirms no fix of the first cycle. There, round 3
-  // marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and round
-  // 4 confirms its fix. Round 3 also marks the findings at ``Research, `mode: open` ``, `Research: open questions`, and
-  // `Research` fixed or resolved: each status matches the locator that round 2 recorded, the longest first, and its
-  // explanation (`Prior status: open.`) is not read. Round 3 marks `src/cache.ts` resolved and `src/cache_.ts` open;
-  // they share a key, so the status proves neither fix and neither is drawn. A state needs its whole field: `Steps
-  // s21: fixed wording: open - ...` names no finding, and `Goal: fixed assumptions: rejected - ...` names the longer
-  // locator with `rejected`, which proves no fix, so neither `Steps s21` nor `Goal` is drawn. Round 3 marks the two
-  // findings recorded at `Steps s22` open; both stay repeats, so the new `Steps s23` with the class of the second one is
-  // a repeat too and is not drawn after round 4 marks it fixed. A code review that holds or quotes a rated plan line
-  // gets no finding from it.
+  // locator `p - q` with the defect `r`. A draw key (D16) is what scoring reads from a locator: its files with their
+  // ranges in one spelling and its other words without backticks, `*`, `_`, and final periods, or, without a file, its
+  // folded text. So each round 3 locator below repeats its round 2 form and only the round 2 report is drawn: `A` and
+  // `A `, `Research, D4` and `**Research**, D4`, `D4\` and `*D4\*`, the plain `.github/ci.yml:9`, `src/cache.mjs#L7`,
+  // and `c/d.md#L4-L9` after a semicolon and their quoted forms, `D4* and *D5` and `*D4* and *D5*`, the quoted
+  // `src/m.ts src/n.ts` and its unquoted form, `src/t.ts` and `src/t.ts.`, `src/cache_key.ts` and `_src/cache_key.ts_`,
+  // and the aliases `src/alias.ts:4-9` and `./src/alias.ts#L4–L9`, `` `A - B.ts:9` `` and `` `./A - B.ts:9` ``,
+  // `(src/p.ts:9)` and `(./src/p.ts#L9)`, `src/_:9` and `./src/_:9`, `Research D4` and `Research . D4`, `` `src/p1.ts:9` ``
+  // and `` `./src/p1.ts#L9.` ``, `` `src/a.ts:4, src/p2.ts:9` `` and `` `src/a.ts:4, ./src/p2.ts#L9` ``, `(src/p3.ts:9)`
+  // and `(./src/p3.ts#L9.)`, `src/_` and `./src/_`, and the two-path span `` `src/q.ts:9 src/r.ts:7` `` and
+  // `` `./src/q.ts#L9 ./src/r.ts#L7` ``. Some of these merge different locators, which can only drop a candidate
+  // (`#355/locator-merges`). Scoring reads other files from `src/**/a.ts` than from `src/*/a.ts`, and from the two spans
+  // `src/A` `B.ts` than from `src/A B.ts`, so those round 3 reports are new. A second cycle reports `Steps s18` with one
+  // more sentence after every round of the first cycle repeated it, and confirms no fix of the first cycle. There, round
+  // 3 marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and
+  // round 4 confirms its fix. Round 3 also marks the findings at ``Research, `mode: open` ``, `Research: open questions`,
+  // and `Research` fixed or resolved: each status matches the locator that round 2 recorded, the longest first, and its
+  // explanation (`Prior status: open.`) is not read. Round 3 marks `src/cache.ts` resolved and `` `src/cache.ts` ``
+  // open; they share a key, so the status proves neither fix and neither is drawn. A state needs its whole field:
+  // `Steps s21: fixed wording: open - ...` names no finding, and `Goal: fixed assumptions: rejected - ...` names the
+  // longer locator with `rejected`, which proves no fix, so neither `Steps s21` nor `Goal` is drawn. Round 3 marks the
+  // two findings recorded at `Steps s22` open; both stay repeats, so the new `Steps s23` with the class of the second
+  // one is a repeat too and is not drawn after round 4 marks it fixed. A code review that holds or quotes a rated plan
+  // line gets no finding from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -415,6 +421,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - Steps s20 (./src/p.ts#L9) - parenthesized alias - fix it.',
       '- [LOW] goal_fit - ./src/_:9 - underscore folder - fix it.',
       '- [LOW] goal_fit - Research . D4 - lone period - fix it.',
+      '- [LOW] goal_fit - `./src/p1.ts#L9.` - quoted period - fix it.',
+      '- [LOW] goal_fit - `src/a.ts:4, ./src/p2.ts#L9` - span list - fix it.',
+      '- [LOW] goal_fit - (./src/p3.ts#L9.) - parenthesized period - fix it.',
+      '- [LOW] goal_fit - ./src/_ - underscore path - fix it.',
+      '- [LOW] goal_fit - `./src/q.ts#L9 ./src/r.ts#L7` - two-path span - fix it.',
     ),
     review(
       213,
@@ -452,7 +463,13 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] `A - B.ts:9` - quoted alias - fix it.',
       '- [goal_fit] Steps s20 (src/p.ts:9) - parenthesized alias - fix it.',
       '- [goal_fit] src/_:9 - underscore folder - fix it.',
+      '- Round-2 finding on Steps s6: fixed - a status-shaped bullet between old-format rounds proves nothing.',
       '- [goal_fit] Research D4 - lone period - fix it.',
+      '- [goal_fit] `src/p1.ts:9` - quoted period - fix it.',
+      '- [goal_fit] `src/a.ts:4, src/p2.ts:9` - span list - fix it.',
+      '- [goal_fit] (src/p3.ts:9) - parenthesized period - fix it.',
+      '- [goal_fit] src/_ - underscore path - fix it.',
+      '- [goal_fit] `src/q.ts:9 src/r.ts:7` - two-path span - fix it.',
     ),
     review(
       214,
@@ -493,7 +510,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '- [LOW] goal_fit - Research: open questions - QUESTIONS - fix it.',
         '- [LOW] goal_fit - Research - PLAIN - fix it.',
         '- [LOW] goal_fit - src/cache.ts - CACHE - fix it.',
-        '- [LOW] goal_fit - src/cache_.ts - CACHE_ - fix it.',
+        '- [LOW] goal_fit - `src/cache.ts` - CACHE_ - fix it.',
         '- [LOW] goal_fit - Steps s21 - WORDING - fix it.',
         '- [LOW] goal_fit - Goal - GOAL - fix it.',
         '- [LOW] goal_fit - Goal: fixed assumptions - ASSUMPTIONS - fix it.',
@@ -509,11 +526,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '### Plan review round 3',
         'Previous findings:',
         '- Round-2 finding on src/a.ts:9: open - still there.',
-        '- Round-2 finding on Research, `mode: open`: fixed - done.',
+        '- Round-2 finding on Research, `mode: open`: fixed  - done, with two spaces before the dash.',
         '- Round-2 finding on Research: open questions: resolved - done.',
         '- Round-2 finding on Research: resolved - Prior status: open.',
         '- Round-2 finding on src/cache.ts: resolved - done.',
-        '- Round-2 finding on src/cache_.ts: open - still there.',
+        '- Round-2 finding on `src/cache.ts`: open - still there.',
         '- Round-2 finding on Steps s21: fixed wording: open - still open.',
         '- Round-2 finding on Goal: fixed assumptions: rejected - not repeated.',
         '- Round-2 finding on Steps s22: open - still there.',
@@ -596,6 +613,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', 'Steps s20 (./src/p.ts#L9)'],
           [2, 'goal_fit', './src/_:9'],
           [2, 'goal_fit', 'Research . D4'],
+          [2, 'goal_fit', '`./src/p1.ts#L9.`'],
+          [2, 'goal_fit', '`src/a.ts:4, ./src/p2.ts#L9`'],
+          [2, 'goal_fit', '(./src/p3.ts#L9.)'],
+          [2, 'goal_fit', './src/_'],
+          [2, 'goal_fit', '`./src/q.ts#L9 ./src/r.ts#L7`'],
         ],
       ],
       [
@@ -608,7 +630,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', 'Steps s9'],
           [3, 'goal_fit', 'Steps s11'],
           [3, 'goal_fit', 'Steps s16'],
+          [3, 'goal_fit', '`src/**/a.ts`'],
           [3, 'goal_fit', '`p`'],
+          [3, 'goal_fit', '`src/A` `B.ts`'],
         ],
       ],
       [
@@ -1385,9 +1409,10 @@ test('escape outcomes refuse a case of another kind, round, or cycle, a case wit
 });
 // `draw --commit` checks the blobs of the running escapes.mjs, locator.mjs, and outcomes.mjs against the commit, in the
 // repository of the current folder, so the scripts can also run from a `git archive` of that commit (acceptance A4).
+// The repository folder name ends in a space, which the root path keeps.
 test('escape draw takes a --commit only when the running draw code is the code of that commit', () => {
   const root = scratch();
-  const repo = path.join(root, 'repo');
+  const repo = path.join(root, 'repo ');
   const scriptsPath = '.agents/skills/review-benchmark/scripts';
   const source = path.join(REPO_ROOT, scriptsPath);
   fs.mkdirSync(path.join(repo, scriptsPath), { recursive: true });
