@@ -106,7 +106,7 @@ Nx: the full-run triggers and dependency edges in `nx.json`, for a pnpm workspac
 }
 ```
 
-The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and takes the full step. A base that moved after the event also does: a mismatch costs a full run, never a skipped suite. Only the gitlink step continues on error, into the full branch. The version step runs only on the affected path and fails the job there on an ineligible selector: keep the unfiltered gate for that selector. A failed scan selects the full step without the version check; the full step still needs a configuration that the installed tool can read, and fails the gate when it cannot run. Keep the [Mode scan](#mode-scan) script in the repository, so that the ready review covers it:
+The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and takes the full step: a mismatch costs a full run, never a skipped suite. The checks compare the checkout with the event values, so they do not find a base that moved after the event. Only the gitlink step continues on error, into the full branch. The version step runs only on the affected path and fails the job there on an ineligible selector: keep the unfiltered gate for that selector. A failed scan selects the full step without the version check; the full step still needs a configuration that the installed tool can read, and fails the gate when it cannot run. Keep the [Mode scan](#mode-scan) script in the repository, so that the ready review covers it:
 
 ```yaml
   test:
@@ -253,7 +253,7 @@ test "$n" = 0
 Affected selection needs explicit project boundaries. Without them, split the repository first:
 
 - Make each area a workspace package (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) with its own `package.json`, tests, and test task.
-- Name each dependency between areas in the depending `package.json` (`"workspace:*"`), so the graph has the edge. An import without an edge stays outside the selection: the canaries of a shared dependency find a missing edge that they plant, and an unfiltered full run catches a failure in a suite that the selector missed when it runs on a tree that still has that failure.
+- Name each dependency between areas in the depending `package.json` (`"workspace:*"` with pnpm; with npm, the version range of the package, because npm rejects the `workspace:` protocol), so the graph has the edge. An import without an edge stays outside the selection: the canaries of a shared dependency find a missing edge that they plant, and an unfiltered full run catches a failure in a suite that the selector missed when it runs on a tree that still has that failure.
 - Keep each shared config in one root file that the tool lists as a global input.
 - Move one area at a time, and prove each move with check 2 of the [proof checklist](tests.md#proof-checklist), the passed, skipped, and todo counts of the unfiltered full suite, on the commit before the move and on the commit of the move.
 
