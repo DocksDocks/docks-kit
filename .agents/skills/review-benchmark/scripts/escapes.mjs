@@ -17,8 +17,8 @@ const REVIEW = /^#{1,6}\s+(code|plan) review\b(.*)$/i;
 const FINDING =
   /^-\s+(?:\[(critical|high|medium|low|goal_fit|research_gap|security_risk)\]\s*|(goal_fit|research_gap|security_risk)\s*[-:]\s*)(.+)$/i;
 // A copy of `PLAN_KIND`, `RATED_PLAN_FINDING`, `BEFORE_RATING`, `KIND_SPAN`, `AFTER_KIND`, `PLAN_KINDS`, and
-// `ratedPlanFinding` of cli/src/plan/reviews.ts, the source: the provenance check of the draw covers only escapes.mjs
-// and outcomes.mjs (`DRAW_CODE`), so the draw code imports nothing else. A rated plan finding,
+// `ratedPlanFinding` of cli/src/plan/reviews.ts, the source: the provenance check of the draw covers only the files of
+// `DRAW_CODE`, so the draw code imports nothing else. A rated plan finding,
 // `- [SEVERITY] <kind> - <rest>`: the severity and the kind read through `*`, `_`, backticks, and quote and list
 // markers in any nesting order; a kind is a whole token; `rest` is the raw text after the prefix.
 const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
@@ -61,7 +61,7 @@ function ratedPlanFinding(rawLine) {
     rest: rawLine.slice(kindEnd + after.length),
   };
 }
-const PREVIOUS = /^-\s+Round-(\d+)\s+.*?finding on\s+(.+?):\s*(open|fixed|resolved)\b/i;
+const PREVIOUS = /^-\s+Round-(\d+)\s+.*?finding on\s+/i;
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const time = (value) => Date.parse(value);
 const before = (value, cutoff) => Number.isFinite(time(value)) && time(value) < time(cutoff);
@@ -80,23 +80,45 @@ function splitLocator(text) {
   return first ? [text.slice(0, first.index).trim(), text.slice(first.index + first.length)] : [text.trim(), ''];
 }
 
-// A locator keeps its text exactly, edges, escaped marks, and code-span boundaries included, with two exceptions for
-// each comma-separated item outside code spans: emphasis that wraps the whole item goes (`unwrapEmphasis`), and so do
-// the backticks of a code span that is the whole item when the path grammar of locator.mjs reads it as one path with
-// its range (`quotedPath`). So `**Research**, D4` equals `Research, D4`, and `` `src/a.ts:9` `` equals `src/a.ts:9`, as
-// do the quoted and plain forms of `.github/ci.yml:9` and `c/d.md#L4-L9`; `*D4\*` and `D4\`, `` `A ` `` and `` `A` ``,
-// `` `src/A B.ts` `` and `` `src/A` `B.ts` ``, or `src/*/a.ts` and `src/**/a.ts` stay distinct.
+// A Previous findings line, `- Round-<k> finding on <locator>: <state>`, as its round, its raw locator, and its state,
+// or undefined. The `: <state>` delimiter is the first one outside the code spans of the locator, so the locator
+// ``Research, `mode: open` `` stays whole.
+function previousStatus(line) {
+  const head = PREVIOUS.exec(line);
+  if (!head) return undefined;
+  const rest = line.slice(head[0].length);
+  const spans = codeSpans(rest);
+  let span = 0;
+  for (const match of rest.matchAll(/:\s*(open|fixed|resolved)\b/gi)) {
+    while (span < spans.length && spans[span].end <= match.index) span += 1;
+    if (match.index === 0 || (span < spans.length && spans[span].start <= match.index)) continue;
+    return { round: Number(head[1]), locator: rest.slice(0, match.index), state: match[1].toLowerCase() };
+  }
+  return undefined;
+}
+
+// A locator keeps its text exactly, edges, escaped marks, separators, and code-span boundaries included, with two
+// exceptions for each item (`locatorItems`, the items that scoring reads): emphasis whose opener and closer pair with
+// each other around the whole item goes (`unwrapEmphasis`), and so do the backticks of a code span that is the whole
+// item when its text reads, also unquoted, as one path with its range (`quotedPath`). So `**Research**, D4` equals
+// `Research, D4`, and `` `src/a.ts:9` `` equals `src/a.ts:9`, as do the quoted and plain forms of `.github/ci.yml:9`
+// and, after a semicolon, `c/d.md#L4-L9`; `*D4\*` and `D4\`, `*D4* and *D5*` and `D4* and *D5`, `` `A ` `` and
+// `` `A` ``, `` `src/a.ts src/b.ts` `` and `src/a.ts src/b.ts`, `` `src/A B.ts` `` and `` `src/A` `B.ts` ``, or
+// `src/*/a.ts` and `src/**/a.ts` stay distinct.
 function locatorKey(text) {
-  return locatorItems(text, ',')
-    .map(([start, end]) => {
-      const item = text.slice(start, end);
-      const core = item.trim();
-      if (core === '') return item;
-      const lead = item.length - item.trimStart().length;
-      const unwrapped = unwrapEmphasis(core);
-      return item.slice(0, lead) + (quotedPath(unwrapped) ?? unwrapped) + item.slice(lead + core.length);
-    })
-    .join(',');
+  let key = '';
+  let last = 0;
+  for (const [start, end] of locatorItems(text)) {
+    const item = text.slice(start, end);
+    const core = item.trim();
+    const lead = item.length - item.trimStart().length;
+    const unwrapped = unwrapEmphasis(core);
+    const itemKey =
+      core === '' ? item : item.slice(0, lead) + (quotedPath(unwrapped) ?? unwrapped) + item.slice(lead + core.length);
+    key += text.slice(last, start) + itemKey;
+    last = end;
+  }
+  return key;
 }
 
 const prose = (text) =>
@@ -234,13 +256,9 @@ function reviewRounds(comments, cutoff) {
       }
       if (!block) continue;
       if (/^(?:#{1,6}\s+)?Previous findings\s*:?\s*$/i.test(line.trim())) block.modern = true;
-      const previous = line.match(PREVIOUS);
+      const previous = previousStatus(line);
       if (previous) {
-        block.previous.push({
-          round: Number(previous[1]),
-          locator: locatorKey(previous[2]),
-          state: previous[3].toLowerCase(),
-        });
+        block.previous.push({ ...previous, locator: locatorKey(previous.locator) });
         continue;
       }
       // A rated plan finding is a finding of a plan review only. There it gives its kind and its locator through the
@@ -770,29 +788,31 @@ function headCommit(cwd = process.cwd()) {
   return commit;
 }
 
-// Tells whether the running draw code is the draw code of `commit` in the repository of the current folder: the blob
-// of each running file (with the filters of its repository path) equals the blob of that path at `commit`. The files
-// can run from a checkout or from a `git archive` of the commit.
-function drawCodeMatches(commit) {
-  return DRAW_CODE.every((name) => {
+// The first file of the running draw code that is not the draw code of `commit` in the repository of the current folder,
+// or undefined when each running file (with the filters of its repository path) has the blob of that path at `commit`.
+// The files can run from a checkout or from a `git archive` of the commit.
+function drawCodeMismatch(commit) {
+  return DRAW_CODE.find((name) => {
     const repositoryPath = `${REPOSITORY_SCRIPTS}/${name}`;
     const committed = git(['rev-parse', '--verify', '--quiet', `${commit}:${repositoryPath}`]);
     const running = git(['hash-object', `--path=${repositoryPath}`, path.join(SCRIPT_DIR, name)]);
-    return committed !== null && running !== null && committed === running;
+    return committed === null || running === null || committed !== running;
   });
 }
 
-// The draw commit of the frozen part. A given `--commit` must hold the running draw code, else the draw refuses. Without
-// it, the draw takes the commit of the current checkout, marked `-dirty` when the running code differs from it.
+// The draw commit of the frozen part. A given `--commit` must hold the running draw code, else the draw refuses and
+// names the file that differs. Without it, the draw takes the commit of the current checkout, marked `-dirty` when the
+// running code differs from it.
 function drawCommitOf(given) {
   if (given === undefined) {
     const head = headCommit();
-    return drawCodeMatches(head) ? head : `${head}-dirty`;
+    return drawCodeMismatch(head) === undefined ? head : `${head}-dirty`;
   }
   if (!/^[0-9a-f]{40}$/.test(given)) throw new Error('draw needs the commit of its script');
-  if (!drawCodeMatches(given)) {
+  const differing = drawCodeMismatch(given);
+  if (differing !== undefined) {
     throw new Error(
-      `the running escapes.mjs or outcomes.mjs differs from ${REPOSITORY_SCRIPTS} at ${given}; run the scripts of that commit`,
+      `the running ${differing} differs from ${REPOSITORY_SCRIPTS} at ${given}; run the scripts of that commit`,
     );
   }
   return given;

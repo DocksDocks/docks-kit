@@ -68,14 +68,14 @@ export function fieldSeparators(text) {
   return separators;
 }
 
-// The [start, end) ranges of the items of a locator, split at each character of `separators` that stands outside the
-// code spans `spans` of `text`.
-export function locatorItems(text, separators, spans = codeSpans(text)) {
+// The [start, end) ranges of the items of a locator: the text between the commas and semicolons that stand outside the
+// code spans `spans` of `text`. The draw keys and the scored files of a locator read the same items.
+export function locatorItems(text, spans = codeSpans(text)) {
   const items = [];
   let start = 0;
   let span = 0;
   for (let i = 0; i < text.length; i += 1) {
-    if (!separators.includes(text[i])) continue;
+    if (text[i] !== ',' && text[i] !== ';') continue;
     while (span < spans.length && spans[span].end <= i) span += 1;
     if (span < spans.length && spans[span].start <= i) continue;
     items.push([start, i]);
@@ -85,13 +85,28 @@ export function locatorItems(text, separators, spans = codeSpans(text)) {
   return items;
 }
 
-// `text` without a `**`, `*`, or `_` pair that wraps all of it as emphasis: the opening mark has no white space after
-// it, and the closing mark has no white space and no escaping backslash before it, so `*D4\*` stays as it is.
+// `text` without a `**`, `*`, or `_` pair that wraps all of it as one emphasis: the opening mark has no white space after
+// it, the closing mark has no white space and no escaping backslash before it, and no unescaped mark of the same
+// character outside code spans stands between them, so the opener pairs with the closer. `*D4\*` and `*D4* and *D5*`
+// stay as they are; `**`src/*/a.ts`**` gives its code span.
 export function unwrapEmphasis(text) {
   const match = /^(\*\*|\*|_)(?=\S)([\s\S]*\S)\1$/.exec(text);
   if (!match) return text;
-  const slashes = match[2].length - match[2].replace(/\\+$/, '').length;
-  return slashes % 2 === 0 ? match[2] : text;
+  const [, marks, inner] = match;
+  const spans = codeSpans(inner);
+  let span = 0;
+  let slashes = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (span < spans.length && spans[span].start === i) {
+      i = spans[span].end - 1;
+      span += 1;
+      slashes = 0;
+      continue;
+    }
+    if (inner[i] === marks[0] && slashes % 2 === 0) return text;
+    slashes = inner[i] === '\\' ? slashes + 1 : 0;
+  }
+  return slashes % 2 === 0 ? inner : text;
 }
 
 // `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
@@ -124,11 +139,16 @@ export function pathLocation(token, quoted = false) {
   return { file, start: startLine, end: end === undefined ? startLine : Number(end) };
 }
 
-// The text of the code span that is all of `item`, when the path grammar reads it as one path with its range and it has
-// no white space at its edges; otherwise undefined.
-export function quotedPath(item) {
+// The text of the code span that is all of `item`, or undefined.
+export function wholeSpan(item) {
   const spans = codeSpans(item);
-  if (spans.length !== 1 || spans[0].start !== 0 || spans[0].end !== item.length) return undefined;
-  const { text } = spans[0];
-  return text === text.trim() && pathLocation(text, true) ? text : undefined;
+  return spans.length === 1 && spans[0].start === 0 && spans[0].end === item.length ? spans[0].text : undefined;
+}
+
+// The text of the code span that is all of `item` when it reads, also without its backticks, as one path with its
+// range: the unquoted grammar takes no white space, so `src/a.ts:9` matches its quoted form, while `src/a.ts src/b.ts`,
+// several paths unquoted, and a padded span keep their backticks. Otherwise undefined.
+export function quotedPath(item) {
+  const text = wholeSpan(item);
+  return text !== undefined && pathLocation(text) ? text : undefined;
 }

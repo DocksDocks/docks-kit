@@ -159,29 +159,66 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('**`src/A - B.ts:9`**'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
   assert.deepEqual(parseLocator('`.agents/skills/AGENTS.md:9`'), [{ file: '.agents/skills/AGENTS.md', start: 9, end: 9 }]);
   assert.deepEqual(parseLocator('`src/cache.mjs#L7`'), [{ file: 'src/cache.mjs', start: 7, end: 7 }]);
+  // Scoring reads a padded quoted path without its padding.
+  assert.deepEqual(parseLocator('` src/A - B.ts:9 `'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
   // Continuation text is read word by word, the prose and each code span apart.
   assert.deepEqual(parseLocator('`cat src/b.ts`', false), [{ file: 'src/b.ts', start: null, end: null }]);
   assert.deepEqual(parseLocator('See `src/b.ts`!', false), [{ file: 'src/b.ts', start: null, end: null }]);
 });
-test('the code-pair filter reads the path of a command span or a quoted path in a continuation line', () => {
-  const findings = score.parseFindings(
+test('the findings and pairs commands pair the path of a continuation command span or quoted path, and no other file', () => {
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const cases = path.join(root, 'cases');
+  const id = 'code-9';
+  put(ws, `${id}/case.json`, { id, kind: 'code', split: 'dev' });
+  put(ws, `${id}/C3/run-1/prompts/correctness.txt`, 'agent: review-bench-candidate-code\n\nReview.\n');
+  put(
+    ws,
+    `${id}/C3/run-1/blocks/correctness.md`,
     [
+      '### Code review round 1, lens correctness',
+      '',
+      'Code-review: fixes-required',
+      '',
       '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
       '  `cat src/b.ts`',
       '- [HIGH] Bug - src/a.ts:2 - The flag stays set - clear it.',
       '  See `src/b.ts`!',
+      '',
     ].join('\n'),
-    'code',
   );
-  assert.equal(findings.length, 2);
-  for (const finding of findings) {
-    assert.deepEqual(
-      finding.files.map((file) => file.file),
+  const known = (key, locator) => ({
+    id: key,
+    locator,
+    category: 'code',
+    source: 'seeded',
+    summary: `The seed breaks ${locator}.`,
+    fix: `${id}.${key}.fix.patch`,
+  });
+  put(cases, `dev/${id}.json`, {
+    id,
+    kind: 'code',
+    split: 'dev',
+    known: [known('K1', 'src/b.ts:4'), known('K2', 'src/c.ts:4')],
+  });
+  const scoreCli = (...args) =>
+    spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
+  const findings = scoreCli('findings', ws);
+  assert.equal(findings.status, 0, findings.stderr);
+  assert.deepEqual(
+    readJson(path.join(ws, 'findings.json')).findings.map((finding) => finding.files.map((file) => file.file)),
+    [
       ['src/a.ts', 'src/b.ts'],
-    );
-    assert.equal(score.pairWanted('code', finding, { locator: 'src/b.ts:4' }), true);
-    assert.equal(score.pairWanted('code', finding, { locator: 'src/c.ts:4' }), false);
-  }
+      ['src/a.ts', 'src/b.ts'],
+    ],
+  );
+  const pairs = scoreCli('pairs', ws, '--cases', cases);
+  assert.equal(pairs.status, 0, pairs.stderr);
+  const [run] = readJson(path.join(ws, 'pairs.json')).cases[0].runs;
+  assert.deepEqual(run.pairs, [
+    { finding: blindId(`${id}/C3/run-1/correctness#1`), known: 'K1' },
+    { finding: blindId(`${id}/C3/run-1/correctness#2`), known: 'K1' },
+  ]);
 });
 test('focus diffs classify test, prose, configuration, and production paths', () => {
   assert.deepEqual(focusesForPath('scripts/tests/unit/sync.test.mjs'), ['spec-and-tests']);

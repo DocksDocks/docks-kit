@@ -41,8 +41,8 @@ import {
   locatorItems,
   normalizeFile,
   pathLocation,
-  quotedPath,
   unwrapEmphasis,
+  wholeSpan,
 } from './locator.mjs';
 
 const USAGE =
@@ -364,10 +364,10 @@ export function caseFamily(kind) {
 const wordFile = (raw) => pathLocation(raw.replace(/^[`'"<*]+/, '').replace(/[`'".:>*!?]+$/, ''));
 
 // Every file of a locator with its line range; a locator without a file, such as a plan section, gives none. In an
-// explicit locator field (`field`), an item, the text between commas and semicolons outside code spans, that is one code
-// span, also inside emphasis, and that the path grammar of locator.mjs reads as one path is one file, also when the
-// path holds spaces. Other text, and all of a continuation line, is read word by word, the prose and the text of each
-// code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives `src/b.ts`.
+// explicit locator field (`field`), an item (`locatorItems`) that is one code span, also inside emphasis, whose text
+// without its padding the path grammar of locator.mjs reads as one path is one file, also when the path holds spaces.
+// Other text, and all of a continuation line, is read word by word, the prose and the text of each code span apart:
+// `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives `src/b.ts`.
 export function parseLocator(locator, field = true) {
   const text = String(locator ?? '');
   const files = new Map();
@@ -388,11 +388,11 @@ export function parseLocator(locator, field = true) {
   };
   if (!field) read(0, text.length);
   else {
-    for (const [start, end] of locatorItems(text, ',;', spans)) {
-      const quoted = quotedPath(unwrapEmphasis(text.slice(start, end).trim()));
-      if (quoted === undefined) read(start, end);
+    for (const [start, end] of locatorItems(text, spans)) {
+      const found = pathLocation(wholeSpan(unwrapEmphasis(text.slice(start, end).trim()))?.trim(), true);
+      if (found === undefined) read(start, end);
       else {
-        add(pathLocation(quoted, true));
+        add(found);
         while (span < spans.length && spans[span].end <= end) span += 1;
       }
     }

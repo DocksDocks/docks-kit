@@ -352,9 +352,13 @@ test('escape draw command reads a marked rated plan finding as its first report 
   // spans `src/A` `B.ts` where round 2 reported one span `src/A B.ts`, so both are new; `Research, D4` repeats
   // `**Research**, D4`, because only a mark pair that wraps a whole locator item goes. Round 3 also reports `D4\`
   // where round 2 reported `*D4\*`, whose closing mark is escaped, so it is new; the plain `.github/ci.yml:9` and
-  // `src/cache.mjs#L7` repeat their quoted forms, which the path grammar reads as one path. In the second cycle, round 3
-  // marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that status does not name, and round
-  // 4 confirms its fix. A code review that holds or quotes a rated plan line gets no finding from it.
+  // `src/cache.mjs#L7` repeat their quoted forms, which the path grammar reads as one path, and so does the plain
+  // `c/d.md#L4-L9` after a semicolon. Round 3 reports `D4* and *D5` where round 2 reported two emphasis spans
+  // `*D4* and *D5*`, and the quoted `src/m.ts src/n.ts` where round 2 reported those two paths unquoted: each is new.
+  // In the second cycle, round 3 marks the finding at `src/a.ts:9` open and reports one at `src/a.ts:90`, which that
+  // status does not name, and round 4 confirms its fix; round 3 also marks the finding at ``Research, `mode: open` ``
+  // fixed, with the state after the code span. A code review that holds or quotes a rated plan line gets no finding
+  // from it.
   fixture.comments[20] = [
     ...fixture.comments[20]
       .filter((comment) => !comment.body.startsWith('### Plan review'))
@@ -395,6 +399,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - *D4\\* - escaped mark - fix it.',
       '- [LOW] goal_fit - `.github/ci.yml:9` - dot path - fix it.',
       '- [LOW] goal_fit - `src/cache.mjs#L7` - line anchor - fix it.',
+      '- [LOW] goal_fit - Steps s19; `c/d.md#L4-L9` - semicolon path - fix it.',
+      '- [LOW] goal_fit - *D4* and *D5* - two spans - fix it.',
+      '- [LOW] goal_fit - src/m.ts src/n.ts - two paths - fix it.',
     ),
     review(
       213,
@@ -423,6 +430,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [goal_fit] D4\\ - escaped mark - fix it.',
       '- [goal_fit] .github/ci.yml:9 - dot path - fix it.',
       '- [goal_fit] src/cache.mjs#L7 - line anchor - fix it.',
+      '- [goal_fit] Steps s19; c/d.md#L4-L9 - semicolon path - fix it.',
+      '- [goal_fit] D4* and *D5 - two spans - fix it.',
+      '- [goal_fit] `src/m.ts src/n.ts` - two paths - fix it.',
     ),
     review(
       214,
@@ -456,7 +466,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
       id: 217,
       createdAt: '2026-01-07T00:00:00Z',
       url: 'https://example.test/comments/217',
-      body: '### Plan review round 2\n- [LOW] goal_fit - src/a.ts:9 - NINE - fix it.',
+      body: [
+        '### Plan review round 2',
+        '- [LOW] goal_fit - src/a.ts:9 - NINE - fix it.',
+        '- [LOW] goal_fit - Research, `mode: open` - MODE - fix it.',
+      ].join('\n'),
     },
     {
       id: 218,
@@ -466,6 +480,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
         '### Plan review round 3',
         'Previous findings:',
         '- Round-2 finding on src/a.ts:9: open - still there.',
+        '- Round-2 finding on Research, `mode: open`: fixed - done.',
         '- [LOW] goal_fit - src/a.ts:90 - NINETY - fix it.',
       ].join('\n'),
     },
@@ -533,6 +548,9 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', '*D4\\*'],
           [2, 'goal_fit', '`.github/ci.yml:9`'],
           [2, 'goal_fit', '`src/cache.mjs#L7`'],
+          [2, 'goal_fit', 'Steps s19; `c/d.md#L4-L9`'],
+          [2, 'goal_fit', '*D4* and *D5*'],
+          [2, 'goal_fit', 'src/m.ts src/n.ts'],
         ],
       ],
       [
@@ -550,8 +568,11 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [3, 'goal_fit', '`A`'],
           [3, 'goal_fit', '`src/A` `B.ts`'],
           [3, 'goal_fit', 'D4\\'],
+          [3, 'goal_fit', 'D4* and *D5'],
+          [3, 'goal_fit', '`src/m.ts src/n.ts`'],
         ],
       ],
+      [1, [[2, 'goal_fit', 'Research, `mode: open`']]],
       [2, [[3, 'goal_fit', 'src/a.ts:90']]],
     ],
   );
@@ -1361,12 +1382,16 @@ test('escape draw takes a --commit only when the running draw code is the code o
   const extracted = draw(path.join(archive, scriptsPath, 'escapes.mjs'), commit);
   assert.equal(extracted.status, 0, extracted.stderr);
   assert.equal(extracted.stdout, matched.stdout);
-  // A running outcomes.mjs that differs from the commit is refused, and so is an unknown commit.
-  fs.appendFileSync(path.join(repo, scriptsPath, 'outcomes.mjs'), '// changed\n');
-  for (const given of [commit, 'f'.repeat(40)]) {
+  // A running locator.mjs, the only changed file, that differs from the commit is refused with its name, and an unknown
+  // commit is refused at the first file of the draw code.
+  fs.appendFileSync(path.join(repo, scriptsPath, 'locator.mjs'), '// changed\n');
+  for (const [given, name] of [
+    [commit, 'locator.mjs'],
+    ['f'.repeat(40), 'escapes.mjs'],
+  ]) {
     const refused = draw(checkout, given);
     assert.equal(refused.status, 1);
-    assert.match(refused.stderr, new RegExp(`differs from ${scriptsPath} at ${given}`));
+    assert.ok(refused.stderr.includes(`the running ${name} differs from ${scriptsPath} at ${given};`), refused.stderr);
     assert.equal(refused.stdout, '');
   }
   // Without --commit, the draw takes the commit of the checkout and marks the changed code.
