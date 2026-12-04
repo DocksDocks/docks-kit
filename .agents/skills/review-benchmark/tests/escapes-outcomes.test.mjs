@@ -1338,6 +1338,22 @@ test('escape draw keys a code finding as scoring reads it, through marks, bullet
   // Round 4 no longer reports them: round 1 missed all of them.
   assert.deepEqual(units(review(4, 4, 'None.')), [[1, [2, 2, 2, 2, 2, 2]]]);
 });
+// A bare severity bullet is no finding, for the draw as for scoring, so its absence in a later old-format round
+// confirms no fix.
+test('escape draw reads no finding from a severity bullet without text', () => {
+  const fixture = escapeFixture();
+  fixture.repository.issues = [];
+  fixture.comments[10] = [
+    { id: 1, createdAt: '2026-01-01T00:00:00Z', body: '### Code review round 1\n' },
+    { id: 2, createdAt: '2026-01-02T00:00:00Z', body: '### Code review round 2\n- [HIGH]\n- **[LOW]**   ' },
+    { id: 3, createdAt: '2026-01-03T00:00:00Z', body: '### Code review round 3\nNone.' },
+  ];
+  const units = escapes.buildDraw(fixture, 'test', DRAW_OPTIONS).record.frozen.units;
+  assert.deepEqual(
+    units.filter((unit) => unit.issue === 10),
+    [],
+  );
+});
 test('escape follow-ups check every landing pull request of a plan before the plan number', () => {
   const fixture = escapeFixture();
   const day = (n) => `2026-01-${String(n).padStart(2, '0')}T00:00:00Z`;

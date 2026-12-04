@@ -82,12 +82,13 @@ export function splitFields(text, separators) {
   return fields;
 }
 
-// A code finding line: a `-`, `*`, or `+` bullet, also indented, then the severity in brackets, also in bold. Scoring
+// A code finding line: a `-`, `*`, or `+` bullet, also indented, then the severity in brackets, also in bold, then
+// text with a character other than white space and `*`, so a bare `- [HIGH]` or `- **[LOW]**` is no finding. Scoring
 // and the draw recognize code findings only through this function; `rest` is the text after the severity.
 const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
 export function codeFindingLine(line) {
   const match = CODE_FINDING.exec(line);
-  return match ? { severity: match[1].toUpperCase(), rest: match[2] } : undefined;
+  return match && /[^\s*]/.test(match[2]) ? { severity: match[1].toUpperCase(), rest: match[2] } : undefined;
 }
 
 // The category, the locator, and the text of a code finding, `rest` being its line after the severity:
@@ -199,23 +200,24 @@ function foldWord(raw) {
   return trimEdges(raw.replace(/[`*_]+/g, ''), ...PROSE_EDGES);
 }
 
-// `text` without one balanced pair of parentheses or square brackets around all of it, outside code spans, such as the
-// wrapper of `` (`src/A - B.ts:9`, `src/C - D.ts:10`) ``; `(a) and (b)` keeps its parentheses.
+// `text` without one balanced pair of parentheses or square brackets around all of it, outside code spans, also inside
+// emphasis that wraps the pair, such as `` (`src/A - B.ts:9`, `src/C - D.ts:10`) `` or the same list in bold. Without
+// such a pair, `text` stays as it is, its emphasis included; `(a) and (b)` keeps its parentheses.
 function unwrapList(text) {
-  const trimmed = text.trim();
-  const open = trimmed[0];
+  const marked = unwrapMarks(text.trim());
+  const open = marked[0];
   const close = open === '(' ? ')' : open === '[' ? ']' : '';
-  if (!close || trimmed.length < 2 || trimmed.at(-1) !== close) return text;
-  const spans = codeSpans(trimmed);
+  if (!close || marked.length < 2 || marked.at(-1) !== close) return text;
+  const spans = codeSpans(marked);
   let depth = 0;
   let span = 0;
-  for (let i = 0; i < trimmed.length; i += 1) {
+  for (let i = 0; i < marked.length; i += 1) {
     while (span < spans.length && spans[span].end <= i) span += 1;
     if (span < spans.length && spans[span].start <= i) continue;
-    if (trimmed[i] === open) depth += 1;
-    else if (trimmed[i] === close && (depth -= 1) === 0 && i < trimmed.length - 1) return text;
+    if (marked[i] === open) depth += 1;
+    else if (marked[i] === close && (depth -= 1) === 0 && i < marked.length - 1) return text;
   }
-  return depth === 0 ? trimmed.slice(1, -1) : text;
+  return depth === 0 ? marked.slice(1, -1) : text;
 }
 
 // What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded

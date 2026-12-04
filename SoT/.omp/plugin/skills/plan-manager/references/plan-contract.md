@@ -51,9 +51,10 @@ its own review, linked branch, and `Closes #<c>` landing pull request. Start the
 the parent's plan pass, and move the parent to ongoing then. Set each parent row
 in-flight when its child starts, done when the child is finished, and
 `skipped`, with the reason in the record, when the child is retired or a
-duplicate. Then archive the parent (Archive). Before the first of these parent
-writes in a run, on any child path (start, retirement, or landing), run the
-filing check of Follow-up issues on the parent; when it stops, stop.
+duplicate. Then archive the parent (Archive). Before the first parent write in
+a run on any child path (a split, whose `new --parent` links a sibling and
+appends its row, a start, a retirement, or a landing), run the filing check of
+Follow-up issues on the parent; when it stops, stop.
 
 Settle Mode with the user before implementation. A yolo invocation settles the
 path and the Mode; see Yolo runs. `plan-and-implement` authorizes the full
@@ -763,12 +764,20 @@ round, directly after Plan pass or Code pass decides that the pass files:
 1. Run the comment check, then post the pass response with the rating of each
    open finding and the line `Follow-up issue: pending`. `gh issue comment`
    prints its URL; `<c>` is the number after `#issuecomment-`.
-2. For a plan pass, take a fresh export right before the issue and check that
-   `git --no-replace-objects hash-object --no-filters <fresh file>` prints the
-   `<oid>` of the round's `Reviewed export:` line; when it does not, create
-   nothing and stop, and leave the pending response for the filing check,
-   which stops every later reader. Then run the comment check again, and
-   create the issue in the plan repository:
+2. Right before the issue, run one read that returns the acting login, the plan
+   body, and the assigned actors together, and keep its output:
+   ```sh
+   gh api graphql -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!) { viewer { login } repository(owner: $owner, name: $repo) { issue(number: $n) { body assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } } } }' > <read.json>
+   ```
+   From that file alone, check that
+   `jq -e '.data.viewer.login as $v | .data.repository.issue.assignedActors | .totalCount == 1 and [.nodes[].login] == [$v]' <read.json>`
+   prints `true`, and, for a plan pass, that after
+   `jq -j .data.repository.issue.body <read.json> > <fresh file>` (the bytes
+   that `export` writes), `git --no-replace-objects hash-object --no-filters <fresh file>`
+   prints the `<oid>` of the round's `Reviewed export:` line. When a check
+   fails, create nothing and stop, and leave the pending response for the
+   filing check, which stops every later reader. Otherwise, in the same tool
+   call, create the issue in the plan repository:
    `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
    where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
    body links the plan issue as `<owner>/<repo>#<n>` and lists each open
@@ -787,11 +796,13 @@ Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
 resume, an adoption, Startup of Ultra-yolo runs before its Goal write and
 grant post, the landing replay of a plan's dispositions, recovery after
-compaction, and every child path that writes on its parent: a child start
-(the parent row `in-flight`), a child retirement (the row `skipped`), and a
-child landing (the row done, a Verification Results line, or the parent
-archive). A child path runs the check on the parent before its first parent
-write, also when the run reached the parent only through the child. The
+compaction, and every child path that writes on its parent: a split (practices
+Split by area), whose `new --parent` links a sibling and appends its row, a
+child start (the parent row `in-flight`), a child retirement (the row
+`skipped`), and a child landing (the row done, a Verification Results line, or
+the parent archive). A child path runs the check on the parent before its
+first parent write, also when the run reached the parent only through the
+child. The
 check decides only from the records of one paginated read of the plan
 issue's assigned actors and timeline, with `-f` for the owner and the
 repository and `-F` for the issue number:
@@ -814,9 +825,13 @@ exists, when:
   established: a page whose `assignedActors` has a `totalCount` other than 1
   or no login, or pages that name different actors; the timeline holds an
   `AssignedEvent` or `UnassignedEvent` later than the first review round
-  comment of the plan, because then an earlier owner can have filed; the
+  comment of the plan (the first comment of any author that holds a review
+  round heading), or with the same `createdAt` unless the read lists the event
+  before that comment, because then an earlier owner can have filed; the
   timeline holds any `CommentDeletedEvent`, which does not name the deleted
-  comment; or a trusted comment was edited (its `lastEditedAt` is not `null`);
+  comment; or a comment of any author, a former assignee included, was edited
+  (its `lastEditedAt` is not `null`), because an edit can hide a review round
+  or a response;
 - a round of a phase from round 3 or later whose round comment reads as a
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round

@@ -28,18 +28,20 @@
   plan issue's assigned actors (users and bots), comments, with their bodies
   and edit state, its deletion events, and its assignment events in one read,
   and before its first write stops for the user when that read shows no sole
-  assigned actor, an assignment change after the first review round, an
-  owner's comment was edited, any comment was deleted, or that read fails or
-  is incomplete; when any round from round 3 that passes by its whole verdict
-  and holds findings has no manager response; or when a pass response that
-  files has neither its receipt nor its URL. That stop also covers a run that
-  stopped under docks-kit 0.33.15 or earlier, which created the issue before
-  its pass response. A child start, retirement, or landing runs the same check
-  on its parent before its first write there. The run never searches issues,
-  never reads another issue's text, and never edits or closes an issue.
-- A plan-review pass posts its pass response, and creates its follow-up
-  issue, only when a fresh export still has the blob ID of the reviewed
-  export.
+  assigned actor, an assignment change after the first review round or at the
+  same time, any comment edited by any author, any comment deleted, or that
+  read fails or is incomplete; when any round from round 3 that passes by its
+  whole verdict and holds findings has no manager response; or when a pass
+  response that files has neither its receipt nor its URL. That stop also
+  covers a run that stopped under docks-kit 0.33.15 or earlier, which created
+  the issue before its pass response. A child split, start, retirement, or
+  landing runs the same check on its parent before its first write there. The
+  run never searches issues, never reads another issue's text, and never edits
+  or closes an issue.
+- A pass creates its follow-up issue only after one read right before it
+  shows the acting login as the sole assigned actor and, for a plan-review
+  pass, a body with the blob ID of the reviewed export; a plan-review pass
+  also posts its pass response only for that blob ID.
 - The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.16 or
   later and stop before their first write when `docks-kit --version` is older.
 - A plan-only run reports its open findings with the follow-up issue URL, and

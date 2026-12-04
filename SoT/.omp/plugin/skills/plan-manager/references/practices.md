@@ -101,7 +101,9 @@ After a round without a pass from round 3, before the repairs of that round
 (item 4 of the contract's review loop) and before work starts, split only a
 child of an existing parent `<p>`, and only when every existing Depends cell of
 `<p>` stays correct after the scope moves, so no existing child depends on an
-area that moves. Create each sibling with `new --parent <p>`, under the
+area that moves. Before the first `new --parent <p>` and before any edit of a
+row of `<p>`, run the filing check of the contract's Follow-up issues on `<p>`;
+when it stops, stop. Create each sibling with `new --parent <p>`, under the
 contract's rules for a new child, its grant event included (Authority events),
 and append its row to `<p>`. The split changes the scope, so without a grant ask
 the user first (item 5 of the contract's review loop). Move the Goal outcomes,

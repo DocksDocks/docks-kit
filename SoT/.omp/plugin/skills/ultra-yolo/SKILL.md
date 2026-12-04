@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "0f0ff6136c74557a685a8266c2452e8e17de662e96bf12b34162e3d7dd31e958"
+  content_hash: "eb6b3ca116bd4dd1b6d5393b455fac5c223b750401874a07a0b4ee690e51750e"
 ---
 
 # Ultra-yolo
@@ -235,8 +235,9 @@ request names directly comes first, in request order, then the other ready
 children in Steps order. A child whose grant this run did not post is skipped
 and reported before you write anything on it, and so is a child that fails
 the Verified-grant check; never take a newer comment. Before the first write
-on a parent in any child path (start, retirement, or landing), run the filing
-check of the contract's Follow-up issues on the parent; when it stops, stop.
+on a parent in any child path (split, start, retirement, or landing), run the
+filing check of the contract's Follow-up issues on the parent; when it stops,
+stop.
 Archive the parent only when the contract's Archive conditions hold. Run named
 plans in the order that the request names them.
 
