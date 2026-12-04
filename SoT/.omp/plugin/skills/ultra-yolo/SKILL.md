@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "64e5abce597fca53e4376c0b419c9428bcecd874c0bbdc206e202eedcd4ac838"
+  content_hash: "8ff6a08be00d9efde989837abafb7624869483725e24368f1e4eca04464eee2e"
 ---
 
 # Ultra-yolo
@@ -134,12 +134,14 @@ with evidence against the finding itself, never because fixes failed.
 
 ## Grant events
 
-Take one export of the plan, and write on it only when that export holds no
+Take one export of the plan into a private copy with its sidecar, as the
+contract's Startup step 2 says, and write on it only when that copy holds no
 `Verified grant:` line: a line of another invocation, verified or pending,
 stops Startup for that plan before any write, with the message of the
 contract's Startup step 2. Publish the Goal edit and the pending record in
-one `edit` of that same export, as the contract's Startup step 3 says; when
-the helper refuses it as a stale export, stop. You know your own record only by the comment ID of your session
+one `edit --file <copy>`, as the contract's Startup step 3 says, and go on
+only after it succeeds; on a refusal, report the refusal as the helper
+printed it, and stop. You know your own record only by the comment ID of your session
 binding. Then, right before each post, a new child's
 post included, run `show <n>` and read its `authority:` line. Its
 `latest comment <id>` field gives the prior event `<id>`, and
@@ -170,8 +172,8 @@ only. Right after each post, run the Grant check: `show <n>` must read
 `grant: in force (ultra-yolo) by comment <id>` for that event, with that ID and
 the hash of the binding on its `authority:` line, and for a linked child also
 the parent's binding. Write the verified record as the contract's Startup
-step 8 says: only over your own pending line, in a new export whose record
-is still that line, after a new `show <n>` with the same whole comparison.
+step 8 says: only over your own pending line, in a new private copy whose
+record is still that line, after a new `show <n>` with the same whole comparison.
 Otherwise stop
 as the contract's Ended grant says. Before each later delegated write, run the
 contract's Verified-grant check.
@@ -193,11 +195,11 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
    rebuild from the template and the plan, the strict status-check rule, and
    its ruleset. Then read the pull request target again, and run the
-   contract's Verified-grant check as the last read, two `show <n> --body`
-   reads that print the same output: their body holds the verified record of
-   this run for the grant comment that Startup or Continuation verified for
-   this plan, and their metadata still read `in force (ultra-yolo)` by that
-   comment, with the hashes of the binding on the `authority:` line. When it
+   contract's Verified-grant check as the last read, one `show <n> --body`
+   that exits 0: its body holds the verified record of this run for the
+   grant comment that Startup or Continuation verified for this plan, and its
+   metadata still read `in force (ultra-yolo)` by that comment, with the
+   hashes of the binding on the `authority:` line. When it
    fails, stop as the contract's Ended grant says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its

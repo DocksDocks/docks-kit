@@ -461,6 +461,27 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
   return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
 }
 
+// What changed on plan `issue` since the read that `show` decided on: the body, the owners, or the latest trusted
+// authority event, as a second read of the issue gives them.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
+  issue: PlanIssue,
+  latest: AuthorityEvent | undefined,
+) {
+  const { issue: again } = yield* readSnapshot(issue.number, { comments: true });
+  const owners = (source: PlanIssue): string =>
+    source.assignees
+      .map((owner) => owner.login)
+      .sort()
+      .join(" ");
+  const now = authorityEvents(again).at(-1);
+  const changes: Array<string> = [];
+  if (again.body !== issue.body) changes.push("the body");
+  if (owners(again) !== owners(issue)) changes.push("the owners");
+  if (now?.id !== latest?.id || now?.body !== latest?.body)
+    changes.push("the latest trusted authority event");
+  return changes;
+});
+
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   if (!value || flags.length > 1 || flags.some((flag) => flag !== "--body"))
@@ -484,6 +505,13 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
     ),
   ].join("\n");
   if (flags.length) {
+    // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
+    // print only when its body, its owners, and its latest trusted authority event did not change in between.
+    const changes = yield* changesSinceRead(issue, latest);
+    if (changes.length)
+      return yield* refuse(
+        `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
+      );
     yield* printErrorLine(metadata);
     yield* writeOut(issue.body);
     return;

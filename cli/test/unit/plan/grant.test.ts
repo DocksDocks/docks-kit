@@ -727,6 +727,36 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(childShown.authority).toBe(
         `${latest(child, linked)} parent comment ${again} sha256 ${hashOf(plan, again)}`,
       );
+      // show --body reads the child again after its parent and comment reads and refuses a change in between: a
+      // removed record, then a revocation. Each change lands at the next read of the parent.
+      const bare = context.issue(child).body;
+      context.updateIssue(child, (entry) => {
+        entry.body = `${bare}- Verified grant: comment ${linked}, run start Wed, 02 Dec 2026 10:00:00 GMT\n`;
+      });
+      const showBody = () => context.run("show", String(child), "--body");
+      expectSuccess(showBody(), "show --body of an unchanged child");
+      const atParentRead = (fields: Record<string, unknown>): void =>
+        context.updateIssue(plan, (entry) => {
+          entry.pendingChanges = [
+            { afterReads: entry.graphqlReads ?? 0, otherIssues: { [String(child)]: fields } },
+          ];
+        });
+      atParentRead({ body: bare });
+      const removed = showBody();
+      expect(removed.status).toBe(1);
+      expect(removed.stderr).toContain(`plan #${child} changed while show read it (the body)`);
+      expect(removed.stdout).toBe("");
+      post(context, child, "Delegation revoked");
+      const comments = context.issue(child).comments ?? [];
+      context.updateIssue(child, (entry) => {
+        entry.comments = comments.slice(0, -1);
+      });
+      atParentRead({ comments });
+      const ended = showBody();
+      expect(ended.status).toBe(1);
+      expect(ended.stderr).toContain(
+        `plan #${child} changed while show read it (the latest trusted authority event)`,
+      );
       // A child event without `Parent event:` names no parent comment on the line.
       const direct = childWithGoal(context, plan, ULTRA_LINE);
       const directStart = post(context, direct, "The ultra-yolo run started.");

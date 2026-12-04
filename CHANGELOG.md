@@ -10,7 +10,8 @@
 - `docks-kit plan show`: the `authority:` line gives the SHA-256 of the
   plan's latest trusted authority event and, for an in-force linked grant, of
   the parent event that it names, so an ultra-yolo run compares them with the
-  bodies that it posted.
+  bodies that it posted. With `--body`, it reads the plan issue again after
+  the parent and exits 1 when the issue changed between the two reads.
 - Plan readers skip a Goal or table line whose leading spaces and tabs reach
   column 4, with a tab counted to the next multiple of 4. This rule is
   stricter than Markdown: it also skips such a line right after a paragraph

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "1bb7545570255e227776f7a000ba9fe064b911e7acb15284be86309bdb1ff608"
+  content_hash: "538679013a1547a069e97983af69c90554b8a0c22ce284edb0639175b5fb187e"
 ---
 
 # Plan Manager
@@ -167,9 +167,13 @@ git ls-files --others --exclude-standard -z |
 `git diff --no-index` exits 1 when the files differ, so that exit status is
 expected here. Write `$tip` as the base tip and `$head` as the reviewed head of
 the round's `Reviewed head:` line. The inputs hold only when
-`git status --porcelain --untracked-files=no` prints nothing, before the diff
-is built and again right before the round comment is posted, so the inputs
-are the bytes of `$head`; otherwise stop, and post no round comment. They
+`git status --porcelain` prints nothing, untracked files included, before the
+diff is built and again right before the round comment is posted, so the
+inputs are the bytes of `$head`; otherwise stop, and post no round comment.
+Right before the post, also build `git diff --binary "$base" "$head"` and each
+focus patch and delta patch again from the commits, with `"$head"` in place of
+the working tree, and compare each with the file that the reviewers got by
+`cmp`; any difference stops the round: post no round comment. They
 also hold only when `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
 from the default branch, commit, and build them again. Right before the
@@ -244,6 +248,10 @@ round gives its reviewer the delta diff instead of the full diff:
 git diff --binary "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
 git diff --binary <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
 ```
+
+The commit form of the comparison before the post is
+`git diff --binary "$base" "$head" -- <paths>` for a focus patch and
+`git diff --binary <previous-reviewed-head> "$head"` for the delta patch.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is

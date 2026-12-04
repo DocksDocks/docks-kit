@@ -470,9 +470,10 @@ The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:
 before the full diff is built, and again right before the round comment is
-posted, `git status --porcelain --untracked-files=no` must print nothing with
-`HEAD` at that commit; otherwise stop, build no input, and post no round
-comment. Name it in the round comment: put one
+posted, `git status --porcelain` must print nothing, untracked files included,
+with `HEAD` at that commit, and right before the post, the full, focus, and
+delta patches built again from the commits must equal the files that the
+reviewers got; otherwise stop, and post no round comment. Name it in the round comment: put one
 line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
 of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
@@ -684,7 +685,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, only these metadata lines go to stderr, with no advice, and the body of the same read goes to stdout |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, the helper reads the plan issue again after its parent and comment reads, and only when its body, its owners, and its latest trusted authority event did not change, it sends only these metadata lines to stderr, with no advice, and the body of the first read to stdout; otherwise it exits 1 with `plan #<n> changed while show read it (<what>)` and prints nothing on stdout |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -1984,19 +1985,26 @@ that the request names directly, parents first, it runs this sequence once:
 1. Apply the posting cases and the parent rule of Continuation, not its child
    selection. A plan that Continuation skips gets no Goal edit and no post.
 2. Confirm the plan target, as yolo adoption step 1 says. Then take one
-   export with `export <n>`. When that export holds any `Verified grant:`
+   export with `export <n>`, copy the export and its `.origin` sidecar into a
+   new private folder from `docks-kit scratch new`, and check that the
+   sidecar of the copy holds the SHA-256 of the copied file. A copy whose
+   sidecar does not match stops Startup for the plan before any write. When
+   the copy holds any `Verified grant:`
    line, verified or pending, Startup writes nothing on the plan and stops for
    it with
    `plan #<n> holds a grant record of another invocation; end that run, remove the record, and start again`.
-   Startup writes only on a plan with no such line, and only from that export.
-3. In that export, write the ultra-yolo line and the Mode line into Goal as
+   Startup writes only on a plan with no such line, and only from that copy.
+3. In that copy, write the ultra-yolo line and the Mode line into Goal as
    yolo adoption step 2 says, so that the line replaces any live delegation
    line, and add the line
    `Verified grant: pending, run start <the Run start: value>` to Verification
-   Results. Publish both with one `edit` of that export, never of a new
-   export: the helper refuses the edit when the live body differs from the
-   export (`stale export`), and then Startup writes nothing more and stops for
-   the plan with the message of step 2.
+   Results. Publish both with one `edit --file <copy>`, never of a new
+   export: the helper reads the sidecar next to the copy and refuses the edit
+   when the live body differs from it. Startup goes on only after that edit
+   succeeds. On a refusal, such as `stale export` or
+   `plan issue changed remotely; re-read and retry`, it writes nothing more,
+   reports the refusal as the helper printed it, and stops for the plan; it
+   names a record of another invocation only when a copy showed one.
 4. The pending line of step 3 is this run's record until step 8. A run knows
    its own verified record only by the comment ID of its session binding, and
    it never reuses the binding of another invocation.
@@ -2031,14 +2039,16 @@ that the request names directly, parents first, it runs this sequence once:
    comment <id>` for that event, and its `authority:` line names that ID and
    the hash of the binding, and for a linked child also the ID and the hash of
    the parent's binding.
-8. Take a new export. Only when its Verification Results hold exactly one
+8. Take a new export into a new private copy, checked as step 2 checks it.
+   Only when its Verification Results hold exactly one
    `Verified grant:` line, the pending line that step 3 wrote, and a new
    `show <n>` passes the whole comparison of step 7 again, the ID and the
    hash of a linked parent included, write the verified record. Replace that line with
    `Verified grant: comment <id>, run start <the Run start: value>` for the
-   comment that step 7 verified, in that export, and publish it with one
-   `edit` of that export. Otherwise write nothing, and stop for that plan as
-   Ended grant says.
+   comment that step 7 verified, in that copy, and publish it with one
+   `edit --file <copy>`. Otherwise, and on a refusal of that edit, write
+   nothing more, report the refusal as step 3 says, and stop for that plan
+   as Ended grant says.
 
 Every plan that the run creates, a named plan or a child, runs steps 1 to 8
 right after `new`; the post of a created child is the copy of Continuation
@@ -2049,21 +2059,25 @@ repair a plan for review are allowed, and implementation waits for the plan
 pass that a new grant needs.
 
 Known limit, accepted under the grant: the window between the helper's last
-read and its write, and the time after the final read, stay as one stated
-limit: one invocation per plan at a time, and a grant ends by a
-`Delegation revoked` comment, which the next check reads. GitHub takes no
-precondition on the current body of an issue update, so no Startup can claim
-a plan exclusively.
+read and its write, a change of a parent plan after `show` read it, and the
+time after the final read stay as one stated limit: one invocation per plan
+at a time, and a grant ends by a `Delegation revoked` comment, which the next
+check reads. GitHub takes no precondition on the current body of an issue
+update, so no Startup can claim a plan exclusively.
 
 ### Verified-grant check
 
 Before each delegated decision and each write that relies on the grant, on
 recovery, before each child selection, and as gate 7, run
-`show <n> --body` twice, one right after the other, and decide only on output
-that both runs print the same, stdout and stderr; any difference fails the
-check. Its metadata lines and the Verification Results of its body are the
-last authority read: it decides the grant and it hashes the bodies that
-decide it.
+`show <n> --body` once. After its parent and comment reads, the helper reads
+the plan issue again and exits nonzero, printing nothing on stdout, when its
+body, its owners, or its latest trusted authority event changed since the
+first read; any such exit fails the check. Its metadata lines and the
+Verification Results of its body are the last authority read: it decides the
+grant, and it hashes the body of the plan's latest trusted authority event
+and, for an in-force linked child, of the parent event that it names; an
+earlier event that the decision checks, such as the prior event of an
+ultra-yolo grant, is validated without a printed hash.
 Act only when that body holds exactly one `Verified grant:` line, that line
 names the comment ID of this run's binding for the plan, and the metadata of
 the same read hold `grant: in force (ultra-yolo) by comment <that id>` and
@@ -2212,10 +2226,10 @@ merge question only when all of them hold:
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
 7. Last, right before the merge write, the Verified-grant check passes for
-   this plan. Its two identical `show <n> --body` reads are the last
-   authority read before the merge write: their body holds the record, and
-   their `grant:` and `authority:` lines must name that exact comment and the
-   hashes of the binding.
+   this plan. Its `show <n> --body`, with the re-read of the plan issue that
+   the helper makes, is the last authority read before the merge write: its
+   body holds the record, and its `grant:` and `authority:` lines must name
+   that exact comment and the hashes of the binding.
 
 The no-question rule and the REST-only rule apply to this unattended merge
 only.
@@ -2277,7 +2291,7 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Verified-grant check fails: its two `show <n> --body` reads differ, their body holds no single `Verified grant:` line that names the comment ID of the run's binding, or their metadata do not hold `in force (ultra-yolo) by comment <that id>` with an `authority:` line that names that ID, the hash of the binding, and for a linked child the parent's binding | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
+| The last Verified-grant check fails: its `show <n> --body` exits nonzero, its body holds no single `Verified grant:` line that names the comment ID of the run's binding, or its metadata do not hold `in force (ultra-yolo) by comment <that id>` with an `authority:` line that names that ID, the hash of the binding, and for a linked child the parent's binding | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 
