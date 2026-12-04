@@ -927,8 +927,9 @@ export function stopDecision(
 /**
  * The problem of the output of `omp ps stop <stopped> --json`, or undefined. The pinned command prints the unit that
  * the daemon stopped (`printUnitResult` in `src/cli/ps-cli.ts`), so a stop that resolved its target by key or label
- * shows another id: the output must be one unit with the id `stopped`, in an ended state, and not `detached`. A field
- * that is not a string fails before its value is formatted.
+ * shows another id: the output must be one unit with the id `stopped`, in an ended state, with a known hold policy
+ * (`policy.hold`) that is not `detached`. A missing or unknown hold fails, and a field that is not a string fails
+ * before its value is formatted.
  */
 export function stoppedUnitProblem(stopJson: string, stopped: string): string | undefined {
   const unit = parseJson(stopJson);
@@ -943,6 +944,8 @@ export function stoppedUnitProblem(stopJson: string, stopped: string): string | 
     return `omp ps stop ${stopped} --json reported the state ${state}, not an ended state`;
   const policy = unit["policy"];
   const hold = policy !== undefined && isObject(policy) ? policy["hold"] : undefined;
+  if (typeof hold !== "string" || !UNIT_HOLDS.includes(hold))
+    return `omp ps stop ${stopped} --json reported no known hold policy`;
   if (hold === "detached") return `omp ps stop ${stopped} --json reported a detached unit`;
   return undefined;
 }

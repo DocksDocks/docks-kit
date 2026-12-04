@@ -467,13 +467,21 @@ describe("process sweep of the omp qualification gate", () => {
     // unit or in its place, fails, and so does one that stopped a unit that the first listing did not name.
     const report = (unit: Readonly<Record<string, unknown>>): string =>
       JSON.stringify(unit, null, 2);
-    expect(stoppedUnitProblem(report({ id: ids.live, state: "exited" }), ids.live)).toBeUndefined();
+    const leases = { hold: "leases" };
+    expect(
+      stoppedUnitProblem(report({ id: ids.live, state: "exited", policy: leases }), ids.live),
+    ).toBeUndefined();
     for (const [output, problem] of [
-      [report({ id: ids.kept, state: "exited" }), `reported the unit ${ids.kept}`],
-      [report({ id: ids.live, state: "ready" }), "reported the state ready"],
+      [report({ id: ids.kept, state: "exited", policy: leases }), `reported the unit ${ids.kept}`],
+      [report({ id: ids.live, state: "ready", policy: leases }), "reported the state ready"],
       [
         report({ id: ids.live, state: "exited", policy: { hold: "detached" } }),
         "reported a detached unit",
+      ],
+      [report({ id: ids.live, state: "exited" }), "reported no known hold policy"],
+      [
+        report({ id: ids.live, state: "exited", policy: { hold: "forever" } }),
+        "reported no known hold policy",
       ],
       [report({ id: { toString: null }, state: "exited" }), "reported no string unit id"],
       [report({ id: ids.live, state: ["exited"] }), "reported no string state"],

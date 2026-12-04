@@ -930,7 +930,7 @@ describe.skipIf(WINDOWS)(
      * talk registry folder to `records` as two NUL-terminated fields (so a path with spaces stays whole) and exits 0,
      * so each check of the mode fails and the driver reaches its cleanup by itself. `daemon` replaces the answers of
      * `ps list` and `ps stop`: the files of its `lists`, in order (the last one for each later call, counted for each
-     * HOME), and the file of its `stop` reply.
+     * HOME), and the file of its `stop` reply; each `ps stop` then appends its unit id to `<records>.stops`.
      */
     function recordingOmp(
       records: string,
@@ -948,7 +948,10 @@ describe.skipIf(WINDOWS)(
               ),
               `else cat ${shellQuote(lists.at(-1)!)}; fi`,
             ].join("\n");
-      const stopAnswer = daemon === undefined ? ":" : `cat ${shellQuote(daemon.stop)}`;
+      const stopAnswer =
+        daemon === undefined
+          ? ":"
+          : `printf '%s\\n' "$3" >> ${shellQuote(`${records}.stops`)}; cat ${shellQuote(daemon.stop)}`;
       return writeExecutable(
         "omp",
         [
@@ -1166,52 +1169,75 @@ describe.skipIf(WINDOWS)(
       );
       // The daemon cleanup of the driver keeps both folders too when a stop reaches another unit than the listed one:
       // a stub `ps stop` that reports the detached unit, which it stopped by name, and a stub whose listing after the
-      // stop shows that the detached unit ended beside the listed one.
+      // stop shows that the detached unit ended beside the listed one. With two units to stop, a listing after the
+      // first stop that shows the second one detached ends the daemon cleanup before a second stop.
       const live = "4f2b5c6d-8e9f-4a0b-9c1d-3e4f5a6b7c8d";
+      const next = "6b4d7e8f-0a1b-4c2d-9e3f-5a6b7c8d9e0f";
       const detached = "5a3c6d7e-9f0a-4b1c-8d2e-4f5a6b7c8d9e";
       const json = (name: string, value: unknown): string => {
         const path = join(root, `daemon-${name}.json`);
         writeFileSync(path, JSON.stringify(value));
         return path;
       };
-      const listing = (state: string): unknown => ({
+      const unit = (id: string, state: string, hold: string): unknown => ({
+        id,
+        state,
+        policy: { hold },
+      });
+      const listing = (...units: unknown[]): unknown => ({
         daemon: { pid: 1 },
-        reports: [
-          {
-            units: [
-              { id: live, state, policy: { hold: "leases" } },
-              { id: detached, state, policy: { hold: "detached" } },
-            ],
-          },
-        ],
+        reports: [{ units }],
       });
-      const first = json("first", listing("ready"));
-      const stoppedDetached = json("stopped-detached", listing("exited"));
-      const wrongReply = json("wrong-reply", {
-        id: detached,
-        state: "exited",
-        policy: { hold: "detached" },
-      });
-      const rightReply = json("right-reply", {
-        id: live,
-        state: "exited",
-        policy: { hold: "leases" },
-      });
+      const first = json(
+        "first",
+        listing(unit(live, "ready", "leases"), unit(detached, "ready", "detached")),
+      );
+      const stoppedDetached = json(
+        "stopped-detached",
+        listing(unit(live, "exited", "leases"), unit(detached, "exited", "detached")),
+      );
+      const twoToStop = json(
+        "two-to-stop",
+        listing(
+          unit(live, "ready", "leases"),
+          unit(next, "ready", "leases"),
+          unit(detached, "ready", "detached"),
+        ),
+      );
+      const nextDetached = json(
+        "next-detached",
+        listing(
+          unit(live, "exited", "leases"),
+          unit(next, "ready", "detached"),
+          unit(detached, "ready", "detached"),
+        ),
+      );
+      const wrongReply = json("wrong-reply", unit(detached, "exited", "detached"));
+      const rightReply = json("right-reply", unit(live, "exited", "leases"));
       // The load mode alone, with no smoke deadline that ends the driver before its own cleanup.
       const copy = smokeCopy({ modes: ["load"] });
-      for (const [name, daemon, pathFirst, reason] of [
-        ["ps-refused", undefined, bin, "the processes could not be listed"],
+      for (const [name, daemon, pathFirst, reason, stops] of [
+        ["ps-refused", undefined, bin, "the processes could not be listed", []],
         [
           "stop-reply",
           { lists: [first], stop: wrongReply },
           undefined,
           `the daemon cleanup failed: omp ps stop ${live} --json reported the unit ${detached}, not ${live}`,
+          [live],
         ],
         [
           "stop-listing",
           { lists: [first, stoppedDetached], stop: rightReply },
           undefined,
           `the daemon cleanup failed: after omp ps stop ${live}, the unit ${detached}, detached and ready in the first listing, is exited`,
+          [live],
+        ],
+        [
+          "next-detached",
+          { lists: [twoToStop, nextDetached], stop: rightReply },
+          undefined,
+          `the daemon cleanup failed: the unit ${next} became detached after the first listing`,
+          [live],
         ],
       ] as const) {
         const records = join(root, `unswept-${name}-omp.txt`);
@@ -1224,7 +1250,7 @@ describe.skipIf(WINDOWS)(
         });
         expectSummary(run, "INVALID smoke", 1);
         const [load] = smokeModes(run);
-        expect([name, load?.["exit"]]).toEqual([name, 3]);
+        expect([name, load?.["exit"], fileLines(`${records}.stops`)]).toEqual([name, 3, stops]);
         const used = [...new Set(folders())];
         expect(used).toHaveLength(2);
         const retained = String(load?.["stdout"] ?? "")
