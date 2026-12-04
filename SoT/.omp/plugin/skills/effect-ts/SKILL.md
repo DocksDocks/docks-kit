@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "7f3ebc7980234280c29d6151d3528396215d6bded9cc2f41543d9de23a63f318"
+  content_hash: "44c6450d83549a1c3dc528929419db5053d9cecc2614d3550bd57b5c146c3f42"
 ---
 
 # Effect (TypeScript)
@@ -227,7 +227,7 @@ Each command must exit 0. A failed check means that you fix the code. It never m
 |---|---|
 | `bun check` ignores `compilerOptions.plugins`, so it reports no Effect diagnostics. When `package.json` has a `check` script, `bun check` runs that script, not the type checker (`bun fmt` and a `fmt` script act the same way) | Use `bun check --no-script` only for fast plain type feedback, outside the gate. Keep the Effect gate (`effect-tsgo tsc` by default) |
 | `effect-tsgo patch` rewrites files in `node_modules`. With a shared pnpm store, it changes the compiler for every project that links it | Use the `effect-tsgo` commands in scripts and CI |
-| Without a version, `effect-tsgo tsc` runs its build for the installed `typescript`. When the release has no build for that version, it runs the latest supported build. Each tsgo version supports only the `typescript` versions in its README table. The README on the default branch can name a tsgo version that is not on npm yet | Pin both packages exactly to one supported pair. Confirm the pair with the [support table check](references/lint-setup.md#support-table-check): `effect-tsgo tsc -v` prints the build, for example `Version 7.0.2+effect-tsgo.0.74.1`, and it must show the installed `typescript` version. Do not use `tsc@latest`, `tsc@beta`, or `tsc@next` in a gate |
+| Without a version, `effect-tsgo tsc` runs its build for the installed native TypeScript package: the first of `typescript` and `@typescript/native` at major 7 or later. When the release has no build for that version, it runs the latest supported build. Each tsgo version supports only the TypeScript versions in its README table. The README on the default branch can name a tsgo version that is not on npm yet | Pin both packages exactly to one supported pair. Confirm the pair with the [support table check](references/lint-setup.md#support-table-check): `effect-tsgo tsc --version` prints the build, for example `Version 7.0.2+effect-tsgo.0.74.1`, and it must show the version of that selected native package. Do not use `tsc@latest`, `tsc@beta`, or `tsc@next` in a gate |
 | Effect unstable modules (`http`, `sql`, `cli`, `ai`, and others) can break in minor releases | Pin exact versions of every Effect library package |
 | `unstableApiUsage` warns on every unstable API, for example `BunRuntime`, `effect/http`, and `@effect/vitest`. `experimentalApiUsage` warns on experimental APIs. Warnings fail `effect-tsgo tsc` | Add each module that the project uses on purpose to `allowedUnstableApis` or `allowedExperimentalApis` |
 | An Effect library package (`@effect/platform-*`, `@effect/vitest`, and others) has a version other than the `effect` version | Use the exact `effect` version for each Effect library package. `@effect/tsgo` and `@effect/language-service` keep their own versions. `duplicatePackage` warns about a second copy |
