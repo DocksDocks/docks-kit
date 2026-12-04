@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "535780827229a0fceae95223259e41c458c5638014bb34f1d8f9bb5653ae431a"
+  content_hash: "6502dff9692b788abe007043ccf58c2ab8e9693c5880766407bafc2c760c1055"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says, and on adoption or recovery Plan pass picks the round to resume or the fresh round to run. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | Code review is done as the contract's Code pass says, and on adoption or recovery Code pass picks the round to resume or the fresh round on the current head. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says (the `Landing:` line for the current reviewed head, and the `Reviewed head:` line of the trusted round comment with that head and the current base tip), and on adoption or recovery Code pass picks the round to resume or the fresh round on the current head, also when an update from the default branch left the head unchanged. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -198,9 +198,11 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round: the blocks of the round, then the
-manager response to the previous round, as the contract's review loop says.
-That comment counts as one round of the ceiling.
+instructions. Post one comment per round, as the contract's review loop says:
+the blocks of the round, then, for a code round, the `Reviewed head:` footer
+of the contract's Code-review rounds, then the manager response to the
+previous round. A plan round has no footer. That comment counts as one round
+of the ceiling.
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of
@@ -287,8 +289,8 @@ trigger, follow the repository's documented request procedure instead.
    third fix attempt on either path, stop fixing it. That is a stall: apply
    the Stall rule of the contract's Delegated decisions, then the contract's
    Round ceiling, as its Checks and merge says.
-7. Confirm that `gh pr view <url> --json headRefOid,baseRefName` shows the
-   reviewed head and the default branch. Write the pull request URL and the
+7. Confirm the reviewed head, the default branch, and the tested base, as the
+   contract's Checks and merge says. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run
    the landing self-check in the contract's Checks and merge: untick each item
    without evidence, add its reason, and update the body again.
@@ -296,8 +298,9 @@ trigger, follow the repository's documented request procedure instead.
    `<k> of <n> checklist items ticked` and `<d> delegated decisions`, point to
    Delegated decisions in the run summary, list each unticked item with its
    reason, and ask one question:
-   `Merge pull request #<pr> into <default>?`, with the options `Merge now` and
-   `Leave pull request open`. An unticked item does not block the question.
+   `Merge pull request #<pr> (head <sha>) into <default> at <tested base>?`,
+   with the options `Merge now` and `Leave pull request open`. An unticked
+   item does not block the question.
    The `Merge now` option states the teardown, as the
    contract's Checks and merge says, including `git branch -d <branch>`.
 9. On `Merge now`, merge as the contract says. Ask separately before each plan

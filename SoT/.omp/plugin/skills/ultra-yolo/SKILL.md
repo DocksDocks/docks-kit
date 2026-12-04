@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "1eaad3c225e5de40852b35b6fb470773211b3705209f4b848ff5498c9a0ad984"
+  content_hash: "2cd9740b64e47f36bb550bbdd1427cb58c699825e11b1d5954ed0f57f73852c8"
 ---
 
 # Ultra-yolo
@@ -27,7 +27,8 @@ docks-kit kit plugin (`docks-kit-omp`):
   owns every other rule of the run.
 - The other files that the yolo skill lists.
 
-The ultra-yolo grant form and the `authority:` line need docks-kit 0.33.0 or
+The ultra-yolo grant form and the body hashes of the `authority:` line need
+docks-kit 0.33.15 or
 later, and `docks-kit update` installs it. If these files are missing, stop
 and name the missing docks-kit kit plugin.
 
@@ -43,8 +44,9 @@ the contract's Gates that differ.
 
 <constraint>
 Merge without the merge question only when every gate of the contract's Merge
-without the question holds, in its order, with the Grant check as the last
-read. For that unattended merge, use only the synchronous REST merge with
+without the question holds, in its order, with the contract's Verified-grant
+check as the last read. For that unattended merge, use only the synchronous
+REST merge with
 `sha=<reviewed-head>`, and never `gh pr merge`, `--auto`, or an admin bypass,
 because they can merge a head or a base that nobody reviewed. After a result
 other than 200, 405, or 409, send no other request about the merge. After a
@@ -68,7 +70,7 @@ with evidence against the finding itself, never because fixes failed.
 | Existing plans and incomplete requests | One startup sequence for each plan that the request names directly | Startup, Continuation |
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
-| Grant check | Act only while the line reads `in force (ultra-yolo)` | Grant check |
+| Grant check | At Startup, the step 4 edit writes under the invoking message, except for a child whose post copies its parent's grant: right before its step 4 edit, run the Grant check of that exact parent grant comment, with the ID and the hash of the parent's binding on the `authority:` line of `show <p>`, and stop when it fails. Step 6 is the pre-post authority read of the contract's Startup, and step 8 runs the Grant check on the new post; after Startup, and before the merge, act only while the Verified-grant check passes | Startup, Grant check, Verified-grant check |
 | Review loops | No stall question; block when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |
@@ -90,47 +92,95 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.0, stop before any write and tell the user to run `docks-kit update`.
+   0.33.15, stop before any write and tell the user to run `docks-kit update`.
+   Then run the hash command check of the contract's Startup, and stop before
+   any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
-   sequence once, in its order: it runs the filing check of the contract's
-   Follow-up issues before the Goal edit and the grant post, and a stop there
-   stops the run before any write. A plan that Continuation skips gets no Goal
-   edit and no post. For a plan that the run creates, run the steps that
-   Startup names right after `new`.
+   sequence once: the Continuation posting cases and parent rule, the Plan
+   target check, one private copy of an export, checked against its
+   sidecar, that holds no `Verified grant:` line, the filing check of the
+   contract's Follow-up issues, whose stop stops the run before any write,
+   one edit of that copy with the ultra-yolo line, the Mode line, and the
+   pending record, the prior event from the `authority:`
+   line right before the post, one grant post, the Grant check, and the
+   verified record. A plan
+   that those rules skip gets no Goal edit and no post; a named child with
+   unfinished Depends still gets its startup grant and waits to implement.
+   For each plan that the run creates, a child included, run every Startup
+   step, 1 to 9, right after `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
-6. Make no delegated decision before every startup grant reads
-   `in force (ultra-yolo)`. After that, grant-checked decisions that prepare or
-   repair a plan for review are allowed. Implementation waits for the plan
-   pass that a new grant needs. Then continue at yolo adoption step 4, where
-   the step 3 event is the startup event. For a named parent, replace the
-   child adoption of yolo adoption step 1 with the child selection of the
-   contract's Continuation: make no Goal edit and no post on a child that it
-   does not select. An adopted `code=pass` counts as done only when the
-   contract's Code pass finds code review done, as the yolo Run order says.
+6. Make no delegated decision before every startup plan passes the
+   Verified-grant check, which reads `in force (ultra-yolo)`. After that,
+   grant-checked decisions that prepare or repair a plan for review are
+   allowed. Implementation waits for the plan pass that a new grant needs.
+   Then continue at yolo adoption step 4, where the step 3 event is the
+   startup event. For a named parent, replace the child adoption of yolo
+   adoption step 1 with the child selection of the contract's Continuation:
+   make no Goal edit and no post on an existing child that the request
+   reaches only through Continuation and that it does not select; a child
+   that the run creates gets its Startup post under the parent Grant check.
+   An adopted `code=pass` counts as done only as the contract's Code pass
+   says: with the `Landing:` line for the current reviewed head and the
+   round's `Reviewed head:` line with that head and the current base tip.
+   When the trusted round comment holds the `Reviewed head:` line with the
+   current head and the current base tip but the `Landing:` line is missing,
+   resume that round: apply the contract's Code pass to it, and post the
+   `Landing:` line only when that pass lands under Code pass; otherwise its
+   findings follow Repairs and the next round. Dispatch a fresh round on the
+   current head when that `Reviewed head:` line is missing or names another
+   head or another base tip, also when an update from the default branch left
+   the head unchanged.
 
 ## Grant events
 
-Right before each post, a new child's post included, run `show <n>` and read
-its `authority:` line. `authority: latest comment <id>` gives the prior event
-`<id>`, and `authority: none` gives `none`. Do not parse the comments
-yourself: the helper's parser decides which comment is an authority event.
-Then post the event, exactly these three lines:
+Take one export of the plan into a private copy with its sidecar, as the
+contract's Startup step 2 says, and write on it only when that copy holds no
+`Verified grant:` line: a line of another invocation, verified or pending,
+stops Startup for that plan before any write, with the message of the
+contract's Startup step 2. Publish the Goal edit and the pending record in
+one `edit --file <copy>`, as the contract's Startup step 4 says, and go on
+only after it succeeds; on a refusal, report the refusal as the helper
+printed it, and stop. You know your own record only by the comment ID of your session
+binding. Then, right before each post, a new child's
+post included, run `show <n>` and read its `authority:` line. Its
+`latest comment <id>` field gives the prior event `<id>`, and
+`authority: none` gives `none`. Do not parse the comments yourself: the
+helper's parser decides which comment is an authority event. When the prior
+event is newer than the run start, another event has superseded this
+invocation; when its time equals the run start or cannot be read, the order
+is unproven. In each case, post nothing, report that reason, and stop for that
+plan as the contract's Startup says. After that time read, run `show <n>`
+again right before the post; when its `authority:` line changed, report that
+the authority record changed, without a guess at the cause, and stop in the
+same way. For a linked child, then run the whole parent check of the
+contract's Startup step 6 as the last read before the post: `show <p>` must
+read the parent grant in force and name the ID and the hash of the parent's
+binding. Post only when that check passes; otherwise post nothing, and stop
+for that plan as the contract's Startup says. The post is exactly these three lines:
 
 ```text
 Ultra-yolo grant: <quote>
-Prior event: <the id of the authority: line, or none>
+Prior event: <the id of the latest comment field, or none>
 Run start: <the Date header of Start step 1>
 ```
 
 A linked child event adds one exact fourth line, `Parent event: <comment id>`,
 with digits only. Any other line refuses the grant. A child that the run
-creates later reuses the same `Run start:` line. Right after each post, run
-the Grant check: `show <n>` must read
-`grant: in force (ultra-yolo) by comment <id>` for that event. Otherwise stop
-as the contract's Ended grant says.
+creates later reuses the same `Run start:` line. Post with the command of the
+contract's Startup step 7, and keep the binding of the plan from its output:
+the comment ID and the SHA-256 of the exact posted body, in your session state
+only. Right after each post, run the Grant check: `show <n>` must read
+`grant: in force (ultra-yolo) by comment <id>` for that event, with that ID and
+the hash of the binding on its `authority:` line, and for a linked child also
+the parent's binding. Write the verified record as the contract's Startup
+step 9 says: only over your own pending line, in a new private copy whose
+record is still that line, after a new `show <n>` with the same whole comparison.
+Otherwise stop
+as the contract's Ended grant says. Before each later delegated write, run the
+contract's Verified-grant check.
 
 ## Review loops
 
@@ -148,9 +198,13 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    question in their order: the Branch check and the target, positive check
    evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
    rebuild from the template and the plan, the strict status-check rule, and
-   its ruleset. Then read the pull request target again, and run the Grant
-   check as the last read, for the grant comment that Startup or Continuation
-   verified for this plan.
+   its ruleset. Then read the pull request target again, and run the
+   contract's Verified-grant check as the last read, one `show <n> --body`
+   that exits 0: its body holds the verified record of this run for the
+   grant comment that Startup or Continuation verified for this plan, and its
+   metadata still read `in force (ultra-yolo)` by that comment, with the
+   hashes of the binding on the `authority:` line. When it
+   fails, stop as the contract's Ended grant says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.
@@ -174,23 +228,27 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 ## Children and named plans
 
 Before the first child of a parent, and after each archived child, select
-the next child as the contract's Continuation says, and record the grant
-comment of its `in force (ultra-yolo)` line. Skip and report each other child,
-with no Goal edit and no post. Archive the parent only when the contract's
-Archive conditions hold. Run named plans in the order that the request names
-them.
+the next child as the contract's Continuation says: a ready child that the
+request names directly comes first, in request order, then the other ready
+children in Steps order. A child whose grant this run did not post is skipped
+and reported before you write anything on it, and so is a child that fails
+the Verified-grant check; never take a newer comment. Archive the parent only
+when the contract's Archive conditions hold. Run named plans in the order that
+the request names them.
 
 ## Recover after compaction
 
-Follow the practices Recover after compaction. Read the `Run start:` value
-from the grant event that this run posted, and read the gates again before
-the merge.
+Follow the practices Recover after compaction. Keep the binding of each plan
+from your session state; without it, make no further delegated decision on
+that plan, and never fall back to an older grant. Read the `Run start:` value
+from the grant event of that binding, and read the gates again before the
+merge.
 
 ## BAD / GOOD
 
 ```text
 BAD: Merge with `gh pr merge --auto` because the checks passed an hour ago.
-GOOD: Check every gate right before the merge, end with the Grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
+GOOD: Check every gate right before the merge, end with the Verified-grant check, send the REST merge with `sha=<reviewed-head>`, and read its status line.
 ```
 
 ## Report a problem with this skill

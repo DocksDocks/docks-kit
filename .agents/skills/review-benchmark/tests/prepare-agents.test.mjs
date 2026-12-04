@@ -18,6 +18,8 @@ import {
   fakeOmp,
   FIXER_SETTING,
   frontmatter,
+  fixtureTemplate,
+  fixtureTemplateSetting,
   gitIn,
   gridFixture,
   isolateGit,
@@ -48,6 +50,7 @@ import {
   transcriptEntry,
   tierOverrides,
   treeState,
+  setFixtureTemplate,
 } from './helpers.mjs';
 
 // Plan #100 step 6: API note for the self-review tests below (#98).
@@ -278,7 +281,6 @@ test('agents CLI rejects --runtime', () => {
 // effort, so it loses `thinkingLevel` too. An agent at an old ref or in the work tree can hold each of them, as a bare
 // or a quoted key, and with a block list as its value. The copy loses the whole entry and keeps the next key.
 test('agents CLI drops both skill key spellings and thinkingLevel from the reviewer copies', () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
@@ -352,17 +354,235 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
     }
   }
 });
-// Plan #315: a removed key in a quoted spelling that the line reader does not decode (a YAML `\x` escape) still reads
-// as the key in the YAML parser, so renderAgent refuses the copy instead of writing it.
-test('renderAgent refuses a copy that keeps a removed key in a spelling that the line reader misses', () => {
+// Plan #340: renderAgent reads the key of each frontmatter entry as omp 19.4.1 reads it, so a removed key in a quoted
+// spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry. The pins replace the whole name
+// value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry. The copy keeps the
+// source bytes of each kept entry: a comment marker that a dropped comment builds stays as omp reads it, and a skill
+// path in a quoted frontmatter value stays, so a plugin root with an apostrophe changes only the body. An HTML comment
+// right before `name:` on its line hides no key, and the body starts right after the three closing dashes, so a skill
+// path on the closing line names the plugin copy.
+test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
   const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
     .concat(['', 'Body.', ''])
     .join('\n');
   const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  const pins = ['name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high'];
+  const { result } = onBun('prepare.mjs', 'renderAgent', [source, options]);
+  assert.equal(result, ['---', ...pins, 'description: Reviews.', '---'].concat(['', 'Body.', '']).join('\n'));
+  const folded = ['---', '"name": >-', '  plan-reviewer', 'description: Reviews.', '---', '', 'Body.', ''].join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [folded, options]).result,
+    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+  );
+  const commented = ['---', '<!--', 'name: commented-reviewer', '-->', 'name: plan-reviewer', 'description: Reviews.']
+    .concat(['---', '', 'Body.', ''])
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [commented, options]).result,
+    ['---', '<!--', 'name: commented-reviewer', '-->', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join(
+      '\n',
+    ),
+  );
+  const nested = ['---', 'name: plan-reviewer', 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', '']
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [nested, options]).result,
+    ['---', ...pins, 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', ''].join('\n'),
+  );
+  const quoted = ['---', 'name: plan-reviewer', `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---']
+    .concat(['', 'Follow `skill://plan-reviewer/SKILL.md`.', ''])
+    .join('\n');
+  const apostrophe = { ...options, pluginRoot: "/team's plugin" };
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [quoted, apostrophe]).result,
+    ['---', ...pins, `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---', '']
+      .concat(["Follow `/team's plugin/skills/plan-reviewer/SKILL.md`.", ''])
+      .join('\n'),
+  );
+  const sameLine = ['---', '<!-- the reviewer -->name: plan-reviewer', 'description: Reviews.', '---', '', 'Body.', '']
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [sameLine, options]).result,
+    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+  );
+  const closingLine = ['---', 'name: plan-reviewer', 'description: Reviews.', '--- Follow `skill://plan-reviewer/SKILL.md`.']
+    .concat([''])
+    .join('\n');
+  assert.equal(
+    onBun('prepare.mjs', 'renderAgent', [closingLine, options]).result,
+    ['---', ...pins, 'description: Reviews.', '--- Follow `/plugin/skills/plan-reviewer/SKILL.md`.', ''].join('\n'),
+  );
+});
+// Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy
+// refuses a copy whose merged mapping brings back a removed key, a copy with a key that sets a prototype when omp
+// assigns it, and a copy without a description that omp reads, also after a parse recovery.
+test('renderAgent keeps a merge-key entry and refuses a copy whose merged mapping brings back a removed key (#316)', () => {
+  const agent = (base) =>
+    ['---', 'name: plan-reviewer', `x-base: &b ${base}`, '<<: *b', '---', '', 'Body.', ''].join('\n');
+  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+  const { result } = onBun('prepare.mjs', 'renderAgent', [agent('{description: Reviews.}'), options]);
+  assert.equal(
+    result,
+    ['---', 'name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high', 'x-base: &b {description: Reviews.}']
+      .concat(['<<: *b', '---', '', 'Body.', ''])
+      .join('\n'),
+  );
   assert.throws(
-    () => onBun('prepare.mjs', 'renderAgent', [source, options]),
+    () => onBun('prepare.mjs', 'renderAgent', [agent('{autoloadSkills: plan-reviewer}'), options]),
     /the agent copy still holds the removed frontmatter key autoloadSkills/,
   );
+  const inherited = ['---', 'name: plan-reviewer', 'description: Reviews.', '__proto__:', '  autoloadSkills: plan-reviewer']
+    .concat(['---', '', 'Body.', ''])
+    .join('\n');
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [inherited, options]),
+    /the agent copy holds the frontmatter key __proto__, which sets an object prototype/,
+  );
+  const undescribed = ['---', 'name: plan-reviewer', '"description": Review: API changes', '---', '', 'Body.', '']
+    .join('\n');
+  assert.throws(
+    () => onBun('prepare.mjs', 'renderAgent', [undescribed, options]),
+    /the agent copy has no description that omp reads as nonempty text/,
+  );
+});
+// Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it quotes a plain value that holds
+// `: ` (the code reviewer), reads each tab as two spaces (the plan reviewer), and ends the frontmatter at the first line
+// that starts with `---`. The copy keeps the closing line and the body of the source, and loses each removed key, also
+// one in an escaped spelling. Each copy keeps a block list, which only the repaired YAML parse reads as a list: the
+// line fallback of omp would read it as an empty text.
+test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
+  const root = neutralScratch();
+  // No inherited git state reaches a fixture git or a git of the CLI: the sentinel object folder stays empty, the
+  // failing pre-commit and post-checkout hooks of the template never run on a commit or a clone, global attributes
+  // that would refuse each staged Markdown file never apply, and no trace file or external diff marker appears. The
+  // setup file restores the environment after the test.
+  const sentinel = path.join(root, 'sentinel-objects');
+  fs.mkdirSync(sentinel);
+  // The `#` in the folder name would start a comment in a config value that git's writer did not quote.
+  const template = path.join(root, 'failing#template');
+  for (const hook of ['pre-commit', 'post-checkout']) {
+    put(template, `hooks/${hook}`, '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(path.join(template, `hooks/${hook}`), 0o755);
+  }
+  const userConfig = path.join(root, 'user-config');
+  put(userConfig, 'git/attributes', '*.md working-tree-encoding=UTF-16\n');
+  const trace = path.join(root, 'git-trace');
+  const diffMarker = path.join(root, 'external-diff-ran');
+  const externalDiff = path.join(root, 'external-diff');
+  put(root, 'external-diff', `#!/bin/sh\n: > '${diffMarker}'\n`);
+  fs.chmodSync(externalDiff, 0o755);
+  const planted = {
+    GIT_OBJECT_DIRECTORY: sentinel,
+    GIT_TEMPLATE_DIR: template,
+    GIT_TRACE: trace,
+    GIT_EXTERNAL_DIFF: externalDiff,
+    XDG_CONFIG_HOME: userConfig,
+  };
+  assert.equal(fixtureTemplateSetting(), fixtureTemplate(), 'git reads back the empty template path');
+  Object.assign(process.env, planted);
+  // The failing template as the default of the fixture global config: gitIn names the empty template on each init and
+  // clone, so the hooks still never run. The planted variables are still in this process, so only the filter of gitIn
+  // keeps them from these git children.
+  setFixtureTemplate(template);
+  assert.equal(fixtureTemplateSetting(), template, 'git reads back the failing template path');
+  const repo = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  const baselineDir = path.join(root, 'baseline-plugin');
+  fs.mkdirSync(project);
+  gitIn(root, 'init', '-q', '-b', 'main', repo);
+  const roles = ['code', 'plan'];
+  // The repair that each reviewer needs: its description and its kept block list.
+  const repairs = {
+    code: { description: 'Review: API changes', lenses: ['x-lenses:', '  - correctness', '  - spec'] },
+    plan: { description: 'Reviews plans.', lenses: ['x-lenses:', '\t- correctness', '\t- spec'] },
+  };
+  for (const role of roles) {
+    const skill = `${role}-reviewer`;
+    const text = [
+      '---',
+      `"\\x6eame": ${skill}`,
+      `description: ${repairs[role].description}`,
+      `x-skill: &s ${skill}`,
+      '"\\x61utoloadSkills": *s',
+      'autoload-skills:',
+      `\t- ${skill}`,
+      '"\\x6dodel": old/model',
+      ...repairs[role].lenses,
+      'tools: read, glob, grep',
+      '---  ',
+      '',
+      `Follow \`skill://${skill}/SKILL.md\`.`,
+      '',
+    ].join('\n');
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, text);
+    put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
+  }
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'agents');
+  gitIn(repo, 'show', '--ext-diff', 'HEAD');
+  gitIn(root, 'clone', '-q', repo, path.join(root, 'clone'));
+  assert.deepEqual(fs.readdirSync(sentinel), [], 'no fixture git wrote to the inherited object store');
+  assert.equal(fs.existsSync(trace), false, 'no fixture git wrote the inherited trace file');
+  assert.equal(fs.existsSync(diffMarker), false, 'no fixture git ran the inherited external diff');
+  // isolateGit resets this process, so a plain git child, with no filter of its own, gets none of the planted
+  // variables: with the empty template as the default again, its repository has no description file and no hooks.
+  isolateGit();
+  setFixtureTemplate(fixtureTemplate());
+  const plain = path.join(root, 'plain');
+  assert.equal(spawnSync('git', ['init', '-q', plain], { encoding: 'utf8' }).status, 0);
+  assert.deepEqual(fs.readdirSync(path.join(plain, '.git')).filter((name) => name === 'description' || name === 'hooks'), []);
+  const script = copyScripts(repo);
+  const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
+  // The CLI starts in a checkout folder whose `.env` file names a missing repository. No Bun launch loads it, so every
+  // git of the CLI still reads the fixture repository.
+  const checkout = path.join(root, 'dotenv-checkout');
+  put(checkout, '.env', `GIT_DIR=${path.join(root, 'missing-repository')}\n`);
+  const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
+    cwd: checkout,
+    encoding: 'utf8',
+    env: fakeOmp().env,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(sentinel), [], 'no git wrote to the inherited object store');
+  assert.equal(fs.existsSync(trace), false, 'no git wrote the inherited trace file');
+  assert.equal(fs.existsSync(diffMarker), false, 'no git ran the inherited external diff');
+  const agentDir = path.join(project, '.omp', 'agents');
+  const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
+  assert.ok(configs.length > 0);
+  const pluginRoots = { baseline: baselineDir, candidate: path.join(repo, KIT_ROOT) };
+  for (const { name } of configs) {
+    for (const [side, pluginRoot] of Object.entries(pluginRoots)) {
+      for (const role of roles) {
+        const agent = `review-bench-${side}-${role}-${name}`;
+        const expected = [
+          '---',
+          `name: ${agent}`,
+          `model: ${MODEL}`,
+          'thinking-level: high',
+          `description: ${repairs[role].description}`,
+          `x-skill: &s ${role}-reviewer`,
+          ...repairs[role].lenses,
+          'tools: read, glob, grep',
+          '---  ',
+          '',
+          `Follow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.`,
+          '',
+        ].join('\n');
+        const text = readText(path.join(agentDir, `${agent}.md`));
+        assert.equal(text, expected);
+        const metadata = text.slice(4, text.indexOf('\n---', 3));
+        assert.deepEqual(onBun('omp.mjs', 'ompFrontmatter', [metadata]).result, {
+          name: agent,
+          model: MODEL,
+          thinkingLevel: 'high',
+          description: repairs[role].description,
+          xSkill: `${role}-reviewer`,
+          xLenses: ['correctness', 'spec'],
+          tools: 'read, glob, grep',
+        });
+      }
+    }
+  }
 });
 test('agents gives a fixer model in no tier family the tier null and refuses --fixer-tier for it', () => {
   const fixture = selfReviewAgents('project', { 'fixer-model': NO_TIER_MODEL });

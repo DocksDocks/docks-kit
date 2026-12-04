@@ -508,7 +508,39 @@ The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 ### Code-review rounds
 
 Before each code-review round, commit the candidate on the linked branch. That
-commit is the round's reviewed head. Name one mode in each dispatch:
+commit is the round's reviewed head, and the round's inputs are its bytes:
+every input, the full, focus, and delta patches and the path lists of the
+base-instructions folder, comes from the recorded commits, never from the
+working tree. Before the dispatch, and again right before the round comment is
+posted, with `HEAD` at that commit, `git status --porcelain --untracked-files=all`
+and `git ls-files --others --exclude-standard` must both exit 0 and print
+nothing; they are only stop checks, and their output feeds no input. Right
+before the post, the inputs built again from the commits, the
+base-instructions folder included, must equal the files that the reviewers
+got; otherwise stop, and post no round comment. Name it in the round comment: put one
+line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
+of the base tip from which the round's inputs were built, after the last block
+and before the manager response. The helper reads that line as text of the
+last block, so it changes no block and no verdict. Read the record of a
+trusted round comment by one rule, for the delta rule, for an adoption, and
+for a recovery. First count the candidates in the whole comment: a candidate
+is a line that is exactly `Reviewed head: <h> base tip <t>`, where `<h>` and
+`<t>` are each 40 or 64 lowercase hexadecimal characters, as a standalone
+paragraph outside any Markdown container. A blank line or the start of the
+comment comes before a candidate, and a blank line or the end of the comment
+comes after it. A candidate is not in a code fence, does not start with `>`,
+and does not continue a quote paragraph, as a line right below a `>` line with
+no blank line between does. A comment with exactly one candidate has a record
+only when that candidate is the footer: it sits at the end of the review text,
+after the last reviewer block, with only blank lines between it and the end of
+the comment or, when the comment has the heading line
+`#### Manager response to round <j>`, between it and that heading, which is
+the boundary. Write the record that way, with blank lines around it. A comment
+with no candidate, with two or more candidates, or with one candidate that is
+not the footer has no record: no trusted round comment establishes the
+reviewed head of its round, and the next round is a fresh round. A comment
+holds, names, or establishes a `Reviewed head:` line only as this rule reads
+it. Name one mode in each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
@@ -561,6 +593,8 @@ A later round k is a `delta` round only when all of these hold:
 
 - Round k-1 completed: every reviewer of that round returned a block with a
   verdict line for the round's reviewed head, and no block returned `blocked`.
+- The trusted round comment of round k-1 establishes its reviewed head, and
+  its base tip is the base tip of round k.
 - Every change since that head repairs a finding of round k-1.
 - No finding of round k-1 has both a `Repaired` and a `Rejected` line.
 - The delta diff is at most half the size of the full diff.
@@ -682,14 +716,23 @@ that lands it and `<sha>` is the reviewed head of that round. `show <n>`
 reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round holds
-the `Landing:` line for the current reviewed head, and, for
+the `Landing:` line for the current reviewed head, the trusted round comment
+of that round holds the `Reviewed head:` line with that head and the current
+base tip, the default-branch tip of a new fetch, and, for
 `Landing: Code pass item 4`, its filing is resolved (Follow-up issues). On an
 adoption or a recovery, run the filing check of Follow-up issues before any
-write; when it stops, stop. A raw `code=pass` without that line continues the
+write; when it stops, stop. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
-round reviewed the current head. When the head changed after that round,
-or the run cannot establish which head the round reviewed, dispatch a fresh
-round on the current head as Code-review rounds says.
+round reviewed the current head on the current base tip. The
+`Reviewed head:` line of the trusted round comment shows which head and base
+tip a round reviewed; a round comment without that line cannot establish them.
+When the round comment has no such line, when the head or the base tip changed
+after that round, also when an update from the default branch left the head
+unchanged, or when the run cannot establish which head the round reviewed,
+dispatch a fresh round on the current head as Code-review rounds says. When
+no trusted round comment establishes the previous reviewed head, that fresh
+round has no previous head: it gets no delta diff, runs as a `full` or `panel`
+round, and keeps the next round number.
 
 A replay on the plugin's benchmark that applied the rule of item 4 to every
 LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
@@ -717,8 +760,8 @@ round, directly after Plan pass or Code pass decides that the pass files:
 2. Run the comment check again, then create the issue in the plan repository:
    `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
    where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
-   body links the plan issue and lists each open finding with its round, its
-   locator, and its rating.
+   body links the plan issue as `<owner>/<repo>#<n>` and lists each open
+   finding with its round, its locator, and its rating.
 3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
    `gh issue create` printed, and whose second line is `For: <c>`.
@@ -756,7 +799,7 @@ that the user can check whether an issue exists, when:
   finding line has no trusted manager response to that round
   (`#### Manager response to round <k>`, in its own comment or after the
   blocks of the next round). The check covers every such round, not only the
-  latest: under docks-kit 0.33.14 or earlier, a filing created its issue
+  latest: under docks-kit 0.33.15 or earlier, a filing created its issue
   before its pass response;
 - a trusted manager response with `Plan pass: item 3` or
   `Landing: Code pass item 4` has no receipt bound to it and holds no
@@ -771,13 +814,14 @@ in-session final report only.
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-needs docks-kit 0.33.0 or later. `<n>` is an issue number, optionally
+and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
+`<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id>` or `authority: none`, which names the latest trusted authority event that the parser of the `grant:` line finds (Ultra-yolo runs), then one `child #<c> · <status> · <title>` line per child, then advice |
+| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, the helper reads the plan issue twice more after its parent and comment reads, and only when those reads show the same body, owners, parent link, and trusted authority events, it sends only these metadata lines to stderr, with no advice, and the body of the first read to stdout; otherwise it exits 1 with `plan #<n> changed while show read it (<what>)` and prints nothing on stdout; the result uses the values that each request returns, and the rechecks only add refusals |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -992,6 +1036,13 @@ When a lookup fails, stop. The check passes when all of these hold:
   remote in a push. `GIT_CONFIG` changes only what `git config` reads, so
   unset it to read the configuration that the push uses. Another exit code is
   a failed lookup.
+- The default branch name holds only characters of `[A-Za-z0-9._/-]`. Check
+  it right after the read and before any REST read that puts the name in a
+  path, such as `commits/<default>`, `branches/<default>`,
+  `rules/branches/<default>`, or `compare/<sha>...<default>`. A name with any
+  other character, such as `#`, `?`, `%`, a space, or a byte outside ASCII,
+  fails the check: make no such read, and stop with
+  `the default branch <name> holds a character outside [A-Za-z0-9._/-]; land this plan by hand`.
 
 Run it for every branch that a run selects: here, in Linked branch timing,
 when a run adopts a plan and reuses its branch, and right before each push,
@@ -1251,18 +1302,47 @@ for checks, with `gh pr edit <pr> --repo <owner/repo> --body-file <file>`.
 ### Checks and merge
 
 Wait up to five minutes for checks to appear. Then wait for every check to
-finish, with finite async jobs. A job polls
-`gh pr checks <pr> --repo <owner/repo> --json name,state,bucket`, sleeps
-between polls, and prints one line for each poll at once. Classify a poll that
-exits 0 from its stdout only: it is failed when a check is in the `fail` or
-`cancel` bucket, pending when a check is in the `pending` bucket, and done when
-every reported check finished and none failed. A poll that exits with a
-nonzero status and `no checks reported on the '<branch>' branch` on stderr
-prints `checks: none`. Any other nonzero exit is a query failure, which proves
-nothing. The poll shows progress only and is never merge evidence. omp keeps
+finish, with finite async jobs. Each `gh api` command of the poll, of the
+fresh read before the merge question, and of the fallback proof below runs as
+`gh api --hostname <verified host> ...`, with the host of the verified pull
+request URL; the commands below leave that flag out only to stay short. A job
+polls the current candidate. Its test
+merge commit is `.merge_commit_sha` of
+`gh api repos/<owner>/<repo>/pulls/<pr>`, whose `.parents[].sha`
+(`gh api repos/<owner>/<repo>/commits/<sha>`) must show the base tip of the
+`Reviewed head:` line, then the reviewed head. When its second parent is not
+the reviewed head, the poll is pending; when its first parent is not that base
+tip, the base moved: update the branch from the default branch, review it in a
+fresh round on the new base tip, also when the update leaves the head
+unchanged, and check it again. The job reads every page of
+`gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs` for the test
+merge commit and for the reviewed head, whose run count must equal
+`total_count`. The check-runs list covers only the 1,000 most recent check
+suites of a commit, so every check-run read of Checks and merge, the poll, the
+fresh read before the merge question, and the no-CI proof, also reads
+`gh api "repos/<owner>/<repo>/commits/<sha>/check-suites?per_page=1"` for the
+same commit: a `total_count` of 1,000 or more, a missing count, or a failed
+read is a query failure. It reads `gh api repos/<owner>/<repo>/commits/<sha>/status` for
+the test merge commit and for the reviewed head, where `total_count` 0 means no
+status, not a pending one. For a commit with a nonzero `total_count`, the poll
+uses the top-level `state` of that response, which covers every status
+context, and never the rows of `statuses`, which GitHub pages. It classifies
+the results of both commits together, in this order:
+failed when a run concluded `failure`, `cancelled`, `timed_out`, or
+`action_required`, or a top-level `state` is `failure` or `error`; otherwise
+pending when a run is not completed or concluded `stale`, or a top-level
+`state` is `pending`; otherwise unverified when a completed run has a null
+conclusion or a conclusion that this list does not name; done when at least
+one result exists, every run concluded `success`, `neutral`, or `skipped`, and
+every top-level `state` is `success`; `none` when neither commit has a
+result. An unverified result is never done. A null SHA, a short page set, or a
+failed read is a query failure, which proves nothing. It sleeps between polls
+and prints one
+line for each poll at once. The poll shows progress only and is never merge
+evidence. omp keeps
 the output that a job already printed when the job times out. Keep the latest
-classified result (`none`, pending, done, or failed) across jobs as the last
-known state. A later query failure or timeout does not replace it.
+classified result (`none`, pending, unverified, done, or failed) across jobs
+as the last known state. A later query failure or timeout does not replace it.
 
 One clock runs from the start of the wait, and nothing resets it: the
 five-minute wait for checks to appear and the 60-minute cutoff below both count
@@ -1273,26 +1353,59 @@ timeout after both clamps: first the lower of 3600 seconds and a positive
 left, start no job, because a `timeout` of `0` disables the deadline. A job
 that omp ends at its deadline is a tool timeout, not a progress result.
 
-At the 60-minute cutoff, when the last classified poll is pending, or when no
+At the 60-minute cutoff, when the last classified poll is pending, unverified,
+or `none` and
+the fallback does not apply, or when no
 poll was classified because every query failed or timed out, report the last
-known state, or `unavailable` when no poll was classified. Then ask no merge
+known state, or `unavailable` when no poll was classified. When the last
+classified poll is done but the fresh read before the merge question gives no
+done, or fails, until the cutoff, report `fresh check read: <its result or
+unavailable>` apart from the last progress result. Then ask no merge
 question, and leave the pull request open. Every landing path, also a yolo or
 an ultra-yolo run, honors this stop before any later gate. Only when no poll
-was classified, never after a pending result, can the repository's own landing
+was classified, never after a pending or unverified result, can the
+repository's own landing
 procedure complete the wait first: when it establishes the coverage and the
 result of every applicable check and commit status, all finished with no
 failure. A partial read, such as the check runs of the head alone, is no
 evidence, a check that stays unverified keeps the stop, and every merge gate
 stays as it is. A `none` state at the five-minute appearance cutoff moves the
 wait to the 60-minute finish cutoff of the same clock, and polling goes on,
-unless a separate proof shows that the repository has no configured checks: it
-has no workflow and no configured required check. Only that proof allows the
+unless the run has no yolo or ultra-yolo grant and a separate proof, each read
+successful and empty, shows no configured check source: no file under
+`.github/workflows` in `git ls-tree -r --name-only <ref>` for the default
+branch and the reviewed head; every rule in
+`gh api repos/<owner>/<repo>/rules/branches/<default> --paginate` has a `type`
+from this list of rules that need no remote result: `creation`, `update`,
+`deletion`, `non_fast_forward`, `required_linear_history`,
+`required_signatures`, `pull_request`, `commit_message_pattern`,
+`commit_author_email_pattern`, `committer_email_pattern`,
+`branch_name_pattern`, `tag_name_pattern`, `file_path_restriction`,
+`max_file_path_length`, `file_extension_restriction`, and `max_file_size`; a
+rule of any other type, for example `required_status_checks`, `workflows`,
+`code_scanning`, `code_quality`, `merge_queue`, or `required_deployments`, or a
+rule without a readable `type` makes the fallback unavailable; no
+context and no check in `.protection.required_status_checks` of
+`gh api repos/<owner>/<repo>/branches/<default>`; and, in a fresh successful
+read right before the merge question, `total_count` 0 from
+`gh api repos/<owner>/<repo>/commits/<sha>/status` for each of the current
+test merge commit (`merge_commit_sha`), the reviewed head, and the
+default-branch tip, and `total_count` 0 from
+`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`, with its check-suite
+count, for each of them; the
+last classified poll is no evidence for it. Any commit status or check run
+there makes the fallback unavailable. GitHub lists no external status
+producer, so the merge question then states `no CI result exists; a check
+source that has not reported yet is not ruled out`, and names the base tip of
+the `Reviewed head:` line, which a new read must still show as the
+default-branch tip. A yolo or ultra-yolo run never uses the fallback. Only that
+proof allows the
 rule for a repository without configured checks below. The poll shows progress
 only also here.
 
 A failed or cancelled check blocks the merge question until its fix passes code
 review. After you push the fix, update the body as Checklist says before you
-wait for checks again. If the repository has no configured checks, use the
+wait for checks again. If that proof shows no configured check source, use the
 green local gate as the check result and say so in the merge question.
 
 An infrastructure re-run is the one exception to that fix path. It applies
@@ -1343,16 +1456,39 @@ plan to delete (and those of its parent when the parent archives after it), and
 each remote non-production resource to clean up.
 A `Merge now` answer confirms that teardown, including the branch delete.
 Without `Merge now`, leave the issue and the pull request open, and run
-Teardown's exit without a merge. Right before the merge, read the default
-branch again as the Branch check does, and confirm with
-`gh pr view <url> --json headRefOid,baseRefName` that the head is the reviewed
-head and the base is that default branch, the one that the merge question
-named. When the default branch or the base changed, do not merge: the answer
+Teardown's exit without a merge. The tested base is the first parent of the
+test merge commit whose poll gave `done` or that the repository's own landing
+procedure verified; it must equal the base tip of the `Reviewed head:` line of
+the code round that reviewed that head, and its second parent must be the
+reviewed head; otherwise update the branch from the default branch, review it
+in a fresh round on the new base tip, also when the update leaves the head
+unchanged, and check it
+again. On the fallback, that base tip is the tested base. Name the tested base
+in the merge question. The read right before you ask and the read right before
+the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
+new read of the default branch as the Branch check does, must show the
+reviewed head, the default branch, and the tested base. Right before you ask,
+also read the checks again, apart from the poll, on the verified host: the
+check runs, with their check-suite count, and the combined status of the
+reviewed head and of the test merge
+commit that gave the tested base, each read with
+`gh api --hostname <verified host>`, read and classified together as the poll
+classifies them, must give done in that read. A poll that returned done is
+never this evidence. When that read gives failed, do not ask: the failure
+takes the path of a failed poll, its fix through code review or an
+infrastructure re-run, as this section says. On a pending, unverified, or
+`none` result, or a failed read, do not ask: wait and poll again, or stop as
+the poll rules and the cutoff say. A merge that the
+repository's own landing procedure verified, and the no-CI proof, stay as
+they are. When the default
+branch, the base, or its commit changed, do not merge: the answer
 no longer holds, and the checks do not prove the new base. Leave the issue
 and the pull request open, report the change, and run Teardown's exit without
 a merge. Merge with
 `gh pr merge <pr> --repo <owner/repo> --match-head-commit <reviewed-head-sha>`
-and the merge-method flag that the repository allows. A prior plan approval
+and the merge-method flag that the repository allows. Known limit:
+`gh pr merge` binds the head only, so a base move in the seconds after the last
+read is not seen. A prior plan approval
 never authorizes a merge. An ultra-yolo run merges without this question only
 as Merge without the question in Ultra-yolo runs says.
 
@@ -1883,11 +2019,21 @@ Teardown's exit without a merge, and report.
 
 ### Ended grant
 
-When the Grant check of Delegated decisions finds that the grant has ended,
-the yolo run stops at once and decides nothing more. Run Work preservation
-first, when implementation changed files, as a stall does. Post one issue
-comment that names the ending event, keep the plan status unchanged, and
-report. Do not ask the merge question.
+When the Grant check of Delegated decisions finds that the grant has ended, or
+the Verified-grant check of Ultra-yolo runs fails, the run stops at once and
+decides nothing more. Run Work preservation first, when implementation changed
+files, as a stall does. Post one issue comment that names the failure that the
+check observed, for example a pending, missing, or second `Verified grant:`
+line, or a `grant:` line that names another comment, and that names the ending
+event only when one exists. Keep the plan status unchanged, and report. Do not
+ask the merge question.
+
+Only an active plan gets that comment: a plan on which this run already wrote,
+such as a plan past Startup step 4 or a child that the run selected. A check
+that fails before the run writes on a plan gets no comment, and the run writes
+nothing on that plan: a Startup that finds a `Verified grant:` line of another
+invocation, and a child that fails the child selection of Continuation, are
+skipped and reported only.
 
 ### Merge question
 
@@ -1940,13 +2086,17 @@ gh api --hostname <verified host> -i /zen
 ```
 
 Right before each grant post, a new child's post included, the run reads the
-`authority:` line of `show <n>`. That line names the latest trusted authority
-event that the helper's own parser finds, so the run never parses comments
-itself. The grant event has exactly these three lines, in this order:
+`authority:` line of `show <n>`. Its `latest comment <id>` field names the
+latest trusted authority event on that plan issue itself, as the helper's own
+parser finds it, so the run never parses comments itself, and that field is
+the only source of `Prior event:`. The line also gives the SHA-256 of the body
+of that event, and only for a linked child grant in force it ends with
+`parent comment <id> sha256 <hash>` for the parent event. The grant event has exactly
+these three lines, in this order:
 
 ```text
 Ultra-yolo grant: <quote>
-Prior event: <the comment id of the authority: line, or none>
+Prior event: <the comment id of the latest comment field, or none>
 Run start: <the Date header, such as Wed, 02 Dec 2026 10:00:00 GMT>
 ```
 
@@ -1973,27 +2123,153 @@ event after the grant is newer, and it wins.
 
 ### Startup
 
-After the run start read, the run loads its references. Then, for each plan
+After the run start read, the run loads its references. Before any write, it
+checks the hash command of step 7 on a known input:
+
+```sh
+bun --no-env-file -e 'const r = await Bun.stdin.json(); console.log(r.id, Bun.CryptoHasher.hash("sha256", r.body, "hex"))' < <(printf '%s' '{"id":1,"body":"abc"}')
+```
+
+The command must print `1 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`.
+Any other output, or a failed command, stops the run before any write, and
+the run reports the failed check. Bun is the runtime that docks-kit needs,
+and the command uses no other program, so it gives the same result on Linux,
+macOS, and Windows (Git Bash). Then, for each plan
 that the request names directly, parents first, it runs this sequence once:
 
-1. Apply the eligibility rules of Continuation. A plan that Continuation skips
-   gets no Goal edit and no post.
-2. Confirm the plan target, as yolo adoption step 1 says.
+1. Apply the posting cases and the parent rule of Continuation, not its child
+   selection. A plan that Continuation skips gets no Goal edit and no post.
+2. Confirm the plan target, as yolo adoption step 1 says. Then take one
+   export with `export <n>`, copy the export and its `.origin` sidecar into a
+   new private folder from `docks-kit scratch new`, and check that the
+   sidecar of the copy holds the SHA-256 of the copied file. A copy whose
+   sidecar does not match stops Startup for the plan before any write. When
+   the copy holds any `Verified grant:`
+   line, verified or pending, Startup writes nothing on the plan and stops for
+   it with
+   `plan #<n> holds a grant record of another invocation; end that run, remove the record, and start again`.
+   Startup writes only on a plan with no such line, and only from that copy.
 3. Run the filing check of Follow-up issues. When it stops, stop before any
    write: no Goal edit and no post.
-4. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
-   step 2 says, so that the line replaces any live delegation line, and
-   publish the edit.
-5. Read the prior event from the `authority:` line.
-6. Post the one grant event of this plan.
-7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
-   comment <id>` for that event.
+4. In that copy, write the ultra-yolo line and the Mode line into Goal as
+   yolo adoption step 2 says, so that the line replaces any live delegation
+   line, and add the line
+   `Verified grant: pending, run start <the Run start: value>` to Verification
+   Results. Publish both with one `edit --file <copy>`, never of a new
+   export: the helper reads the sidecar next to the copy and refuses the edit
+   when the live body differs from it. Startup goes on only after that edit
+   succeeds. On a refusal, such as `stale export` or
+   `plan issue changed remotely; re-read and retry`, it writes nothing more,
+   reports the refusal as the helper printed it, and stops for the plan; it
+   names a record of another invocation only when a copy showed one.
+5. The pending line of step 4 is this run's record until step 9. A run knows
+   its own verified record only by the comment ID of its session binding, and
+   it never reuses the binding of another invocation.
+6. Read the prior event from the `authority:` line.
+   When it names a comment, read the time of that comment with
+   `gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .created_at`.
+   When that time is later than the run start, an event has superseded this
+   invocation; when it equals the run start (GitHub gives whole seconds) or
+   the read fails, the order is unproven. In each case, post nothing, report
+   that reason, and stop for that plan as Ended grant says. Then run
+   `show <n>` again, right before the post: when its `authority:` line
+   differs from the line that the run read first, report that the authority
+   record changed, without a guess at the cause, post nothing, and stop for
+   that plan as Ended grant says. For a linked
+   child, the last read before the post is `show <p>` of the parent: it must
+   read `grant: in force (ultra-yolo) by comment <id>` and
+   `authority: latest comment <id> sha256 <hash>` with the comment ID and the
+   hash of the parent's binding; otherwise post nothing, and stop for that plan
+   as Ended grant says.
+7. Post the one grant event of this plan, and keep its binding:
 
-A plan that the run creates gets steps 4 to 7 right after `new`. The run never
-enters the posting step of yolo adoption or Draft again. It makes no delegated
-decision before every startup grant reads `in force (ultra-yolo)`. After that,
-grant-checked decisions that prepare or repair a plan for review are allowed,
-and implementation waits for the plan pass that a new grant needs.
+   ```sh
+   bun --no-env-file -e 'const r = await Bun.stdin.json(); console.log(r.id, Bun.CryptoHasher.hash("sha256", r.body, "hex"))' < <(gh api --hostname <verified host> -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@<event file>)
+   ```
+
+   The binding of the plan is the comment ID and the SHA-256 of the exact
+   posted body that this command prints from the post response, on one line.
+   Output that is not one ID and one hash of 64 lowercase hexadecimal
+   characters gives no binding, and the run stops for that plan as Ended grant
+   says. The run keeps the binding in
+   its session state only: it writes it in no file, no plan body, and no
+   comment, and gives it to no subagent.
+8. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
+   comment <id>` for that event, and its `authority:` line names that ID and
+   the hash of the binding, and for a linked child also the ID and the hash of
+   the parent's binding.
+9. Take a new export into a new private copy, checked as step 2 checks it.
+   Only when its Verification Results hold exactly one
+   `Verified grant:` line, the pending line that step 4 wrote, and a new
+   `show <n>` passes the whole comparison of step 8 again, the ID and the
+   hash of a linked parent included, write the verified record. Replace that line with
+   `Verified grant: comment <id>, run start <the Run start: value>` for the
+   comment that step 8 verified, in that copy, and publish it with one
+   `edit --file <copy>`. When the record check or the comparison fails,
+   stop for that plan as Ended grant says: its comment is the only write
+   after a failed check. When the helper refuses that edit, report the
+   refusal as step 4 says and stop for the plan with no comment and no other
+   write.
+
+Every plan that the run creates, a named plan or a child, runs steps 1 to 9
+right after `new`; the post of a created child is the copy of Continuation
+case 2. The run never enters the posting step of yolo adoption or Draft again.
+It makes no delegated decision before every startup grant reads
+`in force (ultra-yolo)`. After that, grant-checked decisions that prepare or
+repair a plan for review are allowed, and implementation waits for the plan
+pass that a new grant needs.
+
+Known limit, accepted under the grant: each Verified-grant check starts with
+the first request of its `show <n> --body` and decides on the values that
+each of its requests returns. The helper reads the plan issue, its comment
+pages, and a parent plan in separate requests, and its rechecks only add
+refusals. It cannot prove that a change was not reversed before its field
+was read, so a change during the check, such as a revocation that is deleted
+before the parent read, may go unseen by that check; the window between the
+helper's last read and its write is the same limit. One invocation per plan
+runs at a time, and a grant ends by a `Delegation revoked` comment, which the
+next check reads. GitHub takes no precondition on the current body of an issue
+update, so no Startup can claim a plan exclusively.
+
+### Verified-grant check
+
+Before each delegated decision and each write that relies on the grant, on
+recovery, before each child selection, and as gate 7, run
+`show <n> --body` once. After its parent and comment reads, the helper reads
+the plan issue twice more and exits nonzero, printing nothing on stdout, when
+one of those reads shows another body, other owners, another parent link, or
+other trusted authority events (IDs and bodies); any such exit fails the
+check. These rechecks only add refusals; the check decides on the values that
+its requests return, as the Known limit of Startup says. Its metadata lines and the
+Verification Results of its body are the last authority read: it decides the
+grant, and it hashes the body of the plan's latest trusted authority event
+and, for an in-force linked child, of the parent event that it names; an
+earlier event that the decision checks, such as the prior event of an
+ultra-yolo grant, is validated without a printed hash.
+Act only when that body holds exactly one `Verified grant:` line, that line
+names the comment ID of this run's binding for the plan, and the metadata of
+the same read hold `grant: in force (ultra-yolo) by comment <that id>` and
+`authority: latest comment <that id> sha256 <the hash of the binding>`.
+For a linked child, that `authority:` line also ends with
+`parent comment <id> sha256 <hash>`, with the comment ID and the hash of the
+binding that the run kept for the parent.
+The body line only lets a recovery find the comment, and alone it authorizes
+nothing. A comment ID or a hash on the `authority:` line that differs from
+the binding, a missing hash, a missing parent comment of a linked child, a
+binding that the run no longer holds, a failed read, a pending line, no
+line, more than one line, or another comment fails the check: the run stops for
+that plan as Ended grant says, with the failed check as its reason, and never
+falls back to an older grant or takes the newer
+comment. Startup steps 1 to 9 need no record of the plan's own: before the
+post, the step 4 edit writes under the invoking message, as Grant check says,
+and for a child whose post copies a parent grant, that edit
+follows a Grant check of that exact parent comment, whose `show <p>` names
+the ID and the hash of the parent's binding on its `authority:` line; between the post and
+step 9 the run writes nothing else; step 8 checks the comment that step 7
+posted; step 9 writes the record right after `show <n>` again reads
+`in force (ultra-yolo) by comment <that id>` with the whole comparison of
+step 8. Everywhere else in an ultra-yolo run this check replaces the Grant
+check.
 
 ### Inherited grants
 
@@ -2055,13 +2331,25 @@ report it. Post no grant on an existing child that the request reaches only
 through its parent.
 
 Before the first child of a parent, and after each archived child, the run
-selects the next open child in Steps order whose Depends are finished and
-whose grant line reads `in force (ultra-yolo)`. It records the comment of that
-line as the grant that it verified for the child. This selection replaces the
-child adoption of yolo adoption step 1 and of the Yolo runs table. The run
-makes no Goal edit and no post on a child that it does not select: it skips
-and reports each such child, and the user can name it in a new invocation.
-The run archives the parent only when the conditions of Archive hold.
+selects the next child. A candidate is an open child whose Depends are
+finished and that passes the Verified-grant check. A child whose grant this
+run did not post, such as each child that the request does not name and that
+the run did not create, reached only through Continuation, is no candidate:
+before the run writes any line on it, it skips that child for the rest of the
+run and reports it. A missing line on any other child fails the check. A child
+whose check fails is skipped for the rest of the run and reported, with no
+write and no issue comment on it, as Ended grant says. The run selects the first candidate that the
+request names directly, in the order that the request names them; when the
+request names no candidate, it selects the first candidate in Steps order.
+This selection replaces the child adoption of yolo adoption step 1 and of the
+Yolo runs table. Selection decides only which child the run implements next;
+Startup posts on each directly named child that its posting case allows, and
+one with unfinished Depends waits. A child that the run creates gets its
+Startup post right after `new`, after the Grant check of the parent comment.
+The run makes no Goal edit and no post on an existing child that the request
+reaches only through Continuation and that it does not select: it skips and
+reports each such child, and the user can name it in a new invocation. The run
+archives the parent only when the conditions of Archive hold.
 Otherwise it keeps the parent open and reports the unfinished children. Named
 plans run in the order that the request names them.
 
@@ -2105,9 +2393,11 @@ merge question only when all of them hold:
 6. After every other gate, a new read of the pull request target with
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
-7. Last, right before the merge write, the Grant check reads
-   `grant: in force (ultra-yolo) by comment <id>` for the grant comment that
-   Startup or Continuation verified for this plan.
+7. Last, right before the merge write, the Verified-grant check passes for
+   this plan. Its `show <n> --body`, with the re-read of the plan issue that
+   the helper makes, is the last authority read before the merge write: its
+   body holds the record, and its `grant:` and `authority:` lines must name
+   that exact comment and the hashes of the binding.
 
 The no-question rule and the REST-only rule apply to this unattended merge
 only.
@@ -2159,7 +2449,8 @@ Known limits, accepted under the grant:
   that the reviewed head already contains, so the merged tree is the reviewed
   and tested tree.
 - A retarget of the pull request in the seconds after the last target read,
-  or a revocation in the seconds after the last Grant check, is not seen. No
+  or a revocation in the seconds after the last Verified-grant check, is not
+  seen. No
   GitHub merge operation checks issue comments or binds the base ref. The
   checks after the merge report a merge into another branch as a landing
   deviation.
@@ -2168,14 +2459,15 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Grant check does not read `in force (ultra-yolo)` by the same comment | Stop as Ended grant says |
+| The last Verified-grant check fails: its `show <n> --body` exits nonzero, its body holds no single `Verified grant:` line that names the comment ID of the run's binding, or its metadata do not hold `in force (ultra-yolo) by comment <that id>` with an `authority:` line that names that ID, the hash of the binding, and for a linked child the parent's binding | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 
 The fallback merge question is an ordinary question. After a fresh `Merge now`
 answer, merge with the guarded merge of Checks and merge: read the default
-branch again, confirm the head and the base, and run `gh pr merge` with
-`--match-head-commit`. The narrower Teardown below applies.
+branch again, confirm the head, the default branch, and the tested base
+(`baseRefOid`), and run `gh pr merge` with `--match-head-commit`. The narrower
+Teardown below applies.
 
 ### Teardown
 

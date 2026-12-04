@@ -591,6 +591,30 @@ describe("plan reviews", () => {
   );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "show reads the code verdict of a round comment that holds a Reviewed head line (#316)",
+    () => {
+      const { run, addIssueComment, createPlan } = planCliContext();
+      const head = `Reviewed head: ${"0123456789abcdef0123".repeat(2)} base tip ${"fedcba9876543210fedc".repeat(2)}`;
+      const plan = createPlan("round comment with a reviewed head");
+      addIssueComment(
+        plan,
+        `### Code review round 1, delta\n\nCode-review: pass\n\nNone.\n\n${head}`,
+      );
+      const passed = run("show", String(plan));
+      expectSuccess(passed, "show a pass with a Reviewed head line");
+      expect(passed.stdout).toMatch(/^reviews: plan=none code=pass$/m);
+      addIssueComment(
+        plan,
+        `### Code review round 2, delta\n\nCode-review: fixes-required\n\n${head}\n\n${RESPONSE}`,
+      );
+      const repaired = run("show", String(plan));
+      expectSuccess(repaired, "show a fixes-required verdict with a Reviewed head line");
+      expect(repaired.stdout).toMatch(/^reviews: plan=none code=fixes-required$/m);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "show reads the most severe verdict of a lens comment (#98)",
     () => {
       const { run, addIssueComment, createPlan } = planCliContext();
@@ -889,12 +913,17 @@ describe("plan reviews", () => {
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "edit names the line to keep when the Goal has more than one delegation line, or says to remove them",
     () => {
-      const { addIssueComment, createPlan, edit, loadState } = planCliContext();
+      const { addIssueComment, createPlan, edit, issue, loadState } = planCliContext();
       const plan = createPlan("two lines");
       const twoLines = edit(plan, (text) =>
-        text.replace("Fix the parser.\n", `Fix the parser.\n\n${delegation}\n${ultra}\n`),
+        text.replace("Fix the parser.\n", `Fix the parser.\n\n${ultra}\n${delegation}\n`),
       );
       expectSuccess(twoLines, "edit in a second delegation line");
+      // The line that the grant event matches comes second (#313-7), so a reader that checks only the first live line
+      // names no line to keep.
+      const stored = issue(plan).body ?? "";
+      expect(stored.indexOf(ultra)).toBeGreaterThan(-1);
+      expect(stored.indexOf(ultra)).toBeLessThan(stored.indexOf(delegation));
       expect(twoLines.stdout).toContain(
         "advice: the Goal has 2 live delegation lines, and no valid trusted grant event matches one of them; remove them\n",
       );

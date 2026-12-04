@@ -574,9 +574,12 @@ confirm the plan target as the contract's Plan target says before any write.
 Then run the filing check of the contract's Follow-up issues before any write;
 when it stops, stop and report. `plan=pass` ends plan review only when the
 contract's Plan pass finds plan review done, and `code=pass` ends code review
-only when its Code pass finds code review done for the current reviewed head.
-Otherwise follow those rules: they say when to resume a round and when to run
-a fresh one.
+only when its Code pass finds code review done for the current reviewed head:
+the trusted pass response of that round holds the `Landing:` line for that
+head, and the `Reviewed head:` line of the trusted round comment names that
+head and the current base tip. Otherwise follow those rules: they say when to
+resume a round and when to run a fresh one, also when an update from the
+default branch left the head unchanged or the head cannot be established.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head
@@ -587,9 +590,10 @@ can hold several lens blocks and the manager response to the previous round.
 A `Self-review` comment, an authority event (`Delegation grant:` or
 `Delegation revoked`), or a comment that holds only a pending manager response
 or a pass response, is not a round. Check the latest trusted authority event,
-as the contract's Delegated decisions says, before you act on a grant. For a
-parent, `show <n>` lists each child; run `show <c>` for each child to find the
-one that this run works on.
+as the contract's Delegated decisions says, before you act on a grant. In an
+ultra-yolo run, run the Verified-grant check of each plan; a plan that fails it
+stops. For a parent, `show <n>` lists each child; run `show <c>` for each child
+to find the one that this run works on.
 
 When the review scratch folder of the session checkout holds complete listing
 files of this plan, `checkout-state-<n>-*.txt`, set `checkout` and `dir` as

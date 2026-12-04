@@ -15,7 +15,7 @@ import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { movedPaths } from '../scripts/capture-flow.mjs';
 import { FIXTURE_KINDS, recordProblems, rootsProblem } from '../scripts/fixture-records.mjs';
 import { transcriptSession } from '../scripts/score.mjs';
-import { put, REPO_ROOT, SCRIPTS_DIR } from './helpers.mjs';
+import { fixtureGitConfig, put, REPO_ROOT, SCRIPTS_DIR } from './helpers.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'omp');
 const CAPTURE = path.join(SCRIPTS_DIR, 'capture.mjs');
@@ -90,6 +90,10 @@ function captureSetup(change = () => {}) {
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { mode: 0o700 });
   onTestFinished(() => {
+    // The cleanup launches the docks-kit CLI, so it must still run in the fixture environment of the test, with no
+    // `.env` loading, before the setup file restores the inherited environment.
+    assert.equal(process.env.GIT_CONFIG_GLOBAL, fixtureGitConfig(), 'the cleanup runs in the fixture environment');
+    assert.equal(process.env.BUN_OPTIONS, '--no-env-file', 'the cleanup runs with no .env loading');
     if (!fs.existsSync(rootFile)) return;
     const root = fs.readFileSync(rootFile, 'utf8').trim();
     if (!fs.existsSync(root)) return;

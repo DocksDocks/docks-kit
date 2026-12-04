@@ -49,8 +49,9 @@ const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
 ).join(" ");
 // The pre-write read returns the facts that a write compares with the snapshot and the node ids that the write needs.
 const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,updatedAt,assignees";
-// The last field of a write mutation returns the stored state that the post-write checks read.
-const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignees(first:100){nodes{id}}`;
+// The last field of a write mutation returns the stored state that the post-write checks read. `assignedActors` lists
+// every owner, bots included, where `assignees` lists users only; GitHub allows at most 10 owners, so one page holds all.
+const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Node{id}}}`;
 // A plan list row and a sub-issue row: enough to derive the status of each issue.
 export const ISSUE_SUMMARY_FIELDS = `number title state stateReason labels(first:100){nodes{name} ${PAGE_INFO}}`;
 // The snapshot pages every issue label with its node id, so a write removes labels from the complete list.
@@ -142,7 +143,9 @@ const PreWriteFields = Schema.Struct({
 const StoredIssue = Schema.Struct({
   body: Schema.String,
   labels: Schema.Struct({ nodes: Schema.Array(Schema.Unknown) }),
-  assignees: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })) }),
+  assignedActors: Schema.Struct({
+    nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
+  }),
 });
 const PullRequestFieldsRead = Schema.Struct({
   url: Schema.String,
@@ -834,7 +837,8 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
 // before that read, so the read is the last one before the write. GitHub runs the mutation fields in order: updateIssue
 // first, so the body and the claim of an unassigned plan land in one write; then discrete label additions and
 // removals, so a non-phase label that someone else adds meanwhile survives. The last field returns the stored state,
-// which the post-write checks read: the body, the claim, and exactly the expected phase labels.
+// which the post-write checks read: the body, the claim, and exactly the expected phase labels. A sent write returns the
+// IDs of every owner that the stored issue holds, bots included.
 export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(function* (
   issue: WritablePlanIssue,
   { body, add, remove = [], labelIds, state, stateReason, phases, verify = false }: IssueWrite = {},
@@ -912,7 +916,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   if (body !== undefined && stored.body !== body)
     return yield* new PlanRefusal({ message: "plan issue body differs after edit" });
   if (claims) {
-    if (!stored.assignees.nodes.some((owner) => owner.id === issue.viewer.id))
+    if (!stored.assignedActors.nodes.some((owner) => owner.id === issue.viewer.id))
       return yield* new PlanRefusal({
         message: "plan issue claim did not land; re-read and retry",
       });
@@ -928,6 +932,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   ]);
   if (!sameList(phaseLabels(storedLabels), expected))
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
+  return stored.assignedActors.nodes.map((owner) => owner.id);
 });
 
 export interface MergedPullRequest {
