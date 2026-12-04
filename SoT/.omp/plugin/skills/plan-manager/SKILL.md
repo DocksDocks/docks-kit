@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "4ec60be9e6be76e932dfebb3904441ed6e5ca27e9e1347bb542544af793af9c3"
+  content_hash: "1bb7545570255e227776f7a000ba9fe064b911e7acb15284be86309bdb1ff608"
 ---
 
 # Plan Manager
@@ -167,7 +167,10 @@ git ls-files --others --exclude-standard -z |
 `git diff --no-index` exits 1 when the files differ, so that exit status is
 expected here. Write `$tip` as the base tip and `$head` as the reviewed head of
 the round's `Reviewed head:` line. The inputs hold only when
-`git rev-parse HEAD` still prints `$head` and
+`git status --porcelain --untracked-files=no` prints nothing, before the diff
+is built and again right before the round comment is posted, so the inputs
+are the bytes of `$head`; otherwise stop, and post no round comment. They
+also hold only when `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
 from the default branch, commit, and build them again. Right before the
 dispatch, after the default branch name passes the name rule of the

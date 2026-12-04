@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "3ae8c30759ea053b0665315ddc299f1902a30ad3a36dcf0e932df9961a1cfec9"
+  content_hash: "44dde95f41081776c38e1e1ff620f8f91657cf722501bca165ea1b9a159774a4"
 ---
 
 # Yolo
@@ -192,9 +192,11 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round: the blocks of the round, then the
-manager response to the previous round, as the contract's review loop says.
-That comment counts as one round of the ceiling.
+instructions. Post one comment per round, as the contract's review loop says:
+the blocks of the round, then, for a code round, the `Reviewed head:` footer
+of the contract's Code-review rounds, then the manager response to the
+previous round. A plan round has no footer. That comment counts as one round
+of the ceiling.
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of

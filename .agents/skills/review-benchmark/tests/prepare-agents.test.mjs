@@ -478,16 +478,11 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
     GIT_EXTERNAL_DIFF: externalDiff,
     XDG_CONFIG_HOME: userConfig,
   };
-  Object.assign(process.env, planted);
-  isolateGit();
-  // A fixture git that gets no template option reads the empty template folder of the fixture global config: the
-  // repository has no description file and no sample hook of the template that git installs.
   assert.equal(fixtureTemplateSetting(), fixtureTemplate(), 'git reads back the empty template path');
-  const plain = path.join(root, 'plain');
-  assert.equal(spawnSync('git', ['init', '-q', plain], { encoding: 'utf8' }).status, 0);
-  assert.deepEqual(fs.readdirSync(path.join(plain, '.git')).filter((name) => name === 'description' || name === 'hooks'), []);
+  Object.assign(process.env, planted);
   // The failing template as the default of the fixture global config: gitIn names the empty template on each init and
-  // clone, so the hooks still never run.
+  // clone, so the hooks still never run. The planted variables are still in this process, so only the filter of gitIn
+  // keeps them from these git children.
   setFixtureTemplate(template);
   assert.equal(fixtureTemplateSetting(), template, 'git reads back the failing template path');
   const repo = path.join(root, 'repo');
@@ -526,6 +521,16 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   gitIn(repo, 'commit', '-q', '-m', 'agents');
   gitIn(repo, 'show', '--ext-diff', 'HEAD');
   gitIn(root, 'clone', '-q', repo, path.join(root, 'clone'));
+  assert.deepEqual(fs.readdirSync(sentinel), [], 'no fixture git wrote to the inherited object store');
+  assert.equal(fs.existsSync(trace), false, 'no fixture git wrote the inherited trace file');
+  assert.equal(fs.existsSync(diffMarker), false, 'no fixture git ran the inherited external diff');
+  // isolateGit resets this process, so a plain git child, with no filter of its own, gets none of the planted
+  // variables: with the empty template as the default again, its repository has no description file and no hooks.
+  isolateGit();
+  setFixtureTemplate(fixtureTemplate());
+  const plain = path.join(root, 'plain');
+  assert.equal(spawnSync('git', ['init', '-q', plain], { encoding: 'utf8' }).status, 0);
+  assert.deepEqual(fs.readdirSync(path.join(plain, '.git')).filter((name) => name === 'description' || name === 'hooks'), []);
   const script = copyScripts(repo);
   const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
   // The CLI starts in a checkout folder whose `.env` file names a missing repository. No Bun launch loads it, so every

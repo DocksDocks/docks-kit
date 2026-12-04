@@ -117,7 +117,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
-import { markdownBody, ompSkillPromptBody } from "./smokeMarkdown.ts";
+import { agentExpectation } from "./smokeMarkdown.ts";
 import {
   removalOperands,
   SCRATCH_NEW_CALL,
@@ -2885,29 +2885,6 @@ const AGENTS_SETUP: InstallSetup = {
   ...DEFAULT_SETUP,
   configYaml: "async:\n  enabled: false\n",
 };
-
-/** The expected agent body and skill body of one required agent, or the problem that stops its check. */
-interface AgentExpectation {
-  readonly agent: string;
-  readonly body: string;
-  readonly skill: string;
-  readonly problem: string;
-}
-
-/**
- * Reads the agent file and the skill file of `agent` in the plugin `root`. A file that is missing, unreadable, or
- * without a body is a problem of this agent only.
- */
-function agentExpectation(root: string, agent: string): AgentExpectation {
-  const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
-  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill", ompSkillPromptBody);
-  return {
-    agent,
-    body: "body" in body ? body.body : "",
-    skill: "body" in skill ? skill.body : "",
-    problem: "problem" in body ? body.problem : "problem" in skill ? skill.problem : "",
-  };
-}
 
 /** The function object of the tool `name` that a request offers, or undefined. */
 function offeredTool(request: JsonObject, name: string): JsonObject | undefined {

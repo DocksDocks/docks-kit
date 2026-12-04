@@ -1,8 +1,9 @@
 /**
- * The Markdown body readers of the `agents` mode of `omp-smoke.ts`. The module has no side effect at import, so unit
- * tests can load it (`cli/test/unit/verifySmokeMarkdown.test.ts`).
+ * The Markdown body readers of the `agents` mode of `omp-smoke.ts`, and the expectation of one agent that the mode
+ * checks. The module has no side effect at import, so unit tests can load it (`cli/test/unit/verifySmokeMarkdown.test.ts`).
  */
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isObject } from "./smokeTalkTurns.ts";
 
 const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
@@ -56,4 +57,28 @@ export function markdownBody(
   }
   const body = read(source).trim();
   return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
+}
+
+/** The expected agent body and skill body of one required agent, or the problem that stops its check. */
+export interface AgentExpectation {
+  readonly agent: string;
+  readonly body: string;
+  readonly skill: string;
+  readonly problem: string;
+}
+
+/**
+ * Reads the agent file of `agent` in the plugin `root` in omp's repair mode, and its `SKILL.md` as the skill prompt
+ * loader reads it (ompSkillPromptBody). A file that is missing, unreadable, or without a body is a problem of this
+ * agent only.
+ */
+export function agentExpectation(root: string, agent: string): AgentExpectation {
+  const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
+  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill", ompSkillPromptBody);
+  return {
+    agent,
+    body: "body" in body ? body.body : "",
+    skill: "body" in skill ? skill.body : "",
+    problem: "problem" in body ? body.problem : "problem" in skill ? skill.problem : "",
+  };
 }

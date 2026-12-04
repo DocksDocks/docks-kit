@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
+  agentExpectation,
   markdownBody,
   ompSkillPromptBody,
 } from "../../../.agents/skills/verify/scripts/smokeMarkdown.ts";
@@ -60,4 +61,25 @@ describe("markdownBody with the skill prompt reader", () => {
       expect(markdownBody(file, "skill", ompSkillPromptBody)).toStrictEqual({ body });
     },
   );
+});
+
+it("agentExpectation reads the SKILL.md of an agent with the skill prompt reader and its agent file in repair mode", () => {
+  const root = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "agents"));
+  mkdirSync(join(root, "skills", "code-reviewer"), { recursive: true });
+  writeFileSync(
+    join(root, "agents", "code-reviewer.md"),
+    "<!-- generated -->\n---\nname: code-reviewer\n---\nAgent body.\n",
+  );
+  writeFileSync(
+    join(root, "skills", "code-reviewer", "SKILL.md"),
+    "\uFEFF---\nname: code-reviewer\n---\nSkill body.\n",
+  );
+  expect(agentExpectation(root, "code-reviewer")).toStrictEqual({
+    agent: "code-reviewer",
+    body: "Agent body.",
+    skill: "Skill body.",
+    problem: "",
+  });
 });
