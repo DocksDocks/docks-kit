@@ -114,10 +114,11 @@ each open finding that moves, write one line `Transferred: <finding> to
 #<sibling>` for each sibling that receives a part of it, in the `Transferred`
 list of the manager response. Each line names the finding by its original round
 and lists only the locators that move to that sibling, and that sibling records
-them with their history. Account for each locator of the finding once: on the
-line of the one sibling that receives it, or, when it stays, in the child, which
-reproduces it in the same round and gives it its own `Repaired` or `Rejected`
-line (item 4 of the contract's review loop). A transfer closes no finding:
+them with their history. Each locator of the finding has one owner: the one
+sibling whose line lists it, or the child when it stays. The child reproduces
+each locator that stays in the same round and gives it its `Repaired` line, its
+`Rejected` line, or both when a redesign fixes one part and rejects another
+(item 4 of the contract's review loop). A transfer closes no finding:
 before the first plan review of the sibling, reproduce each finding that it
 received, then repair it in the plan of the sibling or reject it with evidence,
 and record that result with the finding. The work of the sibling starts only

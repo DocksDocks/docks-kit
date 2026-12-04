@@ -24,10 +24,11 @@
   an area that moves, and any other split becomes a proposal in the manager
   response. A finding that moves gets one `Transferred` line for each sibling
   that receives a part of it, with only the locators of that sibling, and each
-  locator is accounted for once. Each sibling reproduces its part and repairs or
-  rejects it before its work starts. The child gets a full plan review, and a
-  parent that passed review gets a new review. The yolo `Plan repair` row
-  follows the same review loop.
+  locator has one owner: that sibling, or the plan that keeps it, where a
+  redesign can give it both a repair and a rejection. Each sibling reproduces
+  its part and repairs or rejects it before its work starts. The child gets a
+  full plan review, and a parent that passed review gets a new review. The yolo
+  `Plan repair` row follows the same review loop.
 
 ## 2026-12-04 - docks-kit 0.33.11: one tests skill, a test-purpose rule, and a test guard
 
