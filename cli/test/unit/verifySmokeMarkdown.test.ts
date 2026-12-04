@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { markdownBody } from "../../../.agents/skills/verify/scripts/smokeMarkdown.ts";
+import {
+  markdownBody,
+  ompSkillPromptBody,
+} from "../../../.agents/skills/verify/scripts/smokeMarkdown.ts";
 
 // Each row: the text of the agent file and the body that omp 19.4.1 gives the agent, or undefined when the file has
 // no body.
@@ -32,6 +35,29 @@ describe("markdownBody", () => {
       expect(markdownBody(file, "agent")).toStrictEqual(
         body === undefined ? { problem: `the agent file ${file} has no body` } : { body },
       );
+    },
+  );
+});
+
+// Each row: the text of a SKILL.md and the body that the skill prompt loader of omp 19.4.1 gives it.
+const skillCases: ReadonlyArray<readonly [string, string, string]> = [
+  [
+    "a leading HTML comment, which the strict reader keeps",
+    "<!-- generated -->\n---\nname: a\n---\nBody.\n",
+    "<!-- generated -->\n---\nname: a\n---\nBody.",
+  ],
+  ["a UTF-8 byte order mark before the frontmatter", "\uFEFF---\nname: a\n---\nBody.\n", "Body."],
+];
+
+describe("markdownBody with the skill prompt reader", () => {
+  it.each(skillCases)(
+    "markdownBody reads a SKILL.md with %s as the omp 19.4.1 skill prompt loader does",
+    (_, source, body) => {
+      const folder = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+      const file = join(folder, "SKILL.md");
+      writeFileSync(file, source);
+      expect(markdownBody(file, "skill", ompSkillPromptBody)).toStrictEqual({ body });
     },
   );
 });

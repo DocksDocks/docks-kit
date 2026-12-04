@@ -708,7 +708,8 @@ export function fixtureTemplateSetting() {
 export const fixtureTemplate = () => fixtureGitFolders().template;
 /**
  * The setup file runs this before each test: the fixture folders and the isolated environment of the process. The
- * folder name holds `#`, so a config value written without git's quoting would not read back.
+ * folder name holds `#`, so a config value written without git's quoting would not read back. A setup that fails
+ * removes its folder and leaves the environment as it was.
  */
 export function beginFixtureEnvironment() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-#'));
@@ -719,11 +720,17 @@ export function beginFixtureEnvironment() {
     template: path.join(home, 'template'),
     inherited: { ...process.env },
   };
-  fs.mkdirSync(folders.config);
-  fs.mkdirSync(folders.template);
-  fs.writeFileSync(folders.global, '');
-  fixtureGit = folders;
-  setFixtureTemplate(folders.template);
+  try {
+    fs.mkdirSync(folders.config);
+    fs.mkdirSync(folders.template);
+    fs.writeFileSync(folders.global, '');
+    fixtureGit = folders;
+    setFixtureTemplate(folders.template);
+  } catch (error) {
+    fixtureGit = undefined;
+    fs.rmSync(home, { recursive: true, force: true });
+    throw error;
+  }
   replaceEnvironment(isolatedGitEnv(folders.inherited));
 }
 /**

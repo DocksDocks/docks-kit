@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "da7045046e1444edcb1fba842bf2b04f4f9fa43e52eeae0403b3a0295f5bbd00"
+  content_hash: "9fc912d3cc98d3435297f3205f5e85eefce70bbc88c472cbe2b89211023f003f"
 ---
 
 # Ultra-yolo
@@ -133,23 +133,28 @@ with evidence against the finding itself, never because fixes failed.
 
 ## Grant events
 
-Write the pending record first: it replaces every `Verified grant:` line of an
-earlier invocation, and you never reuse an earlier binding. Then, right before each post, a new child's
-post included, run `show <n>` and read its `authority:` line.
-`authority: latest comment <id> sha256 <hex>` gives the prior event `<id>`, and
+Write on a plan only when it holds no `Verified grant:` line: a line of another
+invocation, verified or pending, stops Startup for that plan before any write,
+with the message of the contract's Startup step 2. Write the pending record
+first. You know your own record only by the comment ID of your session
+binding. Then, right before each post, a new child's
+post included, run `show <n>` and read its `authority:` line. Its
+`latest comment <id>` field gives the prior event `<id>`, and
 `authority: none` gives `none`. Do not parse the comments yourself: the
 helper's parser decides which comment is an authority event. When the prior
 event is not strictly older than the run start, or its time cannot be read,
 another event has superseded this invocation: post nothing, and stop for that
 plan as the contract's Startup says. After that time read, run `show <n>`
 again right before the post; when its `authority:` line changed, stop in the
-same way. For a linked child, then run `show <p>` of the parent as the last
-read before the post: it must name the ID and the hash of the parent's
-binding on its `authority:` line. Otherwise post the event, exactly these three lines:
+same way. For a linked child, then run the whole parent check of the
+contract's Startup step 5 as the last read before the post: `show <p>` must
+read the parent grant in force and name the ID and the hash of the parent's
+binding. Post only when that check passes; otherwise post nothing, and stop
+for that plan as the contract's Startup says. The post is exactly these three lines:
 
 ```text
 Ultra-yolo grant: <quote>
-Prior event: <the id of the authority: line, or none>
+Prior event: <the id of the latest comment field, or none>
 Run start: <the Date header of Start step 1>
 ```
 
@@ -183,11 +188,12 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
    rebuild from the template and the plan, the strict status-check rule, and
    its ruleset. Then read the pull request target again, and run the
-   contract's Verified-grant check as the last read: the verified record of
-   this run names the grant comment that Startup or Continuation verified for
-   this plan, and `show <n>` still reads `in force (ultra-yolo)` by that
-   comment, with the hashes of the binding on its `authority:` line. When it
-   fails, stop as the contract's Ended grant says.
+   contract's Verified-grant check as the last read, one `show <n> --body`:
+   its body holds the verified record of this run for the grant comment that
+   Startup or Continuation verified for this plan, and its metadata still read
+   `in force (ultra-yolo)` by that comment, with the hashes of the binding on
+   the `authority:` line. When it fails, stop as the contract's Ended grant
+   says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.

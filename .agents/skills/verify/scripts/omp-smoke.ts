@@ -117,7 +117,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
-import { markdownBody } from "./smokeMarkdown.ts";
+import { markdownBody, ompSkillPromptBody } from "./smokeMarkdown.ts";
 import {
   removalOperands,
   SCRATCH_NEW_CALL,
@@ -2900,7 +2900,7 @@ interface AgentExpectation {
  */
 function agentExpectation(root: string, agent: string): AgentExpectation {
   const body = markdownBody(join(root, "agents", `${agent}.md`), "agent");
-  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill");
+  const skill = markdownBody(join(root, "skills", agent, "SKILL.md"), "skill", ompSkillPromptBody);
   return {
     agent,
     body: "body" in body ? body.body : "",

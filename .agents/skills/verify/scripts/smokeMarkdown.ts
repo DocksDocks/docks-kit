@@ -1,5 +1,5 @@
 /**
- * The Markdown body reader of the `agents` mode of `omp-smoke.ts`. The module has no side effect at import, so unit
+ * The Markdown body readers of the `agents` mode of `omp-smoke.ts`. The module has no side effect at import, so unit
  * tests can load it (`cli/test/unit/verifySmokeMarkdown.test.ts`).
  */
 import { readFileSync } from "node:fs";
@@ -9,14 +9,15 @@ const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
 
 /**
  * The body that the frontmatter reader of omp 19.4.1 gives a Markdown file (packages/utils/src/frontmatter.ts): it
- * reads `\r\n` and a lone `\r` as LF and drops HTML comments before an opening `---`. A text that starts with `---`
- * has a frontmatter when a later line starts with `---`: the first `\n---` from index 3 closes it, also a line with
- * trailing spaces or more dashes, and it can end the file. The body is the text after those four characters, trimmed;
- * a text without a frontmatter is all body, untrimmed.
+ * reads `\r\n` and a lone `\r` as LF and, in its repair mode, drops HTML comments before an opening `---`. A text that
+ * starts with `---` has a frontmatter when a later line starts with `---`: the first `\n---` from index 3 closes it,
+ * also a line with trailing spaces or more dashes, and it can end the file. The body is the text after those four
+ * characters, trimmed; a text without a frontmatter is all body, untrimmed. With `repair` false, as the skill prompt
+ * loader of omp reads a `SKILL.md`, a leading HTML comment stays, so its text has no frontmatter.
  */
-export function ompMarkdownBody(source: string): string {
+export function ompMarkdownBody(source: string, repair = true): string {
   const lf = source.replace(/\r\n?/g, "\n");
-  const comments = LEADING_HTML_COMMENTS.exec(lf);
+  const comments = repair ? LEADING_HTML_COMMENTS.exec(lf) : null;
   const rest = comments ? lf.slice(comments[0].length) : "";
   const normalized = comments && /^\s*---/.test(rest) ? rest.replace(/^\s+/, "") : lf;
   if (!normalized.startsWith("---")) return normalized;
@@ -25,12 +26,21 @@ export function ompMarkdownBody(source: string): string {
 }
 
 /**
- * The body of a Markdown file as omp reads it (ompMarkdownBody), trimmed. A file that cannot be read, such as a
- * missing file or a folder, gives the problem instead.
+ * The body of a `SKILL.md` as the skill prompt loader of omp 19.4.1 reads it (`loadSkillPromptBody` in
+ * packages/coding-agent/src/extensibility/skills.ts): Bun's Blob text decoding drops a leading UTF-8 byte order mark
+ * before the fence check, and the frontmatter reader runs with `repair: false`.
+ */
+export const ompSkillPromptBody = (source: string): string =>
+  ompMarkdownBody(source.replace(/^\uFEFF/, ""), false);
+
+/**
+ * The body of a Markdown file as `read` gives it (the agent reader ompMarkdownBody by default), trimmed. A file that
+ * cannot be read, such as a missing file or a folder, gives the problem instead.
  */
 export function markdownBody(
   file: string,
   label: string,
+  read: (source: string) => string = ompMarkdownBody,
 ): { readonly body: string } | { readonly problem: string } {
   let source: string;
   try {
@@ -44,6 +54,6 @@ export function markdownBody(
           : `the ${label} file ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-  const body = ompMarkdownBody(source).trim();
+  const body = read(source).trim();
   return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
 }
