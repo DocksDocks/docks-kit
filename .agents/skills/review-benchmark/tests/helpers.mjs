@@ -657,48 +657,70 @@ Code-review: fixes-required
 None.
 `;
 export const LOOP_PASS_3 = '### Code review round 3\n\nCode-review: pass\n\nNone.\n';
-// The settings that a git fixture sets, and the inherited variables that it removes: each would point a child git at
-// another repository, index, object store, template, trace file, or program folder, or add config, so a fixture git
-// could read or write outside its folder.
-const GIT_ISOLATION = {
-  GIT_CONFIG_GLOBAL: os.devNull,
-  GIT_CONFIG_SYSTEM: os.devNull,
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_COUNT: '0',
-  GIT_TERMINAL_PROMPT: '0',
-};
-const INHERITED_GIT =
-  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|CONFIG\w*|TEMPLATE_DIR|EXEC_PATH|TRACE\w*)$/;
-// The environment `env` without the inherited git variables, with the fixture settings.
-export const isolatedGitEnv = (env = process.env) => ({
-  ...Object.fromEntries(Object.entries(env).filter(([key]) => !INHERITED_GIT.test(key))),
-  ...GIT_ISOLATION,
-});
-// prepare.mjs runs git with the environment of this process, so a git test isolates the process as isolatedGitEnv
-// does, as the release adapter tests do, and restores it afterwards.
+// The names that a fixture git process and the CLI under test keep from the environment of this process. Every other
+// name is dropped, so no inherited repository, index, object store, template, trace, diff program, attribute file,
+// or config setting reaches them.
+const KEPT_ENV = /^(?:PATH|TMPDIR|TMP|TEMP|LANG|LC_ALL|TZ|SYSTEMROOT|NODE_ENV|FORCE_COLOR|TEST|VITEST\w*)$/;
+let fixtureGit;
+// The git folders of the current test: a home, an empty configuration folder, an empty global config file, and an
+// empty template folder, removed when the test ends.
+function fixtureGitFolders() {
+  if (fixtureGit === undefined) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-'));
+    const folders = {
+      home,
+      config: path.join(home, 'config'),
+      global: path.join(home, 'gitconfig'),
+      template: path.join(home, 'template'),
+    };
+    fs.mkdirSync(folders.config);
+    fs.mkdirSync(folders.template);
+    fs.writeFileSync(folders.global, '');
+    fixtureGit = folders;
+    onTestFinished(() => {
+      fixtureGit = undefined;
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+  }
+  return fixtureGit;
+}
+// The environment of a fixture git process or of the CLI under test, built from nothing but the kept names of `env`:
+// the fixture home and configuration folder, no system config, an empty global config, and no system attributes.
+export function isolatedGitEnv(env = process.env) {
+  const { home, config, global } = fixtureGitFolders();
+  return {
+    ...Object.fromEntries(Object.entries(env).filter(([key]) => KEPT_ENV.test(key))),
+    HOME: home,
+    XDG_CONFIG_HOME: config,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: global,
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+}
+// prepare.mjs runs git with the environment of this process, so a git test replaces that environment with
+// isolatedGitEnv for the test, and restores it afterwards.
 export function isolateGit() {
-  const keys = new Set([...Object.keys(GIT_ISOLATION), ...Object.keys(process.env).filter((key) => INHERITED_GIT.test(key))]);
-  const inherited = Object.fromEntries([...keys].map((key) => [key, process.env[key]]));
-  for (const key of keys) delete process.env[key];
-  Object.assign(process.env, GIT_ISOLATION);
+  const inherited = { ...process.env };
+  const isolated = isolatedGitEnv(inherited);
+  for (const key of Object.keys(process.env)) delete process.env[key];
+  Object.assign(process.env, isolated);
   onTestFinished(() => {
-    for (const [key, value] of Object.entries(inherited)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, inherited);
   });
 }
-// A fixture `git init` copies an empty template folder of the fixture, so no hook or other template file reaches the
-// fixture repository.
+// A fixture `git init` or `git clone` copies the empty template folder of the fixture, so no hook or other template
+// file reaches the fixture repository.
 export function gitIn(repo, ...args) {
   const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgSign=false'];
-  let command = args;
-  if (args[0] === 'init') {
-    const template = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-template-'));
-    onTestFinished(() => fs.rmSync(template, { recursive: true, force: true }));
-    command = ['init', `--template=${template}`, ...args.slice(1)];
-  }
-  const result = spawnSync('git', [...identity, ...command], { cwd: repo, encoding: 'utf8', env: isolatedGitEnv() });
+  const [command, ...rest] = args;
+  const template = command === 'init' || command === 'clone' ? [`--template=${fixtureGitFolders().template}`] : [];
+  const result = spawnSync('git', [...identity, command, ...template, ...rest], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: isolatedGitEnv(),
+  });
   assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
   return result.stdout;
 }

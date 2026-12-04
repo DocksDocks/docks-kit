@@ -434,21 +434,24 @@ of the base tip from which the round's inputs were built, after the last block
 and before the manager response. The helper reads that line as text of the
 last block, so it changes no block and no verdict. Read the record of a
 trusted round comment by one rule, for the delta rule, for an adoption, and
-for a recovery: the record is a line that is exactly
-`Reviewed head: <h> base tip <t>`, where `<h>` and `<t>` are each 40 or 64
-lowercase hexadecimal characters, as a standalone paragraph outside any
-Markdown container: a blank line or the start of the comment comes before the
-line, and a blank line or the end of the comment comes after it; it is not in a
-code fence, it does not start with `>`, and it does not continue a quote
-paragraph (a line right below a `>` line with no blank line between). It sits
-at the end of the review text, after the last reviewer block: only blank lines
-come between it and the end of the comment, or, when the comment has the
-heading line `#### Manager response to round <j>`, between it and that
-heading, which is the boundary. Write it that way, with blank lines around it.
-A comment with no such line, or with two or more, has no record: no trusted
-round comment establishes the reviewed head of its round, and the next round
-is a fresh round. A comment holds, names, or establishes a `Reviewed head:`
-line only as this rule reads it. Name one mode in each dispatch:
+for a recovery. First count the candidates in the whole comment: a candidate
+is a line that is exactly `Reviewed head: <h> base tip <t>`, where `<h>` and
+`<t>` are each 40 or 64 lowercase hexadecimal characters, as a standalone
+paragraph outside any Markdown container. A blank line or the start of the
+comment comes before a candidate, and a blank line or the end of the comment
+comes after it. A candidate is not in a code fence, does not start with `>`,
+and does not continue a quote paragraph, as a line right below a `>` line with
+no blank line between does. A comment with exactly one candidate has a record
+only when that candidate is the footer: it sits at the end of the review text,
+after the last reviewer block, with only blank lines between it and the end of
+the comment or, when the comment has the heading line
+`#### Manager response to round <j>`, between it and that heading, which is
+the boundary. Write the record that way, with blank lines around it. A comment
+with no candidate, with two or more candidates, or with one candidate that is
+not the footer has no record: no trusted round comment establishes the
+reviewed head of its round, and the next round is a fresh round. A comment
+holds, names, or establishes a `Reviewed head:` line only as this rule reads
+it. Name one mode in each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
@@ -1865,37 +1868,20 @@ run start. It comes from GitHub's clock, in GitHub's whole-second precision:
 gh api --hostname <verified host> -i /zen
 ```
 
-Right after that read, the run makes its run token, 128 random bits as 32
-lowercase hexadecimal digits:
-
-```sh
-od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
-```
-
-The run keeps the token in its session state only: it writes the token in no
-file, no plan body, and no comment other than its own grant events, and gives
-it to no subagent. A new invocation makes a new token; a recovery keeps the
-token of its run, and a run that lost its token makes no further delegated
-decision.
-
 Right before each grant post, a new child's post included, the run reads the
 `authority:` line of `show <n>`. That line names the latest trusted authority
 event on that plan issue, never a parent event, as the helper's own parser
 finds it, so the run never parses comments itself. The grant event has exactly
-these four lines, in this order:
+these three lines, in this order:
 
 ```text
 Ultra-yolo grant: <quote>
 Prior event: <the comment id of the authority: line, or none>
 Run start: <the Date header, such as Wed, 02 Dec 2026 10:00:00 GMT>
-Run token: <the run token>
 ```
 
-A linked child event adds exactly one fifth line, `Parent event: <comment id>`
-with digits only (Inherited grants). The helper also reads an event without
-the `Run token:` line, as runs before this rule posted it, but only an event
-with this run's token passes the Verified-grant check. Any other line refuses
-the grant. The
+A linked child event adds exactly one fourth line, `Parent event: <comment id>`
+with digits only (Inherited grants). Any other line refuses the grant. The
 helper accepts the grant only when all of these hold:
 
 - The `Prior event:` line names the latest trusted authority event that was
@@ -1937,7 +1923,17 @@ that the request names directly, parents first, it runs this sequence once:
    `show <n>` again, right before the post: when its `authority:` line differs
    from the line that the run read first, an event arrived during the read, so
    post nothing, and stop for that plan as Ended grant says.
-6. Post the one grant event of this plan.
+6. Post the one grant event of this plan, and keep its binding:
+
+   ```sh
+   gh api --hostname <verified host> -X POST repos/<owner>/<repo>/issues/<n>/comments -F body=@<event file> --jq '.id, (.body | @base64)'
+   ```
+
+   The binding of the plan is the comment ID on the first line of that post
+   response and the SHA-256 of the exact posted body, the second line decoded
+   with `base64 -d` and hashed with `sha256sum`. The run keeps the binding in
+   its session state only: it writes it in no file, no plan body, and no
+   comment, and gives it to no subagent.
 7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
    comment <id>` for that event.
 8. Replace that line with
@@ -1956,18 +1952,20 @@ pass that a new grant needs.
 
 Before each delegated decision and each write that relies on the grant, on
 recovery, before each child selection, and as gate 7, read the plan's
-Verification Results, then the comment, then `show <n>`. Act only when
-exactly one `Verified grant:` line has this run's start, that line names a
-comment, that comment, read with
-`gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .body`,
-holds the line `Run token: <this run's token>`, and then `show <n>` reads
-`grant: in force (ultra-yolo) by comment <that id>`. The token is the identity
-of the run: the run start only finds this run's line, and two runs that read
-the same second still differ in their tokens. The body line only lets a
-recovery find the comment, and alone it authorizes nothing. A comment without
-this run's token, a failed read of it, a pending line, no line, more than one
-line, or another comment fails the check: the run stops for that plan as
-Ended grant says, with the failed check as its reason, and never takes the newer
+Verification Results, then the comment, then `show <n>`. Read the comment by
+its ID with
+`gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq '.id, (.body | @base64)'`.
+Act only when exactly one `Verified grant:` line has this run's start, that
+line names the comment ID of this run's binding for the plan, the comment read
+by that ID returns that ID and a body whose SHA-256 equals the body hash of the
+binding, and then `show <n>` reads
+`grant: in force (ultra-yolo) by comment <that id>` as the last authority read.
+The body line only lets a recovery find the comment, and alone it authorizes
+nothing. A comment ID or a body hash that differs from the binding, an edited
+body, a binding that the run no longer holds, a failed read, a pending line, no
+line, more than one line, or another comment fails the check: the run stops for
+that plan as Ended grant says, with the failed check as its reason, and never
+falls back to an older grant or takes the newer
 comment. Startup steps 1 to 8 need no record of the plan's own: before the
 post, steps 3 and 4 write under the invoking message, as Grant check says,
 and for a child whose post copies a parent grant, each of these writes
@@ -2009,8 +2007,8 @@ advises it (Phases and review comments).
 
 ### Continuation
 
-The run posts a grant event, always with its `Prior event:`, `Run start:`, and
-`Run token:` lines, only in these cases:
+The run posts a grant event, always with its `Prior event:` and `Run start:`
+lines, only in these cases:
 
 1. On each existing plan that the request names directly. Post all of these
    events at the start of the run, before any delegated decision, so that
@@ -2163,7 +2161,7 @@ Known limits, accepted under the grant:
 
 | Gate that fails | Action |
 |---|---|
-| The last Verified-grant check fails: no single `Verified grant:` line of this run names a comment, that comment holds no `Run token:` line with this run's token, or the last `show <n>` does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
+| The last Verified-grant check fails: no single `Verified grant:` line of this run names the comment ID of the run's binding, the comment's body hash differs from the binding, or the last `show <n>` does not read `in force (ultra-yolo) by comment <that id>` | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
 | An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
 

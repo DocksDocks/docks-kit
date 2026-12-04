@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "4d45f33f000ef706f7bf53b55c5e14707f16578dfef3013e065e6984a26a77fa"
+  content_hash: "9d6fa0de14361b40c90c800bab821a8881ed1b06a7ab360143d00406a1456d4a"
 ---
 
 # Plan Manager
@@ -180,13 +180,14 @@ root and in each parent folder of a changed path. The changed paths are the
 paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
 only. Set `prev` to the head of the record of the previous round's trusted
-round comment, read by the one rule of the contract's Code-review rounds: the
-one `Reviewed head:` line as a standalone paragraph outside any Markdown
-container (no fence, no `>` line, no lazy continuation of a quote), at the end
-of the review text, with the manager response heading as the boundary when
-the comment has one. Leave it empty in round 1, and also when no trusted round
-comment establishes the previous reviewed head, as when that comment has no
-such line or two; then the round builds no delta diff, runs as a `full` or
+round comment, read by the one rule of the contract's Code-review rounds:
+count the standalone `Reviewed head:` candidates outside Markdown containers
+(no fence, no `>` line, no lazy continuation of a quote) in the whole comment
+first; exactly one candidate is a record, and only when it is the footer at
+the end of the review text, with the manager response heading as the boundary
+when the comment has one. Leave it empty in round 1, and also when no trusted
+round comment establishes the previous reviewed head, as when that comment has
+no candidate or two; then the round builds no delta diff, runs as a `full` or
 `panel` round, and keeps its round number. The
 `docks-kit plan base-blob` command reads each file. A symlink,
 also a folder link on the path, gives the text of its target in the merge-base

@@ -450,16 +450,31 @@ test('renderAgent keeps a merge-key entry and refuses a copy whose merged mappin
 // line fallback of omp would read it as an empty text.
 test('agents CLI copies an agent that omp loads although its frontmatter is not plain YAML (#316)', () => {
   const root = neutralScratch();
-  // An inherited object store, template, or trace file reaches no fixture git and no git of the CLI: the sentinel
-  // object folder stays empty, the template's failing pre-commit hook never runs, and no trace file appears. Finished
-  // hooks run in reverse order, so this restore runs after the one of isolateGit.
+  // No inherited git state reaches a fixture git or a git of the CLI: the sentinel object folder stays empty, the
+  // failing pre-commit and post-checkout hooks of the template never run on a commit or a clone, global attributes
+  // that would refuse each staged Markdown file never apply, and no trace file or external diff marker appears.
+  // Finished hooks run in reverse order, so this restore runs after the one of isolateGit.
   const sentinel = path.join(root, 'sentinel-objects');
   fs.mkdirSync(sentinel);
   const template = path.join(root, 'failing-template');
-  put(template, 'hooks/pre-commit', '#!/bin/sh\nexit 1\n');
-  fs.chmodSync(path.join(template, 'hooks/pre-commit'), 0o755);
+  for (const hook of ['pre-commit', 'post-checkout']) {
+    put(template, `hooks/${hook}`, '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(path.join(template, `hooks/${hook}`), 0o755);
+  }
+  const userConfig = path.join(root, 'user-config');
+  put(userConfig, 'git/attributes', '*.md working-tree-encoding=UTF-16\n');
   const trace = path.join(root, 'git-trace');
-  const planted = { GIT_OBJECT_DIRECTORY: sentinel, GIT_TEMPLATE_DIR: template, GIT_TRACE: trace };
+  const diffMarker = path.join(root, 'external-diff-ran');
+  const externalDiff = path.join(root, 'external-diff');
+  put(root, 'external-diff', `#!/bin/sh\n: > '${diffMarker}'\n`);
+  fs.chmodSync(externalDiff, 0o755);
+  const planted = {
+    GIT_OBJECT_DIRECTORY: sentinel,
+    GIT_TEMPLATE_DIR: template,
+    GIT_TRACE: trace,
+    GIT_EXTERNAL_DIFF: externalDiff,
+    XDG_CONFIG_HOME: userConfig,
+  };
   const inheritedGit = Object.fromEntries(Object.keys(planted).map((key) => [key, process.env[key]]));
   Object.assign(process.env, planted);
   onTestFinished(() => {
@@ -503,6 +518,8 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   }
   gitIn(repo, 'add', '-A');
   gitIn(repo, 'commit', '-q', '-m', 'agents');
+  gitIn(repo, 'show', '--ext-diff', 'HEAD');
+  gitIn(root, 'clone', '-q', repo, path.join(root, 'clone'));
   const script = copyScripts(repo);
   const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
   const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
@@ -512,6 +529,7 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fs.readdirSync(sentinel), [], 'no git wrote to the inherited object store');
   assert.equal(fs.existsSync(trace), false, 'no git wrote the inherited trace file');
+  assert.equal(fs.existsSync(diffMarker), false, 'no git ran the inherited external diff');
   const agentDir = path.join(project, '.omp', 'agents');
   const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
   assert.ok(configs.length > 0);
