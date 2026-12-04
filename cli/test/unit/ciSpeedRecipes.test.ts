@@ -355,7 +355,11 @@ function merge(base: (repo: string) => void, change: (repo: string) => void): Me
   return { root, repo, base: baseSha, head: headSha };
 }
 
-function scan({ base, head }: Merge, cwd: string): number | null {
+/** Runs the mode scan; an absent `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined values. */
+function scan(
+  { base, head }: { readonly base: string; readonly head?: string },
+  cwd: string,
+): number | null {
   const run = spawnSync("bash", ["-c", bashBlock("affected-and-hooks.md", "### Mode scan")], {
     cwd,
     encoding: "utf8",
@@ -399,5 +403,12 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     unlinkSync(join(pr.repo, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
     expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
     expect(scan(pr, pr.repo)).not.toBe(AFFECTED);
+  });
+
+  it("runs every target on a checkout without a second parent when HEAD_SHA is unset", () => {
+    const pr = merge(noBase, editSource);
+    git(pr.repo, "checkout", "-q", "pr"); // the branch tip: parent 1 is the base, no parent 2
+    expect(git(pr.repo, "rev-parse", "--verify", "HEAD^1")).toBe(pr.base);
+    expect(scan({ base: pr.base }, pr.repo)).not.toBe(AFFECTED);
   });
 });
