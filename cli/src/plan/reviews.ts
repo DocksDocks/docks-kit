@@ -2,8 +2,6 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import { createHash } from "node:crypto";
-
 import { DELEGATED_LINE, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
@@ -265,8 +263,8 @@ const RUN_START = /^Run start: (.*)$/;
 type GrantEvent = {
   readonly id: string;
   readonly createdAt: string;
-  /** The SHA-256 of the comment body, as UTF-8, in lowercase hexadecimal. */
-  readonly sha256: string;
+  /** The comment body, which `show` hashes when it prints the event on its `authority:` line. */
+  readonly body: string;
   readonly quote: string;
   readonly parentEvent: string | undefined;
 };
@@ -275,7 +273,7 @@ export type AuthorityEvent =
   | {
       readonly id: string;
       readonly createdAt: string;
-      readonly sha256: string;
+      readonly body: string;
       readonly kind: "revocation";
     }
   | (GrantEvent & { readonly kind: "yolo" | "delegated" })
@@ -308,10 +306,8 @@ function runStartTime(line: string): number | undefined {
 
 function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
-  // `show` prints this hash of each body that its grant decision uses, so a run can compare it with the body it posted.
-  const sha256 = createHash("sha256").update(body, "utf8").digest("hex");
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
-  if (revocation === "delegation revoked") return { id, createdAt, sha256, kind: "revocation" };
+  if (revocation === "delegation revoked") return { id, createdAt, body, kind: "revocation" };
   // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
   // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
   // removed: padding or a blank line after the metadata is another line, and it refuses the event.
@@ -323,7 +319,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
     return {
       id,
       createdAt,
-      sha256,
+      body,
       kind: "ultra-yolo",
       quote: ultra[1],
       parentEvent,
@@ -339,7 +335,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   return {
     id,
     createdAt,
-    sha256,
+    body,
     kind: grant[1] ? "yolo" : "delegated",
     quote: grant[2],
     parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
@@ -414,19 +410,20 @@ export type Authority =
       readonly kind: "event";
       readonly event: GrantingEvent;
       /** The parent event that a linked child event names and that keeps the child grant in force. */
-      readonly parent?: { readonly id: string; readonly sha256: string };
+      readonly parent?: AuthorityEvent;
     };
 
 const invalid = (reason: string): Authority => ({ kind: "invalid", reason });
 
-// The rules of the `grant:` line that read only the plan's own events. The plan's latest trusted event decides; an
-// ultra-yolo grant must also pass its prior-event check. For a child whose latest event is a grant, the result names
-// the parent to read and carries that event; the caller reads the parent once and calls parentAuthority.
+// The rules of the `grant:` line that read only the plan's own `events`, the authority events of `issue` in order.
+// The plan's latest trusted event decides; an ultra-yolo grant must also pass its prior-event check. For a child whose
+// latest event is a grant, the result names the parent to read and carries that event; the caller reads the parent
+// once and calls parentAuthority.
 export function resolveAuthority(
   issue: GrantSource,
   repositoryName: string,
+  events: ReadonlyArray<AuthorityEvent>,
 ): Authority | { readonly readParent: number; readonly event: GrantingEvent } {
-  const events = authorityEvents(issue);
   const latest = events.at(-1);
   if (!latest) return { kind: "none" };
   if (latest.kind === "revocation") return { kind: "revoked", id: latest.id };
@@ -480,9 +477,7 @@ export function parentAuthority(
   return {
     kind: "event",
     event,
-    ...(event.parentEvent !== undefined && parentLatest
-      ? { parent: { id: parentLatest.id, sha256: parentLatest.sha256 } }
-      : {}),
+    ...(event.parentEvent !== undefined && parentLatest ? { parent: parentLatest } : {}),
   };
 }
 

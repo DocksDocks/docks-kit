@@ -18,7 +18,8 @@ import {
   fakeOmp,
   FIXER_SETTING,
   frontmatter,
-  fixtureGitConfig,
+  fixtureTemplate,
+  fixtureTemplateSetting,
   gitIn,
   gridFixture,
   isolateGit,
@@ -49,6 +50,7 @@ import {
   transcriptEntry,
   tierOverrides,
   treeState,
+  setFixtureTemplate,
 } from './helpers.mjs';
 
 // Plan #100 step 6: API note for the self-review tests below (#98).
@@ -456,7 +458,8 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   // setup file restores the environment after the test.
   const sentinel = path.join(root, 'sentinel-objects');
   fs.mkdirSync(sentinel);
-  const template = path.join(root, 'failing-template');
+  // The `#` in the folder name would start a comment in a config value that git's writer did not quote.
+  const template = path.join(root, 'failing#template');
   for (const hook of ['pre-commit', 'post-checkout']) {
     put(template, `hooks/${hook}`, '#!/bin/sh\nexit 1\n');
     fs.chmodSync(path.join(template, `hooks/${hook}`), 0o755);
@@ -479,12 +482,14 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
   isolateGit();
   // A fixture git that gets no template option reads the empty template folder of the fixture global config: the
   // repository has no description file and no sample hook of the template that git installs.
+  assert.equal(fixtureTemplateSetting(), fixtureTemplate(), 'git reads back the empty template path');
   const plain = path.join(root, 'plain');
   assert.equal(spawnSync('git', ['init', '-q', plain], { encoding: 'utf8' }).status, 0);
   assert.deepEqual(fs.readdirSync(path.join(plain, '.git')).filter((name) => name === 'description' || name === 'hooks'), []);
   // The failing template as the default of the fixture global config: gitIn names the empty template on each init and
   // clone, so the hooks still never run.
-  fs.writeFileSync(fixtureGitConfig(), `[init]\n\ttemplateDir = ${template}\n`);
+  setFixtureTemplate(template);
+  assert.equal(fixtureTemplateSetting(), template, 'git reads back the failing template path');
   const repo = path.join(root, 'repo');
   const project = path.join(root, 'project');
   const baselineDir = path.join(root, 'baseline-plugin');

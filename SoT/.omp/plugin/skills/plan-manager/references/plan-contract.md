@@ -32,8 +32,12 @@ Choose the path before any other work:
 | Plan | The work needs explicit planning, multiple commits, cross-repository work, scheduling, cold handoff, unresolved decisions, public-contract or cross-subsystem changes, security-sensitive or destructive work, or a non-local effect. |
 
 Work that needs more than one landing pull request uses one parent plan and one
-child plan per pull request. `new --parent <n>` creates each child as a GitHub
-sub-issue of parent `<n>`; a parent holds at most 100 children
+child plan per pull request. Independent areas of a plan, as the practices Split
+by area defines them (`practices.md`), land in separate pull requests. The only
+exception is a split proposal that the practice records, in any plan-review
+round, for areas that cannot split: there, the areas stay in one plan.
+`new --parent <n>` creates each child as a GitHub sub-issue of parent `<n>`; a
+parent holds at most 100 children
 (<https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues>).
 The parent holds the Goal, the shared Research and decisions, the Acceptance for
 the whole goal, and one Steps row per child, with Files `-`, Effect `local`, and
@@ -103,6 +107,16 @@ observable completion, not activity. Acceptance rows identify a command and its
 expected result. They cover the goal, not just individual steps. Acceptance also
 holds one row for each check that the repository instructions require for the
 paths in Files. Use repository-relative paths and portable commands.
+
+A test row, an Acceptance row that runs selected tests to prove a named outcome,
+names each test by its file and its full name. It passes only when a fresh run
+of the project's own locked runner exits 0 with a configuration that lets a
+run-level error fail it, its report file holds exactly one report that shows no
+failed test or suite, and each named test appears once and passed. It does not
+assert the total count of tests, so a test that a repair adds does not change
+the row. A gate that the repository instructions require for every change is not
+a test row. The practices Test rows (`practices.md`) gives the rule and a Vitest
+example.
 
 When a step's Files cell changes the code or configuration of a surface that a
 user or another program drives, such as a CLI command, a hook, a service, or a
@@ -210,12 +224,18 @@ Run this review loop for plan review and for code review:
 3. Run `show <n>` and read the verdict. A plan pass ends the loop. A code
    pass ends the loop only when it lands, as Code pass says; otherwise
    continue with item 4.
-4. Otherwise reproduce each finding. Fix confirmed defects as Repairs says, and
-   reject the others with evidence. Write the manager response to round k.
-   Then start the next round.
+4. Otherwise, in plan review, first apply the practices Split by area
+   (`practices.md`) when a plan that is not a parent holds more than one
+   independent area: split it from round 3 when that practice allows, and
+   otherwise record its split proposal in the manager response to round k.
+   Then reproduce each finding that stays in the plan. Fix confirmed defects as
+   Repairs says, and reject the others with evidence. Write the manager
+   response to round k. Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
-   `Redesigned`. The ceiling of a phase is 10 rounds, plus 10 for each
+   `Redesigned`. When the same finding returns after two different approaches,
+   the next approach follows the practices Redesign order (`practices.md`). The
+   ceiling of a phase is 10 rounds, plus 10 for each
    extension. A phase stalls when the same finding returns after two
    different approaches, the last round of the phase's ceiling ends without a
    pass that ends the loop (item 3), or dispatch fails twice without a
@@ -241,9 +261,24 @@ these lists:
   class instance that the repair fixed (Repairs).
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
-- `Redesigned`: one entry per finding that returned after a repair (item 5):
-  the new approach, the approaches that you rejected with their reasons, and
-  the evidence. The finding also gets its `Repaired` line.
+- `Transferred`: only when a split moves a finding to a sibling (practices Split
+  by area), one line per moved finding and receiving sibling,
+  `Transferred: <finding> to #<sibling>`, with the finding named by its original
+  round and only the locators that move to that sibling. Each locator of the
+  finding has one owner: the one sibling whose line lists it, or this plan when
+  it stays. A locator that stays gets its `Repaired` line, its `Rejected` line,
+  or both when a redesign fixes one part and rejects another (`Redesigned`). A
+  transfer closes no finding: the sibling reproduces it, then repairs or rejects
+  it, before its work starts. The next round of the plan then reviews the whole
+  export, not a `delta`.
+- `Redesigned`: one entry per finding that returned after a repair (item 5): the
+  new approach, the approaches that you rejected with their reasons, and the
+  evidence. The finding also gets its `Repaired` line for the part that a change
+  fixed, and its `Rejected` line for the part that the redesign rejects with
+  evidence (practices Redesign order). A finding that the redesign rejects whole
+  keeps its `Redesigned` entry and its `Rejected` line, and gets no `Repaired`
+  line. A finding with both a `Repaired` and a `Rejected` line keeps both, and
+  the next round of the plan or the code is then not a `delta` round.
 - `Models`: the models of round k. For each dispatch of the round, write
   `Reviewer model: <provider/model>, <agent>, lens <lens>` and
   `Effort: <level>` from the runtime record of that dispatch. In omp, that
@@ -415,10 +450,15 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    the plan line or the commit that fixes it, and under it each class instance
    that you repaired. The delta reviewer of the next round checks the repair
    record file that you write from that list.
-3. Before round k+1, account for every finding of round k: fixed in the
-   `Repaired` list, or rejected in the `Rejected` list. Repair or reject each
-   finding that has neither. A code pass that lands needs no repair and no
-   rejection; Code pass says what its pass response records.
+3. Before round k+1, account for every finding of round k, and for each locator
+   of a finding that a split moves: fixed in the `Repaired` list, rejected in
+   the `Rejected` list, or moved to one sibling in the `Transferred` list. A
+   finding or locator that a redesign fixes in part and rejects in part keeps
+   both its `Repaired` and its `Rejected` line (`Redesigned`). Each moved
+   locator has one owner: the one sibling whose `Transferred` line lists it.
+   Repair or reject each finding or locator that has none of these. A code pass
+   that lands needs no repair and no rejection; Code pass says what its pass
+   response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.
@@ -493,10 +533,12 @@ Before the repairs of a panel round, treat findings of different lens blocks
 whose file and line ranges overlap as candidate duplicates. Merge two reports
 only when the reproduction shows the same defect: the same failure and the
 same fix. The merged finding takes the highest severity of its reports and
-gets one `Repaired` or `Rejected` line. That line names each merged locator
-(round, lens, and line). Separate defects at one location keep their own
-evidence and their own `Repaired` or `Rejected` lines. The posted lens blocks
-stay unchanged.
+gets one `Repaired` or `Rejected` line, or both when a redesign fixes one part
+and rejects another (`Redesigned`). Each of its lines names each merged locator
+that it covers (round, lens, and line), and every merged locator stays on at
+least one line. Separate defects at one location keep their own evidence and
+their own `Repaired` or `Rejected` lines. The posted lens blocks stay
+unchanged.
 
 A later round k is a `delta` round only when all of these hold:
 
@@ -505,6 +547,7 @@ A later round k is a `delta` round only when all of these hold:
 - The trusted round comment of round k-1 establishes its reviewed head, and
   its base tip is the base tip of round k.
 - Every change since that head repairs a finding of round k-1.
+- No finding of round k-1 has both a `Repaired` and a `Rejected` line.
 - The delta diff is at most half the size of the full diff.
 
 Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A
@@ -629,7 +672,7 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-and the body hashes of the `authority:` line need docks-kit 0.33.12 or later.
+and the body hashes of the `authority:` line need docks-kit 0.33.13 or later.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -1690,7 +1733,9 @@ says. Under a grant, the first stall of a phase, or of a landing check, is a
 delegated decision:
 
 1. Research the class again. Choose an approach that has not run and that has
-   evidence. For two failed dispatches, the new approach is a different
+   evidence. For a finding that returned after two different approaches, choose
+   in the order of the practices Redesign order (`practices.md`). For two failed
+   dispatches, the new approach is a different
    dispatch path that keeps the reviewer agent of the phase, such as a fresh
    dispatch with smaller focus diffs or the other round mode. Code review
    keeps the `code-reviewer` agent, as Code-review rounds says. A fresh
@@ -1926,8 +1971,12 @@ that the request names directly, parents first, it runs this sequence once:
 3. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
    step 2 says, so that the line replaces any live delegation line, and
    publish the edit.
-4. Record a pending grant: an `edit` of the plan's Verification Results adds
-   the line `Verified grant: pending, run start <the Run start: value>`.
+4. Record a pending grant: an `edit` of the plan's Verification Results
+   replaces every `Verified grant:` line of an earlier invocation, verified or
+   pending, with the one line
+   `Verified grant: pending, run start <the Run start: value>`, or adds that
+   line when there is none. The run never reuses the binding of an earlier
+   invocation.
 5. Read the prior event from the `authority:` line.
    When it names a comment, read the time of that comment with
    `gh api --hostname <verified host> repos/<owner>/<repo>/issues/comments/<id> --jq .created_at`.
@@ -1936,7 +1985,12 @@ that the request names directly, parents first, it runs this sequence once:
    post nothing, and stop for that plan as Ended grant says. Then run
    `show <n>` again, right before the post: when its `authority:` line differs
    from the line that the run read first, an event arrived during the read, so
-   post nothing, and stop for that plan as Ended grant says.
+   post nothing, and stop for that plan as Ended grant says. For a linked
+   child, the last read before the post is `show <p>` of the parent: it must
+   read `grant: in force (ultra-yolo) by comment <id>` and
+   `authority: latest comment <id> sha256 <hash>` with the comment ID and the
+   hash of the parent's binding; otherwise post nothing, and stop for that plan
+   as Ended grant says.
 6. Post the one grant event of this plan, and keep its binding:
 
    ```sh
@@ -1956,7 +2010,10 @@ that the request names directly, parents first, it runs this sequence once:
    the parent's binding.
 8. Replace that line with
    `Verified grant: comment <id>, run start <the Run start: value>` for the
-   comment that step 7 verified.
+   comment that step 7 verified, only right after a new `show <n>` passes the
+   whole comparison of step 7 again, the ID and the hash of a linked parent
+   included. Otherwise write nothing, and stop for that plan as Ended grant
+   says.
 
 Every plan that the run creates, a named plan or a child, runs steps 1 to 8
 right after `new`; the post of a created child is the copy of Continuation
@@ -1993,8 +2050,9 @@ follows a Grant check of that exact parent comment, whose `show <p>` names
 the ID and the hash of the parent's binding on its `authority:` line; between the post and
 step 8 the run writes nothing else; step 7 checks the comment that step 6
 posted; step 8 writes the record right after `show <n>` again reads
-`in force (ultra-yolo) by comment <that id>`. Everywhere else in an
-ultra-yolo run this check replaces the Grant check.
+`in force (ultra-yolo) by comment <that id>` with the whole comparison of
+step 7. Everywhere else in an ultra-yolo run this check replaces the Grant
+check.
 
 ### Inherited grants
 

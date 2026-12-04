@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "bf6eaa2ef2bd82df2a53035e084a0b0e9423888ac86a98f5d1af52e297ed2a72"
+  content_hash: "da7045046e1444edcb1fba842bf2b04f4f9fa43e52eeae0403b3a0295f5bbd00"
 ---
 
 # Ultra-yolo
@@ -28,7 +28,7 @@ docks-kit kit plugin (`docks-kit-omp`):
 - The other files that the yolo skill lists.
 
 The ultra-yolo grant form and the body hashes of the `authority:` line need
-docks-kit 0.33.12 or
+docks-kit 0.33.13 or
 later, and `docks-kit update` installs it. If these files are missing, stop
 and name the missing docks-kit kit plugin.
 
@@ -92,7 +92,7 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.12, stop before any write and tell the user to run `docks-kit update`.
+   0.33.13, stop before any write and tell the user to run `docks-kit update`.
    Then run the hash command check of the contract's Startup, and stop before
    any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
@@ -133,7 +133,8 @@ with evidence against the finding itself, never because fixes failed.
 
 ## Grant events
 
-Write the pending record first. Then, right before each post, a new child's
+Write the pending record first: it replaces every `Verified grant:` line of an
+earlier invocation, and you never reuse an earlier binding. Then, right before each post, a new child's
 post included, run `show <n>` and read its `authority:` line.
 `authority: latest comment <id> sha256 <hex>` gives the prior event `<id>`, and
 `authority: none` gives `none`. Do not parse the comments yourself: the
@@ -142,7 +143,9 @@ event is not strictly older than the run start, or its time cannot be read,
 another event has superseded this invocation: post nothing, and stop for that
 plan as the contract's Startup says. After that time read, run `show <n>`
 again right before the post; when its `authority:` line changed, stop in the
-same way. Otherwise post the event, exactly these three lines:
+same way. For a linked child, then run `show <p>` of the parent as the last
+read before the post: it must name the ID and the hash of the parent's
+binding on its `authority:` line. Otherwise post the event, exactly these three lines:
 
 ```text
 Ultra-yolo grant: <quote>
@@ -155,10 +158,11 @@ with digits only. Any other line refuses the grant. A child that the run
 creates later reuses the same `Run start:` line. Post with the command of the
 contract's Startup step 6, and keep the binding of the plan from its output:
 the comment ID and the SHA-256 of the exact posted body, in your session state
-only. Right after each post, run
-the Grant check, then write the verified record: `show <n>` must read
+only. Right after each post, run the Grant check: `show <n>` must read
 `grant: in force (ultra-yolo) by comment <id>` for that event, with that ID and
-the hash of the binding on its `authority:` line. Otherwise stop
+the hash of the binding on its `authority:` line, and for a linked child also
+the parent's binding. Right before the verified record, run `show <n>` again
+with the same whole comparison. Otherwise stop
 as the contract's Ended grant says. Before each later delegated write, run the
 contract's Verified-grant check.
 

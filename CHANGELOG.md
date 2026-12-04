@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-04 - docks-kit 0.33.12: plan edit advice reads the claimed owner, and code rounds name their head
+## 2026-12-04 - docks-kit 0.33.13: plan edit advice reads the claimed owner, and code rounds name their head
 
 ### Fixed
 
@@ -17,6 +17,36 @@
 - Plan contract and skills: code rounds name their head and base tip; the
   merge polls the head and the test merge commit; only an attended merge can
   use the local check fallback; ultra-yolo keeps each verified grant.
+
+## 2026-12-04 - docks-kit 0.33.12: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
+
+### Changed
+
+- plan-manager, Test rows: a row that runs selected tests names each test by
+  its file and full name and needs a fresh run of the locked runner that
+  exits 0 and a report file with exactly one report in which each named test
+  passed once. It no longer asserts the total count. A required gate such as
+  `bun run check` is not such a row. A Vitest example row comes with its
+  preconditions and writes its report into a new private folder for each run.
+- plan-manager, Redesign order: when the same finding returns after two
+  different approaches, the next approach follows a fixed order: a fail-closed
+  rule, then a narrower scope (in tests, in-process seams in place of real
+  processes, FIFOs, and signals), then a rejection with evidence of the part
+  beyond the requirement, and last a more complete model. A later option
+  applies only when each earlier option cannot meet the stated requirement.
+  A finding with a repaired part and a rejected part keeps both records, and
+  the next review round is not a delta round.
+- plan-manager, Split by area: areas that share no changed file and no
+  Acceptance row become children of one parent at drafting; from plan review
+  round 3, a child splits into siblings only when no existing child depends on
+  an area that moves. In any review round, areas that cannot split get a split
+  proposal in the manager response. A finding that moves gets one `Transferred`
+  line for each sibling that receives a part of it, with only the locators of
+  that sibling, and each locator has one owner: that sibling, or the plan that
+  keeps it, where a redesign can give it both a repair and a rejection. Each
+  sibling reproduces its part and repairs or rejects it before its work starts.
+  The child gets a full plan review, and a parent that passed review gets a new
+  review. The yolo `Plan repair` row follows the same review loop.
 
 ## 2026-12-04 - docks-kit 0.33.11: one tests skill, a test-purpose rule, and a test guard
 

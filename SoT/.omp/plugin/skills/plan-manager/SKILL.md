@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "0589b2a6d3a478098f196c7af351e05577eafdd782c180150f463f3bb5107f34"
+  content_hash: "f85ed3341000ae387e284cc9aeddd0b63fe9a1edc002260f970b80d6e6cb1dc7"
 ---
 
 # Plan Manager
@@ -73,9 +73,10 @@ Complete the preflight in
 Create the issue with `new` and the settled mode. Report its number. Draft the
 outcome, research hypothesis, provisional steps, scope, and acceptance proof. Keep
 the plan drafting while those claims remain provisional. When the work needs more
-than one landing pull request, draft a parent plan with no linked branch, and
-create one child per pull request with `new --parent <n>`, as the contract's
-Record and mode says. The parent runs phases 3 and 4 only. Each child runs these
+than one landing pull request, also for independent areas (the practices Split
+by area), draft a parent plan with no linked branch, and create one child per
+pull request with `new --parent <n>`, as the contract's Record and mode says.
+The parent runs phases 3 and 4 only. Each child runs these
 six phases as its own plan, and starts only after the parent passes plan review.
 
 Done when: `show <n>` prints the header strip with status `drafting`, and for a
@@ -88,7 +89,8 @@ Decisions and corrections, and Engineering standards. Bind research findings to
 repository paths and symbols or official URLs. Name the durable fix and the
 temporary approach it replaces. Make the Files cells cover the intended scope.
 
-Fill acceptance with runnable proof, then use `edit` to publish the export.
+Fill acceptance with runnable proof, with each test row as the practices Test
+rows says, then use `edit` to publish the export.
 Read all advice and resolve any decision it exposes. A defaulted plan-only
 mode never authorizes implementation. Use a fresh export for each later body
 edit, and keep its provenance sidecar intact.
@@ -255,7 +257,8 @@ After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response
 follows it as its own comment, as the contract's review loop says. Before the
 next round, fix or reject every finding of the round, as the contract's
-Repairs says. When a finding returns after a repair, redesign the fix yourself
+Repairs says. When a finding returns after a repair, redesign the fix yourself,
+in the practices Redesign order when it returned after two different approaches,
 and ask the user only in the cases that item 5 of the contract's review loop
 names.
 

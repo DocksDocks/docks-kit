@@ -734,6 +734,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const directShown = show(context, direct);
       expect(directShown.grant).toBe(`grant: in force (ultra-yolo) by comment ${own}`);
       expect(directShown.authority).toBe(latest(direct, own));
+      // A valid linked event whose child has no delegation line puts no grant in force, so the line names no parent.
+      const unlined = childWithGoal(context, plan);
+      const unlinedStart = post(context, unlined, "The ultra-yolo run started.");
+      const idle = post(
+        context,
+        unlined,
+        ultraEvent(QUOTE, "none", runStart(Number(unlinedStart)), again),
+      );
+      const unlinedShown = show(context, unlined);
+      expect(unlinedShown.grant).toBe(
+        `grant: none; the Goal has no delegation line for comment ${idle}`,
+      );
+      expect(unlinedShown.authority).toBe(latest(unlined, idle));
     },
     SPAWN_TIMEOUT_MS,
   );

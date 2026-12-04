@@ -669,7 +669,7 @@ function fixtureGitFolders() {
   if (fixtureGit === undefined) throw new Error('the setup file of the review-benchmark tests did not run');
   return fixtureGit;
 }
-/** The global git config file of the current test, which a test may extend. */
+/** The global git config file of the current test; it throws once the fixture state of the test is gone. */
 export const fixtureGitConfig = () => fixtureGitFolders().global;
 // The environment of a fixture git process or of the CLI under test, built from nothing but the kept names of `env`:
 // the fixture home and configuration folder, no system config, the fixture global config, no system attributes, and
@@ -692,9 +692,26 @@ function replaceEnvironment(env) {
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, env);
 }
-/** The setup file runs this before each test: the fixture folders and the isolated environment of the process. */
+// Set init.templateDir of the fixture global config to `dir` with git's own config writer, which quotes a path that
+// holds `#`, `;`, or `"`, so git reads back the same path.
+export function setFixtureTemplate(dir) {
+  const config = ['config', '--file', fixtureGitFolders().global, 'init.templateDir', dir];
+  const result = spawnSync('git', config, { encoding: 'utf8', env: isolatedGitEnv() });
+  assert.equal(result.status, 0, `git config init.templateDir failed: ${result.stderr}`);
+}
+/** The init.templateDir value that git reads from the fixture global config. */
+export function fixtureTemplateSetting() {
+  const config = ['config', '--file', fixtureGitFolders().global, '--get', 'init.templateDir'];
+  return spawnSync('git', config, { encoding: 'utf8', env: isolatedGitEnv() }).stdout.replace(/\n$/, '');
+}
+/** The empty template folder of the current test. */
+export const fixtureTemplate = () => fixtureGitFolders().template;
+/**
+ * The setup file runs this before each test: the fixture folders and the isolated environment of the process. The
+ * folder name holds `#`, so a config value written without git's quoting would not read back.
+ */
 export function beginFixtureEnvironment() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-#'));
   const folders = {
     home,
     config: path.join(home, 'config'),
@@ -704,11 +721,15 @@ export function beginFixtureEnvironment() {
   };
   fs.mkdirSync(folders.config);
   fs.mkdirSync(folders.template);
-  fs.writeFileSync(folders.global, `[init]\n\ttemplateDir = ${folders.template}\n`);
+  fs.writeFileSync(folders.global, '');
   fixtureGit = folders;
+  setFixtureTemplate(folders.template);
   replaceEnvironment(isolatedGitEnv(folders.inherited));
 }
-/** The setup file runs this after each test: the environment of the process comes back, and the folders go. */
+/**
+ * The setup file runs this as the last test-finished callback of each test: the environment of the process comes
+ * back once, and the folders go.
+ */
 export function endFixtureEnvironment() {
   if (fixtureGit === undefined) return;
   const { home, inherited } = fixtureGit;
@@ -717,11 +738,9 @@ export function endFixtureEnvironment() {
   fs.rmSync(home, { recursive: true, force: true });
 }
 // A test that plants variables in this process isolates it again: prepare.mjs runs git with the environment of this
-// process. The environment before the call comes back after the test.
+// process. The setup file restores the environment from before the test, once, after every cleanup.
 export function isolateGit() {
-  const inherited = { ...process.env };
-  replaceEnvironment(isolatedGitEnv(inherited));
-  onTestFinished(() => replaceEnvironment(inherited));
+  replaceEnvironment(isolatedGitEnv());
 }
 // A fixture `git init` or `git clone` copies the empty template folder of the fixture, so no hook or other template
 // file reaches the fixture repository.

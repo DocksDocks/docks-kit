@@ -4,7 +4,7 @@ description: "Use when measuring a change to the kit reviewers in this repositor
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-03"
+  updated: "2026-12-04"
 ---
 
 # Review benchmark

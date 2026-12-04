@@ -2,6 +2,7 @@
  * The subcommands of `docks-kit plan`, one function each, and the dispatcher. Each port keeps the arguments, the
  * output lines, and the refusals of plan.mjs; a line that named `plan.mjs` names `docks-kit plan`.
  */
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -95,6 +96,8 @@ import {
   reviewVerdicts,
   trustedComments,
   type Authority,
+  type AuthorityEvent,
+  type GrantState,
 } from "./reviews";
 import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
 import {
@@ -376,12 +379,13 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-/** The authority of a plan's events, with one read of the parent when the grant rule needs it. */
+/** The authority of a plan's `events`, with one read of the parent when the grant rule needs it. */
 const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
   issue: PlanIssue,
   nameWithOwner: string,
+  events: ReadonlyArray<AuthorityEvent> = authorityEvents(issue),
 ) {
-  const first = resolveAuthority(issue, nameWithOwner);
+  const first = resolveAuthority(issue, nameWithOwner, events);
   if (!("readParent" in first)) return first;
   const parentRead = yield* Effect.result(
     readSnapshot(first.readParent, { comments: true, parent: true }),
@@ -399,14 +403,22 @@ const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
   );
 });
 
-/** The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it. */
+/**
+ * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it and the
+ * latest authority event of the same pass.
+ */
 const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
   issue: PlanIssue,
   goal: string,
 ) {
   const { nameWithOwner } = yield* currentRepository();
-  const authority = yield* resolveGrant(issue, nameWithOwner);
-  return { authority, state: formatGrant(authority, liveDelegationLines(goal)) };
+  const events = authorityEvents(issue);
+  const authority = yield* resolveGrant(issue, nameWithOwner, events);
+  return {
+    authority,
+    latest: events.at(-1),
+    state: formatGrant(authority, liveDelegationLines(goal)),
+  };
 });
 
 /** The `grant:` state of a plan for the live delegation lines of `goal`. */
@@ -414,17 +426,26 @@ const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIs
   return (yield* readGrantDecision(issue, goal)).state;
 });
 
-// The `authority:` line of `show`: the latest trusted authority event on the plan issue itself, with the SHA-256 of its
-// body, and, when a linked child grant is in force, the parent comment that it names and the SHA-256 of that body.
-// The bytes that decide the grant are the bytes that the hashes cover, so a run compares them with the bodies it posted.
-function authorityLine(issue: PlanIssue, authority: Authority): string {
-  const latest = authorityEvents(issue).at(-1);
+const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
+
+const bodyHash = (event: AuthorityEvent): string =>
+  createHash("sha256").update(event.body, "utf8").digest("hex");
+
+// The `authority:` line of `show`, from one decision: the latest trusted authority event on the plan issue itself,
+// with the SHA-256 of its body, and, when that decision puts a linked child grant in force, the parent comment that it
+// names and the SHA-256 of that body. The bytes that decide the grant are the bytes that the hashes cover, so a run
+// compares them with the bodies it posted. Only the printed bodies are hashed.
+function authorityLine(
+  latest: AuthorityEvent | undefined,
+  authority: Authority,
+  state: GrantState,
+): string {
   if (!latest) return "authority: none";
   const parent =
-    authority.kind === "event" && authority.parent
-      ? ` parent comment ${authority.parent.id} sha256 ${authority.parent.sha256}`
+    authority.kind === "event" && authority.parent && inForce(state)
+      ? ` parent comment ${authority.parent.id} sha256 ${bodyHash(authority.parent)}`
       : "";
-  return `authority: latest comment ${latest.id} sha256 ${latest.sha256}${parent}`;
+  return `authority: latest comment ${latest.id} sha256 ${bodyHash(latest)}${parent}`;
 }
 
 // The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
@@ -433,9 +454,7 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
   if (authority.kind === "parentUnreadable")
     return `the Goal has ${lines.length} live delegation lines, and parent #${authority.parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read`;
   if (authority.kind === "event") {
-    const kept = lines.find((line) =>
-      formatGrant(authority, [line]).line.startsWith("grant: in force "),
-    );
+    const kept = lines.find((line) => inForce(formatGrant(authority, [line])));
     if (kept !== undefined)
       return `the Goal has ${lines.length} live delegation lines; keep only the line that matches the grant event comment ${authority.event.id}, "${kept}", and remove the others`;
   }
@@ -449,16 +468,17 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const connections = { comments: true, closure: true, children: true, parent: true };
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
-  const { authority, state: grant } = yield* readGrantDecision(
-    issue,
-    parsed.sections.get("Goal") ?? "",
-  );
+  const {
+    authority,
+    latest,
+    state: grant,
+  } = yield* readGrantDecision(issue, parsed.sections.get("Goal") ?? "");
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
     // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
-    authorityLine(issue, authority),
+    authorityLine(latest, authority, grant),
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),

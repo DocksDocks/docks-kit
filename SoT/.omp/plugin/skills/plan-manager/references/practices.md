@@ -10,14 +10,17 @@ holds that grant. Each practice names the question that the grant answers.
 
 - [Safety rules](#safety-rules)
 - [Research order](#research-order)
+- [Split by area](#split-by-area)
 - [Decisions and corrections](#decisions-and-corrections)
 - [Engineering standards](#engineering-standards)
 - [Red baseline](#red-baseline)
+- [Test rows](#test-rows)
 - [Commits](#commits)
 - [Checks that fail outside the goal](#checks-that-fail-outside-the-goal)
 - [Delegated work](#delegated-work)
 - [Self-review in code review](#self-review-in-code-review)
 - [Work during a round](#work-during-a-round)
+- [Redesign order](#redesign-order)
 - [Run summary](#run-summary)
 - [Recover after compaction](#recover-after-compaction)
 
@@ -77,6 +80,71 @@ is still proof. Do not keep an end-to-end check only in the review scratch
 directory. Put its command in the Acceptance row. Keep each script that the
 command runs in the repository: in a flow of the skill, or in a file that a
 step of the plan adds.
+
+## Split by area
+
+An area of a plan is a group of its requirements, such as its Goal outcomes or
+the IDs of its finding inventory, with the steps that carry them out and the
+Acceptance rows that prove them. Leave out the landing work that each landing
+pull request repeats: the version bump and its changelog entry, the files that a
+step regenerates, and the checks that the repository instructions require for
+every change. Two areas are independent when no file changes for both and no
+Acceptance row proves both. When a step of one area needs the output of another,
+that other area lands first: its child row comes first, and the Depends cell of
+the consuming child row names it. Areas that need each other's output are one
+area.
+
+At drafting, independent areas become one parent with one child per area, as the
+contract's Record and mode says.
+
+After a round without a pass from round 3, before the repairs of that round
+(item 4 of the contract's review loop) and before work starts, split only a
+child of an existing parent `<p>`, and only when every existing Depends cell of
+`<p>` stays correct after the scope moves, so no existing child depends on an
+area that moves. Create each sibling with `new --parent <p>`, under the
+contract's rules for a new child, its grant event included (Authority events),
+and append its row to `<p>`. The split changes the scope, so without a grant ask
+the user first (item 5 of the contract's review loop). Move the Goal outcomes,
+Steps rows, Acceptance rows, Research, decisions, and open findings of each
+moved area, with the history of its returning classes (approaches, evidence, and
+returns), and give each plan only the landing work that the repository
+instructions require for its files, such as regeneration, the required checks,
+and a version and changelog entry where those instructions ask for one. For
+each open finding that moves, write one line `Transferred: <finding> to
+#<sibling>` for each sibling that receives a part of it, in the `Transferred`
+list of the manager response. Each line names the finding by its original round
+and lists only the locators that move to that sibling, and that sibling records
+them with their history. Each locator of the finding has one owner: the one
+sibling whose line lists it, or the child when it stays. The child reproduces
+each locator that stays in the same round and gives it its `Repaired` line, its
+`Rejected` line, or both when a redesign fixes one part and rejects another
+(item 4 of the contract's review loop). A transfer closes no finding:
+before the first plan review of the sibling, reproduce each finding that it
+received, then repair it in the plan of the sibling or reject it with evidence,
+and record that result with the finding. The work of the sibling starts only
+when each transferred finding has its repair or its rejection. The next round of
+the child is a full plan review of the changed plan, not a `delta` round, and
+each new sibling gets its own plan review. When `<p>` passed plan review before
+the split, review the amended parent again, as the contract says for an edit
+after a plan pass, before any work that depends on the split starts. Otherwise,
+such as when an existing child depends on an area that would move, and for a
+plan without a parent, do not split: record a split proposal, with the areas and
+the reason, in the manager response, and continue the current plan. Do the same
+when the user does not approve the split.
+
+A plan review can show independent areas in any round. When they cannot split,
+because the round is before round 3 or for a reason above, record the split
+proposal in the manager response to the round that shows them, as soon as it
+shows them, and continue the current plan. A proposal moves no scope and
+changes no other plan; only a split as above, or the user, moves an area.
+
+Example (hypothetical): a child of a parent holds a date parser (`parse.ts`, row
+`parse_test`) and a log rotation (`rotate.ts`, row `rotate_test`), with no
+shared file or row outside the landing work, and no other row of the parent
+depends on it. Round 3 ends without a pass, and all of its findings are about
+the rotation, as in round 2. The child keeps the parser, which passes and lands,
+and a new sibling, appended to the parent, takes the rotation with its review
+history.
 
 ## Decisions and corrections
 
@@ -241,6 +309,59 @@ are not installed. A subagent can write the spec tests.
    Add this line to Verification Results:
    `Red baseline, step <id>, review round <r>: <command>: <k> failed, <m> passed`.
 
+## Test rows
+
+A test row is an Acceptance row that runs selected tests to prove a named
+outcome. It names each test that proves the outcome by its file and its full
+name, and it does not assert the total count of tests, so a test that a repair
+adds to the same file leaves the row as it is. A row that runs a gate that the
+repository instructions require for every change, such as the full check
+command, is not a test row: it proves the gate by its exit status and the result
+line that the plan names.
+
+A test row passes only when all of these hold, with any test runner:
+
+- A fresh run of the project's own locked runner exits 0, and the configuration
+  of that run lets a run-level error, such as an unhandled error, fail it.
+- The report file of that run holds exactly one machine-readable report, such as
+  one JSON object or one JUnit XML document, so an empty file fails.
+- The report shows no failed test and no failed suite.
+- Each named test appears exactly once in the report under its file, and passed.
+  A skipped, todo, missing, or repeated test fails the row.
+
+Write the report into a new private folder that the row creates for each run and
+removes when it exits, so that a run that writes no report fails the row, and an
+older report or a concurrent run of the same row never passes it. Keep `|` out
+of the command, so that it stays one cell of the Acceptance table and a command
+that reads the cell gets it whole.
+
+The Vitest example below holds under these preconditions, which the plan
+reviewer checks in the configuration: the run executes the tests (no report
+merge or replay), and the configuration sets its error policy and its project
+selection as fixed values that depend on no condition, such as an environment
+variable, a process argument, the terminal state, or another runtime input. It
+runs in its own subshell, so that its exports and its `EXIT` trap end with the
+row and do not change the caller's shell. It exports `VITEST`, `TEST`,
+`NODE_ENV`, and `FORCE_COLOR` once, for its configuration check and its run. It
+writes the report into a new private folder from `docks-kit scratch new` and
+removes that folder when the subshell exits. It runs `node_modules/.bin/vitest`
+and refuses when it is absent, because a package runner such as `bun x` can pick
+a cached or global copy. Its check refuses `dangerouslyIgnoreUnhandledErrors`,
+`onUnhandledError`, `mergeReports`, a blob reporter, browser mode, and a run
+that does not resolve to exactly one project; a project name must match
+`[A-Za-z0-9._-]+` and name exactly one project. It reads the report only when
+`jq --slurp` finds exactly one JSON object, because jq 1.6 exits 0 on empty
+input. The JSON report names a test file by its absolute path and a test by its
+`describe` titles and its own title, joined by spaces.
+
+Example row for two tests of `test/parse.test.ts`, run from the project root
+with the configuration file `vitest.config.ts`, which has one project. It prints
+`vitest exit 0` and `named tests passed: 2`, and exits 0:
+
+```sh
+( export VITEST=true TEST=true NODE_ENV="${NODE_ENV:-test}" FORCE_COLOR=0 && t=$(docks-kit scratch new test-row) && trap 'docks-kit scratch remove "$t" > /dev/null' EXIT && j="$t/report.json" && if test -x node_modules/.bin/vitest; then :; else echo 'refused: no node_modules/.bin/vitest; install the locked dependencies'; false; fi && node --input-type=module -e 'const { createVitest } = await import("vitest/node"); const [config, name] = process.argv.slice(1); const any = (...xs) => xs.some(Boolean); const v = await createVitest("test", { config, watch: false }); const c = v.config; const names = v.projects.map((p) => p.name); const bad = []; if (any(c.dangerouslyIgnoreUnhandledErrors, c.onUnhandledError)) bad.push("an option that ignores unhandled errors"); if (any(c.mergeReports, ...(c.reporters ?? []).map((r) => [r].flat()[0] === "blob"))) bad.push("report replay"); if (any(c.browser?.enabled, c.browser?.instances?.length, ...v.projects.map((p) => p.config.browser?.enabled))) bad.push("browser mode"); if (name ? any(!/^[A-Za-z0-9._-]+$/.test(name), names.filter((n) => n.toLowerCase() === name.toLowerCase()).length !== 1, !names.includes(name)) : names.length !== 1) bad.push("no single project " + JSON.stringify(name) + " in " + JSON.stringify(names)); await v.close(); if (bad.length) { console.log("refused: " + config + ": " + bad.join(", ")); process.exit(1); }' vitest.config.ts '' && { node_modules/.bin/vitest run --config vitest.config.ts test/parse.test.ts --reporter=json --outputFile="$j" > /dev/null; s=$?; echo "vitest exit $s"; } && if jq --slurp --exit-status 'map(type) == ["object"]' < "$j" > /dev/null; then :; else echo 'refused: the report is not one JSON object'; false; fi && jq --raw-output --exit-status --arg root "$(pwd -P)" --args 'def n: reduce $ARGS.positional[] as $x (0; . + 1); def statuses($doc; $f; $t): reduce $doc.testResults[] as $r ([]; if $r.name == $root + "/" + $f then reduce $r.assertionResults[] as $a (.; if $a.fullName == $t then . + [$a.status] else . end) else . end); def bad($doc): reduce range(0; n; 2) as $i ([]; if statuses($doc; $ARGS.positional[$i]; $ARGS.positional[$i + 1]) == ["passed"] then . else . + [$ARGS.positional[$i + 1]] end); if .success and .numFailedTests == 0 and .numFailedTestSuites == 0 and n > 0 and bad(.) == [] then "named tests passed: \(n / 2)" else "failed tests: \(.numFailedTests), failed suites: \(.numFailedTestSuites), named tests not passed once: \(bad(.))", false end' test/parse.test.ts 'parse reads a date' test/parse.test.ts 'parse refuses an empty date' < "$j" && test "$s" = 0 )
+```
+
 ## Commits
 
 1. Commit each step on the linked branch when its proof passes, as
@@ -391,6 +512,42 @@ and the base-instructions folder from the last commit, and dispatch round 1.
 
 While any review round runs, do the work that does not depend on its verdict,
 such as the acceptance records and the run summary draft.
+
+## Redesign order
+
+This order has one trigger: the same finding returns after two different
+approaches (item 5 of the contract's review loop). A finding returns when a
+later round reports a finding of the same defect class (`class:`), also under
+another name, after a repair of it. For that finding, take the next approach in
+this order, and take a later option only when each earlier option cannot meet
+the stated requirement:
+
+1. A fail-closed rule: one shared rule that refuses each input or state that the
+   code cannot model, with a message that names what it refuses. One rule for
+   the whole class replaces a special case for each form.
+2. A narrower scope that meets the stated requirement and no more. In a test
+   design, use in-process seams, such as injected functions and promises that
+   the test settles, in place of real processes, FIFOs, and signals.
+3. A rejection, with evidence, of the part of the finding that goes beyond the
+   stated requirement.
+4. Only then, a more complete model of the input or the state.
+
+Record the choice in the `Redesigned` entry with the full deliberation record
+(Deliberation record): name the option that you took and, for each earlier
+option, why it cannot meet the requirement. List the part that a change fixed
+under `Repaired`, with that change, and the part that option 3 rejects under
+`Rejected`, with its evidence. Keep both lines: the next round is then not a
+`delta` round, as the contract's manager response lists say. A finding that
+option 3 rejects whole gets only its `Redesigned` entry and its `Rejected` line,
+and no `Repaired` line. Other stalls, such as failed dispatches, a round
+ceiling, or a red check, keep the approaches of the contract's Stall rule.
+
+Example: in plan #338, a parser of shell lines misread another form in each
+round, and each repair added a case. The redesign that held was an allow list
+that reads only simple commands of literal words and refuses any other syntax
+with a reason that names it (option 1). The same plan moved its capture-flow
+tests from real processes and signals to injected functions and controllable
+promises (option 2), and that teardown class did not return.
 
 ## Run summary
 
