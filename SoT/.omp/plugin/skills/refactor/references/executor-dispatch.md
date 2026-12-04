@@ -49,9 +49,11 @@ Check all before dispatching:
   before the dispatch. Otherwise follow Plan pass: resume that round or run a
   fresh plan-review round, as it says, and dispatch only after plan review is
   done. Record `<digest>`, the Git blob ID of that export file: the output of
-  `git hash-object --no-filters <file>`, where `<file>` is the path that
-  `docks-kit plan export <n>` prints. Git runs on every supported host, and the
-  blob ID names the bytes themselves.
+  `git --no-replace-objects hash-object --no-filters <file>`, where `<file>`
+  is the path that `docks-kit plan export <n>` prints. The command hashes the
+  raw bytes of the file and reads no stored object, so no replacement, filter,
+  external diff, or text conversion takes part. Git runs on every supported
+  host.
   Repeat this precondition before each fresh executor attempt (REVISE).
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
@@ -76,8 +78,9 @@ contain:
    must complete. The executor first runs `docks-kit plan show <n>` and checks
    that the issue URL at the end of its first output line names
    `<owner>/<repo>`, and stops otherwise. Then it runs
-   `docks-kit plan export <n>` and `git hash-object --no-filters` on the file
-   whose path the export prints, checks that the blob ID equals `<digest>`, and
+   `docks-kit plan export <n>` and
+   `git --no-replace-objects hash-object --no-filters` on the file whose path
+   the export prints, checks that the blob ID equals `<digest>`, and
    stops otherwise, because a changed body did not pass review. It reads the
    plan only from that file; do not inline a second copy.
 2. An executor preamble: *before the first edit, read the root `AGENTS.md` and

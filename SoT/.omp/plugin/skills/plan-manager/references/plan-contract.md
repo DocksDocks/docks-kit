@@ -228,8 +228,11 @@ Run this review loop for plan review and for code review:
    the review scratch directory, and store its bytes in the plan repository:
    `git hash-object --no-filters -w <kept file>` prints `<oid>`, the Git blob
    ID of those bytes. Git runs on every supported host, and a blob ID names
-   the bytes themselves. Give the reviewer the kept file. Code review also
-   gets the fresh diffs that Code-review rounds names.
+   the bytes themselves. Keep the blob with the local ref
+   `git update-ref refs/docks-review/plan-<n>-round-<k> <oid>`, so that
+   garbage collection keeps it; the landing flow pushes only the linked
+   branch, so the ref never leaves the checkout. Give the reviewer the kept
+   file. Code review also gets the fresh diffs that Code-review rounds names.
 2. Post the blocks that the round returned unchanged in one issue comment. Put
    the lens blocks of a panel round in the lens order of Code-review rounds.
    For plan review, first check that `git hash-object --no-filters <kept file>`
@@ -606,13 +609,16 @@ The pass response of a pass that completes holds the line
 `Plan pass: item <i>, round <k>`, where `<i>` is the item that completes it
 and `<k>` is the round of the pass. The review evidence of round `<k>` is
 verified and current when the trusted round comment of round `<k>` holds
-`Reviewed export: plan-review round <k> sha256 <hex> blob <oid>`,
-`git cat-file -e <oid>` finds that blob, the reviewed bytes, and a fresh
-export differs from it only by the edits that need no round (Phases and review
-comments). Compare them with `git diff <oid> <fresh oid>`, where
-`<fresh oid>` is what `git hash-object --no-filters -w` prints for the fresh
-export. A kept file, a sidecar, or a local copy is no proof of the reviewed
-bytes. Plan review is done, also on
+`Reviewed export: plan-review round <k> sha256 <hex> blob <oid>`, and a fresh
+export differs from the reviewed bytes only by the edits that need no round
+(Phases and review comments). Read the reviewed bytes raw, with Git object
+replacement off: `git --no-replace-objects cat-file -e <oid>` finds the blob,
+and `git --no-replace-objects diff --no-ext-diff --no-textconv --exit-code <oid> <fresh oid>`
+compares it with `<fresh oid>`, what `git hash-object --no-filters -w` prints
+for the fresh export. Exit 0 means the same bytes, and exit 1 shows the edits
+to judge. Any other result, or a comparison that did not run to its end, is
+invalid evidence. A kept file, a sidecar, or a local copy is no proof of the
+reviewed bytes. Plan review is done, also on
 an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, and the trusted pass response to round `<k>` holds its `Plan pass:`
@@ -688,19 +694,25 @@ the items below make at most one issue for each loop. They never edit, close,
 or retitle an existing issue. Create it right before the pass response.
 `<phase>` is `plan` or `code`. `<s>` is the first round of the review loop:
 round 1, or the first round after the latest earlier pass of that phase whose
-trusted pass response holds its `Plan pass:` or `Landing:` line. A comment of
-a former owner is no evidence of `<s>`. So when a round comment of that phase
-has another author than the sole assignee, as after an ownership change, `<s>`
-cannot be established: create nothing, stop, and report that. Every round of
-one loop has the same `<s>`, the title is exactly
+pass response holds its `Plan pass:` or `Landing:` line. A pass response
+counts here only when its author was the sole assignee of the plan when it
+was posted, as the `assigned` and `unassigned` events of the plan timeline
+show (`gh api --paginate repos/<owner>/<repo>/issues/<n>/timeline`); ignore
+every other comment. Such a response marks the boundary only and is no review
+evidence. When the timeline cannot be read, or it leaves the sole assignee
+unclear when a pass response of that phase was posted, `<s>` is unresolved:
+create nothing, stop, and report that. Every round of one loop has the same
+`<s>`, the title is exactly
 `Follow-up review findings (#<n>, <phase> review from round <s>)`, and the body
 starts with the line `Follow-up record: #<n>, <phase> review from round <s>`.
 A loop match is an issue of the plan repository, by any creator and without a
-`pull_request` field, whose title is exactly that title, or, in code review
-only, exactly `Follow-up review findings (#<n>, code round <k>)`, the title of
-an earlier docks-kit version, for a round `<k>` of the current loop. A loop
-match is verified when its body links the plan issue (`#<n>` or the issue
-URL).
+`pull_request` field, whose title is exactly that title; or whose body starts
+with that `Follow-up record:` line under another title, a retitled match; or,
+in code review only, whose title is exactly
+`Follow-up review findings (#<n>, code round <k>)`, the title of an earlier
+docks-kit version, for a round `<k>` of the current loop. A loop match is
+verified when its body links the plan issue (`#<n>` or the issue URL). A
+retitled match is never reused: it stops the run, as items 2 and 4 say.
 
 1. List every issue of the plan repository, by any creator, so that a filing
    of a former owner also counts:
@@ -713,22 +725,25 @@ URL).
    the same. A failed read of the comments proves nothing: create nothing, and
    read again or stop. When that response records a follow-up issue URL,
    reuse it only when the loop matches are exactly that issue and it is
-   verified. In every other case with a recorded URL, create nothing, stop,
-   and report the recorded URL and the matches.
-3. With no recorded URL and exactly one loop match that is verified, reuse
-   it. Right before the comment, run the comment check on the plan issue: the
-   acting login must be its sole assignee, and the follow-up issue need not
-   be assigned. The grant check and Published text still apply. When the
-   follow-up issue already holds a comment of the acting login whose first
-   line is `Follow-up findings: #<n>, <phase> pass round <k>`, add nothing.
-   Otherwise add a comment that starts with that line and lists the open
-   findings of the current pass, each with its round, its locator, and its
-   rating, with `gh issue comment <url> --repo <owner/repo> --body-file <file>`.
-   Then post the pass response with its URL, and create nothing. A loop match
-   is not review evidence: Plan pass and Code pass still decide whether the
-   current pass ends the loop.
-4. With no recorded URL and two or more loop matches, or one that is not
-   verified, create nothing, stop, and report the URLs of the matches.
+   verified, and its title is exact. In every other case with a recorded URL,
+   create nothing, stop, and report the recorded URL and the matches.
+3. With no recorded URL and exactly one loop match that is verified and not
+   retitled, reuse it. Right before the comment, run the comment check on the
+   plan issue: the acting login must be its sole assignee, and the follow-up
+   issue need not be assigned. The grant check and Published text still
+   apply. When the follow-up issue already holds a comment of the acting login
+   whose first line is `Follow-up findings: #<n>, <phase> pass round <k>` and
+   that lists exactly the open findings of the current pass, add nothing.
+   Otherwise add a new comment that starts with that line and lists all the
+   open findings of the current pass, each with its round, its locator, and
+   its rating, with
+   `gh issue comment <url> --repo <owner/repo> --body-file <file>`; never edit
+   an existing comment. Then post the pass response with its URL, and create
+   nothing. A loop match is not review evidence: Plan pass and Code pass still
+   decide whether the current pass ends the loop.
+4. With no recorded URL and two or more loop matches, one that is not
+   verified, or a retitled one, create nothing, stop, and report the URLs of
+   the matches.
 5. Create the issue only when the reads succeed and find neither a recorded
    URL nor a loop match. Then run the comment check, and create the issue only
    when it passes. Create it in the plan repository with

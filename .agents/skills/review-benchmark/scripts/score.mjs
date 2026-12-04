@@ -402,9 +402,9 @@ function splitFields(text, separators) {
 // - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
 // The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. Only a
 // plan block (`family`) reads the rated plan form; a code review that holds or quotes a rated plan line gets no finding
-// from it, also not through `CODE_FINDING`. `rated` is the result of `ratedPlanFinding` for the line, when the caller
-// already has it.
-export function parseFindingLine(line, family, rated = ratedPlanFinding(line)) {
+// from it, also not through `CODE_FINDING`. `rated` is the classification of the line, the result of
+// `ratedPlanFinding`: `undefined` is a classified miss, so this function never scans the prefix itself.
+function findingOf(line, family, rated) {
   // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
   if (rated && family !== 'plan') return undefined;
   if (rated) {
@@ -447,7 +447,7 @@ export function parseFindings(text, family) {
       current = undefined;
       continue;
     }
-    const finding = parseFindingLine(line, family, rated);
+    const finding = findingOf(line, family, rated);
     if (finding) {
       findings.push(finding);
       current = finding;
@@ -719,7 +719,7 @@ function structuredLocation(file, start, end) {
   return { locator: `${file}${range}`, file: { file: normalizeFile(file), start: startLine, end: endLine } };
 }
 
-// A finding of a structured reply in the shape of a finding line (see parseFindingLine). A `security-reviewer` finding
+// A finding of a structured reply in the shape of a finding line (see findingOf). A `security-reviewer` finding
 // keeps every location, in the order of the reply, so each location file is a candidate file of a judge pair (see
 // pairWanted).
 function structuredFinding(reviewer, item) {
