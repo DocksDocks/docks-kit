@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-04 - docks-kit 0.33.13: ci-speed allows an affected-only required gate
+
+### Changed
+
+- ci-speed: a required gate may run only the tasks that Nx or Turborepo
+  selects by task inputs, when every full-run trigger is a global input; a
+  full-suite workflow keeps an unfiltered push trigger on the default branch
+  (a merge queue adds a run, never replaces it), and a release needs a
+  passing push run of its exact commit, so a commit whose push run GitHub
+  suppressed cannot be released. A tooling scan of each phase comes before
+  any tuning.
+
 ## 2026-12-04 - docks-kit 0.33.12: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
 
 ### Changed
