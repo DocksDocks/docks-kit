@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "c53984dbcec5acd6a6778f8e4e72900e8e114e7699eab25357bfaf76109404bb"
+  content_hash: "a9bb3bf05240111b17d470903a5dc308b2920027a33eca1df291730fac6d94a2"
 ---
 
 # Plan Manager
@@ -150,9 +150,13 @@ read the reviewed head and the base tip once, and build the full diff from
 those commits in the review scratch directory. It holds every committed change
 from the merge base with the default branch to the reviewed head, and no
 working-tree change. Build it for every round, because the delta rule compares
-the delta diff with it:
+the delta diff with it. Every git read that builds the round runs with
+`GIT_NO_REPLACE_OBJECTS=1`, so a local `refs/replace/` entry cannot change a
+commit, a tree, or a blob of the round; each block below exports it, and the
+`docks-kit plan` helpers ignore replacement objects on their own:
 
 ```bash
+export GIT_NO_REPLACE_OBJECTS=1
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
@@ -174,44 +178,36 @@ the inputs again. Every later diff and path list of the round reads `$base`,
 `$head`, and `$prev` only, never the working tree.
 
 The reviewer has no shell, so give it the files of the reviewed head as a
-source snapshot in a new folder of the review scratch directory. The block
-reads the raw git objects of `$head` (`git ls-tree`, `git cat-file blob`), so
-no attribute, filter, or smudge applies: each file under `$src/tree` holds the
-committed blob, byte for byte, and the block writes no git state. A symbolic
-link becomes a regular file that holds only the text of its target, so a read
-never leaves the snapshot. A gitlink (a submodule commit) gets no file. The
-folder's `MANIFEST` lists each path as `file <path>`, `link <path>`, or
-`gitlink <path>`. The block then takes the write permission from each file, so
-the reviewers and the repairs of the round cannot change the snapshot. When a
-read or a write fails, the block writes no `MANIFEST`, prints an error, and
-exits with a non-zero status; then do not dispatch the round:
+source snapshot in a new folder of the review scratch directory. The
+`docks-kit plan source-snapshot` command reads the raw git objects of `$head`
+with one `git ls-tree` and one `git cat-file --batch` stream (one more stream
+for each further 64 MiB of blobs), creates each folder once, and writes no git
+state. No attribute, filter, smudge, or replacement object applies, so each
+file under `$src/tree` holds the committed blob, byte for byte. A symbolic link
+becomes a regular file that holds only the text of its target, so a read never
+leaves the snapshot. A gitlink (a submodule commit) gets no file. Every file is
+read-only, and none is executable. The last write is the folder's `MANIFEST`:
+one line per tree entry, `<mode> <kind> <path>`, with the git mode (`100644`,
+`100755`, `120000`, or `160000`) and the kind `file`, `link`, or `gitlink`.
+When a read or a write fails, the command writes no `MANIFEST`, prints an
+error, and exits with a non-zero status; then do not dispatch the round:
 
 ```bash
-src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX") && mkdir "$src/tree" && (
-  set -o pipefail
-  git ls-tree -r -z --full-tree "$head" |
-  while IFS= read -r -d '' entry; do
-    meta=${entry%%$'\t'*} path=${entry#*$'\t'}
-    mode=${meta%% *} oid=${meta##* }
-    case $mode in
-      100644 | 100755 | 120000)
-        copy="$src/tree/$path"
-        mkdir -p "${copy%/*}" && git cat-file blob "$oid" > "$copy" || exit 1
-        if [ "$mode" = 120000 ]; then printf 'link %s\n' "$path"; else printf 'file %s\n' "$path"; fi ;;
-      160000) printf 'gitlink %s\n' "$path" ;;
-      *) exit 1 ;;
-    esac
-  done > "$src/MANIFEST.part"
-) && find "$src/tree" -type f -exec chmod a-w {} + && chmod a-w "$src/MANIFEST.part" &&
-  mv "$src/MANIFEST.part" "$src/MANIFEST" ||
+export GIT_NO_REPLACE_OBJECTS=1
+src=$(mktemp -d "$scratch/code-review-<n>-round-<k>-source.XXXXXX") &&
+  docks-kit plan source-snapshot "$head" "$src" ||
   { echo "source snapshot: a read or a write failed; ${src:-the folder} has no MANIFEST" >&2; false; }
 ```
 
 Name `$src/tree` and its `MANIFEST` in every dispatch as the source folder:
 the reviewer reads each source file of the reviewed head there, with its read
-tools, and never in the worktree; a `link` path holds the target text of the
-link, and a `gitlink` path has no file. The base-instructions folder below
-stays a separate folder.
+tools, and never in the worktree. Tell the reviewer how to read a `MANIFEST`
+path: a path without double quotes is the path itself; a path in double quotes
+is quoted as `git ls-tree` prints it, so `\"`, `\\`, `\a`, `\b`, `\t`, `\n`,
+`\v`, `\f`, and `\r` stand for those characters and `\` with three octal
+digits stands for one byte. A `link` path holds the target text of the link,
+a `gitlink` path has no file, and mode `100755` marks a file that git runs as
+a program. The base-instructions folder below stays a separate folder.
 
 Build the base-instructions folder for every round too. It holds the
 merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
@@ -232,6 +228,7 @@ folder without `MANIFEST`, which Teardown's worktree removal clears, so name
 the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
+export GIT_NO_REPLACE_OBJECTS=1
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
@@ -265,6 +262,7 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
+export GIT_NO_REPLACE_OBJECTS=1
 git diff --binary "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
 git diff --binary "$prev" "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff"
 ```

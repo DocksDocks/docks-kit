@@ -83,8 +83,11 @@ export function ompMetadataLines(metadata) {
   const comments = Array.from(metadata.matchAll(HTML_COMMENTS), (match) => [match.index, match.index + match[0].length]);
   const lines = [];
   let start = 0;
+  // The comments are in text order and do not overlap, so one cursor walks them along the line breaks.
+  let next = 0;
   for (let at = metadata.indexOf('\n'); at !== -1; at = metadata.indexOf('\n', at + 1)) {
-    if (comments.some(([from, to]) => from <= at && at < to)) continue;
+    while (next < comments.length && comments[next][1] <= at) next += 1;
+    if (next < comments.length && comments[next][0] <= at) continue;
     lines.push(metadata.slice(start, at));
     start = at + 1;
   }

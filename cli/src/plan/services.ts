@@ -167,6 +167,16 @@ export class PlanFiles extends Context.Service<
       mode?: number,
     ) => Effect.Effect<void, FileError>;
     readonly chmod: (path: FilePath, mode: number) => Effect.Effect<void, FileError>;
+    /** Create a directory; `recursive` also creates its parents and takes one that exists. */
+    readonly makeDirectory: (path: Buffer, recursive: boolean) => Effect.Effect<void, FileError>;
+    /** Create a new file that must not exist yet with the bytes `data`; `mode` applies to the new file. */
+    readonly writeNewBytes: (
+      path: Buffer,
+      data: Buffer,
+      mode: number,
+    ) => Effect.Effect<void, FileError>;
+    /** Rename a file. */
+    readonly rename: (from: Buffer, to: Buffer) => Effect.Effect<void, FileError>;
     readonly readFile: (path: FilePath) => Effect.Effect<string, FileError>;
     /** Create a new file that must not exist yet, write it, and close it. */
     readonly createExclusive: (
@@ -210,6 +220,10 @@ export class PlanFiles extends Context.Service<
             fs.writeFileSync(path, data, mode === undefined ? "utf8" : { encoding: "utf8", mode }),
           ),
         chmod: (path, mode) => fileOperation(() => fs.chmodSync(path, mode)),
+        makeDirectory: (path, recursive) => fileOperation(() => fs.mkdirSync(path, { recursive })),
+        writeNewBytes: (path, data, mode) =>
+          fileOperation(() => fs.writeFileSync(path, data, { flag: "wx", mode })),
+        rename: (from, to) => fileOperation(() => fs.renameSync(from, to)),
         readFile: (path) => fileOperation(() => fs.readFileSync(path, "utf8")),
         createExclusive: (path, data, mode) =>
           fileOperation(() => {

@@ -14,6 +14,10 @@
 - Plan contract and skills: code rounds name their head and base tip; the
   merge polls the head and the test merge commit; only an attended merge can
   use the local check fallback; ultra-yolo keeps each verified grant.
+- New `docks-kit plan source-snapshot <commit> <folder>` writes the committed
+  files of a code round's reviewed head, with a manifest of each path and its
+  git mode, for the reviewers. It and `docks-kit plan base-blob` ignore local
+  replacement objects (`refs/replace/`).
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 

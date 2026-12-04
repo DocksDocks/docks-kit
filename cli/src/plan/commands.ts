@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
-import { baseBlob, checkoutState } from "./checkout";
+import { baseBlob, checkoutState, sourceSnapshot } from "./checkout";
 import {
   associatedNodes,
   connectionNodes,
@@ -1504,7 +1504,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts, and
+ * `source-snapshot` uses the same codes.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1513,6 +1514,7 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
       Effect.catchTag("SpawnError", (error) => printErrorLine(error.message).pipe(Effect.as(2))),
     );
   if (command === "checkout-state") return yield* checkoutState(rest);
+  if (command === "source-snapshot") return yield* sourceSnapshot(rest);
   const run =
     command !== undefined && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   const outcome = run === undefined ? Effect.fail(refuse(USAGE)) : run(rest);

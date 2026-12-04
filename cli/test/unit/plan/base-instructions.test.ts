@@ -8,6 +8,7 @@
  */
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -148,6 +149,10 @@ function instructionRepo(): Repo {
   const base = commitBase(repo);
   put(repo, "AGENTS.md", "# Root rules of the head\n");
   put(repo, "src/lib/b.mjs", "export const b = 1;\n");
+  // An executable script and a name with a line break, for the source snapshot.
+  put(repo, "src/run.sh", "echo run\n");
+  chmodSync(join(repo, "src/run.sh"), 0o755);
+  put(repo, "src/lib/x\ny.mjs", "export const x = 1;\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "head");
   put(repo, "dirty/a.mjs", "export const a = 2;\n");
@@ -463,6 +468,32 @@ function buildFolder(
   return { result, folder };
 }
 
+// Runs the plan-manager source snapshot block of `repo` at its HEAD and returns the folder that it made.
+function buildSnapshot({ root, repo, env }: Repo): {
+  readonly result: SpawnSyncReturns<string>;
+  readonly folder: string;
+} {
+  const block = skillSnippet("plan-manager", "-source.XXXXXX");
+  const scratch = join(root, "scratch");
+  mkdirSync(scratch, { recursive: true });
+  const srcFile = join(root, "src-path");
+  const script = `scratch='${scratch}'\nhead=$(git rev-parse HEAD)\n${block}\nstatus=$?\nprintf '%s' "$src" > '${srcFile}'\nexit $status`;
+  return { result: sh(repo, script, env), folder: readFileSync(srcFile, "utf8") };
+}
+
+// Writes `text` as a blob of `repo` and makes it replace the object `oid`, as a local `git replace` does.
+function replaceBlob(repo: string, oid: string, text: string): void {
+  const written = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: repo,
+    env: GIT_ENV,
+    input: text,
+    encoding: "utf8",
+  });
+  expect(written.status, written.stderr).toBe(0);
+  git(repo, "replace", oid, written.stdout.trim());
+  expect(git(repo, "cat-file", "blob", oid), "the replacement is active").toBe(text);
+}
+
 // The code-review base read of `file` at the fixed point `base`.
 function baseRead(base: string, file: string): string {
   const script = skillSnippet("code-review", "git merge-base <fixed-point> HEAD")
@@ -528,7 +559,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run.
+  // A retry of a round runs the block again: it makes a new folder and keeps the folder of the earlier run. An active
+  // `git replace` of a base blob or a head blob changes neither the copied base file nor the source snapshot.
   it(
     "two runs of the plan-manager block in one fixture keep two folders with a MANIFEST each",
     () => {
@@ -543,6 +575,52 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         /^(?:copied|absent) (?:dirty|untracked)\//m,
       );
       expect(readFileSync(join(second.folder, "MANIFEST"), "utf8")).toBe(manifest);
+      const { repo, base } = fixture;
+      replaceBlob(repo, git(repo, "rev-parse", `${base}:AGENTS.md`).trim(), "# Replaced rules\n");
+      replaceBlob(
+        repo,
+        git(repo, "rev-parse", "HEAD:src/lib/b.mjs").trim(),
+        "export const b = 2;\n",
+      );
+      const replaced = buildFolder(fixture);
+      expect(replaced.result.status, replaced.result.stderr).toBe(0);
+      expect(readFileSync(join(replaced.folder, "AGENTS.md"), "utf8")).toBe(
+        "# Root rules at the base\n",
+      );
+      const snapshot = buildSnapshot(fixture);
+      expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
+      const tree = join(snapshot.folder, "tree");
+      expect(readFileSync(join(tree, "src/lib/b.mjs"), "utf8")).toBe("export const b = 1;\n");
+      expect(readFileSync(join(tree, "CLAUDE.md"), "utf8"), "a link holds its target").toBe(
+        "AGENTS.md",
+      );
+      expect(lstatSync(join(tree, "CLAUDE.md")).isFile()).toBe(true);
+      expect(lstatSync(join(tree, "src/run.sh")).mode & 0o333, "read-only, not executable").toBe(0);
+      const lines = readFileSync(join(snapshot.folder, "MANIFEST"), "utf8").split("\n");
+      for (const line of [
+        "100644 file src/lib/b.mjs",
+        "120000 link CLAUDE.md",
+        "100755 file src/run.sh",
+        '100644 file "src/lib/x\\ny.mjs"',
+      ])
+        expect(lines, line).toContain(line);
+      // The helpers ignore replacement objects also without GIT_NO_REPLACE_OBJECTS: a replaced root tree of the base
+      // and a replaced head blob change neither the blob that base-blob names nor the file that source-snapshot writes.
+      const baseAgents = git(repo, "rev-parse", `${base}:AGENTS.md`).trim();
+      const baseTree = git(repo, "rev-parse", `${base}^{tree}`).trim();
+      git(repo, "replace", baseTree, git(repo, "rev-parse", "HEAD^{tree}").trim());
+      const direct = join(fixture.root, "direct");
+      mkdirSync(direct);
+      const helpers = sh(
+        repo,
+        `docks-kit plan base-blob '${base}' AGENTS.md && docks-kit plan source-snapshot "$(git rev-parse HEAD)" '${direct}'`,
+        fixture.env,
+      );
+      expect(helpers.status, helpers.stderr).toBe(0);
+      expect(helpers.stdout).toBe(`${baseAgents}\n`);
+      expect(readFileSync(join(direct, "tree", "src/lib/b.mjs"), "utf8")).toBe(
+        "export const b = 1;\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
