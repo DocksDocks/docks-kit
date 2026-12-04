@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "7933d990d472121aa9f52ee96b7135d1bf7200ba92ccb13558774d0b9ef6a953"
+  content_hash: "5fec0b2d6f5d65f5b821324d9deb2eaf4c26c83286dfdda053bd2d806acf9433"
 ---
 
 # Plan Manager
@@ -158,16 +158,24 @@ mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
-review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --src-prefix=a/ --dst-prefix=b/ "$@"; }
+review_patch() { git -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
-review_patch "$base" > "$review_diff"
-git ls-files --others --exclude-standard -z |
-  while IFS= read -r -d '' file; do review_patch --no-index -- /dev/null "$file"; done >> "$review_diff"
+( set -o pipefail
+  status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
+  review_patch "$base" > "$review_diff" &&
+  git ls-files --others --exclude-standard -z |
+  while IFS= read -r -d '' file; do
+    review_patch --no-index -- /dev/null "$file"; [ $? -le 1 ] || exit 1
+  done >> "$review_diff"
+) || { echo "review inputs: a status read or a patch failed, or the tree is not clean" >&2; false; }
 ```
 
-`git diff --no-index` exits 1 when the files differ, so that exit status is
-expected here. Every patch of the round comes from `review_patch`, so each
-build has the same `a/` and `b/` prefixes whatever the Git configuration says.
+`git diff --no-index` exits 1 when the files differ, so the block accepts exit
+1 only there; the status read and every other patch command must exit 0. When
+the block fails, stop: dispatch nothing and post no round comment. Every patch
+of the round comes from `review_patch`, so each build has the same `a/` and
+`b/` prefixes and runs no external diff driver or text conversion, whatever the
+Git configuration says.
 Write `$tip` as the base tip and `$head` as the reviewed head of
 the round's `Reviewed head:` line; `$base` comes from those two commits only,
 and the patches and the base-instructions folder use it. The inputs hold only when
@@ -176,7 +184,8 @@ diff is built and again right before the round comment is posted, so the
 inputs are the bytes of `$head`; otherwise stop, and post no round comment.
 Right before the post, also build `review_patch "$base" "$head"` and each
 focus patch and delta patch again from the commits, with `"$head"` in place of
-the working tree, and compare each with the file that the reviewers got by
+the working tree; that status read and each of these commands must exit 0,
+or the round stops. Compare each patch with the file that the reviewers got by
 `cmp`; any difference stops the round: post no round comment. They
 also hold only when `git rev-parse HEAD` still prints `$head` and
 `git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
@@ -249,8 +258,10 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-review_patch "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
-review_patch <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
+review_patch "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff" ||
+  { echo "review inputs: the <lens> patch failed" >&2; false; }
+review_patch <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff" ||
+  { echo "review inputs: the delta patch failed" >&2; false; }
 ```
 
 The commit form of the comparison before the post is

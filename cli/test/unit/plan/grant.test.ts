@@ -734,7 +734,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         entry.body = `${bare}- Verified grant: comment ${linked}, run start Wed, 02 Dec 2026 10:00:00 GMT\n`;
       });
       const showBody = () => context.run("show", String(child), "--body");
-      expectSuccess(showBody(), "show --body of an unchanged child");
+      // A passing show --body sends the metadata, the child and parent bindings included, to stderr, and only the
+      // issue body to stdout.
+      const passed = showBody();
+      expectSuccess(passed, "show --body of an unchanged child");
+      expect(passed.stderr.split("\n")).toContain(
+        `${latest(child, linked)} parent comment ${again} sha256 ${hashOf(plan, again)}`,
+      );
+      expect(passed.stdout).toBe(context.issue(child).body);
       const atParentRead = (fields: Record<string, unknown>): void =>
         context.updateIssue(plan, (entry) => {
           entry.pendingChanges = [
@@ -799,6 +806,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       context.updateIssue(plan, (entry) => {
         entry.subIssues = [...(entry.subIssues ?? []), child];
       });
+      expect(show(context, child).grant).toBe(
+        `grant: in force (ultra-yolo) by comment ${relinked}`,
+      );
+      // A detach that only the paged re-read sees: the link is gone at that read and back at the last read.
+      const linkedChildren = context.issue(plan).subIssues ?? [];
+      context.updateIssue(child, (entry) => {
+        const reads = entry.graphqlReads ?? 0;
+        const subIssues = (list: Array<number>) => ({
+          otherIssues: { [String(plan)]: { subIssues: list } },
+        });
+        entry.pendingChanges = [
+          {
+            afterReads: reads + 1,
+            ...subIssues(linkedChildren.filter((number) => number !== child)),
+          },
+          { afterReads: reads + 2, ...subIssues(linkedChildren) },
+        ];
+      });
+      refusedFor("the parent link");
       expect(show(context, child).grant).toBe(
         `grant: in force (ultra-yolo) by comment ${relinked}`,
       );

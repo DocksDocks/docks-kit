@@ -463,13 +463,14 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
 }
 
 // What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
-// body, the owners, and the trusted authority events, IDs and bodies, from a read with every comment page, then the
-// body, the owners, and the parent link from a last read after those pages. `events` are the deciding events.
+// body, the owners, the parent link, and the trusted authority events, IDs and bodies, from a read with every comment
+// page, then the body, the owners, and the parent link from a last read after those pages. `events` are the deciding
+// events.
 const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
   issue: PlanIssue,
   events: ReadonlyArray<AuthorityEvent>,
 ) {
-  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true });
+  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true, parent: true });
   const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
   const owners = (source: PlanIssue): string =>
     source.assignees
@@ -487,7 +488,8 @@ const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
   const changes: Array<string> = [];
   if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
   if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
-  if (parent(last) !== parent(issue)) changes.push("the parent link");
+  if (parent(paged) !== parent(issue) || parent(last) !== parent(issue))
+    changes.push("the parent link");
   if (!sameEvents) changes.push("the trusted authority events");
   return changes;
 });

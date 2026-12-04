@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "a928cc9738b03619abfbeb9f047969f0c2c1a3508591c972105ddae44928f703"
+  content_hash: "2d5e85997a084bf7f8992d00406e681867a5e21a35d9bf87ba7108922b7e0bdc"
 ---
 
 # Ultra-yolo
@@ -148,11 +148,13 @@ post included, run `show <n>` and read its `authority:` line. Its
 `latest comment <id>` field gives the prior event `<id>`, and
 `authority: none` gives `none`. Do not parse the comments yourself: the
 helper's parser decides which comment is an authority event. When the prior
-event is not strictly older than the run start, or its time cannot be read,
-another event has superseded this invocation: post nothing, and stop for that
-plan as the contract's Startup says. After that time read, run `show <n>`
-again right before the post; when its `authority:` line changed, stop in the
-same way. For a linked child, then run the whole parent check of the
+event is not strictly older than the run start, another event has superseded
+this invocation; when its time cannot be read, the order is unproven. In both
+cases, post nothing, report that reason, and stop for that plan as the
+contract's Startup says. After that time read, run `show <n>` again right
+before the post; when its `authority:` line changed, report a new event, or a
+changed authority record when only the hash of the same comment changed, and
+stop in the same way. For a linked child, then run the whole parent check of the
 contract's Startup step 5 as the last read before the post: `show <p>` must
 read the parent grant in force and name the ID and the hash of the parent's
 binding. Post only when that check passes; otherwise post nothing, and stop
