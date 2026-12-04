@@ -5,24 +5,15 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: cli/src/commands/toolchain.ts
-      lines: "1-72"
-    - path: cli/src/engine-native/modes.ts
-      lines: "1-64"
-    - path: cli/src/engine-native/toolchain.ts
-      lines: "1-289"
-    - path: cli/src/engine-native/bun.ts
-      lines: "1-233"
-    - path: cli/src/engine-native/deps.ts
-      lines: "1-262"
-    - path: cli/src/engine-native/kitDb.ts
-      lines: "1-177"
-    - path: cli/src/engine-native/ompSync.ts
-      lines: "1-147"
-    - path: cli/src/engine-native/sharedTypes.d.ts
-      lines: "1-12"
-    - path: SoT/toolchain.json
-      lines: "1-15"
+    - cli/src/commands/toolchain.ts
+    - cli/src/engine-native/modes.ts
+    - cli/src/engine-native/toolchain.ts
+    - cli/src/engine-native/bun.ts
+    - cli/src/engine-native/deps.ts
+    - cli/src/engine-native/kitDb.ts
+    - cli/src/engine-native/ompSync.ts
+    - cli/src/engine-native/sharedTypes.d.ts
+    - SoT/toolchain.json
   updated: "2026-12-02"
 ---
 

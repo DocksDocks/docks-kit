@@ -4,8 +4,8 @@ description: "Use when bootstrapping or auditing a project's skills and agents â
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-02"
-  content_hash: "8cfdaec299904ca05d59e70af9ba4b844002b7610f31f81c742836ef87c0a496"
+  updated: "2026-12-04"
+  content_hash: "93ec92bc6cd85e77824e247d965a2e51b34a7f05909cbd2c61119aa11a721971"
 ---
 
 # Skills & Agents Pipeline

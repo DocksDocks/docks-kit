@@ -498,7 +498,6 @@ describe("HostProcess output budget", () => {
   });
 
   it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
-    expect.assertions(4);
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
     const lifeline = fixtureLifeline(dir);
     const record = join(dir, "grandchild");

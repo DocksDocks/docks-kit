@@ -5,60 +5,33 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: docks-kit
-      lines: "1-100"
-    - path: cli/src/publicRun.ts
-      lines: "1-31"
-    - path: cli/src/main.ts
-      lines: "1-92"
-    - path: cli/src/commands/root.ts
-      lines: "1-150"
-    - path: cli/src/argv.ts
-      lines: "1-59"
-    - path: cli/src/argvValidate.ts
-      lines: "1-57"
-    - path: cli/src/argvSurface.ts
-      lines: "1-351"
-    - path: cli/src/engine.ts
-      lines: "1-90"
-    - path: cli/src/engine-native/signalGuard.ts
-      lines: "1-63"
-    - path: cli/src/kitHome.ts
-      lines: "1-115"
-    - path: cli/src/payload.ts
-      lines: "1-19"
-    - path: cli/src/commands/sync.ts
-      lines: "1-92"
-    - path: cli/src/engine-native/exec.ts
-      lines: "1-346"
-    - path: cli/src/commands/update.ts
-      lines: "1-282"
-    - path: cli/src/engine-native/index.ts
-      lines: "1-98"
-    - path: cli/src/engine-native/engineCtx.ts
-      lines: "1-72"
-    - path: cli/src/engine-native/syncDispatch.ts
-      lines: "1-335"
-    - path: cli/src/engine-native/kitLock.ts
-      lines: "1-112"
-    - path: cli/src/engine-native/syncConcurrency.ts
-      lines: "1-43"
-    - path: cli/src/engine-native/failures.ts
-      lines: "1-19"
-    - path: cli/src/engine-native/parseArgs.ts
-      lines: "1-32"
-    - path: cli/src/engine-native/parseHelp.ts
-      lines: "1-31"
-    - path: cli/src/engine-native/modes.ts
-      lines: "1-64"
-    - path: cli/src/engine-native/ompSync.ts
-      lines: "1-147"
-    - path: cli/src/engine-native/ompPlugins.ts
-      lines: "1-413"
-    - path: cli/src/engine-native/bun.ts
-      lines: "1-120"
-    - path: cli/src/engine-native/toolchain.ts
-      lines: "1-237"
+    - docks-kit
+    - cli/src/publicRun.ts
+    - cli/src/main.ts
+    - cli/src/commands/root.ts
+    - cli/src/argv.ts
+    - cli/src/argvValidate.ts
+    - cli/src/argvSurface.ts
+    - cli/src/engine.ts
+    - cli/src/engine-native/signalGuard.ts
+    - cli/src/kitHome.ts
+    - cli/src/payload.ts
+    - cli/src/commands/sync.ts
+    - cli/src/engine-native/exec.ts
+    - cli/src/commands/update.ts
+    - cli/src/engine-native/index.ts
+    - cli/src/engine-native/engineCtx.ts
+    - cli/src/engine-native/syncDispatch.ts
+    - cli/src/engine-native/kitLock.ts
+    - cli/src/engine-native/syncConcurrency.ts
+    - cli/src/engine-native/failures.ts
+    - cli/src/engine-native/parseArgs.ts
+    - cli/src/engine-native/parseHelp.ts
+    - cli/src/engine-native/modes.ts
+    - cli/src/engine-native/ompSync.ts
+    - cli/src/engine-native/ompPlugins.ts
+    - cli/src/engine-native/bun.ts
+    - cli/src/engine-native/toolchain.ts
   updated: "2026-12-02"
 ---
 

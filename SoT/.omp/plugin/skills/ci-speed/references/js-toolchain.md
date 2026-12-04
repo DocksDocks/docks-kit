@@ -2,6 +2,8 @@
 
 Use this file to make the continuous integration (CI) install, format, lint, and type check steps fast. Do not lose a check. Measure each step before and after each change.
 
+The tools and modes here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
+
 ## Contents
 
 - [Install](#install)

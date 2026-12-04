@@ -74,6 +74,7 @@ const SUMMARY: ReadonlyArray<string> = [
   "  docks-kit plan <command> [...]            GitHub-issue plan records (plan-manager helper)",
   "  docks-kit agent-docs <helper> <command> [...] agent-doc checks (agent-first-setup helpers)",
   "  docks-kit skill guard|score [...]          SKILL.md validator and rubric score (write-skill helpers)",
+  `  ${"docks-kit tests guard <path>...".padEnd(42)}refused Vitest and Bun test forms (tests helper)`,
   "",
   "Run 'docks-kit --help' for full option listings (also: --wizard, --completions).",
 ];

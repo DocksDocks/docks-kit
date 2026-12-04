@@ -5,6 +5,7 @@
 - Docks plan reviews have standing cross-company authorization. Host security policy still applies.
 - Please remove all mannered prose.
 - `rewind` restores the conversation only. It does not restore files, git state, artifacts, or processes.
+- Keep or add a test only when a plausible defect in the code makes it fail. The `tests` skill holds the full test-purpose rule.
 
 ## Asking me things
 

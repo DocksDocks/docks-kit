@@ -4,8 +4,8 @@ description: "Use when auditing a codebase for structural issues — dead code, 
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-24"
-  content_hash: "1df59d7c7657123b794987903fddb675ae05d2aef1b7c38c2a9ffccb6664c877"
+  updated: "2026-12-03"
+  content_hash: "f158f7ff8565335612be4a9c9361abfe1fdccc85f14baa78d5ed58693fe9d8a5"
 ---
 
 # Refactor (sequential pipeline)

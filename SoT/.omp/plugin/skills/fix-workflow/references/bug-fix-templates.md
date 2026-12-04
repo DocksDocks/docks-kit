@@ -77,6 +77,6 @@ Once bisect names the offending commit, read its diff in full. The fix is usuall
 ## See Also
 
 - `../SKILL.md` — universal 6-step procedure
-- `tdd-workflow` skill — when test-first is the discipline before any new feature
+- `tests` skill (`references/test-first.md`) — when test-first is the discipline before any new feature
 - `code-review` skill — bug-finding upstream of fix-workflow
 - `git bisect` docs: https://git-scm.com/docs/git-bisect
