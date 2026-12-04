@@ -74,8 +74,8 @@ The required gate stays unfiltered by default. A repository without explicit pro
 
 1. A dependency-graph tool selects the tasks by their inputs: Nx 24 task-based affected, Turborepo 2.11.12 or later with `futureFlags.affectedUsingTaskInputs`, Bazel `rdeps` over the changed files, or an equivalent. Earlier Turborepo releases can map a lockfile or a package-local file in `globalDependencies` to one package, so they keep the unfiltered gate. Nx 23 and earlier select by project ([affected](https://nx.dev/docs/features/ci-features/affected#nx-23-and-earlier-use-project-based-affected)), so they keep the unfiltered gate too, and the gate job checks the installed version. Selection by package or project alone is feedback, and selection by path patterns alone, such as a `paths` filter, never gates. Nx selects with Ultracache off (`NX_CLOUD_ULTRACACHE_MODE=off`). With Ultracache, CI hashes a recorded task from the files that it read in a recorded run, not from its declared inputs, so a global input that the task never read stops counting ([Ultracache](https://nx.dev/docs/features/ci-features/remote-cache#ultracache)).
 2. Every full-run trigger is a global input in the tool's own configuration, so that a change to it selects every task: each lockfile, shared config, CI workflow, and graph-tool config, wherever it lives, package-local ones included, such as `pnpm-workspace.yaml`; Nx `project.json`, `nx.json`, `.nxignore`, `.gitignore`, and the configs that Nx infers targets from (`vite.config.*`, `vitest.config.*`, `jest.config.*`, `eslint.config.*`); Turborepo `turbo.json` and `turbo.jsonc`; Bazel `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `REPO.bazel`, `WORKSPACE`. Nx: list them in `sharedGlobals`, keep `sharedGlobals` in the inputs of every target, and add `implicitDependencies` for a project that reads another without an import. Turborepo: list them in `globalDependencies` and declare each task's `inputs`. Each list below is a starting set for the stated layout: add every other file that changes what the tool sees or builds. Inventory the full-run triggers of the repository yourself, independent of these lists, and prove each one visible with the tool itself, with the canaries of condition 5. `git check-ignore --no-index -v -- <path>` does not prove visibility, because Git and the selector can apply the ignore rules in a different order. A trigger that the tool cannot take as an input, or that you cannot prove visible, keeps the gate unfiltered. Each test task depends on its dependencies (Nx `^default` in its inputs and `dependsOn: ["^build"]`; Turborepo `dependsOn: ["^build"]` on `test`), so that a library change selects the tests of every dependent area. Type-aware lint reads the types of its dependencies, so each lint task gets the same dependency inputs and `dependsOn: ["^build"]`. Git hides a submodule change under `ignore=all` or `diff.ignoreSubmodules`, so the job reads the diff with `--ignore-submodules=none` and runs every target when a gitlink changed.
-3. The gitlink step succeeds only when the diff and the scan both succeed and find no gitlink. It also fails when parent 1 and parent 2 of the checkout are not the base and the head of the pull request event. Any other result, a failed diff included, runs every target, unfiltered and with task caches bypassed.
-4. An unfiltered run of the full suite, with task caches bypassed, runs on each push to the default branch, and with a merge queue also for each entry. A merge-queue run is additional to the default-branch push run, never a replacement: the release check reads only push runs. A failure there blocks the next release. The release workflow resolves the commit of the release tag once. Its checks: the latest full run of a push to the default branch on that commit concluded success (a missing, pending, or failed run refuses the release); the latest full run of a push on the current commit of the default branch completed with success (a missing, pending, or failed run blocks too), so a red default branch blocks the next release, also from an older green tag; and the full suite runs on that commit in a job that every publish job names in its needs list. Each publish attempt, a partial re-run included, reads both push results again after its build, as the last step before the write, because a re-run keeps the result of each job that it does not select. A default-branch push that lands after that read is checked by the next release. Before you enable the gate, make the release workflow of the default branch the only path that can publish (the precondition below the release example), so a dispatch of an older revision cannot publish. These full runs are the guarantee, not the selection: they catch each failure that a test of the full suite detects. A passing full run does not prove that the selection was complete. The required pull-request check may select the affected tasks only while one of these holds:
+3. The gitlink step succeeds only when the diff and the scan both succeed and find no gitlink. It also fails when parent 1 and parent 2 of the checkout are not the base and the head of the pull request event. Any other result, a failed diff included, selects the unfiltered command, with task caches bypassed and without the affected-mode version check. That command still needs a configuration that the installed tool can read: when it cannot run, the gate fails (Turborepo 2.4.0, for example, rejects `futureFlags` in `turbo.json`).
+4. An unfiltered run of the full suite, with task caches bypassed, runs on each push to the default branch, and with a merge queue also for each entry. A merge-queue run is additional to the default-branch push run, never a replacement: the release check reads only push runs. A failure there blocks the next release: in the job that publishes, as the last step before the publish write, the [release check](#release-check) reads the latest push full run of the release commit and of the branch tip that it observes and needs `completed success` for both, so a red default branch blocks the next release, also from an older green tag. The guarantee is sampled: each publish attempt checks the release commit and the branch tip that it observes, and a default-branch push after that read is checked by the next release. These full runs are the guarantee, not the selection: they catch each failure that a test of the full suite detects. A passing full run does not prove that the selection was complete. The required pull-request check may select the affected tasks only while one of these holds:
    - With a merge queue: each queue entry runs the unfiltered full suite and reports the same required check, and the queue merges only entries that passed (`ALLGREEN`, condition 6). A selection miss that a test of the full suite catches never merges.
    - Without a merge queue: each push to the default branch runs the unfiltered full suite, and a failed or missing run blocks the release. The residual risk: a selection miss that a test of the full suite catches can reach the default branch, but never ships. Fix the default branch before the next release.
 
@@ -106,7 +106,7 @@ Nx: the full-run triggers and dependency edges in `nx.json`, for a pnpm workspac
 }
 ```
 
-The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and runs every target. A base that moved after the event also does: a mismatch costs a full run, never a skipped suite. Only the gitlink step continues on error, into the full branch. The version step runs only on the affected path and fails the job there on an ineligible selector: keep the unfiltered gate for that selector. The full branch runs whatever the selector version. Keep the [Mode scan](#mode-scan) script in the repository, so that the ready review covers it:
+The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `test` in the aggregate's `needs` and required-ID check). A `pull_request` run checks out the test merge commit: parent 1 is the base, parent 2 is the head, and `fetch-depth: 2` fetches both parents. A checkout of another commit, such as the branch tip, fails the parent checks and takes the full step. A base that moved after the event also does: a mismatch costs a full run, never a skipped suite. Only the gitlink step continues on error, into the full branch. The version step runs only on the affected path and fails the job there on an ineligible selector: keep the unfiltered gate for that selector. A failed scan selects the full step without the version check; the full step still needs a configuration that the installed tool can read, and fails the gate when it cannot run. Keep the [Mode scan](#mode-scan) script in the repository, so that the ready review covers it:
 
 ```yaml
   test:
@@ -127,8 +127,8 @@ The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `te
         continue-on-error: true # only a successful scan that finds no gitlink takes the affected branch
         env: { BASE_SHA: "${{ github.event.pull_request.base.sha }}", HEAD_SHA: "${{ github.event.pull_request.head.sha }}" }
         run: bash .github/scripts/mode-scan.sh # it sets -eo pipefail: a failed diff or scan fails the step
-      - if: steps.gitlinks.outcome == 'success' # Nx 24 or later, a stable release: any other version fails the job
-        shell: bash
+      - if: steps.gitlinks.outcome == 'success'
+        shell: bash # Nx 24 or later, a stable release: any other version fails the job
         run: |
           v=$(jq -r .version node_modules/nx/package.json) # the installed Nx
           grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a prerelease such as 24.0.0-beta.1 fails
@@ -158,8 +158,8 @@ Turborepo: the full-run triggers and dependency edges in the root `turbo.json`, 
 ```
 
 ```yaml
-      - if: steps.gitlinks.outcome == 'success' # Turborepo 2.11.12 or later, a stable release, with the flag: anything else fails the job
-        shell: bash
+      - if: steps.gitlinks.outcome == 'success'
+        shell: bash # Turborepo 2.11.12 or later, a stable release, with the flag: anything else fails the job
         run: |
           v=$(pnpm exec turbo --version) # a failed version command fails the step
           grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$v" # a prerelease such as 2.11.12-canary.1 fails
@@ -203,63 +203,24 @@ jobs:
       - run: test "${{ needs.full.result }}" = success
 ```
 
-The release checks of condition 4, in the release workflow, which sets no permissions at the top level (`permissions: {}`). `<release tag>` is the tag input of a dispatch on the default branch, never the dispatch ref. `git show-ref --verify` accepts only the exact tag ref, so a revision expression or a missing tag fails. `gh api` fills `{owner}` and `{repo}` from `GH_REPO` ([`gh api`](https://cli.github.com/manual/gh_api)), the branch endpoint returns the current commit as `commit.sha` ([Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)), and `gh run list --commit` filters by the exact SHA ([`gh run list`](https://cli.github.com/manual/gh_run_list)). Each job that runs the push-run check declares `contents: read` for the branch lookup and `actions: read` for the run list ([permissions per endpoint](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)): a job that declares permissions sets each one that it omits to `none` ([`permissions`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)). The `publish` job builds first and repeats the push-run check through a YAML alias as its last step before the write ([anchors and aliases](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases)):
+### Release check
+
+The release rule of condition 4. Release triggers stay; the release workflow only adds this step, in the job that publishes, as the last step before the publish write. Give that job `contents: read` for the branch lookup and `actions: read` for the run list, beside its publish permissions ([permissions per endpoint](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)): a job that declares permissions sets each one that it omits to `none` ([`permissions`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)). `<release commit>` is the commit that the job publishes. `gh api` fills `{owner}` and `{repo}` from `GH_REPO` ([`gh api`](https://cli.github.com/manual/gh_api)), the branch endpoint returns the tip as `commit.sha` ([Get a branch](https://docs.github.com/en/rest/branches/branches#get-a-branch)), and `gh run list --commit` filters by the exact SHA ([`gh run list`](https://cli.github.com/manual/gh_run_list)):
 
 ```yaml
-  release-commit: # resolves the released commit once; every later job uses its output
-    runs-on: ubuntu-latest
-    permissions: { contents: read }
-    outputs: { sha: "${{ steps.tag.outputs.sha }}" }
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0, persist-credentials: false } # history and tags
-      - id: tag
-        shell: bash
-        env: { TAG: "<release tag>" }
+      - shell: bash # the last step before the publish write, in the job that publishes
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", SHA: "<release commit>" }
         run: |
-          git show-ref --verify -q "refs/tags/$TAG" # the exact tag ref, never a revision expression
-          sha=$(git rev-parse --verify -q "refs/tags/$TAG^{commit}")
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-  full-on-main:
-    needs: release-commit
-    runs-on: ubuntu-latest
-    permissions: { contents: read, actions: read } # the branch lookup needs contents, the run list needs actions
-    steps:
-      - &push-run-check # publish repeats this step
-        shell: bash
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", SHA: "${{ needs.release-commit.outputs.sha }}" }
-        run: |
-          c=$(gh run list --workflow full.yml --branch main --event push --commit "$SHA" --limit 1 --json conclusion --jq '.[0].conclusion // "missing"')
-          test "$c" = success || { echo "the latest push full run on main for $SHA: ${c:-pending}" >&2; exit 1; }
-          head=$(gh api "repos/{owner}/{repo}/branches/main" --jq .commit.sha) # the current commit of the default branch
-          m=$(gh run list --workflow full.yml --branch main --event push --commit "$head" --limit 1 --json status,conclusion --jq '.[0] // {} | "\(.status // "missing") \(.conclusion)"')
-          test "$m" = "completed success" || { echo "the latest push full run on the current main commit $head: $m; fix the default branch first" >&2; exit 1; }
-  full-suite:
-    needs: [release-commit, full-on-main] # tagged code runs only after the default-branch check
-    permissions: { contents: read } # tagged code runs here: no publish credentials
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with: { ref: "${{ needs.release-commit.outputs.sha }}", submodules: recursive, persist-credentials: false }
-      - shell: bash # the submodule check of the test job
-        run: |
-          s=$(git submodule status --recursive)
-          awk '/^[-+U]/ { print "submodule missing or not at its recorded commit: " $2; bad = 1 } END { exit bad + 0 }' <<<"$s"
-      - uses: pnpm/setup@v3 # the pinned setup and frozen install of full.yml
-        with: { runtime: "node@<major>", require-lockfile: true }
-      - run: pnpm exec nx run-many --targets=lint,test,build --skip-nx-cache # Turborepo: pnpm exec turbo run lint test build --force
-  publish:
-    needs: [release-commit, full-on-main, full-suite] # it builds and publishes needs.release-commit.outputs.sha
-    environment: release # the only path to the publish credentials: its deployment rule admits only main
-    permissions: { contents: read, actions: read, <the publish permissions> } # contents read or higher for the branch lookup; publish credentials only in publish jobs
-    steps:
-      - <build needs.release-commit.outputs.sha>
-      - *push-run-check # each attempt reads both push results again, after the build: a partial re-run keeps the full-on-main result
-      - <publish the build> # a default-branch push after the read above is checked by the next release
+          head=$(gh api "repos/{owner}/{repo}/branches/main" --jq .commit.sha) # the branch tip that this attempt observes
+          for c in "$SHA" "$head"; do # the release commit, then the branch tip
+            r=$(gh run list --workflow full.yml --branch main --event push --commit "$c" --limit 1 --json status,conclusion --jq '.[0] // {} | "\(.status // "missing") \(.conclusion)"')
+            test "$r" = "completed success" || { echo "the latest push full run on main for $c: $r" >&2; exit 1; }
+          done
+          again=$(gh api "repos/{owner}/{repo}/branches/main" --jq .commit.sha) # the tip after the run lookups
+          test "$again" = "$head" || { echo "main moved from $head to $again during the check" >&2; exit 1; }
 ```
 
-Adoption precondition: before you enable the affected-only gate, make the release workflow of the default branch the only path that can publish. Keep every publish credential in a GitHub environment (`release` here) and nowhere else, as an environment secret or a trusted-publishing identity bound to that environment, and set its **Deployment branches and tags** to **Selected branches and tags** with the default branch as the only rule. GitHub matches that rule against the `GITHUB_REF` of the run, and only jobs that reference the environment get its secrets ([deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). A dispatch of an older branch or tag, or a tag push, runs a workflow revision that cannot deploy to that environment, so it cannot publish, also when that revision predates the push-run checks. An equivalent control that admits only the default-branch workflow also meets the precondition.
+The guarantee is sampled. Each publish attempt, a re-run included, checks the release commit and the branch tip that it observes: a missing, pending, or failed run stops the attempt, and so does a tip that moves during the check. A push that lands after that read is checked by the next release, and a commit that a later push replaces before then is not checked on its own. Hardening the publish path is outside this reference: who holds publish authority, older or re-run workflow revisions that publish without this step, and a build that runs with publish credentials. The check protects only the job that runs it, so it must run in the job that publishes.
 
 ### Mode scan
 
