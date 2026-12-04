@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "581d5833ffd7d6ea77e8abee4c879de838c2c3353f24b270a1e7f484cdde3688"
+  content_hash: "b1b1884db976634fb8e4733295553e9d30efe7cc0620fdf282d1ce4d32e2d25b"
 ---
 
 # CI Speed
@@ -23,7 +23,7 @@ Measure before and after each change. Measure each job, and split its time into 
 </constraint>
 
 <constraint>
-A speed change must not lose coverage. The required check must still report. The same test files and the same test count must still run. An affected-only required gate is the one exception: under [its rule](references/affected-and-hooks.md#affected-only-required-gate), the ready review of the exact head and base protects each required suite, the proof checklist compares the run reports of every job that the old and the new configuration schedule, on one tree with affected selection disabled, and the full runs catch the failures in the suites that they run. A suite that the gate must run must never be skipped while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
+A speed change must not lose coverage. The required check must still report. The same test files and the same test count must still run. An affected-only required gate is the one exception: under [its rule](references/affected-and-hooks.md#affected-only-required-gate), the ready review of the exact head and base protects each required suite, the [proof checklist](references/tests.md#proof-checklist) runs its file list and count checks with affected selection disabled, and the full runs catch the failures in the suites that they run. A suite that the gate must run must never be skipped while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
 </constraint>
 
 <constraint>

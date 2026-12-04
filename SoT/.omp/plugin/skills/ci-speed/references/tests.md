@@ -139,22 +139,15 @@ Warning: the default pytest-split algorithm breaks with order-randomizing plugin
 
 ## Proof checklist
 
-Run these checks on the same commit before and after a test-speed change. For an affected-only gate, the parity proof of checks 1 and 2 follows these rules on run reports. The runner commands are yours; these rules decide whether the proof holds, and a failed rule keeps the old configuration:
-
-- Scheduled jobs: on one tree, with affected selection disabled, run every job that the old configuration schedules and every job that the new configuration schedules, each with its own resolved arguments, such as its matrix row and its shard arguments. Never add, merge, or rewrite an invocation.
-- Reports: each job writes a fresh machine-readable report of each case: its identity (project, file, location in the file, and full name) and its status (passed, failed, skipped, or todo). A missing, stale, or unreadable report, a collection error, or a job that ends without its report blocks the proof.
-- Identities: two cases with one identity in one configuration block the proof. Give such cases distinct names first.
-- Comparison: the union of the old reports and the union of the new reports hold the same identities with the same statuses. For an intended move of a test to another project or file, declare an old-to-new map before the runs; each mapped case must have exactly one counterpart, and every other case compares as it is.
-- New jobs: a job that the new configuration adds compares with the configuration that it replaces. At adoption, the new full-suite job compares with the unfiltered gate that it replaces, on the same tree.
-- Speed: time and cost (check 5) are measured on each workflow that changed. They are a speed measurement, not the parity proof.
-
-With Vitest 5.1.2, `--reporter=json --outputFile=<fresh file>` writes one report per run with a `status` for each case, `skipped` and `todo` included; the case `location` needs `includeTaskLocation`; the report names each file but not its project, so give each project its own report ([reporters](https://vitest.dev/guide/reporters#json-reporter), [includeTaskLocation](https://vitest.dev/config/includetasklocation)). Check 3 runs the new configuration. Run check 4 (the required check) on the affected gate itself:
+Run these checks on the same commit before and after a test-speed change:
 
 1. The test file list is the same. Save the output of `vitest list --filesOnly`, `jest --listTests`, or `playwright test --list` before and after. Check that neither file is empty. Then `diff` the two files. For shards, combine the lists of all shards or read the merged report.
 2. The passed, skipped, and todo counts are the same.
 3. After an isolation or pool change, run the suite several times. Also run it in shuffled order with a fixed seed. Every run passes.
 4. The required check still reports. A matrix changes job names, so keep one aggregator job with the required name. It lists every matrix job in `needs` and fails unless each result is `success`.
-5. Wall time and billed time of each workflow that changed moved in the expected direction against the baseline from `measure.md`.
+5. Wall time and billed time moved in the expected direction against the baseline from `measure.md`.
+
+With an affected-only gate, checks 1 and 2 run with affected selection disabled, for example the gate command without its selection, or the full-suite command.
 
 ## Sources
 

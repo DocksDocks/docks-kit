@@ -255,7 +255,7 @@ Affected selection needs explicit project boundaries. Without them, split the re
 - Make each area a workspace package (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) with its own `package.json`, tests, and test task.
 - Name each dependency between areas in the depending `package.json` (`"workspace:*"`), so the graph has the edge. An import without an edge stays outside the selection: the canaries of a shared dependency find a missing edge that they plant, and an unfiltered full run catches a failure in a suite that the selector missed when it runs on a tree that still has that failure.
 - Keep each shared config in one root file that the tool lists as a global input.
-- Move one area at a time, and prove each move with the [proof checklist](tests.md#proof-checklist) and a declared old-to-new map of the moved cases.
+- Move one area at a time, and prove each move with check 2 of the [proof checklist](tests.md#proof-checklist), the passed, skipped, and todo counts of the unfiltered full suite, on the commit before the move and on the commit of the move.
 
 ## Changed-file test modes
 
