@@ -322,10 +322,11 @@ response line reads as a severity or as a review kind. When a run stops between
 rounds, at a block or before the question of item 5 or of the Round ceiling,
 first post the pending response as its own comment. When a loop ends on a
 pass, post the manager response to that round as its own comment right after
-the pass: the pass response. When a plan pass completes with open findings, or
-a code pass lands with open findings, its pass response also holds the rating
-of each open finding and the line `Follow-up issue: pending`, and a second
-comment records the follow-up issue URL (Follow-up issues). A v4 plan can keep
+the pass: the pass response. When a plan pass or a code pass ends its loop
+with open findings, its pass response holds the rating of each open finding.
+Only a pass that files (Plan pass item 3, Code pass item 4) also holds the
+line `Follow-up issue: pending`, and a receipt comment records the follow-up
+issue URL (Follow-up issues). A v4 plan can keep
 the separate repair and rejection comments of contract v4.
 
 Comment check: the helper counts a review or another record only when its
@@ -625,10 +626,12 @@ run to its end is invalid evidence. A kept file, a sidecar, or a local copy is
 no proof of the reviewed bytes. Plan review is done, also on
 an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
-current, and the trusted pass response to round `<k>` holds its `Plan pass:`
-line. A current `plan=pass` whose evidence is verified and current but whose
-pass response is missing resumes round `<k>`: apply Plan pass to it, and file
-its open findings as Follow-up issues says. A `repair` or `blocked` verdict
+current, the trusted pass response to round `<k>` holds its `Plan pass:`
+line, and, for `Plan pass: item 3`, its filing is resolved (Follow-up issues).
+An unresolved filing stops the run before any write. A current `plan=pass`
+whose evidence is verified and current but whose pass response is missing
+resumes round `<k>`: apply Plan pass to it, and file its open findings as
+Follow-up issues says. A `repair` or `blocked` verdict
 keeps its route (review loop item 4). Dispatch a fresh plan-review round on the
 current export when that evidence is missing, invalid, or stale (no
 `Reviewed export:` line, no stored blob, or another body), or
@@ -678,8 +681,10 @@ The pass response of a pass that lands holds the line
 that lands it and `<sha>` is the reviewed head of that round. `show <n>`
 reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
-`show <n>` reports `code=pass` and the trusted pass response of that round
-holds the `Landing:` line for the current reviewed head. A raw `code=pass`
+`show <n>` reports `code=pass`, the trusted pass response of that round holds
+the `Landing:` line for the current reviewed head, and, for
+`Landing: Code pass item 4`, its filing is resolved (Follow-up issues). An
+unresolved filing stops the run before any write. A raw `code=pass`
 without that line continues the loop. Apply Code pass to that round only when
 that round reviewed the current head. When the head changed after that round,
 or the run cannot establish which head the round reviewed, dispatch a fresh
@@ -691,37 +696,54 @@ others, and no known defect escaped.
 
 ### Follow-up issues
 
-A plan pass that completes with open findings (Plan pass item 3) or a code
-pass that lands with open findings (Code pass item 4) files them in one
-follow-up issue. Any other pass files nothing. The run decides only from its
-own trusted comments on the plan issue, whose author is the sole assignee as
-the comment check says. It never searches issues, never reads the body of
-another issue, and never edits, closes, or retitles an issue. The one-session
-rule (Status, ownership, and frozen state) keeps a second session from filing
-for the same pass.
+Only a plan pass that completes under Plan pass item 3 (`Plan pass: item 3`)
+or a code pass that lands under Code pass item 4 (`Landing: Code pass item 4`)
+files a follow-up issue: one issue that lists its open findings. Every other
+pass files nothing and holds no `Follow-up issue:` line. The run decides only
+from its own trusted comments and the timeline of the plan issue; a trusted
+comment's author is the sole assignee as the comment check says. It never
+searches issues, never reads the body of another issue, and never edits,
+closes, or retitles an issue. The one-session rule (Status, ownership, and
+frozen state) keeps a second session from filing for the same pass.
 
-1. Run the comment check, then post the pass response with the rating of each
-   open finding and the line `Follow-up issue: pending`.
-2. Run the comment check again, then create the issue in the plan repository:
+1. Read the comment deletions of the plan issue, with `-f` for the owner and
+   the repository and `-F` for the issue number:
+
+   ```sh
+   gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { timelineItems(itemTypes: [COMMENT_DELETED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on CommentDeletedEvent { createdAt } } } } } }'
+   ```
+
+   When the read fails, or it shows a deletion whose `createdAt` is later
+   than the round comment of the pass, post nothing, create nothing, stop,
+   and report the plan, so that the user can check whether an issue exists:
+   the deleted comment can be the pending response of an earlier attempt.
+2. Run the comment check, then post the pass response with the rating of each
+   open finding and the line `Follow-up issue: pending`. `gh issue comment`
+   prints its URL; `<c>` is the number after `#issuecomment-`.
+3. Run the comment check again, then create the issue in the plan repository:
    `gh issue create --repo <owner/repo> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file>`,
    where `<phase>` is `plan` or `code` and `<k>` is the round of the pass. The
    body links the plan issue and lists each open finding with its round, its
    locator, and its rating.
-3. In the next tool call, run the comment check and post a second comment
-   whose first line is `Follow-up issue: <url>`, with the URL that
-   `gh issue create` printed.
+4. In the next tool call, run the comment check and post the receipt: a
+   comment whose first line is `Follow-up issue: <url>`, with the URL that
+   `gh issue create` printed, and whose second line is `For: <c>`.
 
-On a resume, read the trusted comments of the plan issue. A trusted pass
-response that holds `Follow-up issue: <url>`, or one that holds
-`Follow-up issue: pending` and is followed by a trusted comment whose first
-line is `Follow-up issue: <url>`, has its filing: report that URL and create
-nothing. A trusted pass response that holds `Follow-up issue: pending` with no
-later trusted URL comment means that the run stopped between items 1 and 3:
-create nothing, stop, and report the plan, so that the user can check whether
-the issue exists. A pass with open findings whose pass response is missing
-starts at item 1, because no issue was created before it. A failed read of
-the comments proves nothing: create nothing, and read again or stop. Report a
-stop in the in-session final report only.
+A filing is resolved when its trusted pending response, comment `<c>`, has a
+later trusted receipt whose second line is `For: <c>`; any other receipt is
+not its receipt. A pass response that itself holds `Follow-up issue: <url>`,
+as earlier docks-kit versions wrote it, is resolved too. A pass response with
+`Plan pass: item 3` or `Landing: Code pass item 4` and
+`Follow-up issue: pending` but no such receipt is unresolved: the run stopped
+between items 2 and 4. Every reader that treats such a pass as complete (Plan
+pass, Code pass, the yolo skill's phase table and adoption, the plan-manager
+phases, and Startup of Ultra-yolo runs) needs its filing resolved. On an
+unresolved filing, post nothing, create nothing, stop before any write, and
+report the plan, so that the user can check whether the issue exists. On a
+resolved filing, report its URL and create nothing. A pass of item 3 or 4
+whose pass response is missing starts at item 1. A failed read of the
+comments proves nothing: create nothing, and read again or stop. Report a stop
+in the in-session final report only.
 
 ## Helper commands and output
 
@@ -1183,7 +1205,9 @@ push now:
   skill;
 - the code-review item: `show <n>` reports `code=pass`, the passing round
   reviewed that head, and its trusted pass response holds the `Landing:` line
-  of Code pass for that head. A pass that did not land ticks nothing;
+  of Code pass for that head, with a resolved filing for
+  `Landing: Code pass item 4` (Follow-up issues). A pass that did not land
+  ticks nothing;
 - a template item: a Verification Results entry or the landed code pass for
   that head proves what its text says.
 
@@ -1933,15 +1957,17 @@ that the request names directly, parents first, it runs this sequence once:
 1. Apply the eligibility rules of Continuation. A plan that Continuation skips
    gets no Goal edit and no post.
 2. Confirm the plan target, as yolo adoption step 1 says.
-3. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
+3. Read the plan's trusted comments. When a pass response holds an unresolved
+   filing (Follow-up issues), stop before any write: no Goal edit and no post.
+4. Write the ultra-yolo line and the Mode line into Goal as yolo adoption
    step 2 says, so that the line replaces any live delegation line, and
    publish the edit.
-4. Read the prior event from the `authority:` line.
-5. Post the one grant event of this plan.
-6. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
+5. Read the prior event from the `authority:` line.
+6. Post the one grant event of this plan.
+7. Run the Grant check: `show <n>` reads `grant: in force (ultra-yolo) by
    comment <id>` for that event.
 
-A plan that the run creates gets steps 3 to 6 right after `new`. The run never
+A plan that the run creates gets steps 4 to 7 right after `new`. The run never
 enters the posting step of yolo adoption or Draft again. It makes no delegated
 decision before every startup grant reads `in force (ultra-yolo)`. After that,
 grant-checked decisions that prepare or repair a plan for review are allowed,

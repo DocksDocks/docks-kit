@@ -574,13 +574,13 @@ confirm the plan target as the contract's Plan target says before any write.
 `plan=pass` ends plan review only when the contract's Plan pass finds plan
 review done. A current `plan=pass` with verified and current review evidence
 but no pass response resumes that round; a pass response with
-`Follow-up issue: pending` and no later trusted URL comment stops the run, as
-the contract's Follow-up issues says; missing, invalid, or stale evidence, or
-a new grant, starts a fresh round, as Plan pass says. `code=pass` ends code
-review only when the trusted pass response of that round holds the `Landing:`
-line for the current reviewed head (the contract's Code pass). Otherwise
-resume that round only when it reviewed the current head; when the head
-changed or cannot be established, run a fresh round on the current head.
+`Follow-up issue: pending` and no receipt for it stops the run before any
+write, as the contract's Follow-up issues says; missing, invalid, or stale
+evidence, or a new grant, starts a fresh round, as Plan pass says. `code=pass`
+ends code review only when the trusted pass response of that round holds the
+`Landing:` line for the current reviewed head (the contract's Code pass).
+Otherwise resume that round only when it reviewed the current head; when the
+head changed or cannot be established, run a fresh round on the current head.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "72f7cb26ac034debf876e2a3f9617b5da521f872fff9387fb44bc896d677c985"
+  content_hash: "735b0439c5123306d815a4e2b35e2cc367818ee021dedf1d777c3faa28d51dd5"
 ---
 
 # Plan Manager
@@ -120,7 +120,9 @@ rating and the follow-up issue URL. Do not create a branch or pull request, or
 implement, without a new instruction.
 
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
-plan review done for verified and current review evidence.
+plan review done for verified and current review evidence. On a resume, an
+unresolved follow-up filing (the contract's Follow-up issues) stops the run
+before any write.
 
 ### 5. Implement
 
@@ -268,7 +270,8 @@ Then run the contract's Teardown for an exit without a merge.
 
 Done when: `show <n>` reports `code=pass`, and the trusted pass response of
 that round holds the `Landing:` line of the contract's Code pass for the
-current reviewed head.
+current reviewed head, with its follow-up filing resolved for
+`Landing: Code pass item 4`; an unresolved one stops the run before any write.
 
 ## Landing and reporting
 

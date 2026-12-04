@@ -21,12 +21,17 @@
 - One session works on a plan at a time. Only a pass that ends its review loop
   with open findings that qualify (`LOW` findings of a plan pass that completes
   from round 3, or of a code pass that lands from round 3) files a follow-up
-  issue; any other pass files none. The run first posts its pass response with
-  `Follow-up issue: pending`, then creates the issue, then records its URL in a
-  second comment. On a resume, a pending response without a later URL comment
-  stops the run without a write, so that the user can check for the issue. The
-  run never searches issues, never reads another issue's text, and never edits
-  or closes an issue.
+  issue; any other pass files none and posts no pending line. The run first
+  checks the plan issue for deleted comments, then posts its pass response
+  with `Follow-up issue: pending`, then creates the issue, then posts a
+  receipt with the URL and `For: <comment id>` of that response. A deletion, a
+  failed read, or a pending response without its own receipt stops the run
+  without a write, so that the user can check for the issue, and no reader
+  treats such a pass as complete. The run never searches issues, never reads
+  another issue's text, and never edits or closes an issue. One-time limit: a
+  run that stopped under docks-kit 0.33.14 or earlier created the issue before
+  its pass response, so check the plan repository for that issue by hand
+  before resuming such a run.
 - A plan-only run reports its open findings with the follow-up issue URL, and
   a refactor revision builds its assignment from the plan export it verified.
 - `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
