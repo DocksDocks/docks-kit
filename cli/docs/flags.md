@@ -5,7 +5,7 @@ Convention: flag names are unprefixed. The built-in flags `--help`,
 command. The flags under Global flags apply to each subcommand that declares
 them, and each other subcommand flag belongs to its subcommand only. The root
 flags `--fast` and `--ultrafast` belong only to the bare `docks-kit` command
-(see Root tier flags). `plan`, `agent-docs`, and `skill` get their raw
+(see Root tier flags). `plan`, `agent-docs`, `skill`, and `tests` get their raw
 arguments, so put a kit-wide flag before those commands:
 `docks-kit plan --version` prints the plan usage, not the kit version.
 

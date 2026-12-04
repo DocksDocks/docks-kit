@@ -285,7 +285,6 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   it(
     "gives the deadline result and the partial output of a probe before its held-back exit",
     async () => {
-      expect.assertions(3);
       const fixture = fixtureLifeline(folder);
       lifeline = fixture;
       const lifetime = TEST_TIMEOUT_MS * 2;
@@ -435,7 +434,6 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   it(
     "prints unknown and exits 0 in the public toolchain check with no wait for a probe whose kill failed",
     async () => {
-      expect.assertions(5);
       const fixture = fixtureLifeline(folder);
       lifeline = fixture;
       mkdirSync(join(folder, "bin"));

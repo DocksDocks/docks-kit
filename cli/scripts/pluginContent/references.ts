@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findSkillFiles, pluginDir, skillsDir } from "../../src/skills/frontmatter.ts";
 
@@ -104,50 +104,178 @@ const SKIPPED_NAMES: ReadonlyArray<string> = [
 ];
 const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
 
-/** Each markdown file below `root`. The walk skips symbolic links and the skipped folders. */
-function markdownFiles(root: string, dir: string = root, out: Array<string> = []): Array<string> {
+/**
+ * Each markdown file below `root` outside the folders in `skip`. The walk
+ * skips symbolic links and the skipped folders.
+ */
+function markdownFiles(
+  root: string,
+  skip: ReadonlySet<string>,
+  dir: string = root,
+  out: Array<string> = [],
+): Array<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       const skipped =
-        SKIPPED_NAMES.includes(entry.name) || SKIPPED_PATHS.includes(shown(root, full));
-      if (!skipped) markdownFiles(root, full, out);
+        SKIPPED_NAMES.includes(entry.name) ||
+        SKIPPED_PATHS.includes(shown(root, full)) ||
+        skip.has(full);
+      if (!skipped) markdownFiles(root, skip, full, out);
     } else if (entry.name.endsWith(".md")) out.push(full);
   }
   return out;
 }
 
-const ANCHOR = /[A-Za-z0-9_./-]+\.[a-z]{1,5}:\d+/gi;
+/** The kit plugin skill root and the project skill root below `root`. */
+const skillRoots = (root: string): ReadonlyArray<string> => [
+  skillsDir(root),
+  join(root, ".agents", "skills"),
+];
+
+const linkFinding = (root: string, path: string): string =>
+  `${shown(root, path)} is a symbolic link; skill folders hold regular files only`;
+
+/** The state of one skill root walk. */
+interface SkillRootWalk {
+  readonly root: string;
+  /** True for the kit plugin skill root, false for the project skill root. */
+  readonly kit: boolean;
+  readonly links: Array<string>;
+  /** The files that the anchor check reads; undefined for the link-only walk. */
+  readonly scan: Array<string> | undefined;
+}
 
 /**
- * Long-lived text does not carry a live `path:line` anchor: an anchor whose
- * path resolves to a file in this repository goes stale on the next edit above
- * that line. The scope is each markdown file of the kit plugin and each
- * `AGENTS.md` node of the repository. A fictional path, such as
- * `src/api/users.ts:87`, does not resolve and passes. An existing path outside
- * the repository is an external reference and passes too.
+ * Walk each entry below `dir`, `level` folders below the skill root, with no
+ * folder exclusion. A symbolic link is a finding and is not followed. When the
+ * walk has a `scan` list, it collects each file in the anchor scope: each
+ * `AGENTS.md`, each file below `<skill>/references/`, each `.md` file of the
+ * kit skill root, and each project `<skill>/SKILL.md`.
+ */
+function skillRootFiles(
+  walk: SkillRootWalk,
+  dir: string,
+  level: number,
+  inReferences: boolean,
+): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      walk.links.push(linkFinding(walk.root, full));
+    } else if (entry.isDirectory()) {
+      const references = inReferences || (level === 1 && entry.name === "references");
+      skillRootFiles(walk, full, level + 1, references);
+    } else if (
+      walk.scan !== undefined &&
+      entry.isFile() &&
+      (entry.name === "AGENTS.md" ||
+        inReferences ||
+        (walk.kit ? entry.name.endsWith(".md") : level === 1 && entry.name === "SKILL.md"))
+    ) {
+      walk.scan.push(full);
+    }
+  }
+}
+
+/**
+ * Enter each skill root from `root` one component at a time with `lstat`. A
+ * component that is a symbolic link is a finding, and that root is not
+ * entered; a missing component ends that root. Below an entered root,
+ * `skillRootFiles` reports each link and fills `scan` when it is given.
+ * Returns the link findings.
+ */
+function walkSkillRoots(root: string, scan?: Array<string>): Array<string> {
+  const links: Array<string> = [];
+  const kitSkills = skillsDir(root);
+  for (const skillRoot of skillRoots(root)) {
+    let path = root;
+    let entered = true;
+    for (const part of relative(root, skillRoot).split(sep)) {
+      path = join(path, part);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink() === true) links.push(linkFinding(root, path));
+      if (stat === undefined || !stat.isDirectory()) {
+        entered = false;
+        break;
+      }
+    }
+    if (entered) {
+      skillRootFiles({ root, kit: skillRoot === kitSkills, links, scan }, skillRoot, 0, false);
+    }
+  }
+  return links;
+}
+
+/** The sorted symbolic link findings at, below, or in the path to either skill root. */
+export function skillRootLinks(repoRoot: string): Array<string> {
+  return walkSkillRoots(resolve(repoRoot)).sort();
+}
+
+const LINE_NUMBER = /:\d+/g;
+const PATH_CHAR = /[A-Za-z0-9_./-]/;
+
+/**
+ * Each `path:line` anchor of `line`, as `/[A-Za-z0-9_./-]+:\d+/g` matches
+ * them, in linear time: find each `:<digits>` once, then scan back over the
+ * path characters before it, down to the end of the previous anchor.
+ */
+function lineAnchors(line: string): Array<string> {
+  const anchors: Array<string> = [];
+  let floor = 0;
+  for (const match of line.matchAll(LINE_NUMBER)) {
+    let start = match.index;
+    while (start > floor && PATH_CHAR.test(line.charAt(start - 1))) start -= 1;
+    if (start === match.index) continue;
+    floor = match.index + match[0].length;
+    anchors.push(line.slice(start, floor));
+  }
+  return anchors;
+}
+
+/** True when `target` names a regular file; any lookup error is no file. */
+function isFile(target: string): boolean {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Long-lived text carries no live `path:line` anchor; it goes stale on the
+ * next edit above that line. Scope: kit plugin markdown, each `AGENTS.md`,
+ * each project skill `SKILL.md`, and each file of a skill's `references/`.
+ * The walk enters each skill root through non-link components and reports
+ * each link below it unread. A path with a `.` or `..` part always counts;
+ * another path counts when it names a file from the repository root or from
+ * the folder of the file.
  */
 export function checkDurableAnchors(repoRoot: string): Array<string> {
   const root = resolve(repoRoot);
-  const inRepository = (candidate: string): boolean => {
-    const path = relative(root, candidate);
-    return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
-  };
-  const failures: Array<string> = [];
   const plugin = pluginDir(root);
-  const inScope = (file: string): boolean =>
-    basename(file) === "AGENTS.md" || !relative(plugin, file).startsWith("..");
-  for (const file of markdownFiles(root).filter(inScope).sort()) {
+  const roots = skillRoots(root);
+  const inside: Array<string> = [];
+  const links = walkSkillRoots(root, inside);
+  const outside = markdownFiles(root, new Set(roots)).filter((file) => {
+    if (basename(file) === "AGENTS.md") return true;
+    const path = relative(plugin, file);
+    return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  });
+  const failures: Array<string> = [];
+  for (const file of [...outside, ...inside].sort()) {
     const lines = readFileSync(file, "utf8").split("\n");
     for (const [index, line] of lines.entries()) {
-      for (const hit of line.match(ANCHOR) ?? []) {
-        const target = resolve(root, hit.slice(0, hit.lastIndexOf(":")));
-        if (inRepository(target) && existsSync(target)) {
-          failures.push(`${shown(root, file)}:${index + 1}: live line anchor \`${hit}\``);
-        }
+      for (const hit of lineAnchors(line)) {
+        const path = hit.slice(0, hit.lastIndexOf(":"));
+        const live =
+          path.split("/").some((part) => part === "." || part === "..") ||
+          isFile(`${root}/${path}`) ||
+          isFile(`${dirname(file)}/${path}`);
+        if (live) failures.push(`${shown(root, file)}:${index + 1}: live line anchor \`${hit}\``);
       }
     }
   }
-  return failures;
+  return [...links.sort(), ...failures];
 }
