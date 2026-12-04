@@ -141,7 +141,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 
 ## Report template
 
-Give the parts in this order: where the time goes, why, the changes, and what you did not do.
+Give the parts in this order: where the time goes, why, the tooling scan, the changes, and what you did not do.
 
 ```markdown
 ## CI speed report: <workflow>
@@ -154,6 +154,11 @@ Failed, cancelled, or timed-out attempts: <n> of <N> before, <n> of <N> after.
 | <job> | <yes or no> | <median>/<p90> | <median>/<p90> | <median>/<p90> |
 
 Why: <one line per slow bucket>
+
+### Tooling scan
+| Phase | Tool and pinned version | Median (s) | Option checked | Source | Result |
+|---|---|---|---|---|---|
+| <phase> | <tool> <version> | <median> | <faster tool or mode> | <docs or release-notes URL> | <adopted (parity proof, pin), proposed, or rejected: reason> |
 
 ### Changes
 | Change | Wall time median before → after | Billed minutes per run before → after | Risk | Coverage proof |

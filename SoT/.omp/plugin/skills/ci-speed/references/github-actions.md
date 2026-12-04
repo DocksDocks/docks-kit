@@ -148,6 +148,7 @@ The strict gate above is the default. A repository owner can opt in to re-runs o
 | Release | Its tag `push` and `workflow_dispatch`. Do not change them for a CI-speed change. |
 
 - Remove `push` (all branches, also the default branch), the default `pull_request` types (`opened`, `synchronize`, `reopened`), `labeled`, and `schedule` from CI workflows ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Bot and `schedule` runs use the same minutes: find them in the usage metrics first.
+- An affected-only required gate keeps its unfiltered full run on each push to the default branch, plus a merge-queue run where a queue is used: an addition, never a replacement, because the release check reads only push runs ([its rule](affected-and-hooks.md#affected-only-required-gate)); every other rule here stays.
 - With the strict up-to-date rule, the tree that merges is the tree that the gate tested. On one repository, 33 of 35 default-branch pushes had the tree of a tested pull request head, so a push run repeats a passed run.
 - A diagnostics workflow can cancel its own stale runs per ref. Keep `github.workflow` in the group: without it, two workflows cancel each other. A group can use only the `github`, `inputs`, and `vars` contexts ([concurrency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)). In one group, GitHub replaces an older pending run with the newer one, even with `cancel-in-progress: false`, so the full gate never joins a group.
 
@@ -165,7 +166,7 @@ concurrency: # diagnostics only; never on the full gate
 | Job skipped by `if:` | "Success" |
 | Job skipped because a needed job failed | It may not block the merge |
 
-- The full gate has no `paths` filter and no job that a change can skip. Every job in it runs on each request, and the aggregate accepts only `success` ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks)). Affected-only selection is feedback before the request: read [affected-and-hooks.md](affected-and-hooks.md).
+- The full gate has no `paths` filter and no job that a change can skip. Every job in it runs on each request, and the aggregate accepts only `success` ([skipped but required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks)). Affected-only selection is feedback before the request, except under the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), inside a job that never skips.
 
 ## Job graph
 
@@ -231,4 +232,4 @@ concurrency: # diagnostics only; never on the full gate
 - Standard runner specs differ for public and private repositories. Read the [spec table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) before you set worker counts.
 - [Larger runners](https://docs.github.com/en/actions/reference/runners/larger-runners) need a Team or Enterprise Cloud plan, and GitHub bills them in public repositories too. Their pools are smaller than standard pools, so a job can wait for a new virtual machine.
 - `ubuntu-latest` moves to newer Ubuntu releases over time. If the image matters, pin a label such as `ubuntu-24.04`.
-- The manual gate does not use a merge queue. A `merge_group` trigger runs CI for each queued entry without a ready request ([`merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group)). The strict up-to-date rule gives each merge a tested tree.
+- The manual gate does not use a merge queue, except the queue variant of the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), whose queue run reports `Full CI` after the full suite passes. A `merge_group` trigger runs CI for each queued entry without a ready request ([`merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group)). The strict up-to-date rule gives each merge a tested tree.

@@ -1,6 +1,8 @@
 # Test speed and proof
 
-Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test. Find the slow phase before you change a setting.
+Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test: in an affected-only required gate, the full run before each release proves it. Find the slow phase before you change a setting.
+
+The runners and settings here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
 
 ## Contents
 
@@ -137,7 +139,7 @@ Warning: the default pytest-split algorithm breaks with order-randomizing plugin
 
 ## Proof checklist
 
-Run these checks on the same commit before and after a test-speed change:
+Run these checks on the same commit before and after a test-speed change: For an affected-only gate, run them on the full release run; canaries prove the selection.
 
 1. The test file list is the same. Save the output of `vitest list --filesOnly`, `jest --listTests`, or `playwright test --list` before and after. Check that neither file is empty. Then `diff` the two files. For shards, combine the lists of all shards or read the merged report.
 2. The passed, skipped, and todo counts are the same.
