@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-04 - docks-kit 0.33.14: plan edit advice reads the claimed owner, and code rounds name their head
+## 2026-12-04 - docks-kit 0.33.15: plan edit advice reads the claimed owner, and code rounds name their head
 
 ### Fixed
 
@@ -12,9 +12,9 @@
   the parent event that it names, so an ultra-yolo run compares them with the
   bodies that it posted. With `--body`, it reads the plan issue twice more
   and exits 1 when those reads show another body, other owners, another
-  parent link, or other trusted authority events. It sees each change made
-  before its first request starts; a later change can go unseen until the
-  next `show`.
+  parent link, or other trusted authority events. It decides on the values
+  that each request returns, so it cannot prove that a change was not
+  reversed before its field was read.
 - Plan readers skip a Goal or table line whose leading spaces and tabs reach
   column 4, with a tab counted to the next multiple of 4. This rule is
   stricter than Markdown: it also skips such a line right after a paragraph
@@ -22,6 +22,15 @@
 - Plan contract and skills: code rounds name their head and base tip; the
   merge polls the head and the test merge commit; only an attended merge can
   use the local check fallback; ultra-yolo keeps each verified grant.
+
+## 2026-12-04 - docks-kit 0.33.14: effect-ts documents the effect-tsgo tsrs and Oxlint modes
+
+### Changed
+
+- effect-ts: `effect-tsgo tsc` is the default gate; `tsrs` replaces it only
+  with a build for the pinned TypeScript and a parity run on planted probes.
+  Oxlint with the Effect rules, also on tsrs, is an extra lint pass. A
+  support table check lists the packages that each mode reads.
 
 ## 2026-12-04 - docks-kit 0.33.13: ci-speed allows an affected-only required gate
 

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "436b4385f60c7740a12e6fceddc567fd53e2257f0a512a5648d51dc9573cd163"
+  content_hash: "a928cc9738b03619abfbeb9f047969f0c2c1a3508591c972105ddae44928f703"
 ---
 
 # Ultra-yolo
@@ -28,7 +28,7 @@ docks-kit kit plugin (`docks-kit-omp`):
 - The other files that the yolo skill lists.
 
 The ultra-yolo grant form and the body hashes of the `authority:` line need
-docks-kit 0.33.14 or
+docks-kit 0.33.15 or
 later, and `docks-kit update` installs it. If these files are missing, stop
 and name the missing docks-kit kit plugin.
 
@@ -92,7 +92,7 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.14, stop before any write and tell the user to run `docks-kit update`.
+   0.33.15, stop before any write and tell the user to run `docks-kit update`.
    Then run the hash command check of the contract's Startup, and stop before
    any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
