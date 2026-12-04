@@ -35,7 +35,7 @@ import {
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
-import { codeFindingFields, normalizeFile, parseLocator, splitFields } from './locator.mjs';
+import { codeFindingFields, codeFindingLine, normalizeFile, parseLocator, splitFields } from './locator.mjs';
 
 export { parseLocator };
 
@@ -45,7 +45,6 @@ const CASE_KINDS = new Set(['code', 'code-delta', 'plan', 'plan-delta']);
 const REVIEWER_ORDER = ['full', 'correctness', 'spec-and-tests', 'text-and-safety', 'delta', 'plan'];
 const RUN_DIR = /^run-(\d+)$/;
 const ROUND_DIR = /^round-([1-9]\d*)$/;
-const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
 const PLAN_FINDING = /^\s*[-*+]\s+(?:\*\*|`)?(goal_fit|research_gap|security_risk)(?:\*\*|`)?(?=[\s:]|$)\s*:?\s*(.*)$/i;
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const RATINGS = new Set(['valid', 'wrong', 'unknown']);
@@ -359,7 +358,7 @@ export function caseFamily(kind) {
 // is the classification of the line, the result of `ratedPlanFinding`: `undefined` is a classified miss, so this
 // function never scans the prefix itself. Only a plan block reads the rated plan form; `parseFindings` drops a rated
 // line of a code block before it calls this function, so such a line gives no finding, also not through
-// `CODE_FINDING`.
+// `codeFindingLine`.
 function findingOf(line, rated) {
   // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
   if (rated) {
@@ -367,10 +366,10 @@ function findingOf(line, rated) {
     const [locator, text] = fields.length === 1 ? ['', fields[0]] : fields;
     return { type: 'plan', severity: rated.severity, category: rated.kind, locator, files: parseLocator(locator), text };
   }
-  const code = CODE_FINDING.exec(line);
+  const code = codeFindingLine(line);
   if (code) {
-    const { category, locator, text } = codeFindingFields(code[2]);
-    return { type: 'code', severity: code[1].toUpperCase(), category, locator, files: parseLocator(locator), text };
+    const { category, locator, text } = codeFindingFields(code.rest);
+    return { type: 'code', severity: code.severity, category, locator, files: parseLocator(locator), text };
   }
   const plan = PLAN_FINDING.exec(line);
   if (!plan) return undefined;

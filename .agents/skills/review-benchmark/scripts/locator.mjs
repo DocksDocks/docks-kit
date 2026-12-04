@@ -82,6 +82,14 @@ export function splitFields(text, separators) {
   return fields;
 }
 
+// A code finding line: a `-`, `*`, or `+` bullet, also indented, then the severity in brackets, also in bold. Scoring
+// and the draw recognize code findings only through this function; `rest` is the text after the severity.
+const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
+export function codeFindingLine(line) {
+  const match = CODE_FINDING.exec(line);
+  return match ? { severity: match[1].toUpperCase(), rest: match[2] } : undefined;
+}
+
 // The category, the locator, and the text of a code finding, `rest` being its line after the severity:
 // `Category - locator - defect`, with any dash glyph as the separator and the category in any marks, such as
 // `**Bug** – src/a.ts:9 – ...`. Two fields whose second names no file are a category and a text. Scoring and the draw
@@ -184,20 +192,41 @@ function wordFile(raw, prose) {
   return (inner !== token && pathLocation(inner)) || pathLocation(token);
 }
 
-// A word that names no file, as the draw folds it: without the quotes and punctuation that a path word loses
-// (`PROSE_EDGES`), so `!` after a quoted path is no word, and without backticks, `*`, and `_`.
+// A word that names no file, as the draw folds it, in one fold: without backticks, `*`, and `_` first, then without the
+// quotes and punctuation that a path word loses (`PROSE_EDGES`), so `context.` and `_context._` fold alike, and `!` or
+// `!_` after a quoted path is no word.
 function foldWord(raw) {
-  return trimEdges(raw, ...PROSE_EDGES).replace(/[`*_]+/g, '');
+  return trimEdges(raw.replace(/[`*_]+/g, ''), ...PROSE_EDGES);
+}
+
+// `text` without one balanced pair of parentheses or square brackets around all of it, outside code spans, such as the
+// wrapper of `` (`src/A - B.ts:9`, `src/C - D.ts:10`) ``; `(a) and (b)` keeps its parentheses.
+function unwrapList(text) {
+  const trimmed = text.trim();
+  const open = trimmed[0];
+  const close = open === '(' ? ')' : open === '[' ? ']' : '';
+  if (!close || trimmed.length < 2 || trimmed.at(-1) !== close) return text;
+  const spans = codeSpans(trimmed);
+  let depth = 0;
+  let span = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    while (span < spans.length && spans[span].end <= i) span += 1;
+    if (span < spans.length && spans[span].start <= i) continue;
+    if (trimmed[i] === open) depth += 1;
+    else if (trimmed[i] === close && (depth -= 1) === 0 && i < trimmed.length - 1) return text;
+  }
+  return depth === 0 ? trimmed.slice(1, -1) : text;
 }
 
 // What scoring reads from a locator: `files`, every file with its line range, and `words`, the other words, folded
-// (`foldWord`). In an explicit locator field (`field`), an item, the text between commas and semicolons outside code
-// spans, that is one code span, also inside emphasis, whose text without its padding the path grammar reads as one path
-// is one file, also when the path holds spaces. Other text, and all of a continuation line, is read word by word, the
-// prose and the text of each code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives
-// `src/b.ts`. Scoring (`parseLocator`) and the draw key of escapes.mjs read locators only through this function.
+// (`foldWord`). An explicit locator field (`field`) first loses a balanced wrapper around all of it (`unwrapList`).
+// There an item, the text between commas and semicolons outside code spans, that is one code span, also inside
+// emphasis or brackets, whose text without its padding the path grammar reads as one path is one file, also when the
+// path holds spaces. Other text, and all of a continuation line, is read word by word, the prose and the text of each
+// code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by `!` gives `src/b.ts`. Scoring
+// (`parseLocator`) and the draw key of escapes.mjs read locators only through this function.
 export function readLocator(locator, field = true) {
-  const text = String(locator ?? '');
+  const text = field ? unwrapList(String(locator ?? '')) : String(locator ?? '');
   const files = new Map();
   const words = [];
   const add = (found) => files.set(`${found.file}:${found.start}:${found.end}`, found);

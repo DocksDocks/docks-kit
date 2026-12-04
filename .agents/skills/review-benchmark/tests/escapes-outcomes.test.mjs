@@ -1299,9 +1299,10 @@ test('escape draw confirms an old-format finding only when a later review no lon
     [[1, [2]]],
   );
 });
-// D16: the draw reads a code finding's locator with the field reader of scoring, so a repeat that only marks its
-// category, changes the dash glyph, or quotes its path before punctuation keeps the key of the first report.
-test('escape draw keys a code finding as scoring reads it, through category marks, dash glyphs, and quotes', () => {
+// D16: the draw recognizes and reads a code finding as scoring does, so a repeat that only marks its severity or
+// category, changes its bullet or dash glyph, emphasizes a locator word, quotes its path before punctuation, or wraps
+// its locator list keeps the key of the first report.
+test('escape draw keys a code finding as scoring reads it, through marks, bullets, dash glyphs, quotes, and wrappers', () => {
   const fixture = escapeFixture();
   fixture.repository.issues = [];
   const review = (id, round, body) => ({
@@ -1309,8 +1310,22 @@ test('escape draw keys a code finding as scoring reads it, through category mark
     createdAt: `2026-01-0${id}T00:00:00Z`,
     body: `### Code review round ${round}\n${body}`,
   });
-  const first = ['- [HIGH] Bug - a.mjs:1 - broken - fix it.', '- [HIGH] Bug - b.mjs:2! - quoted - fix it.'];
-  const repeat = ['- [HIGH] **Bug** – a.mjs:1 – broken – fix it.', '- [HIGH] Bug - `b.mjs:2`! - quoted - fix it.'];
+  const first = [
+    '- [HIGH] Bug - a.mjs:1 - broken - fix it.',
+    '- [HIGH] Bug - b.mjs:2! - quoted - fix it.',
+    '- [HIGH] Bug - c.mjs:3 - bold - fix it.',
+    '- [HIGH] Bug - src/a.ts:9 context. - emphasized - fix it.',
+    '- [HIGH] Bug - src/a.ts:9! - wrapped - fix it.',
+    '- [HIGH] Bug - `A - B.ts:9`, `C - D.ts:10` - listed - fix it.',
+  ];
+  const repeat = [
+    '- [HIGH] **Bug** – a.mjs:1 – broken – fix it.',
+    '- [HIGH] Bug - `b.mjs:2`! - quoted - fix it.',
+    '+ **[HIGH]** Bug - c.mjs:3 - bold - fix it.',
+    '- [HIGH] Bug - src/a.ts:9 _context._ - emphasized - fix it.',
+    '- [HIGH] Bug - _`src/a.ts:9`!_ - wrapped - fix it.',
+    '- [HIGH] Bug - (`A - B.ts:9`, `C - D.ts:10`) - listed - fix it.',
+  ];
   const units = (...later) => {
     fixture.comments[10] = [review(1, 1, ''), review(2, 2, first.join('\n')), review(3, 3, repeat.join('\n')), ...later];
     return escapes
@@ -1318,10 +1333,10 @@ test('escape draw keys a code finding as scoring reads it, through category mark
       .record.frozen.units.filter((unit) => unit.issue === 10)
       .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
   };
-  // Round 3 repeats both findings: no fix is confirmed and nothing is new.
+  // Round 3 repeats every finding: no fix is confirmed and nothing is new.
   assert.deepEqual(units(), []);
-  // Round 4 no longer reports them: round 1 missed both.
-  assert.deepEqual(units(review(4, 4, 'None.')), [[1, [2, 2]]]);
+  // Round 4 no longer reports them: round 1 missed all of them.
+  assert.deepEqual(units(review(4, 4, 'None.')), [[1, [2, 2, 2, 2, 2, 2]]]);
 });
 test('escape follow-ups check every landing pull request of a plan before the plan number', () => {
   const fixture = escapeFixture();

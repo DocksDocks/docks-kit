@@ -175,6 +175,11 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
     { file: 'src/A - B.ts', start: 9, end: 9 },
     { file: 'x.ts', start: null, end: null },
   ]);
+  // A balanced wrapper around a whole list goes before the list splits.
+  assert.deepEqual(parseLocator('(`src/A - B.ts:9`, `src/C - D.ts:10`)'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/C - D.ts', start: 10, end: 10 },
+  ]);
   // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
   assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
     { file: 'src/A', start: null, end: null },

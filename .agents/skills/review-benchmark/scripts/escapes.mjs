@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { codeFindingFields, codeSpans, fieldSeparators, readLocator } from './locator.mjs';
+import { codeFindingFields, codeFindingLine, codeSpans, fieldSeparators, readLocator } from './locator.mjs';
 import { cites, fetchRepository, landedPulls, planOutcomes } from './outcomes.mjs';
 
 const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
@@ -14,8 +14,10 @@ const KINDS = ['code', 'code-delta', 'plan', 'plan-delta'];
 const SKILL_CASES = fileURLToPath(new URL('../cases/', import.meta.url));
 const MAX_OUTPUT = 256 * 1024 * 1024;
 const REVIEW = /^#{1,6}\s+(code|plan) review\b(.*)$/i;
+// An unrated plan finding of the old formats, `- [goal_fit] ...` or `- goal_fit - ...`; code findings go through
+// `codeFindingLine` of locator.mjs, the recognizer of scoring.
 const FINDING =
-  /^-\s+(?:\[(critical|high|medium|low|goal_fit|research_gap|security_risk)\]\s*|(goal_fit|research_gap|security_risk)\s*[-:]\s*)(.+)$/i;
+  /^-\s+(?:\[(goal_fit|research_gap|security_risk)\]\s*|(goal_fit|research_gap|security_risk)\s*[-:]\s*)(.+)$/i;
 // A copy of `PLAN_KIND`, `RATED_PLAN_FINDING`, `BEFORE_RATING`, `KIND_SPAN`, `AFTER_KIND`, `PLAN_KINDS`, and
 // `ratedPlanFinding` of cli/src/plan/reviews.ts, the source: the provenance check of the draw covers only the files of
 // `DRAW_CODE`, so the draw code imports nothing else. A rated plan finding,
@@ -295,20 +297,20 @@ function reviewRounds(comments, cutoff) {
         continue;
       }
       // A rated plan finding is a finding of a plan review only. There it gives its kind and its locator through the
-      // marks of its prefix; a code review reads no finding from it, also not through `FINDING`. A code finding gives
-      // the locator that scoring reads, through the same field reader (`codeFindingFields`), with any dash glyph and
-      // its category in any marks.
+      // marks of its prefix; a code review reads no finding from it, also not through `FINDING`. A code finding is
+      // recognized and read as scoring reads it (`codeFindingLine`, `codeFindingFields`): any bullet, indentation, or
+      // bold severity, any dash glyph, and its category in any marks.
       const rated = ratedPlanFinding(line);
       if (rated && !block.kind.startsWith('plan')) continue;
-      const finding = rated ? undefined : line.match(FINDING);
-      if (!rated && !finding) continue;
-      const severity = !rated && /^(?:critical|high|medium|low)$/i.test(finding[1] ?? '');
-      const fields = severity ? codeFindingFields(finding[3]) : undefined;
+      const code = rated ? undefined : codeFindingLine(line);
+      const finding = rated || code ? undefined : line.match(FINDING);
+      if (!rated && !code && !finding) continue;
+      const fields = code && codeFindingFields(code.rest);
       const [locator, defect] = fields ? [fields.locator, fields.text] : splitLocator(rated ? rated.rest : finding[3]);
       const item = {
         text: line,
         locator,
-        category: rated ? rated.kind : (finding[1] ?? finding[2]).toLowerCase(),
+        category: rated ? rated.kind : code ? code.severity.toLowerCase() : (finding[1] ?? finding[2]).toLowerCase(),
         class: normalized(line.match(/\bclass:\s*(.+)$/i)?.[1] ?? ''),
         source: { comment: comment.id, url: comment.url ?? null, createdAt: comment.createdAt },
       };
