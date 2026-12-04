@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "3f0bfbee25d4efc2eeeb7c3ed0e11ce7f030133112e67f329fa0a96cbe33232b"
+  content_hash: "439d7123f2abb00b8b525b923ba410655bf2acc55d00b0939008225b69524f66"
 ---
 
 # CI Speed
@@ -80,7 +80,7 @@ A faster job off the critical path saves billed minutes only. It does not cut th
 
 ## Full CI gate
 
-The manual gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Under the [affected-only gate rule](references/affected-and-hooks.md#affected-only-required-gate), a second workflow runs the full suite on each push to the default branch, and with a merge queue its queue run also reports `Full CI`; a third, required check refuses [CI-skip directives](references/affected-and-hooks.md#ci-skip-directives) in the messages that can land. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
+The manual gate is one workflow on `pull_request: types: [ready_for_review]`. Its aggregate job, `Full CI`, is the only required context. Under the [affected-only gate rule](references/affected-and-hooks.md#affected-only-required-gate), a second workflow runs the full suite on each push to the default branch, and with a merge queue its queue run also reports `Full CI`. Workflow rules, fork settings, the ruleset, and the verification procedure are in [references/github-actions.md](references/github-actions.md#manual-full-ci-gate).
 
 1. Keep the pull request a draft while it changes. If it is ready, convert it back: `gh pr ready --undo <pr>`.
 2. Update the branch until it is up to date with the base.
@@ -97,7 +97,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 | Measured bottleneck | First lever | Proof | Reference |
 |---|---|---|---|
 | Queue time | Check the plan concurrency limit and the runner label. Then try an approved third-party runner: Checklane first for eligible private Linux x64 jobs. | Queue median and p90 per label fall | [references/measure.md](references/measure.md), [references/checklane.md](references/checklane.md), [references/blacksmith.md](references/blacksmith.md) |
-| Routine or duplicate runs | Remove `push`, `schedule`, and every `pull_request` type except `ready_for_review` from CI, except the default-branch full run of an affected-only required gate, its merge-queue run, and its CI-skip directive check. Diagnostics use `workflow_dispatch`. | The event inventory shows only ready-for-review and dispatch runs, plus the default-branch push full run of an affected-only gate, its CI-skip directive check runs, and, where a merge queue is configured, its additional queue run; release triggers are unchanged | [references/github-actions.md](references/github-actions.md#triggers-and-concurrency) |
+| Routine or duplicate runs | Remove `push`, `schedule`, and every `pull_request` type except `ready_for_review` from CI, except the default-branch full run of an affected-only required gate and its merge-queue run. Diagnostics use `workflow_dispatch`. | The event inventory shows only ready-for-review and dispatch runs, plus the default-branch push full run of an affected-only gate and, where a merge queue is configured, its additional queue run; release triggers are unchanged | [references/github-actions.md](references/github-actions.md#triggers-and-concurrency) |
 | Serial single job | Split independent checks into parallel jobs or in-job parallel steps | Critical path falls; billed minutes reported | [references/github-actions.md](references/github-actions.md) |
 | Checkout | Keep `fetch-depth: 1`. If the job needs history, use `fetch-depth: 0` with `filter: blob:none`. | Checkout step falls; history commands still work | [references/github-actions.md](references/github-actions.md) |
 | Install | Frozen install of only the packages that the job needs | Install step falls; lockfile unchanged | [references/js-toolchain.md](references/js-toolchain.md) |
