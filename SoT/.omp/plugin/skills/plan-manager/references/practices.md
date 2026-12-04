@@ -110,26 +110,26 @@ moved area, with the history of its returning classes (approaches, evidence, and
 returns), and give each plan only the landing work that the repository
 instructions require for its files, such as regeneration, the required checks,
 and a version and changelog entry where those instructions ask for one. For
-each open finding that moves, write `Transferred: <finding> to #<sibling>` in
-the `Transferred` list of the manager response, with the finding named by its
-round and locator, and record the finding with its history in the sibling. A
-finding that cites locators in more than one area transfers by locator: its
-line names the original round and the locators that move, and the sibling gets
-those locators with their history. The locators that stay remain open in the
-child, which reproduces them and repairs or rejects them in the same round
-(item 4 of the contract's review loop). A transfer closes no finding: before the
-first plan review of the sibling, reproduce each finding that it received, then
-repair it in the sibling's plan or reject it with evidence, and record that
-result with the finding. The work of the sibling starts only when each
-transferred finding has its repair or its rejection. The next round of the
-child is a full plan review of the changed plan, not a `delta` round, and each
-new sibling gets its own plan review. When `<p>` passed plan review before the
-split, review the amended parent again, as the contract says for an edit after a
-plan pass, before any work that depends on the split starts. Otherwise, such as
-when an existing child depends on an area that would move, and for a plan
-without a parent, do not split: record a split proposal, with the areas and the
-reason, in the manager response, and continue the current plan. Do the same when
-the user does not approve the split.
+each open finding that moves, write one line `Transferred: <finding> to
+#<sibling>` for each sibling that receives a part of it, in the `Transferred`
+list of the manager response. Each line names the finding by its original round
+and lists only the locators that move to that sibling, and that sibling records
+them with their history. Account for each locator of the finding once: on the
+line of the one sibling that receives it, or, when it stays, in the child, which
+reproduces it in the same round and gives it its own `Repaired` or `Rejected`
+line (item 4 of the contract's review loop). A transfer closes no finding:
+before the first plan review of the sibling, reproduce each finding that it
+received, then repair it in the plan of the sibling or reject it with evidence,
+and record that result with the finding. The work of the sibling starts only
+when each transferred finding has its repair or its rejection. The next round of
+the child is a full plan review of the changed plan, not a `delta` round, and
+each new sibling gets its own plan review. When `<p>` passed plan review before
+the split, review the amended parent again, as the contract says for an edit
+after a plan pass, before any work that depends on the split starts. Otherwise,
+such as when an existing child depends on an area that would move, and for a
+plan without a parent, do not split: record a split proposal, with the areas and
+the reason, in the manager response, and continue the current plan. Do the same
+when the user does not approve the split.
 
 Example (hypothetical): a child of a parent holds a date parser (`parse.ts`, row
 `parse_test`) and a log rotation (`rotate.ts`, row `rotate_test`), with no

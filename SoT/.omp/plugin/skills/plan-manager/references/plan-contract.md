@@ -260,13 +260,14 @@ these lists:
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
-  by area), one line per moved finding, `Transferred: <finding> to #<sibling>`,
-  with the finding named by its round and locator. When only some locators of
-  a finding move, the line names its original round and the moved locators, and
-  each locator that stays gets its `Repaired` or `Rejected` line in this plan. A
-  transfer closes no finding: the sibling reproduces it, then repairs or rejects
-  it, before its work starts. The next round of the plan then reviews the whole
-  export, not a `delta`.
+  by area), one line per moved finding and receiving sibling,
+  `Transferred: <finding> to #<sibling>`, with the finding named by its original
+  round and only the locators that move to that sibling. Each locator of the
+  finding is accounted for once: on the line of one sibling, or, when it stays,
+  with its own `Repaired` or `Rejected` line in this plan. A transfer closes no
+  finding: the sibling reproduces it, then repairs or rejects it, before its
+  work starts. The next round of the plan then reviews the whole export, not a
+  `delta`.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
@@ -446,12 +447,12 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    the plan line or the commit that fixes it, and under it each class instance
    that you repaired. The delta reviewer of the next round checks the repair
    record file that you write from that list.
-3. Before round k+1, account for every finding of round k: fixed in the
-   `Repaired` list, rejected in the `Rejected` list, or moved to a sibling in
-   the `Transferred` list. Repair or reject each finding that has none of these,
-   and each locator that stays in the plan when only part of its finding moved.
-   A code pass that lands needs no repair and no rejection; Code pass says what
-   its pass response records.
+3. Before round k+1, account for every finding of round k, and for a finding
+   that moves in a split for each of its locators, once: fixed in the `Repaired`
+   list, rejected in the `Rejected` list, or moved to one sibling in the
+   `Transferred` list. Repair or reject each finding or locator that has none of
+   these. A code pass that lands needs no repair and no rejection; Code pass
+   says what its pass response records.
 4. When an edit adds a decision, add the step that carries it out, or extend
    the Task and Done when of a step that is not done yet. The helper keeps a
    done step done, so a decision that changes done work gets a new step.
