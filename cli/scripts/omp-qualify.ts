@@ -47,6 +47,7 @@ if (!process.env["PATH"]) {
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   copyFileSync,
@@ -343,7 +344,9 @@ function track<T>(work: Promise<T>): Promise<T> {
  * or the interruption (`LiveProgram.interrupt`). At the deadline or on the interruption, while the exit is not reported, the gate signals only
  * the process of the program after its identity check (`stopLeader`: SIGTERM, `graceMs`, SIGKILL), never its group.
  * Then it waits up to `graceMs` for the group to be empty. A group that still has a process makes the result
- * `not-stopped` and puts the folders of `owner` into `shutdown.held`. `onSpawn` runs once the process exists.
+ * `not-stopped` and puts the folders of `owner` into `shutdown.held`. `onSpawn` runs once the process exists. `onEnd`
+ * runs with the final status of a program that started, before the program leaves `shutdown.programs` and before its
+ * result settles, so a hold that it sets is in place before either shutdown path releases a folder.
  */
 function runProgram(
   program: string,
@@ -356,6 +359,7 @@ function runProgram(
     timeoutMs?: number;
     graceMs?: number;
     onSpawn?: () => void;
+    onEnd?: (code: ExitStatus) => void;
   },
 ): Promise<RunResult> {
   if (shutdown.cancelled)
@@ -402,12 +406,20 @@ function runProgram(
       const exitReported = child.exitCode !== null || child.signalCode !== null;
       const report = stopping !== undefined || !exitReported ? await stop() : undefined;
       const empty = pgid === undefined || (await awaitGroupEmpty(pgid, Date.now() + graceMs));
-      shutdown.programs.delete(live);
+      const status: ExitStatus = !empty
+        ? "not-stopped"
+        : timedOut
+          ? "timeout"
+          : interrupted
+            ? child.exitCode
+            : code;
       if (!empty)
         for (const folder of options.owner.folders)
           hold(folder, "a process group that used it still had a process after its program ended");
+      if (pgid !== undefined) options.onEnd?.(status);
+      shutdown.programs.delete(live);
       done({
-        code: !empty ? "not-stopped" : timedOut ? "timeout" : interrupted ? child.exitCode : code,
+        code: status,
         stdout,
         stderr,
         sent: report?.sent ?? "no signal",
@@ -1558,7 +1570,8 @@ interface SmokeMode {
  * (`snapshotOnce`); when one fails, the mode is invalid and the gate releases the folders of the mode. It passes both
  * folders to the driver (`--scratch`, `--registry`), which owns them from its spawn, and the checked real path of the
  * plugin snapshot (`--plugin`), which the driver links or copies and which stays a folder of the gate. A process group
- * of the driver that is not confirmed empty, a driver exit 3, or a timeout holds the snapshot. The gate never removes
+ * of the driver that is not confirmed empty, or any end of a started driver other than exit 0 or 1 (exit 3, 130, 143,
+ * another code, a signal, or a timeout), holds the snapshot (`onEnd`). The gate never removes
  * the folders of the driver, and it reads only the exit status of the driver: 0 passed with a complete cleanup, 1 a
  * mismatch after a complete cleanup, and any other status or a signal is invalid. Each folder that is not confirmed
  * gone after the driver exit (`pathState`) makes the mode invalid and is reported as `present after driver exit
@@ -1631,14 +1644,18 @@ async function smokeMode(
       onSpawn: () => {
         for (const folder of folders) shutdown.folders.delete(folder);
       },
+      // Only exits 0 and 1 attest a complete cleanup of the driver. Any other status (3, 130, 143, another code, a
+      // signal, a timeout) can leave a process that reads the snapshot, so it holds the snapshot before the result
+      // settles.
+      onEnd: (code) => {
+        if (code !== 0 && code !== 1)
+          hold(
+            snapshot.folder,
+            `the driver of the ${mode} mode ended with ${String(code)}, which does not attest a complete cleanup`,
+          );
+      },
     },
   );
-  // A driver that timed out or exited 3 (an incomplete cleanup) can have left a process that reads the snapshot.
-  if (run.code === "timeout" || run.code === 3)
-    hold(
-      snapshot.folder,
-      `the driver of the ${mode} mode ${run.code === 3 ? "exited 3, so its cleanup was incomplete" : "timed out"}`,
-    );
   const stop = {
     sent: run.sent,
     ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
@@ -1714,16 +1731,19 @@ function linkProblem(source: string, path: string): string {
  * Copies the folder `at` of the checked plugin folder `source` (a real path) to the same place below the new folder
  * `target`, by an `lstat` walk from `source`. Each folder must be a folder, not a link, whose real path is its path
  * below `source`, so no linked folder above it leads outside. Each file is opened without following a link
- * (`O_NOFOLLOW`) and must be the regular file that the walk saw; its bytes and mode go to the copy. A link or a
- * special file fails the copy, and the problem says when a link resolves outside `source`. Returns the problem, or
- * undefined.
+ * (`O_NOFOLLOW`) and must be the regular file that the walk saw; its bytes and mode go to the copy. Each folder of the
+ * copy is made private and writable (0700) and filled first; only then does it get the read and search modes of its
+ * source, still with all access for the user, so a source folder such as 0555 neither blocks its own copy nor the
+ * removal of the snapshot. As the walk recurses, the deepest folders get their modes first. A link or a special file
+ * fails the copy, and the problem says when a link resolves outside `source`. Returns the problem, or undefined.
  */
 function copyPluginTree(source: string, target: string, at: string = source): string | undefined {
   const stat = lstatSync(at);
   if (stat.isSymbolicLink()) return linkProblem(source, at);
   if (!stat.isDirectory()) return `${at} is not a folder`;
   if (realpathSync(at) !== at) return `${at} resolves outside the plugin folder`;
-  mkdirSync(join(target, relative(source, at)), { mode: stat.mode & 0o777 });
+  const copy = join(target, relative(source, at));
+  mkdirSync(copy, { mode: 0o700 });
   for (const name of readdirSync(at)) {
     const path = join(at, name);
     const entry = lstatSync(path);
@@ -1747,6 +1767,7 @@ function copyPluginTree(source: string, target: string, at: string = source): st
       closeSync(descriptor);
     }
   }
+  chmodSync(copy, (stat.mode & 0o777) | 0o700);
   return undefined;
 }
 
@@ -1785,7 +1806,8 @@ async function pluginSnapshot(plugin: string): Promise<Snapshot | CheckOutcome> 
  * Runs each V6 mode (`smokeMode`) after the check of the plugin input (`pluginInput`), on a checked private snapshot
  * of the plugin folder (`pluginSnapshot`). The gate makes the snapshot once, right before the first mode whose own
  * folders exist, so a run whose modes make no folder makes no snapshot. The snapshot is a folder of the gate that each
- * mode uses: a mode that ends with a process group not confirmed empty, a driver exit 3, or a timeout holds it, and
+ * mode uses: a mode that ends with a process group not confirmed empty, or whose started driver ends other than with
+ * exit 0 or 1, holds it, and
  * the gate never removes it then. Otherwise the gate releases it after the last mode (`releaseFolders`), after a
  * sweep for the processes of the smoke modes. A snapshot that stays makes the check invalid. A run that an
  * interruption stopped before each selected mode ended is invalid; the report keeps the results of the modes that

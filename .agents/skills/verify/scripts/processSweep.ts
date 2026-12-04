@@ -179,41 +179,51 @@ async function tracedToRun(
 }
 
 /**
- * Reads the parent and the start of `pid` until `deadline`: on Linux from `/proc/<pid>/stat`, elsewhere with
- * `<identityProgram> -o ppid=,lstart= -p <pid>` through `runBounded` (`stop: "none"`). A read that cannot start
- * before `deadline` or that ends after it is a failure, so a late identity never authorizes a signal.
+ * Reads the parent and the start of `pid` until `cutoff`: on Linux from `/proc/<pid>/stat`, elsewhere with
+ * `<identityProgram> -o ppid=,lstart= -p <pid>` (`identityProgramRead`). `cutoff` is read again while the read runs,
+ * so a lowered deadline also ends a read that already started. A read that cannot start before `cutoff` or that ends
+ * after it is a failure, so a late identity never authorizes a signal.
  */
 async function readIdentity(
   pid: number,
   source: IdentitySource,
-  deadline: number,
+  cutoff: () => number,
 ): Promise<Identity | { readonly failure: string }> {
-  if (Date.now() >= deadline)
+  if (Date.now() >= cutoff())
     return { failure: "no time was left for the identity read before its deadline" };
   const identity =
     (source.platform ?? process.platform) === "linux"
       ? await procIdentity(pid, readFileSync)
-      : await identityProgramRead(pid, source.identityProgram ?? IDENTITY_PROGRAM, deadline);
-  if (!("failure" in identity) && Date.now() > deadline)
+      : await identityProgramRead(pid, source.identityProgram ?? IDENTITY_PROGRAM, cutoff);
+  if (!("failure" in identity) && Date.now() > cutoff())
     return { failure: "the identity read ended after its deadline" };
   return identity;
 }
 
-/** The parent and the start of `pid` from `<program> -o ppid=,lstart= -p <pid>` until `deadline`. */
+/**
+ * The parent and the start of `pid` from `<program> -o ppid=,lstart= -p <pid>`, through `startBounded`
+ * (`stop: "none"`) until `cutoff`. A watch reads `cutoff` every `PROBE_MS` and stops the query (`abort`) once a
+ * lowered cutoff has passed: the query then settles at once as a failure, and it sends no signal.
+ */
 async function identityProgramRead(
   pid: number,
   program: string,
-  deadline: number,
+  cutoff: () => number,
 ): Promise<Identity | { readonly failure: string }> {
-  const result = await runBounded({
+  const run = startBounded({
     program,
     argv: ["-o", "ppid=,lstart=", "-p", String(pid)],
     env: process.env,
-    deadline,
+    deadline: cutoff(),
     reserveMs: 0,
     maxBytes: IDENTITY_MAX_BYTES,
     stop: "none",
   });
+  const watch = setInterval(() => {
+    if (Date.now() >= cutoff()) run.abort(cutoff());
+  }, PROBE_MS);
+  const result = await run.settled;
+  clearInterval(watch);
   if (!result.ok) return { failure: `${program} ${result.failure}` };
   if (result.code !== 0)
     return { failure: `${program} exited ${String(result.code ?? result.signal)}` };
@@ -223,17 +233,29 @@ async function identityProgramRead(
 }
 
 /**
+ * A deadline as a `Date.now()` value, or a function that reads it each time, for a deadline that a caller can lower
+ * while the wait runs (`BoundedRun.abort`).
+ */
+export type Deadline = number | (() => number);
+
+/** The function that reads `deadline` each time. */
+function deadlineReader(deadline: Deadline): () => number {
+  return typeof deadline === "number" ? () => deadline : deadline;
+}
+
+/**
  * Records the start of the process of `child` right after its spawn, for the identity check of `stopLeader`. The
  * process must be a child of this program. Outside Linux the read runs the identity program until `deadline`
- * minus the identity margin.
+ * minus the identity margin; a lowered `deadline` function also ends a read that already runs.
  */
 export async function recordStart(
   child: Leader,
-  options: IdentitySource & { readonly deadline: number },
+  options: IdentitySource & { readonly deadline: Deadline },
 ): Promise<ProcessStart> {
   const pid = child.pid;
   if (pid === undefined) return { failure: "the process did not start" };
-  const identity = await readIdentity(pid, options, options.deadline - IDENTITY_MARGIN_MS);
+  const deadline = deadlineReader(options.deadline);
+  const identity = await readIdentity(pid, options, () => deadline() - IDENTITY_MARGIN_MS);
   if ("failure" in identity) return identity;
   if (identity.parent !== process.pid)
     return {
@@ -252,12 +274,12 @@ async function identityProblem(
   child: Leader,
   start: ProcessStart,
   source: IdentitySource,
-  deadline: number,
+  deadline: () => number,
 ): Promise<string | undefined> {
   if ("failure" in start) return `the start of the process was not recorded: ${start.failure}`;
   const pid = child.pid;
   if (pid === undefined) return "the process did not start";
-  const identity = await readIdentity(pid, source, deadline - IDENTITY_MARGIN_MS);
+  const identity = await readIdentity(pid, source, () => deadline() - IDENTITY_MARGIN_MS);
   if ("failure" in identity) return `the identity check failed: ${identity.failure}`;
   if (identity.parent !== process.pid)
     return `the process ${String(pid)} has the parent ${String(identity.parent)}, not this program`;
@@ -269,12 +291,6 @@ async function identityProblem(
 function sentText(sent: readonly NodeJS.Signals[]): string {
   return sent.length === 0 ? "no signal" : sent.join(" and ");
 }
-
-/**
- * A deadline as a `Date.now()` value, or a function that reads it each time, for a deadline that a caller can lower
- * while the wait runs (`BoundedRun.abort`).
- */
-export type Deadline = number | (() => number);
 
 /** Resolves true once the exit of `child` is reported, or false at `until`, which it reads before each probe. */
 async function awaitExitReport(child: Leader, until: () => number): Promise<boolean> {
@@ -303,12 +319,11 @@ export async function stopLeader(
   },
 ): Promise<StopReport> {
   const { child, signals } = options;
-  const given = options.deadline;
-  const deadline = typeof given === "number" ? (): number => given : given;
+  const deadline = deadlineReader(options.deadline);
   const sent: NodeJS.Signals[] = [];
   for (const [index, signal] of signals.entries()) {
     if (reported(child)) return { sent: sentText(sent), exited: true };
-    const problem = await identityProblem(child, options.start, options, deadline());
+    const problem = await identityProblem(child, options.start, options, deadline);
     if (reported(child)) return { sent: sentText(sent), exited: true };
     if (problem !== undefined) return { sent: sentText(sent), exited: false, reason: problem };
     // The identity result counts only up to its cutoff: a pause between the read and the signal sends nothing.
@@ -356,7 +371,7 @@ export function groupEmptyNow(pgid: number): boolean {
  * `deadline` function is read again before each probe, so a lowered deadline ends a wait that already started.
  */
 export async function awaitGroupEmpty(pgid: number, deadline: Deadline): Promise<boolean> {
-  const by = typeof deadline === "number" ? (): number => deadline : deadline;
+  const by = deadlineReader(deadline);
   for (;;) {
     if (Date.now() > by()) return false;
     if (groupEmptyNow(pgid)) return Date.now() <= by();
@@ -466,9 +481,14 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     stdio: ["ignore", "pipe", "pipe"],
   });
   const pid = child.pid;
+  // One deadline for the work, the start record, the stop, and the group wait. `abort` lowers it while any of them
+  // runs, and each one reads it again (`by`), so a stop of the caller also shortens an identity query or a group wait
+  // that already started.
+  let deadline = call.deadline;
+  const by = (): number => deadline;
   const start =
     call.stop === "leader" && pid !== undefined
-      ? recordStart(child, { ...call, deadline: call.deadline })
+      ? recordStart(child, { ...call, deadline: by })
       : undefined;
   const decoders = { stdout: utf8Decoder(), stderr: utf8Decoder() };
   let stdout = "";
@@ -476,20 +496,9 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
   let bytes = 0;
   let closed: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let startError: Error | undefined;
-  // One deadline for the work, the stop, and the group wait. `abort` lowers it while any of them runs, and each one
-  // reads it again (`by`), so a stop of the caller also shortens a group wait that already started. `expired`
-  // resolves when that deadline comes.
-  let deadline = call.deadline;
-  const by = (): number => deadline;
-  const expired = Promise.withResolvers<void>();
-  let expiry = setTimeout(expired.resolve, deadline - Date.now());
-  let finished = false;
   const ended = Promise.withResolvers<"closed" | "late" | "over" | "error" | "aborted">();
   void abort.then((stopBy) => {
-    if (finished) return;
     deadline = Math.min(deadline, stopBy);
-    clearTimeout(expiry);
-    expiry = setTimeout(expired.resolve, Math.max(0, deadline - Date.now()));
     ended.resolve("aborted");
   });
   const read =
@@ -516,93 +525,81 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     () => setImmediate(() => ended.resolve("late")),
     workEnd - Date.now(),
   );
-  try {
-    const settled = await ended.promise;
-    clearTimeout(timer);
-    // A close that the event loop delivers only after the end of the work is no proof in time.
-    const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
-    stdout += decoders.stdout();
-    stderr += decoders.stderr();
-    const release = (): void => {
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.unref();
-    };
-    if (pid === undefined) {
-      release();
-      return {
-        ok: false,
-        pid,
-        failure: `could not start: ${startError?.message ?? "no process"}`,
-        stdout,
-        stderr,
-        groupEmpty: true,
-      };
-    }
-    if (end === "closed" && closed !== undefined) {
-      const exit = { ok: true, pid, code: closed.code, signal: closed.signal, stdout, stderr } as const;
-      if (call.stop === "none") return { ...exit, groupEmpty: false };
-      if (await awaitGroupEmpty(pid, by)) return { ...exit, groupEmpty: true };
-      release();
-      return {
-        ok: false,
-        pid,
-        failure: "the process group was not confirmed empty after its program ended",
-        stdout,
-        stderr,
-        groupEmpty: false,
-      };
-    }
-    const base =
-      end === "over"
-        ? `output over ${String(call.maxBytes)} bytes`
-        : end === "error"
-          ? `failed: ${startError?.message ?? "no message"}`
-          : end === "aborted"
-            ? "stopped by its caller"
-            : "timed out";
-    if (start === undefined) {
-      release();
-      return { ok: false, pid, failure: base, stdout, stderr, groupEmpty: false };
-    }
-    // The start read gets no time past the deadline, which an abort can lower while it runs.
-    const recorded = await Promise.race([
-      start,
-      expired.promise.then(
-        (): ProcessStart => ({ failure: "the deadline came before the start was recorded" }),
-      ),
-    ]);
-    const stop = await stopLeader({
-      ...call,
-      child,
-      start: recorded,
-      signals: ["SIGKILL"],
-      graceMs: 0,
-      deadline: by,
-    });
+  const settled = await ended.promise;
+  clearTimeout(timer);
+  // A close that the event loop delivers only after the end of the work is no proof in time.
+  const end = settled === "closed" && Date.now() > workEnd ? "late" : settled;
+  stdout += decoders.stdout();
+  stderr += decoders.stderr();
+  const release = (): void => {
+    child.stdout.destroy();
+    child.stderr.destroy();
+    child.unref();
+  };
+  if (pid === undefined) {
     release();
-    if (!stop.exited)
-      return {
-        ok: false,
-        pid,
-        failure: `${base}; stop not verified: ${stop.reason ?? "no reason"}; the runner sent ${stop.sent}`,
-        stdout,
-        stderr,
-        groupEmpty: false,
-      };
-    const empty = await awaitGroupEmpty(pid, by);
     return {
       ok: false,
       pid,
-      failure: `${base}; the runner sent ${stop.sent}${empty ? "" : "; the process group was not confirmed empty by its deadline"}`,
+      failure: `could not start: ${startError?.message ?? "no process"}`,
       stdout,
       stderr,
-      groupEmpty: empty,
+      groupEmpty: true,
     };
-  } finally {
-    finished = true;
-    clearTimeout(expiry);
   }
+  if (end === "closed" && closed !== undefined) {
+    const exit = { ok: true, pid, code: closed.code, signal: closed.signal, stdout, stderr } as const;
+    if (call.stop === "none") return { ...exit, groupEmpty: false };
+    if (await awaitGroupEmpty(pid, by)) return { ...exit, groupEmpty: true };
+    release();
+    return {
+      ok: false,
+      pid,
+      failure: "the process group was not confirmed empty after its program ended",
+      stdout,
+      stderr,
+      groupEmpty: false,
+    };
+  }
+  const base =
+    end === "over"
+      ? `output over ${String(call.maxBytes)} bytes`
+      : end === "error"
+        ? `failed: ${startError?.message ?? "no message"}`
+        : end === "aborted"
+          ? "stopped by its caller"
+          : "timed out";
+  if (start === undefined) {
+    release();
+    return { ok: false, pid, failure: base, stdout, stderr, groupEmpty: false };
+  }
+  const stop = await stopLeader({
+    ...call,
+    child,
+    start: await start,
+    signals: ["SIGKILL"],
+    graceMs: 0,
+    deadline: by,
+  });
+  release();
+  if (!stop.exited)
+    return {
+      ok: false,
+      pid,
+      failure: `${base}; stop not verified: ${stop.reason ?? "no reason"}; the runner sent ${stop.sent}`,
+      stdout,
+      stderr,
+      groupEmpty: false,
+    };
+  const empty = await awaitGroupEmpty(pid, by);
+  return {
+    ok: false,
+    pid,
+    failure: `${base}; the runner sent ${stop.sent}${empty ? "" : "; the process group was not confirmed empty by its deadline"}`,
+    stdout,
+    stderr,
+    groupEmpty: empty,
+  };
 }
 
 /**

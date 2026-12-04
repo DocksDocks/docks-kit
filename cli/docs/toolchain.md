@@ -104,10 +104,15 @@ links or copies. The gate makes the snapshot once, right before the first
 mode whose folders it made: it copies the plugin folder that it checked into
 a scratch folder of its own by an `lstat` walk that refuses a symbolic link,
 and it checks the copy as it checked the source; the copy must be a folder,
-not a link, strictly inside that scratch folder. A mode whose driver group is
-not confirmed empty, whose driver exits 3, or that times out keeps the
-snapshot; otherwise the gate removes it after the last mode under the rule
-for the folder of a home.
+not a link, strictly inside that scratch folder. The copy check assumes that
+no other process writes in the checkout during the run, and it guards against
+symbolic links and paths outside the plugin folder. Each folder of the copy
+keeps the read and search modes of its source and stays writable by the user,
+so that the launcher can remove it. A mode whose driver group is not
+confirmed empty, or whose started driver ends with a status other than 0 or 1
+(3, 130, 143, another code, a signal, or a timeout), keeps the snapshot;
+otherwise the gate removes it after the last mode under the rule for the
+folder of a home.
 Each program that the gate
 starts runs in its own process group, with a run marker in its environment
 that each descendant inherits: one marker for each home and for each smoke

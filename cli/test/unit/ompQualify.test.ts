@@ -1098,10 +1098,20 @@ describe.skipIf(WINDOWS)(
       );
       const records = join(root, "removed-driver-records.txt");
       const copy = smokeCopy({ deadline: "60_000" }, stubDriver(records));
-      const run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-        pathFirst: bin,
-      });
+      // A plugin folder that the user can read and search but not write (0555) is valid input: the snapshot copy
+      // fills it before it applies that mode, and the release can still remove it.
+      const extensions = join(copy, "SoT", ".omp", "plugin", "extensions");
+      const extensionsMode = statSync(extensions).mode & 0o777;
+      chmodSync(extensions, 0o555);
+      let run: Run;
+      try {
+        run = qualify(stubOmp({}), ["--checks", "smoke", "--no-talk"], "9.9.9", {
+          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+          pathFirst: bin,
+        });
+      } finally {
+        chmodSync(extensions, extensionsMode);
+      }
       expectSummary(run, "UNAVAILABLE smoke", 3);
       expect(
         smokeModes(run)

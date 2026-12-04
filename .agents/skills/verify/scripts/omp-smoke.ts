@@ -651,6 +651,12 @@ async function cleanup(): Promise<CleanupReport> {
       );
     blocked = `the removal of ${folder} did not complete`;
   }
+  // With no folder to name, a problem (a held setup call, a group not confirmed empty, a failed sweep) still gets its
+  // line and makes the cleanup incomplete.
+  if (folders.length === 0 && problems.length > 0) {
+    lines.push(`cleanup: incomplete: ${problems.join("; ")}`);
+    complete = false;
+  }
   return { lines, complete };
 }
 
