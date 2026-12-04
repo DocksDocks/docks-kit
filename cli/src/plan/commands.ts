@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
-import { baseBlob, checkoutState, nameAliases, quotePath, sourceSnapshot } from "./checkout";
+import { baseBlob, checkoutState, quotePath, sourceSnapshot } from "./checkout";
 import {
   associatedNodes,
   connectionNodes,
@@ -259,9 +259,30 @@ function sameCloseEvent(left: PlanIssue["closeEvent"], right: PlanIssue["closeEv
   );
 }
 
+const EXPORT_OUT = "--out";
+
+/**
+ * `export <n>` writes the body to `plan-<n>.md` of the review directory, with its provenance file, and prints that
+ * path. `export <n> --out <file>` writes the body only to the new file `<file>`, which it creates exclusively, so an
+ * existing file is refused; it writes no provenance file and needs no git checkout, and prints `<file>`.
+ */
 const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<string>) {
-  if (args.length !== 1) return yield* refuse("export requires one issue");
+  const toFile = args.length === 3 && args[1] === EXPORT_OUT && Boolean(args[2]);
+  if (args.length !== 1 && !toFile)
+    return yield* refuse("export requires one issue, optionally with --out <file>");
   const { issue } = yield* readPlanIssue(args[0]);
+  if (toFile) {
+    const out = args[2] ?? "";
+    const files = yield* PlanFiles;
+    const created = yield* files.createExclusive(out, issue.body, 0o600).pipe(
+      Effect.as(true),
+      Effect.catchTag("FileError", (error) =>
+        error.code === "EEXIST" ? Effect.succeed(false) : Effect.fail(error),
+      ),
+    );
+    if (!created) return yield* refuse(`export: ${out} exists; give a new file`);
+    return yield* printLine(out);
+  }
   // A byte string, one character per byte, so a folder whose path is not UTF-8 keeps its bytes.
   const directory = yield* reviewDirectory();
   const files = yield* PlanFiles;
@@ -1505,7 +1526,7 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
  * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts, and
- * `source-snapshot`, `quote-path`, and `name-aliases` use the same codes.
+ * `source-snapshot` and `quote-path` use the same codes.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1516,12 +1537,6 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
   if (command === "checkout-state") return yield* checkoutState(rest);
   if (command === "source-snapshot") return yield* sourceSnapshot(rest);
   if (command === "quote-path") return yield* quotePath(rest);
-  if (command === "name-aliases")
-    return yield* nameAliases(rest).pipe(
-      Effect.catchTag("FileError", (error) =>
-        printErrorLine(`name-aliases: ${error.message}`).pipe(Effect.as(2)),
-      ),
-    );
   const run =
     command !== undefined && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   const outcome = run === undefined ? Effect.fail(refuse(USAGE)) : run(rest);

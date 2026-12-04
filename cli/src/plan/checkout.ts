@@ -1,5 +1,5 @@
 /**
- * `docks-kit plan base-blob`, `checkout-state`, `source-snapshot`, `quote-path`, and `name-aliases`: the first two
+ * `docks-kit plan base-blob`, `checkout-state`, `source-snapshot`, and `quote-path`: the first two
  * are the former shell helpers `base-blob.sh` and `checkout-state.sh`, over git, with their output and exit codes.
  * Paths are byte strings (`bytes.ts`): the arguments and git output keep each byte as one character, and each byte is
  * written back as the same byte. git prints its own errors on stderr, as it did under the shell scripts. Every git
@@ -23,7 +23,6 @@ const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
 const SOURCE_SNAPSHOT_USAGE = "usage: docks-kit plan source-snapshot <commit> <folder>";
 const QUOTE_PATH_USAGE = "usage: docks-kit plan quote-path <path>";
-const NAME_ALIASES_USAGE = "usage: docks-kit plan name-aliases < <NUL-terminated paths>";
 // The walk follows at most 40 links, as git and Linux do. This also ends a loop.
 const MAX_LINKS = 40;
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
@@ -405,7 +404,8 @@ const SNAPSHOT_BLOB_BYTES = MAX_OUTPUT_MIB * 1024 * 1024 - 256;
  * Test-only inputs of `writeSnapshot`, which the tests pass in-process; the `source-snapshot` command passes none, and
  * no environment variable reaches them. `git` gives the folder and the environment of every git call. `blobLimit`
  * and `batchBytes` can only lower SNAPSHOT_BLOB_BYTES and SNAPSHOT_BATCH_BYTES. `extraFile` writes one empty file
- * that the listing does not hold, as a volume that merges two names gives one name that the commit does not hold.
+ * after the folders and before the blobs, as a volume that folds case or normalizes names gives a second name the
+ * file of the first: a tree path then fails its exclusive write, and another path fails the tree check.
  * `platform` replaces `process.platform` for the host check (POSIX only).
  */
 export interface SnapshotTestInputs {
@@ -550,50 +550,6 @@ const batchBlobs = Effect.fn("plan.batchBlobs")(function* (
   return blobs;
 });
 
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
-
-/**
- * The name that a host which folds case or normalizes names stores for the byte string `name`: its UTF-8 text in NFC,
- * case-folded (upper case, then lower case, then NFC again). A name that is not UTF-8 keeps its bytes, behind a NUL
- * that no path holds, so it can only equal itself.
- */
-const hostNameKey = (name: string): string => {
-  let text: string;
-  try {
-    text = STRICT_UTF8.decode(Buffer.from(name, "latin1"));
-  } catch {
-    return `\0${name}`;
-  }
-  return text.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
-};
-
-/**
- * The first two different paths among the byte strings `paths` and their parent folders that are one name after NFC
- * and case folding (hostNameKey), or undefined when there is none. A host that folds case or normalizes names would
- * write both to one destination.
- */
-const firstNameAlias = (paths: Iterable<string>): readonly [string, string] | undefined => {
-  const seen = new Map<string, string>();
-  for (const file of paths) {
-    // The parent folders first, so a pair names the shortest paths that alias.
-    const names: Array<string> = [];
-    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
-      names.push(file.slice(0, slash));
-    names.push(file);
-    for (const name of names) {
-      const key = hostNameKey(name);
-      const other = seen.get(key);
-      if (other === undefined) seen.set(key, name);
-      else if (other !== name) return [other, name];
-    }
-  }
-  return undefined;
-};
-
-/** The message of an alias pair of firstNameAlias. */
-const aliasMessage = ([first, second]: readonly [string, string]): string =>
-  `the paths ${cQuotedPath(first)} and ${cQuotedPath(second)} are one name on a host that folds case or normalizes names`;
-
 /**
  * Why the tree path `file` cannot be written under the snapshot root `tree` as the same literal path, or undefined
  * when it can: a path part that is empty, `.`, or `..` (an absolute path has an empty first part), or a destination
@@ -609,117 +565,119 @@ const unsafeDestination = (tree: string, file: string): string | undefined => {
 };
 
 /**
- * Write the snapshot of the tree of `commit` in the new folder `folder` (a byte string), as `source-snapshot` says.
- * Every check that needs no write runs before the first write. `inputs` is for tests only (SnapshotTestInputs).
+ * Write the snapshot of the tree of `commit` in the new folder `folder` (a byte string), as `source-snapshot` says,
+ * and return its exit code; a failed write or child process prints its message and gives 2. Every check that needs
+ * no write runs before the first write. `inputs` is for tests only (SnapshotTestInputs).
  */
-export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
-  commit: string,
-  folder: string,
-  inputs: SnapshotTestInputs = {},
-) {
-  const git = inputs.git ?? {};
-  if ((inputs.platform ?? process.platform) === "win32")
-    return yield* snapshotFailure("this command needs a POSIX host; run phase 6 in WSL");
-  const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
-  const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
-  const oldGit = yield* refuseOldGit(git);
-  if (oldGit !== undefined) return oldGit;
-  const partial = yield* partialClone(git);
-  if (partial === 2) return 2 as const;
-  if (partial)
-    return yield* snapshotFailure(
-      "this repository is a partial clone, which can fetch missing objects on demand; use a full clone",
-    );
-  const listed = yield* runGit(
-    ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit],
-    git,
-  );
-  if (!listed.ok) return 2 as const;
-  const tree = `${folder}/tree`;
-  const entries: Array<SnapshotEntry> = [];
-  // A record is `<mode> <type> <object id> <size><tab><path>`; the size of a gitlink is `-`.
-  for (const record of listed.result.stdout.split("\0")) {
-    if (record === "") continue;
-    const tab = record.indexOf("\t");
-    const [mode = "", , oid = "", size = ""] = record.slice(0, tab).split(/ +/);
-    const file = record.slice(tab + 1);
-    if (tab < 0 || SNAPSHOT_KINDS[mode] === undefined)
-      return yield* snapshotFailure(`the tree entry ${cQuotedPath(file)} has the mode ${mode}`);
-    const unsafe = unsafeDestination(tree, file);
-    if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
-    const blobBytes = mode === "160000" ? 0 : Number(size);
-    if (blobBytes > blobLimit)
+export const writeSnapshot = Effect.fn("plan.writeSnapshot")(
+  function* (commit: string, folder: string, inputs: SnapshotTestInputs = {}) {
+    const git = inputs.git ?? {};
+    if ((inputs.platform ?? process.platform) === "win32")
+      return yield* snapshotFailure("this command needs a POSIX host; run phase 6 in WSL");
+    const blobLimit = Math.min(inputs.blobLimit ?? SNAPSHOT_BLOB_BYTES, SNAPSHOT_BLOB_BYTES);
+    const batchLimit = Math.min(inputs.batchBytes ?? SNAPSHOT_BATCH_BYTES, SNAPSHOT_BATCH_BYTES);
+    const oldGit = yield* refuseOldGit(git);
+    if (oldGit !== undefined) return oldGit;
+    const partial = yield* partialClone(git);
+    if (partial === 2) return 2 as const;
+    if (partial)
       return yield* snapshotFailure(
-        `the blob of ${cQuotedPath(file)} has ${blobBytes} bytes, more than the ${blobLimit} bytes that one read of a child process can return`,
+        "this repository is a partial clone, which can fetch missing objects on demand; use a full clone",
       );
-    entries.push({ mode, oid, size: blobBytes, file });
-  }
-  const blobEntries = entries.filter((entry) => entry.mode !== "160000");
-  const alias = firstNameAlias(blobEntries.map(({ file }) => file));
-  if (alias !== undefined) return yield* snapshotFailure(aliasMessage(alias));
-  // Every folder of the snapshot, parents first; each one is created once, and an existing one is a failure.
-  const folders = new Set<string>();
-  for (const { file } of blobEntries)
-    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
-      folders.add(file.slice(0, slash));
-  // The paths of each blob, so that each batch writes only its own paths.
-  const pathsByOid = new Map<string, Array<string>>();
-  const sizes = new Map<string, number>();
-  for (const { oid, size, file } of blobEntries) {
-    const paths = pathsByOid.get(oid);
-    if (paths === undefined) pathsByOid.set(oid, [file]);
-    else paths.push(file);
-    sizes.set(oid, size);
-  }
-  const batches: Array<Array<string>> = [];
-  let batchBytes = 0;
-  for (const [oid, size] of sizes) {
-    const last = batches.at(-1);
-    if (last !== undefined && batchBytes + size <= batchLimit) {
-      last.push(oid);
-      batchBytes += size;
-    } else {
-      batches.push([oid]);
-      batchBytes = size;
-    }
-  }
-  const files = yield* PlanFiles;
-  const bytesOf = (text: string): Buffer => Buffer.from(text, "latin1");
-  // The folder is new: its parent must exist, and an existing path is refused, so a failure removes nothing that
-  // existed before.
-  yield* files.makeDirectory(bytesOf(folder));
-  yield* files.makeDirectory(bytesOf(tree));
-  for (const name of [...folders].sort()) yield* files.makeDirectory(bytesOf(`${tree}/${name}`));
-  for (const batch of batches) {
-    const blobs = yield* batchBlobs(batch, git);
-    if (blobs === 2) return 2 as const;
-    for (const [oid, content] of blobs)
-      for (const file of pathsByOid.get(oid) ?? [])
-        yield* files.writeNewBytes(bytesOf(`${tree}/${file}`), bytesOf(content), 0o444);
-  }
-  if (inputs.extraFile !== undefined)
-    yield* files.writeNewBytes(bytesOf(`${tree}/${inputs.extraFile}`), bytesOf(""), 0o444);
-  // The written tree must hold exactly the folders and files of the listing, by their stored names, so a volume that
-  // folds case or normalizes names cannot merge two committed paths into one.
-  const expected = new Set([
-    ...[...folders].map((name) => `${name}/`),
-    ...blobEntries.map(({ file }) => file),
-  ]);
-  const written = (yield* files.listTree(bytesOf(tree))).map(({ name, directory }) =>
-    directory ? `${name}/` : name,
-  );
-  const extra = written.filter((name) => !expected.has(name));
-  if (extra.length > 0 || written.length !== expected.size)
-    return yield* snapshotFailure(
-      `the written tree does not match the commit${extra.length > 0 ? `; it holds ${extra.map(cQuotedPath).join(", ")}` : ""}; the volume may fold case or normalize names`,
+    const listed = yield* runGit(
+      ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", commit],
+      git,
     );
-  const manifest = entries
-    .map(({ mode, file }) => `${mode} ${SNAPSHOT_KINDS[mode]} ${cQuotedPath(file)}\n`)
-    .join("");
-  yield* files.writeNewBytes(bytesOf(`${folder}/MANIFEST.part`), bytesOf(manifest), 0o444);
-  yield* files.rename(bytesOf(`${folder}/MANIFEST.part`), bytesOf(`${folder}/MANIFEST`));
-  return 0 as const;
-});
+    if (!listed.ok) return 2 as const;
+    const tree = `${folder}/tree`;
+    const entries: Array<SnapshotEntry> = [];
+    // A record is `<mode> <type> <object id> <size><tab><path>`; the size of a gitlink is `-`.
+    for (const record of listed.result.stdout.split("\0")) {
+      if (record === "") continue;
+      const tab = record.indexOf("\t");
+      const [mode = "", , oid = "", size = ""] = record.slice(0, tab).split(/ +/);
+      const file = record.slice(tab + 1);
+      if (tab < 0 || SNAPSHOT_KINDS[mode] === undefined)
+        return yield* snapshotFailure(`the tree entry ${cQuotedPath(file)} has the mode ${mode}`);
+      const unsafe = unsafeDestination(tree, file);
+      if (unsafe !== undefined) return yield* snapshotFailure(unsafe);
+      const blobBytes = mode === "160000" ? 0 : Number(size);
+      if (blobBytes > blobLimit)
+        return yield* snapshotFailure(
+          `the blob of ${cQuotedPath(file)} has ${blobBytes} bytes, more than the ${blobLimit} bytes that one read of a child process can return`,
+        );
+      entries.push({ mode, oid, size: blobBytes, file });
+    }
+    const blobEntries = entries.filter((entry) => entry.mode !== "160000");
+    // Every folder of the snapshot, parents first; each one is created once, and an existing one is a failure.
+    const folders = new Set<string>();
+    for (const { file } of blobEntries)
+      for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
+        folders.add(file.slice(0, slash));
+    // The paths of each blob, so that each batch writes only its own paths.
+    const pathsByOid = new Map<string, Array<string>>();
+    const sizes = new Map<string, number>();
+    for (const { oid, size, file } of blobEntries) {
+      const paths = pathsByOid.get(oid);
+      if (paths === undefined) pathsByOid.set(oid, [file]);
+      else paths.push(file);
+      sizes.set(oid, size);
+    }
+    const batches: Array<Array<string>> = [];
+    let batchBytes = 0;
+    for (const [oid, size] of sizes) {
+      const last = batches.at(-1);
+      if (last !== undefined && batchBytes + size <= batchLimit) {
+        last.push(oid);
+        batchBytes += size;
+      } else {
+        batches.push([oid]);
+        batchBytes = size;
+      }
+    }
+    const files = yield* PlanFiles;
+    const bytesOf = (text: string): Buffer => Buffer.from(text, "latin1");
+    // The folder is new: its parent must exist, and an existing path is refused, so a failure removes nothing that
+    // existed before. Every folder and file is created exclusively, so a second name that the volume stores as an
+    // existing folder or file fails its write.
+    yield* files.makeDirectory(bytesOf(folder));
+    yield* files.makeDirectory(bytesOf(tree));
+    for (const name of [...folders].sort()) yield* files.makeDirectory(bytesOf(`${tree}/${name}`));
+    if (inputs.extraFile !== undefined)
+      yield* files.writeNewBytes(bytesOf(`${tree}/${inputs.extraFile}`), bytesOf(""), 0o444);
+    for (const batch of batches) {
+      const blobs = yield* batchBlobs(batch, git);
+      if (blobs === 2) return 2 as const;
+      for (const [oid, content] of blobs)
+        for (const file of pathsByOid.get(oid) ?? [])
+          yield* files.writeNewBytes(bytesOf(`${tree}/${file}`), bytesOf(content), 0o444);
+    }
+    // The written tree must hold exactly the folders and files of the listing, by their stored names, so a volume that
+    // folds case or normalizes names cannot merge two committed paths into one.
+    const expected = new Set([
+      ...[...folders].map((name) => `${name}/`),
+      ...blobEntries.map(({ file }) => file),
+    ]);
+    const written = (yield* files.listTree(bytesOf(tree))).map(({ name, directory }) =>
+      directory ? `${name}/` : name,
+    );
+    const extra = written.filter((name) => !expected.has(name));
+    if (extra.length > 0 || written.length !== expected.size)
+      return yield* snapshotFailure(
+        `the written tree does not match the commit${extra.length > 0 ? `; it holds ${extra.map(cQuotedPath).join(", ")}` : ""}; the volume may fold case or normalize names`,
+      );
+    const manifest = entries
+      .map(({ mode, file }) => `${mode} ${SNAPSHOT_KINDS[mode]} ${cQuotedPath(file)}\n`)
+      .join("");
+    yield* files.writeNewBytes(bytesOf(`${folder}/MANIFEST.part`), bytesOf(manifest), 0o444);
+    yield* files.rename(bytesOf(`${folder}/MANIFEST.part`), bytesOf(`${folder}/MANIFEST`));
+    return 0 as const;
+  },
+  Effect.catchTags({
+    FileError: (error) => snapshotFailure(error.message),
+    SpawnError: (error) => snapshotFailure(error.message),
+  }),
+);
 
 /**
  * `source-snapshot <commit> <folder>`: create the new folder `<folder>`, whose parent must exist, write the files of
@@ -729,12 +687,13 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
  * `<folder>/MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the kind `file`, `link`, or `gitlink`
  * and the path quoted as `git ls-tree` without `-z` quotes it (cQuotedPath). Exit 2: wrong arguments, a Windows host
  * (the command needs a POSIX host; phase 6 on Windows runs in WSL), a commit that is not UTF-8 text, a git older than
- * 2.45 or one whose version cannot be read, a partial clone, an existing `<folder>`, a failed git read (a missing
- * object is not fetched), an unknown entry mode, a tree path with an empty, `.`, or `..` part or outside the
- * snapshot, two written paths that are one name after NFC and case folding (firstNameAlias), a blob larger than the
- * output limit of a child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a
- * failed write. Every check except the last two runs before the first write. A failed call publishes no new
- * `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed before the call.
+ * 2.45 or one whose version cannot be read, a partial clone, an existing `<folder>`, a failed listing of the tree, an
+ * unknown entry mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, or a blob larger than the
+ * output limit of a child process allows (SNAPSHOT_BLOB_BYTES); these checks run before the first write. After the
+ * first write: a failed blob read (a missing object is not fetched), a folder or file that already exists, as when the
+ * volume folds case or normalizes names, another failed write, or a written tree that differs from the listing. A
+ * failed call publishes no new `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed
+ * before the call; a failure after the first write leaves an incomplete `<folder>` without `MANIFEST`.
  */
 export const sourceSnapshot = Effect.fn("plan.sourceSnapshot")(function* (
   args: ReadonlyArray<string>,
@@ -748,12 +707,7 @@ export const sourceSnapshot = Effect.fn("plan.sourceSnapshot")(function* (
   const [commitBytes = "", folder = ""] = bytes.value;
   const commit = utf8Text(commitBytes);
   if (commit === undefined) return yield* snapshotFailure("the commit is not UTF-8 text");
-  return yield* writeSnapshot(commit, folder).pipe(
-    Effect.catchTags({
-      FileError: (error) => snapshotFailure(error.message),
-      SpawnError: (error) => snapshotFailure(error.message),
-    }),
-  );
+  return yield* writeSnapshot(commit, folder);
 });
 
 /**
@@ -776,28 +730,4 @@ export const quotePath = Effect.fn("plan.quotePath")(function* (args: ReadonlyAr
     process.stdout.write(line);
   });
   return 0;
-});
-
-/**
- * `name-aliases`: read NUL-terminated paths (byte strings) on stdin, and return 0 when no two of them or of their
- * parent folders are one name after NFC and case folding (firstNameAlias). Exit 1: such a pair, which it names on
- * stderr. Exit 2: an argument or an unreadable stdin. The base-instructions block of phase 6 runs it on the paths
- * that it will copy, before the first copy.
- */
-export const nameAliases = Effect.fn("plan.nameAliases")(function* (args: ReadonlyArray<string>) {
-  if (args.length !== 0) {
-    yield* printError(NAME_ALIASES_USAGE);
-    return 2;
-  }
-  const files = yield* PlanFiles;
-  const input = yield* files.readBytes("/dev/stdin");
-  if (input === undefined) {
-    yield* printError("name-aliases: stdin cannot be read");
-    return 2;
-  }
-  const paths = input.toString("latin1").split("\0").slice(0, -1);
-  const alias = firstNameAlias(paths);
-  if (alias === undefined) return 0;
-  yield* printError(`name-aliases: ${aliasMessage(alias)}`);
-  return 1;
 });

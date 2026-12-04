@@ -124,9 +124,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write gates", () => {
     "edit refuses a file whose export provenance is missing, stale, or unreadable",
     () => {
       const { scratch, run, issue, updateIssue, createPlan, exported } = planCliContext();
-      // An arbitrary file cannot bypass export provenance.
+      // A file that `export --out` wrote holds only the body, so it cannot bypass export provenance; a second
+      // `export --out` to that file refuses it and keeps it.
       const provenance = createPlan("provenance");
       const missingFile = join(scratch, "missing.md");
+      const out = run("export", String(provenance), "--out", missingFile);
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout).toBe(`${missingFile}\n`);
+      expect(readFileSync(missingFile, "utf8")).toBe(issue(provenance).body);
+      writeFileSync(missingFile, "kept\n");
+      refuse(
+        run("export", String(provenance), "--out", missingFile),
+        `export: ${missingFile} exists; give a new file`,
+      );
+      expect(readFileSync(missingFile, "utf8")).toBe("kept\n");
       writeFileSync(missingFile, issue(provenance).body);
       refuse(
         run("edit", String(provenance), "--file", missingFile),

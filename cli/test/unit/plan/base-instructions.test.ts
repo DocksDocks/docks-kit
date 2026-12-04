@@ -180,6 +180,8 @@ function instructionRepo(): Repo {
   link(repo, "src/lib/REVIEW.md", "REVIEW.md");
   put(repo, "deep/rules.md", "# Deep rules\n");
   put(repo, "flags.dat", "off\n");
+  // Numeric lines, which the size count must not read as numstat fields.
+  put(repo, "count.txt", "100\n");
   for (let hop = 1; hop <= 8; hop += 1) {
     link(repo, `deep/a${hop}`, hop === 8 ? "rules.md" : `a${hop + 1}`);
   }
@@ -199,6 +201,7 @@ function instructionRepo(): Repo {
   // the text file flags.dat binary, which no patch may follow: each patch shows both sides of its change as text.
   put(repo, ".gitattributes", "src/lib/*.mjs diff=mjs\nflags.dat binary\n");
   put(repo, "flags.dat", "on\n");
+  put(repo, "count.txt", "1\n");
   // A blob with a NUL and a byte that is not UTF-8, which the snapshot writes byte for byte.
   writeFileSync(join(repo, "bin.dat"), BINARY_BLOB);
   // A folder whose name is pathspec magic: as a pathspec, `:(exclude)src/a.mjs` would drop src/a.mjs from a focus diff.
@@ -235,20 +238,76 @@ const EDGE_EXPECTED = new Map<string, string | null>([
   ["tools/REVIEW.md", EDGE_REVIEW],
 ]);
 
-// The base holds instruction files in the folders Docs and docs, which are one name on a host that folds case, and
-// the head changes a file in each folder, so the base-instructions block would copy both.
+// The output of `git <args>` in `repo` with the standard input `input`.
+function gitInput(repo: string, input: string, ...args: ReadonlyArray<string>): string {
+  const result = spawnSync("git", args, { cwd: repo, env: GIT_ENV, input, encoding: "utf8" });
+  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
+  return result.stdout.trim();
+}
+
+// The base holds instruction files in the folders Docs and docs, which are one name on a volume that folds case, and
+// the head changes a file in each folder, so the base-instructions block copies both. Git objects make both commits,
+// so the fixture does not depend on a volume that keeps the two names apart.
 function aliasRepo(): Repo {
   const { root, repo, env } = newRepo();
-  put(repo, "Docs/AGENTS.md", "# Upper rules\n");
-  put(repo, "docs/AGENTS.md", "# Lower rules\n");
-  put(repo, "Docs/a.md", "a\n");
-  put(repo, "docs/b.md", "b\n");
-  git(repo, "add", "-A");
-  const base = commitBase(repo);
-  put(repo, "Docs/a.md", "a 2\n");
-  put(repo, "docs/b.md", "b 2\n");
-  commitHead(repo);
+  const blob = (text: string): string => gitInput(repo, text, "hash-object", "-w", "--stdin");
+  const folder = (rules: string, file: string, text: string): string =>
+    gitInput(
+      repo,
+      `100644 blob ${blob(rules)}\tAGENTS.md\n100644 blob ${blob(text)}\t${file}\n`,
+      "mktree",
+    );
+  const commit = (upper: string, lower: string, ...parent: ReadonlyArray<string>): string =>
+    gitInput(
+      repo,
+      "",
+      "commit-tree",
+      gitInput(repo, `040000 tree ${upper}\tDocs\n040000 tree ${lower}\tdocs\n`, "mktree"),
+      "-m",
+      parent.length ? "head" : "base",
+      ...parent.flatMap((oid) => ["-p", oid]),
+    );
+  const base = commit(
+    folder("# Upper rules\n", "a.md", "a\n"),
+    folder("# Lower rules\n", "b.md", "b\n"),
+  );
+  const head = commit(
+    folder("# Upper rules\n", "a.md", "a 2\n"),
+    folder("# Lower rules\n", "b.md", "b 2\n"),
+    base,
+  );
+  git(repo, "update-ref", "HEAD", head);
   return { root, repo, base, env };
+}
+
+// PATH of `env` with a fixture `mkdir` first that acts as on a volume that folds case: when the parent folder holds
+// the new name in another case, it fails as for an existing folder (with `-p`, it succeeds and makes nothing), or,
+// with FOLD_MKDIR=link, it makes the new name that folder, so a file under the new name is the file under the
+// existing name.
+function foldingMkdirEnv(root: string, env: Env): Env {
+  const bin = join(root, "folding-bin");
+  mkdirSync(bin);
+  const path = env["PATH"] ?? "";
+  writeFileSync(
+    join(bin, "mkdir"),
+    [
+      "#!/bin/sh",
+      "for last; do :; done; parent=${last%/*}; name=${last##*/}",
+      "key=$(printf '%s' \"$name\" | tr 'A-Z' 'a-z')",
+      'for entry in "$parent"/*; do',
+      "  other=${entry##*/}",
+      '  if [ "$other" != "$name" ] && [ "$(printf \'%s\' "$other" | tr \'A-Z\' \'a-z\')" = "$key" ]; then',
+      '    [ "$FOLD_MKDIR" = link ] && exec ln -s "$other" "$last"',
+      '    [ "$1" = -p ] && exit 0',
+      "    echo \"mkdir: cannot create directory '$last': File exists\" >&2; exit 1",
+      "  fi",
+      "done",
+      `PATH='${path}' exec mkdir "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(bin, "mkdir"), 0o755);
+  return { PATH: `${bin}${delimiter}${path}` };
 }
 
 function edgeRepo(): Repo {
@@ -657,7 +716,8 @@ function buildPatches(
   };
 }
 
-// Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base, and returns the full patch.
+// Runs the first two blocks of phase 6 in `repo`, with the branch `trunk` at the base, then the block that defines
+// review_patch and the full diff block, and returns the full patch.
 function buildFullPatch(
   { repo, base, env }: Repo,
   extraEnv: Env = {},
@@ -666,8 +726,9 @@ function buildFullPatch(
   readonly patch: string;
 } {
   git(repo, "branch", "-f", "trunk", base);
+  const define = skillSnippet("plan-manager", "review_patch() {");
   const full = skillSnippet("plan-manager", "/full.diff");
-  const result = sh(repo, `${roundSetup(repo)}${full}`, { ...env, ...extraEnv });
+  const result = sh(repo, `${roundSetup(repo)}${define}\n${full}`, { ...env, ...extraEnv });
   const scratch = join(repo, ".git", "docks-review");
   if (result.status !== 0) return { result, patch: "" };
   return { result, patch: readFileSync(join(lastRun(scratch), "full.diff"), "utf8") };
@@ -965,54 +1026,109 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         expect(patch).toMatch(
           /^diff --git a\/bin\.dat b\/bin\.dat\n(?:.+\n){1,3}GIT binary patch\n/m,
         );
-      // review_size counts the lines of a text change, also of one that an attribute marks binary, and 50 lines for a
-      // binary file.
+      // review_size sums only the numstat records: count.txt, whose lines 100 and 1 are numbers, counts 2, as does the
+      // text file flags.dat. review_binary finds the binary file bin.dat, so a repair that changes only bin.dat, which
+      // counts 0 lines, still gets no delta round; flags.dat and count.txt hold no binary file.
       const sizeScratch = join(root, "sizes");
       mkdirSync(sizeScratch);
       const sizes = sh(
         repo,
-        `${isolatedPrelude(sizeScratch, base)}${skillSnippet("plan-manager", "review_size() (")}\nprintf '%s %s' "$(review_size "$base" "$head" -- bin.dat)" "$(review_size "$base" "$head" -- flags.dat)"`,
+        `${isolatedPrelude(sizeScratch, base)}${skillSnippet("plan-manager", "review_size() (")}\nfor file in count.txt flags.dat bin.dat; do printf '%s ' "$(review_size "$base" "$head" -- "$file")"; done\nreview_binary "$base" "$head" -- bin.dat; printf '%s ' "$?"\nreview_binary "$base" "$head" -- flags.dat count.txt; printf '%s' "$?"`,
         fixture.env,
       );
       expect(sizes.status, sizes.stderr).toBe(0);
-      expect(sizes.stdout).toBe("50 2");
-      // Right before the dispatch, the plan export and the existing records of the previous round are copied into the
-      // attempt folder. A fixture docks-kit answers `plan export 7` with an export file of the fixture.
-      const copyScratch = join(root, "copies");
-      mkdirSync(copyScratch);
-      const exportFile = join(root, "plan-7.md");
-      writeFileSync(exportFile, "# Plan 7\n");
-      writeFileSync(join(copyScratch, "code-review-7-round-1.md"), "# Round 1\n");
-      writeFileSync(join(copyScratch, "code-review-7-round-1-rejected.md"), "Rejected\n");
-      const exportBin = join(root, "export-cli");
-      mkdirSync(exportBin);
+      expect(sizes.stdout).toBe("2 2 0 0 1");
+      // The third block writes the plan export and the trusted comment of the previous round into the attempt folder,
+      // each from the private empty folder with only the verified target in the environment. A fixture docks-kit and a
+      // fixture gh record that folder and their environment.
+      const inputBin = join(root, "input-cli");
+      mkdirSync(inputBin);
+      const comment = join(root, "comment.md");
       writeFileSync(
-        join(exportBin, "docks-kit"),
-        `#!/bin/sh\n[ "$*" = "plan export 7" ] && [ ! -e '${root}/export-fails' ] && printf '%s\\n' '${exportFile}' && exit 0\nexit 1\n`,
+        join(inputBin, "docks-kit"),
+        `#!/bin/sh\npwd > '${root}/export-pwd'\nenv > '${root}/export-env'\n[ "$1 $2 $3 $4" = "plan export 7 --out" ] && [ ! -e '${root}/export-fails' ] || exit 1\nset -C\nprintf '# Plan 7\\n' > "$5" && printf '%s\\n' "$5"\n`,
       );
-      chmodSync(join(exportBin, "docks-kit"), 0o755);
-      const copyBlock = skillSnippet("plan-manager", "docks-kit plan export <n>")
-        .replaceAll("<k-1>", "1")
-        .replaceAll("<n>", "7");
-      const copyEnv = { PATH: `${exportBin}${delimiter}${fixture.env["PATH"] ?? ""}` };
-      const copied = sh(repo, `${isolatedPrelude(copyScratch, base)}${copyBlock}`, copyEnv);
-      expect(copied.status, copied.stderr).toBe(0);
-      const copyRun = lastRun(copyScratch);
-      expect(readdirSync(copyRun).sort()).toEqual([
-        "code-review-7-round-1-rejected.md",
-        "code-review-7-round-1.md",
+      writeFileSync(
+        join(inputBin, "gh"),
+        `#!/bin/sh\nenv > '${root}/gh-env'\n[ "$1 $2 $3" = "api repos/o/r/issues/comments/99 --jq" ] || exit 1\ncase $4 in *'.user.login == "me"'*) cat '${comment}' ;; *) exit 1 ;; esac\n`,
+      );
+      chmodSync(join(inputBin, "docks-kit"), 0o755);
+      chmodSync(join(inputBin, "gh"), 0o755);
+      const inputsBlock = (id: string): string =>
+        skillSnippet("plan-manager", "docks-kit plan export <n>")
+          .replaceAll("<verified host>", "github.com")
+          .replaceAll("<owner>", "o")
+          .replaceAll("<repo>", "r")
+          .replaceAll("<login>", "me")
+          .replaceAll("<id>", id)
+          .replaceAll("<k-1>", "2")
+          .replaceAll("<n>", "7");
+      const inputEnv = {
+        PATH: `${inputBin}${delimiter}${fixture.env["PATH"] ?? ""}`,
+        INPUT_CANARY: "1",
+      };
+      const inputs = (name: string, id: string, body: string) => {
+        writeFileSync(comment, body);
+        const scratch = join(root, name);
+        mkdirSync(scratch);
+        const result = sh(
+          repo,
+          `${isolatedPrelude(scratch, base)}${inputsBlock(id)}\nstatus=$?\nprintf '%s' "$prev" > '${scratch}/prev'\nexit $status`,
+          inputEnv,
+        );
+        return { result, run: lastRun(scratch), prev: readFileSync(join(scratch, "prev"), "utf8") };
+      };
+      const blocks = `#### code-review: fixes-required\n- finding\n\nReviewed head: ${base} base tip ${base}\n`;
+      const roundTwo = inputs(
+        "inputs",
+        "99",
+        `${blocks}\n#### Manager response to round 1\n- Repaired: x\n`,
+      );
+      expect(roundTwo.result.status, roundTwo.result.stderr).toBe(0);
+      expect(roundTwo.prev, "$prev is the head of the Reviewed head: line").toBe(base);
+      expect(readdirSync(roundTwo.run).sort()).toEqual([
+        "code-review-7-round-2.comment",
+        "code-review-7-round-2.md",
         "empty",
         "plan-7.md",
         "repo",
       ]);
-      expect(readFileSync(join(copyRun, "plan-7.md"), "utf8")).toBe("# Plan 7\n");
-      expect(readFileSync(join(copyRun, "code-review-7-round-1.md"), "utf8")).toBe("# Round 1\n");
-      writeFileSync(join(root, "export-fails"), "");
-      const notCopied = sh(repo, `${isolatedPrelude(copyScratch, base)}${copyBlock}`, copyEnv);
-      expect(notCopied.status, "a failed export stops the block").not.toBe(0);
-      expect(notCopied.stderr).toContain(
-        "code review: a copy of the plan export or of a record failed\n",
+      expect(readFileSync(join(roundTwo.run, "plan-7.md"), "utf8")).toBe("# Plan 7\n");
+      expect(
+        readFileSync(join(roundTwo.run, "code-review-7-round-2.md"), "utf8"),
+        "the review blocks without the manager response",
+      ).toBe(`${blocks}\n`);
+      expect(readFileSync(join(root, "export-pwd"), "utf8")).toBe(
+        `${join(roundTwo.run, "empty")}\n`,
       );
+      for (const file of ["export-env", "gh-env"]) {
+        const lines = readFileSync(join(root, file), "utf8").split("\n");
+        expect(lines, file).toContain("GH_REPO=github.com/o/r");
+        expect(lines, file).toContain("GH_HOST=github.com");
+        expect(
+          lines.some((line) => line.startsWith("INPUT_CANARY=")),
+          `${file}: no variable of the caller`,
+        ).toBe(false);
+      }
+      // Round 1 has no previous comment: the block writes only the export, and $prev stays empty.
+      const roundOne = inputs("inputs-1", "", blocks);
+      expect(roundOne.result.status, roundOne.result.stderr).toBe(0);
+      expect(roundOne.prev).toBe("");
+      expect(readdirSync(roundOne.run).sort()).toEqual(["empty", "plan-7.md", "repo"]);
+      // A comment without one Reviewed head: line, and a failed export, stop the block with $prev empty.
+      for (const [name, id, body] of [
+        ["no-head", "99", "#### code-review: pass\n"],
+        ["two-heads", "99", `${blocks}${blocks}`],
+        ["no-export", "", blocks],
+      ] as const) {
+        if (name === "no-export") writeFileSync(join(root, "export-fails"), "");
+        const refused = inputs(name, id, body);
+        expect(refused.result.status, `${name}: the block fails`).not.toBe(0);
+        expect(refused.result.stderr, name).toContain(
+          "code review: the plan export or the trusted comment of round 2 cannot be written\n",
+        );
+        expect(refused.prev, `${name}: $prev`).toBe("");
+      }
       const snapshot = buildSnapshot(fixture);
       expect(snapshot.result.status, snapshot.result.stderr).toBe(0);
       expect(existsSync(trace), "no helper of the blocks reads the .env file").toBe(false);
@@ -1158,48 +1274,65 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         "source-snapshot: this command needs a POSIX host; run phase 6 in WSL\n",
       );
       expect(existsSync(join(root, "windows")), "nothing is written on Windows").toBe(false);
-      // Two paths that are one name after NFC normalization and case folding stop the helper before any write, on
-      // every host: two files, two folders, and two spellings of one accented name.
-      const mktree = (input: string): string => {
-        const made = spawnSync("git", ["mktree"], {
-          cwd: repo,
-          env: GIT_ENV,
-          input,
-          encoding: "utf8",
-        });
-        expect(made.status, made.stderr).toBe(0);
-        return made.stdout.trim();
-      };
-      const inner = mktree(`100644 blob ${blob}\tx\n`);
-      for (const [index, entries] of [
-        [`100644 blob ${blob}\tA.txt`, `100644 blob ${blob}\ta.txt`],
-        [`040000 tree ${inner}\tDir`, `040000 tree ${inner}\tdir`],
-        [`100644 blob ${blob}\t\u00e9.txt`, `100644 blob ${blob}\te\u0301.txt`],
-        [`100644 blob ${blob}\tstra\u00dfe`, `100644 blob ${blob}\tSTRASSE`],
-      ].entries()) {
-        const commit = git(
-          repo,
-          "commit-tree",
-          mktree(`${entries.join("\n")}\n`),
-          "-m",
-          "alias",
-        ).trim();
-        const folder = join(root, `alias-${index}`);
-        const alias = snapshotInProcess(repo, folder, {}, commit);
-        expect(alias.status, `${entries.join(", ")}: ${alias.stderr}`).toBe(2);
-        expect(alias.stderr).toMatch(
-          /are one name on a host that folds case or normalizes names\n$/,
-        );
-        expect(existsSync(folder), `${entries.join(", ")}: nothing is written`).toBe(false);
-      }
-      // The base-instructions block refuses two base copies that are one name, before it copies anything.
-      const aliased = aliasRepo();
-      const aliasFolder = buildFolder(aliased);
-      expect(aliasFolder.result.status, "the block refuses two aliased copies").not.toBe(0);
-      expect(aliasFolder.result.stderr).toMatch(
-        /name-aliases: the paths Docs and docs are one name on a host that folds case or normalizes names\n/,
+      // A patch that is not UTF-8 text without a NUL byte stops the round, and no patch is re-encoded. Git looks for a
+      // NUL only in the first 8,000 bytes of a blob, so a file with a NUL after them is text to git, and so is a file
+      // with a byte that is not UTF-8 and no NUL. A text change passes.
+      const texts = newRepo();
+      put(texts.repo, "ok.txt", "a\n");
+      git(texts.repo, "add", "-A");
+      const textBase = commitBase(texts.repo);
+      put(texts.repo, "ok.txt", "b\n");
+      writeFileSync(join(texts.repo, "late-nul.txt"), `${"a\n".repeat(4100)}\0\n`);
+      writeFileSync(join(texts.repo, "latin1.txt"), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+      commitHead(texts.repo);
+      const textScratch = join(texts.root, "texts");
+      mkdirSync(textScratch);
+      const focusBlock = skillSnippet("plan-manager", "/<lens>.diff");
+      const textChecks = sh(
+        texts.repo,
+        [
+          `${isolatedPrelude(textScratch, textBase)}${skillSnippet("plan-manager", "review_patch() {")}`,
+          ...["ok", "late-nul", "latin1"].map(
+            (name) =>
+              `(\n${focusBlock.replace("<paths>", `${name}.txt`).replaceAll("<lens>", name)}\n)\nprintf '%s ' "$?"`,
+          ),
+        ].join("\n"),
+        texts.env,
       );
-      expect(readdirSync(aliasFolder.folder), "the block copies nothing").toEqual([]);
+      expect(textChecks.stdout, textChecks.stderr).toMatch(/^0 [1-9]\d* [1-9]\d* $/);
+      const textRun = lastRun(textScratch);
+      for (const name of ["late-nul", "latin1"])
+        expect(textChecks.stderr).toContain(
+          `code review: ${join(textRun, `${name}.diff`)} is not UTF-8 text without a NUL byte; the round stops\n`,
+        );
+      expect(textChecks.stderr).not.toContain("ok.diff");
+      expect(
+        readFileSync(join(textRun, "latin1.diff")).includes(Buffer.from([0x66, 0xe9, 0x0a])),
+        "the patch keeps its bytes",
+      ).toBe(true);
+      // The base-instructions block makes each folder once and writes each copy with set -C, so on a volume that
+      // folds case, the folder docs or the copy docs/AGENTS.md that is already Docs or Docs/AGENTS.md fails the block.
+      // A fixture mkdir stands in for such a volume; without it, the block writes both copies.
+      const aliased = aliasRepo();
+      const foldingEnv = foldingMkdirEnv(aliased.root, aliased.env);
+      for (const [mode, message] of [
+        ["fail", /mkdir: cannot create directory '[^']*\/docs': File exists\n/],
+        ["link", /\/docs\/AGENTS\.md: cannot overwrite existing file\n/],
+      ] as const) {
+        const { result, folder } = buildFolder(aliased, { ...foldingEnv, FOLD_MKDIR: mode });
+        expect(result.status, `${mode}: the block fails`).not.toBe(0);
+        expect(result.stderr, mode).toMatch(message);
+        expect(result.stderr, mode).toContain("base instructions: a read failed");
+        expect(existsSync(join(folder, "MANIFEST")), `${mode}: no MANIFEST`).toBe(false);
+        if (mode === "link")
+          expect(
+            readFileSync(join(folder, "Docs", "AGENTS.md"), "utf8"),
+            "the first copy stays",
+          ).toBe("# Upper rules\n");
+      }
+      const apart = buildFolder(aliased);
+      expect(apart.result.status, apart.result.stderr).toBe(0);
+      expect(readFileSync(join(apart.folder, "docs", "AGENTS.md"), "utf8")).toBe("# Lower rules\n");
       // The blob limit, the batch size, and a merged name reach the helper only through test-only inputs in this
       // process; no environment variable reaches them.
       const oversized = snapshotInProcess(repo, join(root, "oversized"), { blobLimit: 9 });
@@ -1210,6 +1343,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(merged.status, merged.stderr).toBe(2);
       expect(merged.stderr).toMatch(/the written tree does not match the commit; it holds extra/);
       expect(existsSync(join(root, "merged", "MANIFEST"))).toBe(false);
+      // A file that exists before the blobs, as a second name on a volume that folds case or normalizes names, fails
+      // the exclusive write of that tree path, and the snapshot has no MANIFEST.
+      const occupied = snapshotInProcess(repo, join(root, "occupied"), { extraFile: "small.txt" });
+      expect(occupied.status, occupied.stderr).toBe(2);
+      expect(occupied.stderr).toMatch(/^source-snapshot: EEXIST\b[^\n]*small\.txt/);
+      expect(existsSync(join(root, "occupied", "MANIFEST"))).toBe(false);
       // A blob above the batch size gets a batch of its own and is written byte for byte.
       const batched = snapshotInProcess(repo, join(root, "batched"), { batchBytes: 4 });
       expect(batched.status, batched.stderr).toBe(0);
@@ -1353,7 +1492,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       const noHelpers = sh(fixture.repo, firstBlock, { ...fixture.env, ...missing });
       expect(noHelpers.status, "the block refuses a docks-kit without the helpers").toBe(3);
       expect(noHelpers.stderr).toContain(
-        "code review: this docks-kit has no plan source-snapshot, quote-path, or name-aliases; install docks-kit 0.33.10 or later\n",
+        "code review: this docks-kit has no plan source-snapshot, quote-path, or export --out; install docks-kit 0.33.10 or later\n",
       );
       expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
       // A failed fetch stops the first block, also when an earlier fetch left a base tip that still resolves.

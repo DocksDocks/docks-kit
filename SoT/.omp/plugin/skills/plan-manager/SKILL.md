@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "f80030d1b2f043180f7fed25b41ecb0c4a7571364fa9b95bf2a8957476f0896f"
+  content_hash: "730e7aae0b4ed7e9e8a6ff38fe1c2b1367ec4c3b9aa5614fae710347e660be12"
 ---
 
 # Plan Manager
@@ -157,40 +157,25 @@ One rule keeps every round input fail-closed: git builds each patch, path list,
 base-instructions copy, and source snapshot in an isolated review repository,
 so no setting of the checkout, of the user, or of the system can change what
 the reviewer sees. [`references/review-inputs.md`](references/review-inputs.md)
-gives the environment of that repository, with the git documentation of each
-variable, and the detail of the snapshot and base-instructions commands. The
-first block checks that git is 2.45 or later before any other git command.
-Then, in the checkout (its git directory), it finds and makes the review
-scratch directory; from there it checks that the docks-kit on `PATH` has
-`plan source-snapshot`, `plan quote-path`, and `plan name-aliases` (docks-kit
-0.33.10 or later; phase 6 needs them). In the checkout (its refs and remote) it then fetches the
-default branch by its full ref name, takes the base tip from the output of that
-fetch, never from a tracking ref such as `origin/<default>`, and resolves the
-reviewed head, all as full object IDs, with replacement objects off. The
-second block makes the private folder `$run` of this dispatch attempt
-(`mktemp -d`, mode 0700) in the review scratch directory, reads the checkout's
-object format and object folder, and sets up the isolated repository in
-`$run`. From then on, the merge base, the ancestry check, and every git and
-`docks-kit plan` read that builds a review artifact run in the isolated
-repository, from those object IDs, so no `info/grafts` file, shallow file,
-commit-graph file, or replace ref of the checkout can change the commit graph.
-Only the final head check before the dispatch runs in the checkout again.
-Every artifact of the attempt goes into `$run`, no write replaces a file
-(`set -C`), and nothing in `$run` changes after the dispatch, so a second
-session that builds the same round cannot change an input of the first. The
-dispatch names only paths inside `$run`: before it, copy the plan export and
-each record of the previous round into `$run`, as the last block below does.
-No candidate attribute reaches git: `in_review_repo` sets `GIT_ATTR_SOURCE` to
-the empty tree of the object format, so git's own content check decides
-whether a file is text or binary. Every patch runs `git diff --binary
---no-ext-diff --no-textconv --no-relative --no-color --ignore-submodules=none
---submodule=short`, so the lines of a text change always show, also of a file
-that a committed `.gitattributes` marks `binary`, and a binary change shows as
-a base85 `GIT binary patch`, which is text and exact. Every path list runs
-`git diff --name-only --no-renames -z --no-relative --ignore-submodules=none`,
-so a moved gitlink shows as `Subproject commit <full id>` lines. Phase 6 needs
-a POSIX host: on Windows, run it in WSL; `source-snapshot` refuses to run on
-Windows. Run the blocks below in one shell, in order; the third builds the full
+gives each block in detail: the environment of that repository, with the git
+documentation of each variable, the checks of the first block, the commands
+that write the snapshot and the base-instructions copies, and the patch rules.
+The first block checks that git is 2.45 or later and that the docks-kit on
+`PATH` has `plan source-snapshot`, `plan quote-path`, and `plan export --out`
+(docks-kit 0.33.10 or later). It fetches the default branch by its full ref
+name, takes the base tip from the output of that fetch, never from a tracking
+ref such as `origin/<default>`, and resolves the reviewed head, as full object
+IDs. The second block makes the private folder `$run` of this dispatch attempt
+(`mktemp -d`, mode 0700) and the isolated repository in it. From then on,
+every git and `docks-kit plan` read that builds a review artifact runs in the
+isolated repository; only the final head check runs in the checkout again.
+The command that makes each input writes it into `$run` once (`set -C`),
+nothing in `$run` changes after the dispatch, and the dispatch names only
+paths inside `$run`. No candidate attribute reaches git (`GIT_ATTR_SOURCE` is
+the empty tree), a binary change shows as a base85 `GIT binary patch`, and
+`review_text` stops the round on a patch that is not UTF-8 or holds a NUL
+byte; no patch is re-encoded. Phase 6 needs a POSIX host: on Windows, run it
+in WSL. Run the blocks below in one shell, in order; the fifth builds the full
 diff. Each block exits with a non-zero status when a step of it fails; then
 stop and build no further input. A retry runs every block again, with a new
 `$run`:
@@ -208,15 +193,14 @@ esac &&
   mkdir -p "$scratch" && chmod 700 "$scratch" &&
   { (cd "$scratch" &&
       probe=$(docks-kit plan quote-path probe) && test "$probe" = probe &&
-      printf 'probe\0' | docks-kit plan name-aliases &&
+      { out=$(docks-kit plan export probe --out probe 2>&1); case $out in *'invalid plan issue: probe'*) ;; *) false ;; esac; } &&
       { usage=$(docks-kit plan source-snapshot 2>&1); test "$?" = 2; } &&
       case $usage in *'usage: docks-kit plan source-snapshot <commit> <folder>'*) ;; *) false ;; esac) ||
-    { echo "code review: this docks-kit has no plan source-snapshot, quote-path, or name-aliases; install docks-kit 0.33.10 or later" >&2; false; }; } &&
+    { echo "code review: this docks-kit has no plan source-snapshot, quote-path, or export --out; install docks-kit 0.33.10 or later" >&2; false; }; } &&
   { fetched=$(git fetch --porcelain origin "refs/heads/<default>") &&
       tip=$(printf '%s\n' "$fetched" | awk '$4 == "FETCH_HEAD" { print $3 }') &&
       tip=$(git rev-parse --verify --end-of-options "$tip^{commit}") &&
-      head=$(git rev-parse --verify HEAD) &&
-      prev="<full object ID of the previous round's reviewed head, or empty>" ||
+      head=$(git rev-parse --verify HEAD) ||
     { echo "code review: the fetch or a read of the checkout failed" >&2; false; }; }
 ```
 
@@ -247,10 +231,59 @@ elif ! in_review_repo git merge-base --is-ancestor "$tip" HEAD; then
 fi
 ```
 
+The third block writes the plan export and, from round 2, the trusted comment
+`<id>` of round `<k-1>`, by the sole assignee `<login>`, into `$run`;
+`plan_helper` gives each command only the verified target, so no `.env` file,
+ambient `gh` repository, or shared file applies. `$prev` is the head of the one
+`Reviewed head:` line of that comment. `<id>` and `$prev` stay empty in round 1
+and when no trusted round comment establishes the previous reviewed head: then
+the round builds no delta diff, runs as `full` or `panel`, and keeps its
+number. Write the rejection and repair files of round `<k-1>` from your pending
+response into `$run` (`set -C`), each only when its list is not empty:
+
 ```bash
-(set -C && in_review_repo git diff --binary --no-ext-diff --no-textconv --no-relative --no-color \
-  --ignore-submodules=none --submodule=short "$base" "$head" > "$run/full.diff") ||
-  { echo "code review: the full diff failed" >&2; false; }
+plan_helper() (
+  cd "$run/empty" &&
+    exec env -i PATH="$PATH" HOME="$HOME" ${XDG_CONFIG_HOME:+"XDG_CONFIG_HOME=$XDG_CONFIG_HOME"} \
+      ${GH_CONFIG_DIR:+"GH_CONFIG_DIR=$GH_CONFIG_DIR"} ${GH_TOKEN:+"GH_TOKEN=$GH_TOKEN"} \
+      GH_HOST="<verified host>" GH_REPO="<verified host>/<owner>/<repo>" "$@"
+)
+prev= &&
+  plan_helper docks-kit plan export <n> --out "$run/plan-<n>.md" > /dev/null &&
+  { [ -z "<id>" ] || { record="$run/code-review-<n>-round-<k-1>" &&
+    (set -C && plan_helper gh api "repos/<owner>/<repo>/issues/comments/<id>" --jq \
+      'if .user.login == "<login>" then .body else error("not the trusted author") end' > "$record.comment") &&
+    (set -C && sed '/^#### Manager response to round /,$d' "$record.comment" > "$record.md") &&
+    prev=$(sed -n 's/^Reviewed head: \([0-9a-f]*\) base tip [0-9a-f]*$/\1/p' "$record.md") &&
+    case $prev in '' | *[!0-9a-f]*) false ;; esac; }; } ||
+  { prev=; echo "code review: the plan export or the trusted comment of round <k-1> cannot be written" >&2; false; }
+```
+
+```bash
+review_patch() {
+  in_review_repo git diff --binary --no-ext-diff --no-textconv --no-relative --no-color \
+    --ignore-submodules=none --submodule=short "$@"
+}
+review_text() {
+  in_review_repo bun -e 'const b = require("fs").readFileSync(process.argv[1]);
+    new TextDecoder("utf-8", { fatal: true }).decode(b); process.exitCode = b.includes(0) ? 1 : 0' "$1" 2> /dev/null ||
+    { echo "code review: $1 is not UTF-8 text without a NUL byte; the round stops" >&2; false; }
+}
+review_size() (
+  set -o pipefail
+  in_review_repo git diff --numstat --no-ext-diff --no-textconv --no-relative --no-color \
+    --ignore-submodules=none --submodule=short "$@" | awk -F '\t' '{ lines += $1 + $2 } END { print lines + 0 }'
+)
+review_binary() (
+  set -o pipefail
+  in_review_repo git diff --numstat --no-ext-diff --no-textconv --no-relative --no-color \
+    --ignore-submodules=none --submodule=short "$@" | awk -F '\t' '$1 == "-" { found = 1 } END { exit !found }'
+)
+```
+
+```bash
+{ (set -C && review_patch "$base" "$head" > "$run/full.diff") ||
+  { echo "code review: the full diff failed" >&2; false; }; } && review_text "$run/full.diff"
 ```
 
 The inputs hold only when `git rev-parse HEAD` in the checkout still prints
@@ -262,20 +295,14 @@ before the dispatch, read
 with the host of the plan target; when it differs from `$tip`, fetch and build
 the inputs again. Every later diff and path list of the round reads `$base`,
 `$head`, and `$prev` only, in the isolated repository, never the working
-tree. `$prev` is the object ID of the previous round's `Reviewed head:` line.
-It is empty in round 1, and also when no trusted round comment establishes the
-previous reviewed head, as in a fresh round after a missing `Reviewed head:`
-line; then the round builds no delta diff, runs as a `full` or `panel` round,
-and keeps its round number.
+tree.
 
 The reviewer has no shell, so give it the files of the reviewed head as a
-source snapshot in `$run`. The `docks-kit plan source-snapshot` command writes
-it, as [`references/review-inputs.md`](references/review-inputs.md) says. Before
-it writes, it refuses a tree path that it cannot write as the same literal
-path, and two paths that are one name after NFC normalization and case
-folding. When a check, a read, or a write fails, the command publishes no new
-`MANIFEST`, prints an error, and exits with a non-zero status; then do not
-dispatch the round:
+source snapshot in `$run`, which `docks-kit plan source-snapshot` writes as
+[`references/review-inputs.md`](references/review-inputs.md) says. It creates
+each folder and file exclusively. When a check, a read, or a write fails, it
+publishes no `MANIFEST` and exits with a non-zero status; then do not dispatch
+the round:
 
 ```bash
 src=$(mktemp -d "$run/source.XXXXXX")/snapshot &&
@@ -301,14 +328,12 @@ paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
 only. The `docks-kit plan base-blob` command reads each file, and the folder's
 `MANIFEST` lists each checked path as `copied <path>` or `absent <path>`, as
-[`references/review-inputs.md`](references/review-inputs.md) says. Before the
-first copy, `docks-kit plan name-aliases` refuses two paths to copy that are one
-name after NFC normalization and case folding. When git or a command fails, the
-block copies nothing more, writes no `MANIFEST`, prints an error, and exits with
-a non-zero status. Then do not dispatch the round; a failed read is not an
-absent file. Each run of the block makes a new folder with `mktemp -d` and
-removes nothing, so name the `$inst` of the run that wrote `MANIFEST` in the
-dispatch:
+[`references/review-inputs.md`](references/review-inputs.md) says. The block
+creates each folder once and each copy exclusively. When git or a command
+fails, the block copies nothing more, writes no `MANIFEST`, and exits with a
+non-zero status; then do not dispatch the round, because a failed read is not
+an absent file. Each run makes a new folder with `mktemp -d` and removes
+nothing, so name the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
 inst=$(mktemp -d "$run/base-instructions.XXXXXX") && (
@@ -342,13 +367,16 @@ inst=$(mktemp -d "$run/base-instructions.XXXXXX") && (
     esac
   done > "$inst.list" &&
   while IFS= read -r -d '' file && IFS= read -r -d '' oid; do
-    [ "$oid" = - ] || printf '%s\0' "$file"
-  done < "$inst.list" | in_review_repo docks-kit plan name-aliases &&
+    [ "$oid" = - ] && continue
+    dir=$file
+    while case $dir in */*) dir=${dir%/*} ;; *) false ;; esac; do printf '%s\0' "$dir"; done
+  done < "$inst.list" | sort -zu |
+  while IFS= read -r -d '' dir; do mkdir -- "$inst/$dir" || exit 1; done &&
+  set -C &&
   while IFS= read -r -d '' file && IFS= read -r -d '' oid; do
     quoted=$(manifest_path "$file") || exit 1
     if [ "$oid" = - ]; then printf 'absent %s\n' "$quoted"; else
-      copy="$inst/$file"
-      mkdir -p "${copy%/*}" && in_review_repo git cat-file blob "$oid" > "$copy" || exit 1
+      in_review_repo git cat-file blob "$oid" > "$inst/$file" || exit 1
       printf 'copied %s\n' "$quoted"
     fi
   done < "$inst.list" > "$inst/MANIFEST.part"
@@ -357,62 +385,33 @@ inst=$(mktemp -d "$run/base-instructions.XXXXXX") && (
 ```
 
 Name the folder in every dispatch, because the reviewer reads instruction files
-only from it. A `panel` round also needs one focus diff per lens. Write each
-path of `<paths>` as its own quoted argument; `GIT_LITERAL_PATHSPECS=1` makes
-git read it as the literal path. A `delta` round gives its reviewer the delta
-diff instead of the full diff; run its block only when `$prev` is not empty.
-Define `review_patch` and `review_size` once, then run the block of each patch
-that the round needs, each on its own: each block checks its own write, and a
-failed block stops the round before the dispatch. `review_size` gives the size
-of a diff for the mode rules of the contract's Code-review rounds: the added
-plus removed lines of `--numstat`, with the environment and options of the
-patches, where each binary file (`-` in `--numstat`) counts as 50 lines:
+only from it. A `panel` round also needs one focus diff per lens; write each
+path of `<paths>` as its own quoted argument (`GIT_LITERAL_PATHSPECS=1` reads
+it as the literal path). A `delta` round gives its reviewer the delta diff
+instead of the full diff; run its block only when `$prev` is not empty. Each
+patch block checks its own write and text, and a failed block stops the round.
+`review_size` gives the size of a diff for the mode rules of the contract's
+Code-review rounds, the sum of its `--numstat` records; `review_binary`
+succeeds when the diff holds a binary file (`-`), which needs `full` or `panel`:
 
 ```bash
-review_patch() {
-  in_review_repo git diff --binary --no-ext-diff --no-textconv --no-relative --no-color \
-    --ignore-submodules=none --submodule=short "$@"
-}
-review_size() (
-  set -o pipefail
-  in_review_repo git diff --numstat --binary --no-ext-diff --no-textconv --no-relative --no-color \
-    --ignore-submodules=none --submodule=short "$@" |
-    awk -F '\t' '$1 == "-" { lines += 50; next } { lines += $1 + $2 } END { print lines + 0 }'
-)
+{ (set -C && review_patch "$base" "$head" -- <paths> > "$run/<lens>.diff") ||
+  { echo "code review: the <lens> focus diff failed" >&2; false; }; } && review_text "$run/<lens>.diff"
 ```
 
 ```bash
-(set -C && review_patch "$base" "$head" -- <paths> > "$run/<lens>.diff") ||
-  { echo "code review: the <lens> focus diff failed" >&2; false; }
-```
-
-```bash
-(set -C && review_patch "$prev" "$head" > "$run/delta.diff") ||
-  { echo "code review: the delta diff failed" >&2; false; }
-```
-
-Right before the dispatch, copy the plan export and each record of the
-previous round, `<k-1>`, that exists (its comment file, rejection file, and
-repair record file) into `$run`, and name those copies in the dispatch:
-
-```bash
-(plan=$(docks-kit plan export <n>) && cp -- "$plan" "$run/plan-<n>.md" || exit 1
-  for record in code-review-<n>-round-<k-1>.md code-review-<n>-round-<k-1>-rejected.md \
-    code-review-<n>-round-<k-1>-repairs.md; do
-    [ ! -e "$scratch/$record" ] || cp -- "$scratch/$record" "$run/$record" || exit 1
-  done) || { echo "code review: a copy of the plan export or of a record failed" >&2; false; }
+{ (set -C && review_patch "$prev" "$head" > "$run/delta.diff") ||
+  { echo "code review: the delta diff failed" >&2; false; }; } && review_text "$run/delta.diff"
 ```
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Post one comment per round: the blocks of the
 round, the `Reviewed head:` line of the contract's Code-review rounds, then the
-manager response to the previous round, as the contract's
-review loop says. Write the reviewer's repair record and rejection files from
-that response. Record the models of each round in the `Models` list of its
-manager response, from the runtime records that the contract names. While any
-round runs, do the practices Work during a round. Follow the practices
-Delegated work for each dispatch of a round and of its repairs.
+manager response to the previous round, as the contract's review loop says,
+with the models of each dispatch from their runtime records in its `Models`
+list. While any round runs, do the practices Work during a round and Delegated
+work.
 
 After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response

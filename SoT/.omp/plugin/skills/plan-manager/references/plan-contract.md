@@ -296,12 +296,13 @@ manager response to round k, write its `Rejected` list as the rejection file
 `<phase>-<n>-round-<k>-rejected.md`, with the first line
 `Rejected review findings, round <k>`, and its `Repaired` and `Redesigned` lists as the repair
 record file `<phase>-<n>-round-<k>-repairs.md`, with the first line
-`Repaired review findings, round <k>`. Skip a file whose list is empty. Right
-before each code-review dispatch, the manager copies the plan export and each
-of these files of the previous round into the private folder of the dispatch
-attempt (Code-review rounds), and the dispatch names only those copies, so a
-second session that exports the plan or writes these files again cannot change
-what the reviewer reads. A delta reviewer reads the copies.
+`Repaired review findings, round <k>`. Skip a file whose list is empty. For a
+code-review dispatch, each of these files of the previous round is written
+only into the private folder of the dispatch attempt (Code-review rounds): the
+comment file from the trusted round comment, read by its ID, and the other two
+from the manager response. The dispatch names only those files, so a second
+session that exports the plan or writes a file of the same name cannot change
+what the reviewer reads. A delta round always has the comment file.
 
 A plan re-review after a repair may use the plan `delta` mode when the
 `plan-reviewer` skill offers it in its `references/delta.md`. Give that round
@@ -451,10 +452,14 @@ skill (phase 6) says. No attribute of the candidate reaches git: every patch,
 path list, and size count runs with `GIT_ATTR_SOURCE` set to the empty tree,
 so git's own content check decides whether a file is text or binary, the lines
 of a text change always show, and `--binary` writes a binary change as an
-exact base85 patch. Phase 6 needs a POSIX host; on Windows it runs in WSL, and
-`source-snapshot` refuses to run. The snapshot and the base-instructions copies
-refuse, before any write, two paths that are one name after Unicode NFC
-normalization and case folding. The git version check runs first. The lookup of the
+exact base85 patch. Before the dispatch, each patch must be UTF-8 with no NUL
+byte, because git's check reads only the first 8,000 bytes of a blob and does
+not check UTF-8; a patch that fails stops the round with a message that names
+it, and no patch is re-encoded. Phase 6 needs a POSIX host; on Windows it runs
+in WSL, and `source-snapshot` refuses to run. The snapshot and the
+base-instructions copies create each folder and file exclusively, so a second
+name that the volume stores as an existing one fails the write and stops the
+round, and the incomplete folder has no `MANIFEST`. The git version check runs first. The lookup of the
 review scratch directory, the fetch of the default branch by its full ref
 name, and the resolution of the head and of the base tip to object IDs run in
 the checkout, because they need its git directory, refs, and remote; the base
@@ -466,14 +471,18 @@ and each git command and `docks-kit plan` helper that builds a review artifact
 run in the isolated repository from a private empty folder, so no graft or
 `.env` file of the checkout reaches them. Each dispatch attempt builds every
 input in its own new private folder of the review scratch directory
-(`mktemp -d`, mode 0700), copies the plan export and the files of the previous
-round into it, names only paths inside that folder in the dispatch, and changes
-nothing in it after the dispatch, so another session that builds the same
-round cannot change those inputs. So no
-local git setting, attribute file, or working-tree file can change a round
-input. A git older than 2.45, a docks-kit without `plan source-snapshot`,
-`plan quote-path`, and `plan name-aliases`, a failed fetch, read, or copy, or a
-missing object stops the round before the reviewer gets its
+(`mktemp -d`, mode 0700), names only paths inside that folder in the dispatch,
+and changes nothing in it after the dispatch, so another session that builds
+the same round cannot change those inputs. The command that makes each input
+writes it into that folder once: `docks-kit plan export <n> --out <file>`, run
+from a private empty folder with only the verified target in its environment,
+writes the plan export, and the trusted comment of round k-1, read by its ID,
+gives the previous round's comment file and its reviewed head. So no
+local git setting, attribute file, `.env` file, ambient `gh` repository,
+shared file, or working-tree file can change a round input. A git older than
+2.45, a docks-kit without `plan source-snapshot`, `plan quote-path`, and
+`plan export --out`, a failed fetch, read, or write, a patch that is not UTF-8
+or holds a NUL byte, or a missing object stops the round before the reviewer gets its
 inputs. The source folder
 holds the committed blobs of the reviewed head, read from its raw git objects
 as that skill says, with each symbolic link as a file of its target text, and
@@ -483,7 +492,7 @@ the reviewer reads source files only there. Name one mode in each dispatch:
 |---|---|---|
 | `full` | One `code-reviewer` that covers every lens | The full diff, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
 | `panel` | Three `code-reviewer` dispatches in one message, one per lens: `correctness`, `spec-and-tests`, `text-and-safety` | The full diff, a focus diff for the lens, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
-| `delta` | One `code-reviewer` | The delta diff, the previous round's comment file, the rejection comment file and the repair record file of that round if they exist, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
+| `delta` | One `code-reviewer` | The delta diff, the previous round's comment file, the rejection comment file and the repair record file of that round when their lists are not empty, the source folder, the base-instructions folder, the plan export, the issue number, and the round number |
 
 The full diff holds the candidate since the merge base with the default branch.
 A focus diff holds the changed paths in the scope of its lens:
@@ -509,10 +518,10 @@ that, round 1 is a `full` round. A runtime that cannot run subagents at the
 same time uses `full`. In the plugin's benchmark, a panel found more defects
 than one reviewer in about the same round time, for about twice the tokens.
 When the user asks to save tokens, round 1 is a `full` round. Count the size of
-a diff as its added plus removed lines in `git diff --numstat` with the same
-environment and options as its patch, and count each binary file, which
-`--numstat` shows as `-`, as 50 lines, as the `review_size` function of the
-`plan-manager` skill (phase 6) does. The delta rule below uses the same count.
+a diff as the sum of the added and removed lines of its `git diff --numstat`
+records, read without `--binary` and with the environment and diff-selection
+options of its patch, as the `review_size` function of the `plan-manager`
+skill (phase 6) does. The delta rule below uses the same count.
 
 Start every panel dispatch with the same shared text: the paths, the issue
 number, the round number, and the plan export. Put the lens line last, so the
@@ -535,6 +544,8 @@ A later round k is a `delta` round only when all of these hold:
   its base tip is the base tip of round k.
 - Every change since that head repairs a finding of round k-1.
 - The delta diff is at most half the size of the full diff.
+- The delta diff holds no binary file: no record of its `--numstat` shows `-`
+  (`review_binary` of the `plan-manager` skill, phase 6, fails).
 
 Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A
 merge of the default branch into the linked branch always gets a `panel` or a
@@ -660,7 +671,7 @@ Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 needs docks-kit 0.33.0 or later. Only code review, phase 6 of the
 `plan-manager` skill, needs docks-kit 0.33.10 or later, the first release with
-`source-snapshot`, `quote-path`, and `name-aliases`; phase 6 stops before it
+`source-snapshot`, `quote-path`, and `export --out`; phase 6 stops before it
 builds inputs when the docks-kit on `PATH` lacks one of them. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -669,6 +680,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
 | `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id>` or `authority: none`, which names the latest trusted authority event on the plan issue itself, never a parent event (Ultra-yolo runs); a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice |
 | `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
+| `export <n> --out <file>` | `<file>`, a new file that holds the plan body; an existing file is refused, and no provenance file is written |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
 | `step <n> <id> <status>` | `plan #<n> step <id>: <old> -> <new>` |
