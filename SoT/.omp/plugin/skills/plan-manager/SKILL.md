@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-04"
-  content_hash: "d683c45dfc8bba3506e7d341c11f99b73a61592df5e5936141b290964aadc555"
+  content_hash: "adc736a9f8e278890e5df18953767468a29210b590ff56e4695904a50202d37e"
 ---
 
 # Plan Manager
@@ -47,8 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.26.0 or later; `docks-kit update` installs it. Never copy a helper into the
-project or recreate it when the command is unavailable.
+0.33.9 or later, the first release with `plan source-snapshot` and
+`plan quote-path`, which code review needs; `docks-kit update` installs it.
+Never copy a helper into the project or recreate it when the command is
+unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
 ## Six phases
@@ -155,61 +157,78 @@ the delta diff with it.
 One rule keeps every round input fail-closed: git builds each patch, path list,
 base-instructions copy, and source snapshot in an isolated review repository,
 so no setting of the checkout, of the user, or of the system can change what
-the reviewer sees. The first block runs in the checkout, because it needs the
-refs and the remote of the checkout: it fetches, and it resolves the reviewed
-head, the base tip, and the merge base as full object IDs, with replacement
-objects off; the ancestry check below also runs in the checkout. Every later
-command that builds a review artifact runs in the isolated repository. The
-second block checks that git is 2.45 or later, then makes a
-new bare repository in the review scratch directory, with the object format of
-the checkout, whose `objects/info/alternates` names the object folder of the
-checkout (`git rev-parse --git-path objects`). That repository reads the same
-objects, and it has no refs, hooks, `info/attributes`, working tree, or
-settings beyond those of `git init`. Its function `in_review_repo` runs a
-command in a private empty folder, with absolute paths, and with an empty
-environment (`env -i`) that holds only `PATH` and these variables; the git
-2.53 documentation (git(1), git-config(1), gitattributes(5)) describes each
-one, and git's release notes name the release that added it:
+the reviewer sees. The first block checks that git is 2.45 or later before any
+other git command, then checks that the docks-kit on `PATH` has
+`plan source-snapshot` and `plan quote-path` (docks-kit 0.33.9 or later). Then
+it runs in the checkout, because it needs the refs and the remote of the
+checkout: it fetches, and it resolves the reviewed head and the base tip as
+full object IDs, with replacement objects off. Every later command runs in the
+isolated repository: the second block computes the merge base and checks the
+ancestry there, from those object IDs, so no `info/grafts` file, shallow
+file, commit-graph file, or replace ref of the checkout can change the commit
+graph. The second block makes a new bare repository in the review scratch
+directory, with the object format of the checkout, whose
+`objects/info/alternates` names the object folder of the checkout
+(`git rev-parse --git-path objects`). That repository reads the same objects,
+and it has no refs other than its detached `HEAD` at `$head`, no hooks,
+`info/attributes`, working tree, or settings beyond those of `git init` and
+`core.commitGraph=false`. Its function `in_review_repo` runs a command in a
+private empty folder, with absolute paths, and with an empty environment
+(`env -i`) that holds only `PATH` and these variables; the git 2.53
+documentation (git(1), git-config(1), gitattributes(5)) describes each one,
+and git's release notes name the release that added it:
 
 | Variable | Effect | Added in |
 |---|---|---|
-| `GIT_DIR=<the isolated repository>` | git reads no config, attribute file, replace ref, or working-tree file of the checkout | always |
+| `GIT_DIR=<the isolated repository>` | git reads no config, attribute file, graft, replace ref, or working-tree file of the checkout | always |
 | `GIT_CONFIG_NOSYSTEM=1` | no system config | 1.5.5 |
 | `GIT_CONFIG_GLOBAL=/dev/null` | no user config | 2.32.0 |
 | `XDG_CONFIG_HOME=<an empty private folder>` | no `git/config` or `git/attributes` in the user's XDG folder | 1.7.12 |
 | `GIT_ATTR_NOSYSTEM=1` | no system attributes file | 1.7.4 |
 | `GIT_ATTR_SOURCE=$head` | the `.gitattributes` files come from the reviewed head only | 2.41.0 |
+| `GIT_LITERAL_PATHSPECS=1` | each path argument is the literal path, so a committed name such as `:(exclude)x` is no pathspec magic | 1.8.2 |
 | `GIT_NO_REPLACE_OBJECTS=1` | no replacement objects | 1.6.6 |
 | `GIT_NO_LAZY_FETCH=1` | a missing object is an error, not a fetch | 2.45.0 |
 
 `env -i` also drops `HOME` and every other git variable of the caller, such as
-`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, and `GIT_EXTERNAL_DIFF`. So no
-diff driver, `binary` setting, `attr.tree`, attribute file, or working-tree
-`.gitattributes` of the checkout applies; the committed `.gitattributes`
-files of the reviewed head do apply, because they are part of the reviewed
-head. Every `docks-kit plan` helper that builds a review artifact (`base-blob`,
-`source-snapshot`, `quote-path`) also runs through `in_review_repo`. Bun reads
-the `.env` files of the folder that it starts in, so the private empty folder
-keeps a `.env` file of the checkout away from the helpers and from the git
-commands that they run. A partial clone needs no refusal of its own: the
-isolated repository has no promisor remote and lazy fetches are off, so a
-missing object stops the round with a git error. Every patch also runs
-`git diff --binary --no-ext-diff --no-textconv --no-relative --no-color
---ignore-submodules=none --submodule=short`, and every path list runs
-`git diff --name-only --no-renames -z --no-relative --ignore-submodules=none`,
-so a moved gitlink shows as `Subproject commit <full id>` lines. Run the
-blocks below in one shell, in order, and when one fails, stop and build no
-further input:
+`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_GRAFT_FILE`, and
+`GIT_EXTERNAL_DIFF`. So no diff driver, `binary` setting, `attr.tree`,
+attribute file, or working-tree `.gitattributes` of the checkout applies; the
+committed `.gitattributes` files of the reviewed head do apply, because they
+are part of the reviewed head. Every `docks-kit plan` helper that builds a
+review artifact (`base-blob`, `source-snapshot`, `quote-path`) also runs
+through `in_review_repo`. Bun reads the `.env` files of the folder that it
+starts in, so the private empty folder keeps a `.env` file of the checkout
+away from the helpers and from the git commands that they run. A partial clone
+needs no refusal of its own: the isolated repository has no promisor remote
+and lazy fetches are off, so a missing object stops the round with a git
+error. Every patch also runs `git diff --binary --no-ext-diff --no-textconv
+--no-relative --no-color --ignore-submodules=none --submodule=short`, and
+every path list runs `git diff --name-only --no-renames -z --no-relative
+--ignore-submodules=none`, so a moved gitlink shows as
+`Subproject commit <full id>` lines. Run the blocks below in one shell, in
+order. Each block exits with a non-zero status when a step of it fails; then
+stop and build no further input:
 
 ```bash
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
-scratch=$(git rev-parse --path-format=absolute --git-path docks-review)
-mkdir -p "$scratch" && chmod 700 "$scratch"
-git fetch origin <default>
-head=$(git rev-parse HEAD)
-tip=$(git rev-parse origin/<default>)
-base=$(git merge-base "$tip" HEAD)
-prev="<full object ID of the previous reviewed head, or empty in round 1>"
+version=$(git --version) || version=
+case ${version#git version } in
+  [3-9].* | [1-9][0-9].* | 2.4[5-9].* | 2.[5-9][0-9].* | 2.[1-9][0-9][0-9].*) ;;
+  *)
+    echo "code review: the isolated review repository needs git 2.45 or later; this git reports ${version:-no version}" >&2
+    false ;;
+esac &&
+  scratch=$(git rev-parse --path-format=absolute --git-path docks-review) &&
+  mkdir -p "$scratch" && chmod 700 "$scratch" &&
+  { (cd "$scratch" && test "$(docks-kit plan quote-path probe)" = probe &&
+      docks-kit plan source-snapshot 2>&1 | grep -qF 'usage: docks-kit plan source-snapshot') ||
+    { echo "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.9 or later" >&2; false; }; } &&
+  { git fetch origin <default> &&
+      head=$(git rev-parse HEAD) &&
+      tip=$(git rev-parse origin/<default>) &&
+      prev="<full object ID of the previous reviewed head, or empty in round 1>" ||
+    { echo "code review: the fetch or a read of the checkout failed" >&2; false; }; }
 ```
 
 ```bash
@@ -217,23 +236,23 @@ in_review_repo() (
   cd "$review_empty" &&
     exec env -i PATH="$PATH" GIT_DIR="$review_repo" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       XDG_CONFIG_HOME="$review_empty" GIT_ATTR_NOSYSTEM=1 GIT_ATTR_SOURCE="$head" \
-      GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 "$@"
+      GIT_LITERAL_PATHSPECS=1 GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 "$@"
 )
-version=$(git --version) || version=
-case ${version#git version } in
-  [3-9].* | [1-9][0-9].* | 2.4[5-9].* | 2.[5-9][0-9].* | 2.[1-9][0-9][0-9].*)
-    format=$(git rev-parse --show-object-format) &&
-      objects=$(git rev-parse --path-format=absolute --git-path objects) &&
-      review_repo=$(mktemp -d "$scratch/code-review-<n>-round-<k>-repo.XXXXXX") &&
-      review_empty=$(mktemp -d "$scratch/code-review-<n>-round-<k>-empty.XXXXXX") &&
-      in_review_repo git init --bare -q --object-format="$format" --template="$review_empty" &&
-      printf '%s\n' "$objects" > "$review_repo/objects/info/alternates" &&
-      in_review_repo git cat-file -e "$head^{commit}" ||
-      { echo "code review: the isolated review repository cannot be set up" >&2; false; } ;;
-  *)
-    echo "code review: the isolated review repository needs git 2.45 or later; this git reports ${version:-no version}" >&2
-    false ;;
-esac
+if ! format=$(git rev-parse --show-object-format) ||
+  ! objects=$(git rev-parse --path-format=absolute --git-path objects) ||
+  ! review_repo=$(mktemp -d "$scratch/code-review-<n>-round-<k>-repo.XXXXXX") ||
+  ! review_empty=$(mktemp -d "$scratch/code-review-<n>-round-<k>-empty.XXXXXX") ||
+  ! in_review_repo git init --bare -q --object-format="$format" --template="$review_empty" ||
+  ! printf '%s\n' "$objects" > "$review_repo/objects/info/alternates" ||
+  ! in_review_repo git config core.commitGraph false ||
+  ! in_review_repo git update-ref --no-deref HEAD "$head" ||
+  ! base=$(in_review_repo git merge-base "$tip" HEAD); then
+  echo "code review: the isolated review repository cannot be set up" >&2
+  false
+elif ! in_review_repo git merge-base --is-ancestor "$tip" HEAD; then
+  echo "code review: the reviewed head does not hold the base tip; update the branch from the default branch" >&2
+  false
+fi
 ```
 
 Then build the full diff in the isolated repository:
@@ -244,8 +263,8 @@ in_review_repo git diff --binary --no-ext-diff --no-textconv --no-relative --no-
   --ignore-submodules=none --submodule=short "$base" "$head" > "$review_diff"
 ```
 
-The inputs hold only when `git rev-parse HEAD` still prints `$head` and
-`git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
+The inputs hold only when `git rev-parse HEAD` in the checkout still prints
+`$head` and `in_review_repo git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
 from the default branch, commit, and build them again. Write `$tip` as the base
 tip and `$head` as the reviewed head of the round's `Reviewed head:` line. Right
 before the dispatch, read
@@ -259,7 +278,8 @@ The reviewer has no shell, so give it the files of the reviewed head as a
 source snapshot in a new folder of the review scratch directory. The
 `docks-kit plan source-snapshot` command runs in the isolated repository. Run
 on its own, it also refuses a git older than 2.45 and a partial clone, so it
-never fetches an object. It reads the raw git objects of `$head` with one
+never fetches an object; this promise holds for `source-snapshot` and the
+isolated round reads, not for `base-blob` run on its own. It reads the raw git objects of `$head` with one
 `git ls-tree` and one `git cat-file --batch` stream (one more stream for each
 further 64 MiB of blobs, and a stream of its own for a larger blob), and
 writes no git state.
@@ -268,8 +288,8 @@ each file under `$src/tree`
 holds the committed blob, byte for byte. A blob that one read of a child
 process cannot return (256 MiB, less its header line) stops the command with
 a message that names its path and size. The command creates `$src` itself and
-refuses an existing path, so a
-failed call removes nothing that existed before. It refuses a tree path with an
+refuses an existing path, so a failed call publishes no new `MANIFEST`, leaves
+an existing destination as it was, and removes nothing that existed before. It refuses a tree path with an
 empty, `.`, or `..` part, or one that resolves outside the snapshot, before it
 writes. It creates each folder once. A symbolic link becomes a regular file
 that holds only the text of its target, so a read never leaves the snapshot. A
@@ -279,8 +299,8 @@ and files of the commit, by their stored names, so a volume that folds case or
 normalizes names fails the snapshot. The last write is the folder's
 `MANIFEST`: one line per tree entry, `<mode> <kind> <path>`, with the git mode
 (`100644`, `100755`, `120000`, or `160000`) and the kind `file`, `link`, or
-`gitlink`. When a check, a read, or a write fails, the command writes no
-`MANIFEST`, prints an error, and exits with a non-zero status; then do not
+`gitlink`. When a check, a read, or a write fails, the command publishes no
+new `MANIFEST`, prints an error, and exits with a non-zero status; then do not
 dispatch the round:
 
 ```bash
@@ -362,7 +382,9 @@ inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") 
 ```
 
 Name the folder in every dispatch, because the reviewer reads instruction files
-only from it. A `panel` round also needs one focus diff per lens. A `delta`
+only from it. A `panel` round also needs one focus diff per lens. Write each
+path of `<paths>` as its own quoted argument; `GIT_LITERAL_PATHSPECS=1` makes
+git read it as the literal path. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
@@ -413,8 +435,12 @@ Then run the contract's Teardown for an exit without a merge.
 Done when: code review is done as the contract's Code pass says: `show <n>`
 reports `code=pass`, the trusted pass response of that round holds the
 `Landing:` line for the current reviewed head, and the trusted round comment
-holds the `Reviewed head:` line with that head and a base tip. When a record
-is missing, dispatch a fresh round on the current head.
+holds the `Reviewed head:` line with that head and a base tip. When the
+trusted round comment of a passing round holds the `Reviewed head:` line with
+the current head and a base tip, but the pass response has no `Landing:` line,
+for example after a stop, resume that round: apply Code pass to it, which
+posts the `Landing:` line. Dispatch a fresh round on the current head only
+when that `Reviewed head:` line is missing or names another head.
 
 ## Landing and reporting
 

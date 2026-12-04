@@ -19,10 +19,11 @@
   each path and its git mode, for the reviewers; it refuses a git older than
   2.45 and a partial clone, so it never fetches an object. The rounds build
   their inputs in an isolated review repository, so no local git setting
-  applies.
+  applies, and no round read fetches an object. Code review needs docks-kit
+  0.33.9 or later.
   New `docks-kit plan quote-path <path>` quotes a path as `git ls-tree` does,
   for the manifests. The plan helpers ignore local replacement objects
-  (`refs/replace/`) and never fetch a missing object.
+  (`refs/replace/`).
 
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 

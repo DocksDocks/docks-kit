@@ -36,8 +36,9 @@ const printError = (line: string): Effect.Effect<void> =>
   });
 
 /**
- * Run git without replacement objects and without lazy fetches of a partial clone, with its stderr passed through. A
- * git that could not start prints why.
+ * Run git without replacement objects and with GIT_NO_LAZY_FETCH, with its stderr passed through. Only git 2.45 and
+ * later honor GIT_NO_LAZY_FETCH, so only `source-snapshot`, which refuses an older git, promises no fetch. A git that
+ * could not start prints why.
  */
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
@@ -486,8 +487,9 @@ const refuseOldGit = Effect.fn("plan.refuseOldGit")(function* (git: ProcessOptio
 });
 
 /**
- * Whether the repository is a partial clone: `extensions.partialClone` is set, or a `remote.<name>.promisor` reads
- * true. A missing object of such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed.
+ * Whether the repository is a partial clone, as git 2.45 `promisor_remote_config` reads it: `extensions.partialClone`
+ * is set, a `remote.<name>.promisor` reads true, or a `remote.<name>.partialCloneFilter` is set. A missing object of
+ * such a clone can be fetched on demand, so a snapshot of it is refused. 2: git failed.
  */
 const partialClone = Effect.fn("plan.partialClone")(function* (git: ProcessOptions) {
   const extension = yield* runGit(["config", "--get", "extensions.partialClone"], git);
@@ -498,7 +500,14 @@ const partialClone = Effect.fn("plan.partialClone")(function* (git: ProcessOptio
     git,
   );
   if (!promisors.ok && promisors.result.status !== 1) return 2 as const;
-  return promisors.result.stdout.split("\n").some((line) => line.endsWith(" true"));
+  if (promisors.result.stdout.split("\n").some((line) => line.endsWith(" true"))) return true;
+  // git prints a config key with its section and its name in lower case.
+  const filters = yield* runGit(
+    ["config", "--get-regexp", String.raw`^remote\..*\.partialclonefilter$`],
+    git,
+  );
+  if (!filters.ok && filters.result.status !== 1) return 2 as const;
+  return filters.ok;
 });
 
 /**
@@ -664,8 +673,9 @@ export const writeSnapshot = Effect.fn("plan.writeSnapshot")(function* (
  * is not UTF-8 text, a git older than 2.45 or one whose version cannot be read, a partial clone, an existing
  * `<folder>`, a failed git read (a missing object is not fetched), an unknown entry
  * mode, a tree path with an empty, `.`, or `..` part or outside the snapshot, a blob larger than the output limit of a
- * child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a failed write. Then
- * `<folder>` has no `MANIFEST`, and nothing that existed before the call is removed.
+ * child process allows (SNAPSHOT_BLOB_BYTES), a written tree that differs from the listing, or a failed write. A
+ * failed call publishes no new `MANIFEST`, leaves an existing destination as it was, and removes nothing that existed
+ * before the call.
  */
 export const sourceSnapshot = Effect.fn("plan.sourceSnapshot")(function* (
   args: ReadonlyArray<string>,

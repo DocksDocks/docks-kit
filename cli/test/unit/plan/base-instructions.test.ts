@@ -22,7 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { Effect, FileSystem, Layer } from "effect";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { type SnapshotTestInputs, writeSnapshot } from "../../../src/plan/checkout";
 import { PlanFiles, PlanProcess } from "../../../src/plan/services";
@@ -38,16 +38,24 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 type Env = Readonly<Record<string, string>>;
 
 // A git hook exports the first three, and they would point every command at the caller's repository. The others set a
-// replacement, fetch, and attribute policy; each tested block and helper sets its own.
+// replacement, fetch, attribute, or config policy; each tested block and helper sets its own, and a case that tests an
+// outside setting passes it on its own.
 const INHERITED_GIT_KEYS: ReadonlyArray<string> = [
   "GIT_DIR",
   "GIT_WORK_TREE",
   "GIT_INDEX_FILE",
   "GIT_NO_REPLACE_OBJECTS",
   "GIT_NO_LAZY_FETCH",
-  "GIT_ATTR_NOSYSTEM",
   "GIT_ATTR_SOURCE",
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
 ];
+
+// A private HOME and XDG_CONFIG_HOME for every fixture process, so no user config or attribute file of the caller
+// applies; GIT_ATTR_NOSYSTEM keeps the system attribute file out as well.
+const FIXTURE_HOME = realpathSync(mkdtempSync(join(tmpdir(), "base-instructions-home-")));
+afterAll(() => rmSync(FIXTURE_HOME, { recursive: true, force: true }));
 
 const GIT_ENV: Env = {
   ...Object.fromEntries(
@@ -56,8 +64,11 @@ const GIT_ENV: Env = {
         entry[1] !== undefined && !INHERITED_GIT_KEYS.includes(entry[0]),
     ),
   ),
+  HOME: FIXTURE_HOME,
+  XDG_CONFIG_HOME: join(FIXTURE_HOME, "config"),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "Base instructions test",
   GIT_AUTHOR_EMAIL: "base-instructions@example.invalid",
   GIT_COMMITTER_NAME: "Base instructions test",
@@ -105,6 +116,9 @@ type Repo = {
 // deep/ holds a chain of 8 links and a chain of 9 links, which both resolve; no changed path is in deep/.
 const SHARED = "# Shared rules\n";
 const EXPECTED = new Map<string, string | null>([
+  [":(exclude)src/AGENTS.md", null],
+  [":(exclude)src/CLAUDE.md", null],
+  [":(exclude)src/REVIEW.md", null],
   ["AGENTS.md", "# Root rules at the base\n"],
   ["CLAUDE.md", "# Root rules at the base\n"],
   ["REVIEW.md", null],
@@ -114,6 +128,9 @@ const EXPECTED = new Map<string, string | null>([
   ["src/lib/AGENTS.md", SHARED],
   ["src/lib/CLAUDE.md", null],
   ["src/lib/REVIEW.md", null],
+  ["src/x\ny/AGENTS.md", null],
+  ["src/x\ny/CLAUDE.md", null],
+  ["src/x\ny/REVIEW.md", null],
   ["sub/AGENTS.md", "# Sub rules\n"],
   ["sub/CLAUDE.md", null],
   ["sub/REVIEW.md", null],
@@ -175,10 +192,13 @@ function instructionRepo(): Repo {
   // flags.dat binary, which every patch must follow.
   put(repo, ".gitattributes", "src/lib/*.mjs diff=mjs\nflags.dat binary\n");
   put(repo, "flags.dat", "on\n");
+  // A folder whose name is pathspec magic: as a pathspec, `:(exclude)src/a.mjs` would drop src/a.mjs from a focus diff.
+  put(repo, ":(exclude)src/a.mjs", "export const excluded = 1;\n");
   // An executable script and a name with a line break, for the source snapshot.
   put(repo, "src/run.sh", "echo run\n");
   chmodSync(join(repo, "src/run.sh"), 0o755);
-  put(repo, "src/lib/x\ny.mjs", "export const x = 1;\n");
+  // A folder name with a line break, so the base-instructions manifest quotes its paths with quote-path.
+  put(repo, "src/x\ny/z.mjs", "export const x = 1;\n");
   git(repo, "add", "-A");
   git(repo, "update-index", "--cacheinfo", `160000,${"2".repeat(40)},sub/mod`);
   git(repo, "commit", "-q", "-m", "head");
@@ -500,11 +520,25 @@ function missingHelperEnv(): Env {
   return { PATH: path.join(delimiter) };
 }
 
-// The block that makes the isolated review repository, after the variables that the first block of phase 6 sets. A
-// failed block stops the script with status 3, as it stops the round.
-function isolatedPrelude(scratch: string, base: string, prev = ""): string {
+// The block that makes the isolated review repository, after the variables that the first block of phase 6 sets. The
+// block computes the merge base of `tip` and the head; with the fixture base as `tip`, that is the base. A failed block
+// stops the script with status 3, as it stops the round.
+function isolatedPrelude(scratch: string, tip: string, prev = ""): string {
   const isolate = skillSnippet("plan-manager", "objects/info/alternates");
-  return `scratch='${scratch}'\nbase='${base}'\nprev='${prev}'\nhead=$(git rev-parse HEAD)\n${isolate}\n[ $? = 0 ] || exit 3\n`;
+  return `scratch='${scratch}'\ntip='${tip}'\nprev='${prev}'\nhead=$(git rev-parse HEAD)\n${isolate}\n[ $? = 0 ] || exit 3\n`;
+}
+
+// The first two blocks of phase 6, with the branch `trunk` as the default branch and `repo` itself as `origin`. A
+// failed block stops the script with status 3.
+function roundSetup(repo: string): string {
+  git(repo, "config", "remote.origin.url", repo);
+  git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+  const resolve = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
+    "<default>",
+    "trunk",
+  );
+  const isolate = skillSnippet("plan-manager", "objects/info/alternates");
+  return `${resolve}\n[ $? = 0 ] || exit 3\n${isolate}\n[ $? = 0 ] || exit 3\n`;
 }
 
 // Runs the plan-manager base-instructions block in `repo` for round 1. The block makes a new folder with
@@ -549,8 +583,7 @@ function buildPatches(
   return { result, focus: read("<lens>"), delta: read("delta") };
 }
 
-// Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base as the default branch and the
-// repository itself as `origin`, and returns the full patch.
+// Runs the first three blocks of phase 6 in `repo`, with the branch `trunk` at the base, and returns the full patch.
 function buildFullPatch(
   { repo, base, env }: Repo,
   extraEnv: Env = {},
@@ -559,18 +592,8 @@ function buildFullPatch(
   readonly patch: string;
 } {
   git(repo, "branch", "-f", "trunk", base);
-  git(repo, "config", "remote.origin.url", repo);
-  git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
-  const resolve = skillSnippet("plan-manager", "git fetch origin <default>").replaceAll(
-    "<default>",
-    "trunk",
-  );
-  const isolate = skillSnippet("plan-manager", "objects/info/alternates");
   const full = skillSnippet("plan-manager", "review_diff=");
-  const result = sh(repo, `${resolve}\n${isolate}\n[ $? = 0 ] || exit 3\n${full}`, {
-    ...env,
-    ...extraEnv,
-  });
+  const result = sh(repo, `${roundSetup(repo)}${full}`, { ...env, ...extraEnv });
   const file = join(repo, ".git", "docks-review", "code-review-<n>-round-<k>.diff");
   return { result, patch: existsSync(file) ? readFileSync(file, "utf8") : "" };
 }
@@ -711,6 +734,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(first.result.status, first.result.stderr).toBe(0);
       const manifest = readFileSync(join(first.folder, "MANIFEST"), "utf8");
       expect(manifest).toMatch(/^copied AGENTS\.md$/m);
+      expect(manifest, "quote-path quotes a folder with a line break").toContain(
+        'absent "src/x\\ny/AGENTS.md"\n',
+      );
       expect(manifest, "no working-tree folder enters the manifest").not.toMatch(
         /^(?:copied|absent) (?:dirty|untracked)\//m,
       );
@@ -812,7 +838,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       expect(readFileSync(join(second.folder, "AGENTS.md"), "utf8")).toBe(
         "# Root rules at the base\n",
       );
-      const patches = buildPatches(fixture, "src/lib/b.mjs src/a.mjs sub/mod", callerEnv);
+      // The focus paths hold the name `:(exclude)src/a.mjs`; git reads it as a literal path, not as pathspec magic.
+      const patches = buildPatches(
+        fixture,
+        "':(exclude)src/a.mjs' src/lib/b.mjs src/a.mjs sub/mod",
+        callerEnv,
+      );
       expect(patches.result.status, patches.result.stderr).toBe(0);
       const full = buildFullPatch(fixture, callerEnv);
       expect(full.result.status, full.result.stderr).toBe(0);
@@ -820,6 +851,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         expect(patch).toContain("+export const b = 1;\n");
         expect(patch).toContain("-export const a = 1;\n+export const a = 3;\n");
         expect(patch).toContain(`+Subproject commit ${"2".repeat(40)}\n`);
+        expect(patch).toContain("diff --git a/:(exclude)src/a.mjs b/:(exclude)src/a.mjs\n");
       }
       for (const patch of [patches.delta, full.patch])
         expect(patch).toMatch(
@@ -841,7 +873,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         "100644 file src/lib/b.mjs",
         "120000 link CLAUDE.md",
         "100755 file src/run.sh",
-        '100644 file "src/lib/x\\ny.mjs"',
+        '100644 file "src/x\\ny/z.mjs"',
         "160000 gitlink sub/mod",
       ])
         expect(lines, line).toContain(line);
@@ -989,9 +1021,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         /source-snapshot: git cat-file cannot read the blob/,
       );
       expect(existsSync(join(missingBlob.folder, "MANIFEST"))).toBe(false);
-      // Each partial-clone indicator alone gives the refusal: a promisor remote, then extensions.partialClone.
+      // Each partial-clone indicator alone gives the refusal: a promisor remote, a partial clone filter, then
+      // extensions.partialClone.
       for (const [name, key, value] of [
         ["promisor", "remote.origin.promisor", "true"],
+        ["filter", "remote.origin.partialCloneFilter", "blob:none"],
         ["extension", "extensions.partialClone", "origin"],
       ] as const) {
         git(repo, "config", key, value);
@@ -1004,6 +1038,35 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         git(repo, "config", "--unset", key);
       }
       expect(existsSync(marker), "no call contacts the remote").toBe(false);
+      // A graft of the checkout makes the head a child of the default-branch tip, which the branch never merged. The
+      // checkout then reports the tip as an ancestor, but the isolated repository reads no graft and refuses.
+      const graft = join(root, "graft");
+      mkdirSync(graft);
+      git(graft, "init", "-q", "-b", "main");
+      put(graft, "a.txt", "base\n");
+      git(graft, "add", "-A");
+      git(graft, "commit", "-q", "-m", "base");
+      put(graft, "a.txt", "trunk\n");
+      git(graft, "commit", "-q", "-am", "trunk");
+      const graftTip = git(graft, "rev-parse", "HEAD").trim();
+      git(graft, "branch", "trunk");
+      git(graft, "checkout", "-q", "-b", "feature", "HEAD~1");
+      put(graft, "b.txt", "feature\n");
+      git(graft, "add", "-A");
+      git(graft, "commit", "-q", "-m", "feature");
+      const graftHead = git(graft, "rev-parse", "HEAD").trim();
+      writeFileSync(join(graft, ".git", "info", "grafts"), `${graftHead} ${graftTip}\n`);
+      const grafted = sh(
+        graft,
+        `GIT_NO_REPLACE_OBJECTS=1 git merge-base --is-ancestor ${graftTip} HEAD`,
+        env,
+      );
+      context.skip(grafted.status !== 0, "this git reads no info/grafts file");
+      const graftRound = sh(graft, roundSetup(graft), env);
+      expect(graftRound.status, "the isolated repository refuses the grafted head").toBe(3);
+      expect(graftRound.stderr).toContain(
+        "code review: the reviewed head does not hold the base tip; update the branch from the default branch\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1035,18 +1098,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
       });
       expect([0, 1], `status ${read.status}`).not.toContain(read.status);
       expect(read.stdout).toBe("");
-      const scratch = join(fixture.root, "old-git-scratch");
-      mkdirSync(scratch);
+      // The first block of phase 6 checks the git version before any other git command: it makes no review folder
+      // and fetches nothing.
+      const firstBlock = roundSetup(fixture.repo);
       for (const [name, answer, reported] of [
         ["unversioned", "exit 1", "no version"],
         ["old", "echo 'git version 2.44.0'; exit 0", "git version 2.44.0"],
       ] as const) {
         const shim = { ...fixture.env, ...gitShimEnv(fixture.root, name, answer, fixture.env) };
-        const block = sh(fixture.repo, isolatedPrelude(scratch, fixture.base), shim);
+        const block = sh(fixture.repo, firstBlock, shim);
         expect(block.status, `${name}: the block refuses`).toBe(3);
-        expect(block.stderr).toContain(
+        expect(block.stderr).toBe(
           `code review: the isolated review repository needs git 2.45 or later; this git reports ${reported}\n`,
         );
+        expect(existsSync(join(fixture.repo, ".git", "docks-review"))).toBe(false);
+        expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
         const folder = join(fixture.root, `${name}-snapshot`);
         const helper = sh(fixture.repo, `docks-kit plan source-snapshot HEAD '${folder}'`, shim);
         expect(helper.status, `${name}: the helper refuses`).toBe(2);
@@ -1056,6 +1122,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("base instructions", () => {
         expect(existsSync(folder)).toBe(false);
       }
       context.skip(!REVIEW_GIT, REVIEW_GIT_SKIP);
+      // A docks-kit without the review helpers stops the first block before the fetch.
+      const noHelpers = sh(fixture.repo, firstBlock, { ...fixture.env, ...missing });
+      expect(noHelpers.status, "the block refuses a docks-kit without the helpers").toBe(3);
+      expect(noHelpers.stderr).toContain(
+        "code review: this docks-kit has no plan source-snapshot or quote-path; install docks-kit 0.33.9 or later\n",
+      );
+      expect(existsSync(join(fixture.repo, ".git", "FETCH_HEAD"))).toBe(false);
+      // A failed fetch stops the first block, also when an earlier fetch left a base tip that still resolves.
+      git(fixture.repo, "branch", "-f", "trunk", fixture.base);
+      const fetched = sh(fixture.repo, firstBlock, fixture.env);
+      expect(fetched.status, fetched.stderr).toBe(0);
+      git(fixture.repo, "config", "remote.origin.url", join(fixture.root, "missing-remote"));
+      const unfetched = sh(fixture.repo, firstBlock, fixture.env);
+      expect(unfetched.status, "the block refuses a failed fetch").toBe(3);
+      expect(unfetched.stderr).toContain(
+        "code review: the fetch or a read of the checkout failed\n",
+      );
       const { result, folder } = buildFolder(fixture, missing);
       expect(result.status, "the block fails").not.toBe(0);
       expect(result.stderr).toMatch(/base instructions: a read failed/);

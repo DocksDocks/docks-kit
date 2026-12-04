@@ -441,17 +441,20 @@ from `git diff <previous reviewed head> <head>`. These reads fail closed: git
 builds every patch, path list, base-instructions copy, and source snapshot in
 an isolated review repository, a new bare repository that reads the objects of
 the checkout through `objects/info/alternates`, with an empty environment that
-turns off system, user, and repository settings, attribute files, replacement
-objects, and lazy fetches, as the `plan-manager` skill (phase 6) says. The
-fetch, the commit resolution, and the ancestry check run in the checkout,
-because they need its refs and remote; after the commit IDs are resolved, each
-git command and `docks-kit plan` helper that builds a review artifact runs in
-the isolated repository from a private empty folder, so no `.env` file of the checkout
-reaches it. So no
+turns off system, user, and repository settings, attribute files, grafts,
+replacement objects, pathspec magic, and lazy fetches, as the `plan-manager`
+skill (phase 6) says. The git version check runs first. Only the fetch and the
+resolution of the head and the base tip to object IDs run in the checkout,
+because they need its refs and remote; the merge base, the ancestry check,
+and each git command and `docks-kit plan` helper that builds a review artifact
+run in the isolated repository from a private empty folder, so no graft or
+`.env` file of the checkout reaches them. So no
 local git setting, attribute file, or working-tree file can change a round
 input; only the committed `.gitattributes` files of the reviewed head apply,
-because they are part of the reviewed head. A git older than 2.45 or a missing
-object stops the round before the reviewer gets its inputs. The source folder
+because they are part of the reviewed head. A git older than 2.45, a
+docks-kit without `plan source-snapshot` and `plan quote-path`, a failed fetch
+or read, or a missing object stops the round before the reviewer gets its
+inputs. The source folder
 holds the committed blobs of the reviewed head, read from its raw git objects
 as that skill says, with each symbolic link as a file of its target text, and
 the reviewer reads source files only there. Name one mode in each dispatch:
@@ -626,7 +629,10 @@ pass response:
 
 Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-needs docks-kit 0.33.0 or later. `<n>` is an issue number, optionally
+needs docks-kit 0.33.0 or later, and code review needs docks-kit 0.33.9 or
+later, the first release with `source-snapshot` and `quote-path`; phase 6 of
+the `plan-manager` skill stops before it builds inputs when the docks-kit on
+`PATH` lacks either command. `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "8699d7be9b27cb35250be698753d8a52d5f04640a3282d41f0475f72fbdbab6d"
+  content_hash: "148cf9eceedf431b9c36d5b5d71600f290db1284884b2891dabf63324285d1b3"
 ---
 
 # Yolo
@@ -75,7 +75,7 @@ practice.
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
 | Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | Code review is done as the contract's Code pass says: `show <n>` reads `code=pass`, the trusted pass response of that round holds the `Landing:` line for the current reviewed head, and the trusted round comment holds the `Reviewed head:` line with that head and a base tip. On adoption or recovery, a raw `code=pass` without both records continues Review loops as the contract's Code pass says, with a fresh round on the current head |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says: `show <n>` reads `code=pass`, the trusted pass response of that round holds the `Landing:` line for the current reviewed head, and the trusted round comment holds the `Reviewed head:` line with that head and a base tip. On adoption or recovery, when the trusted round comment of the passing round holds the `Reviewed head:` line with the current head and a base tip but the pass response has no `Landing:` line, resume that round: apply the contract's Code pass, which posts the `Landing:` line. When that `Reviewed head:` line is missing or names another head, `code=pass` continues Review loops as the contract's Code pass says, with a fresh round on the current head |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
