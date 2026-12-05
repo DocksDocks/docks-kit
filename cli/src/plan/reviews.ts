@@ -313,7 +313,7 @@ const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
 
 const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
-const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
+export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 // An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
 const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 

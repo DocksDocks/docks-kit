@@ -35,6 +35,7 @@ import {
   filingReceipts,
   FOLLOW_UP_FIELD,
   inlineFollowUp,
+  isBlank,
   LANDING_FIELD,
   lineBreakCharacter,
   PLAN_PASS_FIELD,
@@ -280,12 +281,19 @@ function gateClosures(
 ): { readonly closures: Array<string>; readonly launcher: string } {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
   const goal = exported.sections.get("Goal") ?? "";
-  checkBreaks(goal, "the Goal of the reviewed export");
   const closures = [...closingReferences(goalText(goal), nameWithOwner)].filter(
     (identity) => identity !== self,
   );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
+  // One Acceptance table, so that each row count covers every row.
+  const lines = (exported.sections.get("Acceptance") ?? "").split("\n");
+  const tableRow = (line: string | undefined): boolean =>
+    line !== undefined && /^[ \t]*\|/.test(line);
+  const tables = lines.filter(
+    (line, index) => tableRow(line) && !tableRow(lines[index - 1]),
+  ).length;
+  if (tables !== 1) refused(`the reviewed export has ${tables} Acceptance tables`);
   for (const row of exported.acceptance)
     if (
       gateLauncher(row, number) === undefined &&
@@ -295,6 +303,19 @@ function gateClosures(
   const launchers = exported.acceptance.flatMap((row) => gateLauncher(row, number) ?? []);
   if (launchers.length !== 1) refused(`the reviewed export has ${launchers.length} gate rows`);
   return { closures, launcher: launchers[0] };
+}
+
+/**
+ * The reviewed export holds no Goal or Research line that starts an HTML block (`<` after at most three spaces),
+ * whose end the line reader and GitHub can see in different places (contract, Disposition gate).
+ */
+function checkHtmlBlocks(exported: ParsedPlan): void {
+  for (const name of ["Goal", "Research"]) {
+    const lines = (exported.sections.get(name) ?? "").split("\n");
+    const index = lines.findIndex((line) => /^ {0,3}</.test(line));
+    if (index >= 0)
+      refused(`the reviewed export holds an HTML block in ${name}: line ${index + 1}`);
+  }
 }
 
 /** The one record comment of a deciding round, or a refusal with `missing`. */
@@ -474,7 +495,6 @@ function subsection(research: string, heading: string): Array<string> {
   const first = starts[0] + 1;
   const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
   const lines = raw.slice(first, end < 0 ? undefined : end);
-  checkBreaks(lines.join("\n"), `${heading} of the reviewed export`);
   lines.forEach((line, index) => {
     if (holdsFence(line) || (line.trim() !== "" && scan[first + index].trim() === ""))
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
@@ -490,7 +510,7 @@ function findingInventory(
 ): Array<string> {
   const ids: Array<string> = [];
   subsection(research, "### Finding inventory").forEach((line, index) => {
-    if (line.trim() === "" || (ids.length === 0 && !LIST_ITEM.test(line))) return;
+    if (isBlank(line) || (ids.length === 0 && !LIST_ITEM.test(line))) return;
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
@@ -527,7 +547,7 @@ function dispositionList(
 ): Array<Disposition> {
   const entries: Array<Disposition> = [];
   subsection(research, "### Dispositions").forEach((line, index) => {
-    if (line.trim() === "") return;
+    if (isBlank(line)) return;
     const match = DISPOSITION.exec(line);
     if (match === null)
       return refused(`Dispositions line ${index + 1} is not a disposition: ${line}`);
@@ -685,14 +705,22 @@ const pathList = (paths: ReadonlyArray<string>): string =>
   `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
 
 /**
- * The reviewed head is HEAD, and the checkout has no change, an untracked file and a change inside a submodule that
- * its configuration ignores included. A path that an index marks assume-unchanged or skip-worktree refuses, because
- * `git status` does not compare it with the reviewed tree: the index of the checkout, its gitlink entries included,
- * and the index of each populated submodule, found from the gitlinks whatever its active setting, nested ones too.
+ * The reviewed head is HEAD, its index holds no gitlink (the gate supports no submodule; contract, Disposition gate),
+ * and the checkout has no change, an untracked file included. A path that the index marks assume-unchanged or
+ * skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
+  // The tree of the reviewed head holds no gitlink; a gitlink added after it is a change that `git status` shows.
+  const gitlinks = (yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head]))
+    .split("\0")
+    .filter((entry) => entry.startsWith("160000 "))
+    .map((entry) => escapeControls(entry.slice(entry.indexOf("\t") + 1)));
+  if (gitlinks.length > 0)
+    return yield* refusal(
+      `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
+    );
   const status = yield* runGit(STATUS_ARGS);
   const fields = status.split("\0").filter((entry) => entry !== "");
   const paths: Array<string> = [];
@@ -702,23 +730,11 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // Each repository: `dir` for `git -C`, relative to the working folder, and `shown`, its path from the checkout root.
-  const root = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
-  const repositories = [{ dir: root === "" ? "." : root, shown: "" }];
-  const flagged: Array<string> = [];
-  for (let next = repositories.shift(); next !== undefined; next = repositories.shift()) {
-    const { dir, shown } = next;
-    // `ls-files -v` tags an assume-unchanged entry with a lowercase letter and a skip-worktree entry with `S`. A
-    // populated index that git cannot read fails the call, which refuses.
-    for (const entry of (yield* runGit(["-C", dir, "ls-files", "-v", "-z"])).split("\0"))
-      if (/^(?:[a-z]|S) /.test(entry)) flagged.push(`${shown}${entry.slice(2)}`);
-    for (const entry of (yield* runGit(["-C", dir, "ls-files", "-s", "-z"])).split("\0")) {
-      if (!entry.startsWith("160000 ")) continue;
-      const link = entry.slice(entry.indexOf("\t") + 1);
-      const populated = yield* Effect.sync(() => fs.existsSync(`${dir}/${link}/.git`));
-      if (populated) repositories.push({ dir: `${dir}/${link}`, shown: `${shown}${link}/` });
-    }
-  }
+  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`.
+  const flagged = (yield* runGit(["ls-files", "-v", "-z"]))
+    .split("\0")
+    .filter((entry) => /^(?:[a-z]|S) /.test(entry))
+    .map((entry) => entry.slice(2));
   if (flagged.length > 0)
     return yield* refusal(
       `the index marks ${pathList(flagged)} assume-unchanged or skip-worktree; clear the flag first`,
@@ -741,10 +757,12 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     .digest("hex");
   if (exportBlob !== gate.blob)
     return yield* refusal(`${gate.exportFile} has blob ${exportBlob}, not ${gate.blob}`);
-  // The export as written: its commands and reviewed work are the bytes that the blob ID names.
-  const exported = yield* attempt(() =>
-    rawPlan(exportBytes.toString("utf8"), "the reviewed export"),
-  );
+  // The export as written: its commands and reviewed work are the bytes that the blob ID names. It holds no line break
+  // that the line reader and GitHub can read in different places, anywhere in its bytes, before any parsing.
+  const exportText = exportBytes.toString("utf8");
+  yield* attempt(() => checkBreaks(exportText, "the reviewed export"));
+  const exported = yield* attempt(() => rawPlan(exportText, "the reviewed export"));
+  yield* attempt(() => checkHtmlBlocks(exported));
   // b. The plan and its repository, read without the plan normalization: the live body is parsed as the export is.
   // An issue read that fails refuses as each check of the helper does.
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(

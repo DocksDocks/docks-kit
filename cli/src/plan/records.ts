@@ -227,7 +227,11 @@ export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
 function sectionMap(body: string, strictInfo = false): Map<string, string> {
-  const headings = [...blankFencedRegions(body, strictInfo).matchAll(/^ {0,3}##[ \t]+([^\n]+)$/gm)];
+  // The raw reader (`strictInfo`) ends lines only at LF, so U+2028 and U+2029 end no heading line.
+  const headingLine = strictInfo
+    ? /(?<=^|\n) {0,3}##[ \t]+([^\n]+)(?=\n|$)/g
+    : /^ {0,3}##[ \t]+([^\n]+)$/gm;
+  const headings = [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
   const sections = new Map<string, string>();
   headings.forEach((heading, index) => {
     const title = heading[1].trim();

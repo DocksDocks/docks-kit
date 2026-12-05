@@ -1274,10 +1274,13 @@ the plan. In the Goal of a gated plan, each line that holds a run of three or
 more backticks or tildes opens a fence at column 0 or closes the open fence at
 column 0 with only spaces and tabs after the run; the helper refuses any other
 such line (after `>` or a list marker, indented, inside a line, or in an
-unclosed fence) and any fence line in the two Research lists. It also refuses
-U+2028, U+2029, U+0085, and a carriage return that no line feed follows in the
-Goal, in the two Research lists, and in the deciding round comment, the pass
-response, the receipt, and the record. A gated plan proves each requirement of those issues before the
+unclosed fence) and any fence line in the two Research lists. Before it reads
+any section, it refuses an export that holds U+2028, U+2029, U+0085, or a
+carriage return that no line feed follows anywhere in its bytes, and it finds
+sections at LF or CRLF only; it refuses a Goal or Research line that starts
+with `<` after at most three spaces (an HTML block) and an Acceptance section
+with more than one table. It also refuses those line breaks in the deciding
+round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
 one unindented `- ` item per requirement that starts with its ID in
 backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no other list item; each
@@ -1368,8 +1371,9 @@ skip it. Right after the code pass lands, on the reviewed head and before
 the landing push, run the gate row with `--list` in place of
 `--results "$D/dispositions-<n>-results.txt"`.
 The helper runs no row: it checks the records, the head, and a clean
-checkout (with the index flags of the checkout and of each populated
-submodule), then prints the closure set, each mapped row with its command, and
+checkout (with the index flags of the checkout; the gate supports no
+submodule, so a checkout whose index at the reviewed head holds a gitlink
+refuses), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`

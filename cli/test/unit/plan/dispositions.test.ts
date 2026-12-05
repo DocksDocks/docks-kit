@@ -141,8 +141,11 @@ const planPassLine = (round = 1): string => `Plan pass: item 1, round ${round}`;
 const planResponse = (round = 1): string =>
   `#### Manager response to round ${round}\n\n${planPassLine(round)}`;
 // A code review round comment with the `Reviewed head:` footer of the contract's Code-review rounds.
-const codeReview = (head: string, round = 1): string =>
-  `### Code review round ${round}\n\nCode-review: pass\n\nNone.\n\nReviewed head: ${head} base tip ${head}`;
+const codeReview = (head: string, round = 1, findings = "None."): string =>
+  `### Code review round ${round}\n\nCode-review: pass\n\n${findings}\n\nReviewed head: ${head} base tip ${head}`;
+// The one open LOW finding of a code pass that files a follow-up issue (contract, Code pass item 4).
+const LOW_FINDING =
+  "- [LOW] Maintainability - src/parser.mjs:1 - The parser could name its constant.";
 const landingLine = (head: string, item = 1): string =>
   `Landing: Code pass item ${item}, reviewed head ${head}`;
 const codeResponse = (head: string, item = 1): string =>
@@ -203,7 +206,7 @@ const filingThread = (
   "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nThe open finding stays LOW.",
   (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 1)}`,
   `Plan pass: item 3, round 3\n${FOLLOW_UP}`,
-  codeReview(R, 3),
+  codeReview(R, 3, LOW_FINDING),
   `#### Manager response to round 3\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
   (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 5)}`,
   `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
@@ -216,7 +219,12 @@ const codeRound3 = (
   { S, R }: Values,
   response: string,
   record = `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
-): Array<Entry> => [...passedThread({ S, R }).slice(0, 3), codeReview(R, 3), response, record];
+): Array<Entry> => [
+  ...passedThread({ S, R }).slice(0, 3),
+  codeReview(R, 3, LOW_FINDING),
+  response,
+  record,
+];
 
 interface GateOptions {
   /** A plan created before, such as a child plan; the default creates the plan. */
@@ -673,38 +681,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       context.git("clean", "--quiet", "-f");
       writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
       refused(list(g), "the checkout has changes: stray\\x1b[31m.txt");
-      // A change inside a submodule whose configuration ignores it still counts.
+      // A checkout whose index holds a gitlink refuses, because the gate supports no submodule; the path prints
+      // escaped.
       const nested = planCliContext();
-      const origin = join(nested.scratch, ".git", "sub-origin");
-      mkdirSync(origin);
-      nested.git("-C", origin, "init", "--quiet");
-      writeFileSync(join(origin, "f.txt"), "one\n");
-      nested.git("-C", origin, "add", "f.txt");
-      nested.git("-C", origin, "commit", "--quiet", "-m", "sub");
-      nested.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin, "sub");
-      nested.git("commit", "--quiet", "-m", "add the submodule");
-      nested.git("config", "submodule.sub.ignore", "dirty");
+      const parent = nested.git("rev-parse", "HEAD");
+      nested.git("update-index", "--add", "--cacheinfo", `160000,${parent},sub\x1b[31m`);
+      nested.git("commit", "--quiet", "-m", "add a gitlink");
       const withSubmodule = gate(nested);
-      writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
-      expect(nested.git("status", "--porcelain=v1"), "the configuration hides the change").toBe("");
-      refused(list(withSubmodule), "the checkout has changes: sub");
-      // A flag in the index of a populated submodule refuses, also when the submodule is inactive.
-      const sub = join(nested.scratch, "sub");
-      writeFileSync(join(sub, "f.txt"), "one\n");
-      nested.git("config", "submodule.sub.active", "false");
-      nested.git("-C", sub, "update-index", "--assume-unchanged", "f.txt");
-      writeFileSync(join(sub, "f.txt"), "two\n");
       refused(
         list(withSubmodule),
-        "the index marks sub/f.txt assume-unchanged or skip-worktree; clear the flag first",
-      );
-      // A flag on the gitlink of the submodule refuses too.
-      nested.git("-C", sub, "update-index", "--no-assume-unchanged", "f.txt");
-      writeFileSync(join(sub, "f.txt"), "one\n");
-      nested.git("update-index", "--assume-unchanged", "sub");
-      refused(
-        list(withSubmodule),
-        "the index marks sub assume-unchanged or skip-worktree; clear the flag first",
+        "the checkout holds the submodule sub\\x1b[31m; the disposition gate supports no submodule",
       );
       // A path that the index marks assume-unchanged refuses, because git status does not check it.
       const flagged = planCliContext();
@@ -883,8 +869,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const context = planCliContext();
       const unsupported = (line: number): string =>
         `the reviewed export holds an unsupported fence in Goal: line ${line}`;
-      const separator =
-        "the Goal of the reviewed export holds a line break other than LF or CRLF: line 3";
+      const separator = "the reviewed export holds a line break other than LF or CRLF: line 7";
       for (const [example, reason] of [
         ["> ```text\n> Closes #42\n> ```", unsupported(3)],
         ["- ```text\n  Closes #42\n  ```", unsupported(3)],
@@ -892,10 +877,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         // An unclosed fence hides the later headings, so the Goal runs on to the inline span of the inventory.
         ["```text\nCloses #42", unsupported(14)],
         ["Use ```a``` here.", unsupported(3)],
-        ["```text\nCloses #42\n``` x", unsupported(5)],
+        ["```text\nCloses #42\n``` x\n```", unsupported(5)],
         ["> ```text\u2028x\n> Closes #42", separator],
         ["Done.\rCloses #42", separator],
         ["Done.\u0085Closes #42", separator],
+        // A separator at the end of the Goal, which the section reader trims, refuses too.
+        ["Done.\u2028", separator],
+        [
+          "<pre>\n```\n</pre>\n\nCloses #42\n\n<pre>\n```\n</pre>",
+          "the reviewed export holds an HTML block in Goal: line 3",
+        ],
       ]) {
         const fenced = gate(context, {
           text: (number) => planText(number, { goal: `${GOAL}\n\n${example}` }),
@@ -1068,6 +1059,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         });
         refused(list(marker), `Dispositions line 5 is not a disposition: ${line}`);
       }
+      // A line of a no-break space between the items is text, not a blank line.
+      const space = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            research: RESEARCH.replace("- `#41-3` rejected: D2", "\u00a0\n- `#41-3` rejected: D2"),
+          }),
+      });
+      refused(list(space), "Dispositions line 4 is not a disposition: \u00a0");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1108,17 +1107,32 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(quoted), "the reviewed export holds a fence in ### Finding inventory: line 8");
-      // A line break other than LF or CRLF in a Research list refuses.
-      const separator = gate(planCliContext(), {
+      // A no-break space line after the first item is text, not a blank line.
+      const space = gate(planCliContext(), {
         text: (number) =>
           planText(number, {
-            research: RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"),
+            research: RESEARCH.replace("- `#41-2`", "\u00a0\n- `#41-2`"),
           }),
       });
-      refused(
-        list(separator),
-        "### Finding inventory of the reviewed export holds a line break other than LF or CRLF: line 6",
-      );
+      refused(list(space), "inventory line 5 is not a finding item: \u00a0");
+      // An HTML block in Research refuses before any list is read.
+      const html = gate(planCliContext(), {
+        text: (number) => planText(number, { research: `<pre>\n${RESEARCH}\n</pre>` }),
+      });
+      refused(list(html), "the reviewed export holds an HTML block in Research: line 1");
+      // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
+      for (const [research, line] of [
+        [RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"), 19],
+        [`${RESEARCH}\u2029`, 26],
+      ] as const) {
+        const separator = gate(planCliContext(), {
+          text: (number) => planText(number, { research }),
+        });
+        refused(
+          list(separator),
+          `the reviewed export holds a line break other than LF or CRLF: line ${line}`,
+        );
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1133,6 +1147,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_a appears 2 times in Acceptance");
+      // A second Acceptance table refuses, so no row count covers only part of the rows.
+      const tables = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [
+              ...ROWS,
+              gateRow(number),
+              "",
+              "| ID | Command | Expected |",
+              "|---|---|---|",
+              "| pass_a | `false` | Exit 1 |",
+            ],
+          }),
+      });
+      refused(list(tables), "the reviewed export has 2 Acceptance tables");
       // A command with a control character refuses, so the list never shows a changed command.
       const control = gate(planCliContext(), {
         text: (number) =>
