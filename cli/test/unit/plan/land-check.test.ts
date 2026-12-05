@@ -1803,7 +1803,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     land.history = [
       historyComment(9101, "#### Manager response to round 3\n\nPlan pass: item 1, round 2"),
     ];
-    return "the decision field of response 9101 names another round than 3";
+    return "the decision field of the response in comment 9101 names another round than 3";
   });
 
   // The attached heading directly follows the last line of the next plan review.
@@ -1821,4 +1821,54 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     historyComment(9102, "### Code review round 2\n\nCode-review: pass\n\nNone."),
     historyComment(9103, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
   ]);
+
+  // `parseReviewComment` reads an emphasized title as a review, so its round counts: both phases have round 3.
+  stopCase("stops at gate 6 on an emphasized code round", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(9102, "**Code review round 3**\n\nCode-review: pass\n\nNone."),
+      historyComment(9103, "#### Manager response to round 3\n\nAccepted."),
+    ];
+    return "the response 9103 to round 3 names no phase, and both phases have a round 3";
+  });
+
+  stopCase("stops at gate 6 on an unreadable review round", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(9101, "### Code review round 3.5\n\nCode-review: pass\n\nNone."),
+    ];
+    return "review comment 9101 names no round that the check can read";
+  });
+
+  // `Plan pass:` right after prose is no evidence line, so it is no field.
+  stopCase("stops at gate 6 on a decision line after prose", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(
+        9101,
+        "#### Manager response to round 3\n\nAccepted.\nPlan pass: item 3, round 3",
+      ),
+    ];
+    return "the response in comment 9101 holds a decision line that is no field: line 4";
+  });
+
+  stopCase("stops at gate 6 on an attached stale round", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(
+        9102,
+        "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n#### Manager response to round 3\n\nPlan pass: item 1, round 2",
+      ),
+    ];
+    return "the decision field of the response in comment 9102 names another round than 3";
+  });
+
+  // Neither round 3 has findings, and the unbound response follows a bound one: indexing still refuses it.
+  stopCase("stops at gate 6 on a second unbound response", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(9101, "### Plan review round 3\n\nPlan-review: pass\n\nNone."),
+      historyComment(9102, "### Code review round 3\n\nCode-review: pass\n\nNone."),
+      historyComment(9103, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
+      historyComment(9104, "#### Manager response to round 3\n\nAccepted."),
+    ];
+    return "the response 9104 to round 3 names no phase, and both phases have a round 3";
+  });
 });

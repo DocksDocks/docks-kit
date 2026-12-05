@@ -1,6 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { PlanProcess } from "../../../src/plan/services";
 
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import {
@@ -286,6 +289,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toBe(NO_RECORD);
       expect(context.loadState().calls).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The live process service with a short deadline: a child that ignores SIGTERM still ends at the deadline (SIGKILL),
+  // so the read returns a timeout instead of waiting for the child.
+  it(
+    "ends a timed child that ignores SIGTERM",
+    async () => {
+      const started = Date.now();
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          yield* processes.setDeadline(300);
+          return yield* processes.run("sh", ["-c", "trap '' TERM; exec sleep 30"], {
+            env: { PATH: process.env["PATH"] },
+          });
+        }).pipe(Effect.provide(PlanProcess.layer)),
+      );
+      expect(result.error?.code).toBe("ETIMEDOUT");
+      expect(Date.now() - started).toBeLessThan(10_000);
     },
     SPAWN_TIMEOUT_MS,
   );

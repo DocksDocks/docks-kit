@@ -388,17 +388,46 @@ export function responseSections(
   }));
 }
 
+// A line that looks like a decision field: after quote or list markers, `Plan pass:` or `Landing:` in any case.
+const DECISION_LIKE = /^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+)?(?:plan pass|landing):/i;
+
+/** The decision fields of a response, or the 1-based line of a decision-like line that is no field. */
+export interface DecisionFields {
+  /** The `Plan pass: item <i>, round <k>` fields, each with its item and round. */
+  readonly plan: ReadonlyArray<{ readonly item: string; readonly round: string }>;
+  /** The items of the `Landing: Code pass item <i>, reviewed head <R>` fields. */
+  readonly code: ReadonlyArray<string>;
+  readonly stray: number | undefined;
+}
+
 /**
- * The phases of the decision fields of `text`, from every line that starts with `Plan pass:` (plan) or `Landing:`
- * (code), fenced or not, with lines split at CRLF, LF, or a bare CR.
+ * The one parse of the decision fields of a response `text`, for its phase and for the filing check: each line that
+ * looks like a decision field must be an evidence line (`evidenceLines`) in the exact form of `PLAN_PASS_FIELD` or
+ * `LANDING_FIELD`; the first that is not is `stray`. Lines split at CRLF, LF, or a bare CR.
  */
-export function decisionPhases(text: string): Set<ReviewKind> {
-  const phases = new Set<ReviewKind>();
-  for (const line of textLines(text)) {
-    if (line.startsWith("Plan pass:")) phases.add("plan");
-    if (line.startsWith("Landing:")) phases.add("code");
+export function decisionFields(text: string): DecisionFields {
+  const evidence = new Map(evidenceLines(text).map((entry) => [entry.index, entry.line]));
+  const plan: Array<{ readonly item: string; readonly round: string }> = [];
+  const code: Array<string> = [];
+  for (const [index, line] of textLines(text).entries()) {
+    if (!DECISION_LIKE.test(line)) continue;
+    const field = evidence.get(index) ?? "";
+    const pass = PLAN_PASS_FIELD.exec(field);
+    const landing = LANDING_FIELD.exec(field);
+    if (pass) plan.push({ item: pass[1], round: pass[2] });
+    else if (landing) code.push(landing[1]);
+    else return { plan, code, stray: index + 1 };
   }
-  return phases;
+  return { plan, code, stray: undefined };
+}
+
+// The round of a review heading: the grammar of `parseReviewComment` (optional `#` markers, emphasis and code marks
+// dropped, any case), then `round <k>` and a comma or the line end, as `decidingRecord` reads it.
+const REVIEW_ROUND = /^(?:#+\s*)?(?:plan|code) review round ([1-9][0-9]*)(?:,|[ \t]*$)/i;
+
+/** The round of the review comment `body`, read on its first line as `parseReviewComment` reads it, or undefined. */
+export function reviewRound(body: string): string | undefined {
+  return REVIEW_ROUND.exec(reviewText(body.trim().split(/\r\n|\r|\n/)[0] ?? ""))?.[1];
 }
 
 /**

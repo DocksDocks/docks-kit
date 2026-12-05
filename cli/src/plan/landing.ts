@@ -30,15 +30,13 @@ import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
 import {
-  decisionLines,
-  decisionPhases,
+  decisionFields,
   exampleMarkup,
-  LANDING_FIELD,
   parseReviewComment,
-  PLAN_PASS_FIELD,
   ratedPlanFinding,
   receiptCandidates,
   responseSections,
+  reviewRound,
   type ReviewKind,
 } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
@@ -1011,7 +1009,10 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       `comment ${edited.fullDatabaseId} was edited (its lastEditedAt is not null)`,
     );
   // An owner change at or after the first review round comment, of any author, can hide an earlier owner's filing.
-  const firstRound = comments.find((comment) => ROUND_HEADING.test(comment.body));
+  // A review that `parseReviewComment` recognizes, or a review round heading on any line, marks that comment.
+  const firstRound = comments.find(
+    (comment) => parseReviewComment(comment.body) !== undefined || ROUND_HEADING.test(comment.body),
+  );
   if (firstRound !== undefined) {
     const changed = nodes.find(
       (node) =>
@@ -1027,17 +1028,22 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   const trusted = comments.filter((comment) => comment.author?.login === owner);
   const reviews = trusted.map((comment) => parseReviewComment(comment.body));
   const lines = (body: string): Array<string> => body.split(/\r\n|\r|\n/);
-  // The round of each review comment, from its first non-blank line, and the rounds of each phase.
-  const reviewRounds = trusted.map((comment, index) =>
-    reviews[index] === undefined
-      ? undefined
-      : ROUND_HEADING.exec(lines(comment.body).find((line) => line.trim()) ?? "")?.[2],
-  );
+  // The round of each review comment, read with the heading grammar of `parseReviewComment`; a review whose round
+  // cannot be read leaves the rounds of its phase unknown.
+  const reviewRounds: Array<string | undefined> = [];
   const roundsOf: Record<ReviewKind, Set<string>> = { plan: new Set(), code: new Set() };
-  reviews.forEach((review, index) => {
-    const round = reviewRounds[index];
-    if (review !== undefined && round !== undefined) roundsOf[review.kind].add(round);
-  });
+  for (const [index, comment] of trusted.entries()) {
+    const review = reviews[index];
+    if (review === undefined) continue;
+    const round = reviewRound(comment.body);
+    if (round === undefined)
+      return yield* stop(
+        `review comment ${comment.fullDatabaseId} names no round that the check can read`,
+        MANUAL,
+      );
+    reviewRounds[index] = round;
+    roundsOf[review.kind].add(round);
+  }
   // One backward pass: the end of the window of each trusted comment (the next trusted review comment) and the next
   // review comment of each phase after it.
   const windowEnd: Array<number> = [];
@@ -1065,29 +1071,78 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
           MANUAL,
         );
   };
-  // The round of a standalone response: its first line, at any line break, is the response heading.
-  const standaloneRounds = trusted.map(
-    (comment) => RESPONSE_LINE.exec(lines(comment.body)[0] ?? "")?.[1],
-  );
-  // The phase that each standalone response names with its decision fields: `Plan pass: item <i>, round <k>` of its
-  // own round, or `Landing:`. Both phases, or another round, stop the check.
-  const bindings: Array<ReviewKind | undefined> = [];
+  // Every response, indexed before any counts: a standalone response (its first line, at any line break, is the
+  // response heading) and each attached section of a review comment. One parse of its decision fields gives its phase
+  // and its filing; a decision-like line that is no field, fields of both phases, another round in a `Plan pass:`
+  // field, an attached field of another phase than its review, or a standalone response without a field to a round
+  // that both phases have stops the check.
+  interface Indexed {
+    readonly round: string;
+    readonly response: FilingComment;
+    readonly phase: ReviewKind | undefined;
+    readonly filing: ReviewKind | undefined;
+  }
+  const indexed: Array<ReadonlyArray<Indexed>> = [];
   for (const [index, comment] of trusted.entries()) {
-    const round = standaloneRounds[index];
-    if (round === undefined) continue;
-    const plan = lines(comment.body).filter((line) => line.startsWith("Plan pass:"));
-    const code = lines(comment.body).some((line) => line.startsWith("Landing:"));
-    if (plan.length > 0 && code)
-      return yield* stop(
-        `the response ${comment.fullDatabaseId} holds decision fields of both phases`,
-        MANUAL,
-      );
-    if (plan.some((line) => PLAN_PASS_FIELD.exec(line)?.[2] !== round))
-      return yield* stop(
-        `the decision field of response ${comment.fullDatabaseId} names another round than ${round}`,
-        MANUAL,
-      );
-    bindings[index] = plan.length > 0 ? "plan" : code ? "code" : undefined;
+    const review = reviews[index];
+    const standalone = RESPONSE_LINE.exec(lines(comment.body)[0] ?? "")?.[1];
+    const found =
+      standalone !== undefined
+        ? [{ round: standalone, response: comment }]
+        : review === undefined
+          ? []
+          : responseSections(comment.body).map((section) => ({
+              round: section.round,
+              response: { ...comment, body: section.text },
+            }));
+    const entries: Array<Indexed> = [];
+    for (const { round, response } of found) {
+      const id = comment.fullDatabaseId;
+      const fields = decisionFields(response.body);
+      if (fields.stray !== undefined)
+        return yield* stop(
+          `the response in comment ${id} holds a decision line that is no field: line ${fields.stray}`,
+          MANUAL,
+        );
+      if (fields.plan.length > 0 && fields.code.length > 0)
+        return yield* stop(
+          `the response in comment ${id} holds decision fields of both phases`,
+          MANUAL,
+        );
+      if (fields.plan.some((pass) => pass.round !== round))
+        return yield* stop(
+          `the decision field of the response in comment ${id} names another round than ${round}`,
+          MANUAL,
+        );
+      const named: ReviewKind | undefined =
+        fields.plan.length > 0 ? "plan" : fields.code.length > 0 ? "code" : undefined;
+      if (review !== undefined && named !== undefined && named !== review.kind)
+        return yield* stop(
+          `the response attached to ${review.kind} review comment ${id} names the other phase`,
+          MANUAL,
+        );
+      if (
+        review === undefined &&
+        named === undefined &&
+        roundsOf.plan.has(round) &&
+        roundsOf.code.has(round)
+      )
+        return yield* stop(
+          `the response ${id} to round ${round} names no phase, and both phases have a round ${round}`,
+          MANUAL,
+        );
+      const phase =
+        named ??
+        review?.kind ??
+        (roundsOf.plan.has(round) ? "plan" : roundsOf.code.has(round) ? "code" : undefined);
+      const filing = fields.plan.some((pass) => pass.item === "3")
+        ? "plan"
+        : fields.code.includes("4")
+          ? "code"
+          : undefined;
+      entries.push({ round, response, phase, filing });
+    }
+    indexed[index] = entries;
   }
   // The filing evidence of `response`, `phase` round `round`, with the receipt candidates of the window at `index`.
   const filed = (response: FilingComment, phase: ReviewKind, round: string, index: number) =>
@@ -1103,28 +1158,12 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   for (const [index, comment] of trusted.entries()) {
     const review = reviews[index];
     const pending = lines(comment.body).some((line) => line.trim() === PENDING_LINE);
-    // The responses of this comment: the comment itself when its first line is a response heading, else, for a review
-    // comment, its attached response sections.
-    const round = standaloneRounds[index];
-    const responses =
-      round !== undefined
-        ? [{ round, response: comment }]
-        : review === undefined
-          ? []
-          : responseSections(comment.body).map((section) => ({
-              round: section.round,
-              response: { ...comment, body: section.text },
-            }));
-    for (const { round: answered, response } of responses) {
-      const filing = decisionLines(response.body).find(
-        (line) => PLAN_PASS_FIELD.exec(line)?.[1] === "3" || LANDING_FIELD.exec(line)?.[1] === "4",
-      );
+    const responses = indexed[index];
+    for (const { round, response, phase, filing } of responses) {
       if (filing === undefined && !pending) continue;
       const found = markup(comment);
       if (found !== undefined) return yield* found;
-      const phases = [...decisionPhases(response.body)];
-      const phase: ReviewKind = phases.length === 1 ? phases[0] : "plan";
-      const url = yield* filed(response, phase, answered, index);
+      const url = yield* filed(response, filing ?? phase ?? "plan", round, index);
       if (url === undefined)
         return yield* stop(
           pending
@@ -1145,32 +1184,15 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       FINDING_LINE.test(comment.body) ||
       bodyLines(comment.body).some((line) => ratedPlanFinding(line) !== undefined);
     if (!findings) continue;
-    // Its response: a standalone one of this round before the next review of the same phase, bound to this phase, or
-    // bound to none when only this phase has the round; else an attached section of this round in that next review.
+    // Its response: a standalone one of this round and phase before the next review of the same phase, else an
+    // attached section of this round in that next review.
     const next = nextOfKind[index][review.kind];
-    const other: ReviewKind = review.kind === "plan" ? "code" : "plan";
+    const answers = (entry: Indexed): boolean =>
+      entry.round === reviewed && entry.phase === review.kind;
     let evidence: FilingComment | undefined;
-    for (let entry = index + 1; entry < (next ?? trusted.length); entry += 1) {
-      if (standaloneRounds[entry] !== reviewed) continue;
-      const bound = bindings[entry];
-      if (bound === other) continue;
-      if (bound === undefined && roundsOf[other].has(reviewed))
-        return yield* stop(
-          `the response ${trusted[entry].fullDatabaseId} to round ${reviewed} names no phase, and both phases have a round ${reviewed}`,
-          MANUAL,
-        );
-      evidence = trusted[entry];
-      break;
-    }
-    if (
-      evidence === undefined &&
-      next !== undefined &&
-      responseSections(trusted[next].body).some(
-        (section) =>
-          section.round === reviewed &&
-          [...decisionPhases(section.text)].every((phase) => phase === review.kind),
-      )
-    )
+    for (let entry = index + 1; entry < (next ?? trusted.length) && !evidence; entry += 1)
+      if (reviews[entry] === undefined && indexed[entry].some(answers)) evidence = trusted[entry];
+    if (evidence === undefined && next !== undefined && indexed[next].some(answers))
       evidence = trusted[next];
     if (evidence === undefined)
       return yield* stop(
