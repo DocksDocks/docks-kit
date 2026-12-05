@@ -60,6 +60,82 @@ const severeFinding = (text: string): boolean =>
   /\[(?:critical|high)\]/i.test(text) ||
   /^(?:critical|high)\s*:/i.test(text) ||
   /^severity\s*:\s*(?:critical|high)\b/i.test(text);
+// Contract, Plan pass: each finding record (fenced too) needs the prefix `[LOW] <kind>`, kind not security_risk, and a
+// record needs round 3 or later. `reviewText` drops `_`, so the kinds read `goalfit`, `researchgap`, `securityrisk`.
+const PLAN_RECORD =
+  /^(?:\[|(?:goalfit|researchgap|securityrisk)\b|(?:critical|high|medium|low|severity)\s*:)/i;
+// Quote and list markers in any nesting order, such as `- > ` in a list item that holds a quote. `reviewText` strips
+// quote markers and then one list marker, so a record reads through the rest of them here.
+const NESTED_MARKERS = /^(?:>\s*|(?:[-+]|\d+[.)])\s+)+/;
+// A kind is a whole token: white space, `:`, or the line end follows it, so `goal_fit-extra` is no kind.
+const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
+const PLAN_PREFIX = new RegExp(String.raw`^\[(critical|high|medium|low)\]\s*${PLAN_KIND}`, "i");
+// A whole round number: `,`, white space, or the line end follows it, so `round 3.5` names no round.
+const PLAN_ROUND = /^(?:#+\s*)?plan review round (\d+)(?=[,\s]|$)/i;
+function planPassStands(lines: ReadonlyArray<string>): boolean {
+  let records = 0;
+  for (const line of lines) {
+    const text = line.replace(NESTED_MARKERS, "");
+    if (!PLAN_RECORD.test(text)) continue;
+    const prefix = PLAN_PREFIX.exec(text);
+    if (!prefix || prefix[1].toLowerCase() !== "low" || prefix[2].toLowerCase() === "securityrisk")
+      return false;
+    records += 1;
+  }
+  const round = PLAN_ROUND.exec(lines[0] ?? "");
+  return records === 0 || (round !== null && Number(round[1]) >= 3);
+}
+const RATED_PLAN_FINDING = new RegExp(
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  "i",
+);
+// Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.
+const BEFORE_RATING = /^[\s>*_`+\-\d.)]*$/;
+// The prefix ends within the longest kind and the character after it, counted without white space after the `]`.
+const KIND_SPAN = "securityrisk".length + 1;
+// After the kind: its closing marks, the separator (`-`, an en or em dash, or `:`) with the marks around it, and the
+// closing marks right after the separator that end a marked prefix, as in `- **[LOW] goal_fit -** Goal` or
+// `` - [LOW] goal_fit `-` Goal ``. A mark after white space opens the locator and stays, as in
+// `` - [LOW] goal_fit - `_config.ts:9` ``.
+const AFTER_KIND = /^[*_`]*\s*(?:[*_`]*[-–—:](?:[*_`]+(?=\s))?\s*)?/;
+const PLAN_KINDS: Readonly<Record<string, string>> = {
+  goalfit: "goal_fit",
+  researchgap: "research_gap",
+  securityrisk: "security_risk",
+};
+/**
+ * A rated plan finding, `- [SEVERITY] <kind> - <rest>`. The severity and the kind are read as `reviewText` reads a
+ * line: through `*`, `_`, backticks, and quote and list markers in any nesting order. `rest` is the raw text after
+ * the prefix (`AFTER_KIND`), so a locator such as `` `_config.ts:9` `` keeps its marks. The scan reads only the
+ * prefix. The review benchmark's `score.mjs` reads plan findings with it, and `escapes.mjs` holds a copy.
+ */
+export function ratedPlanFinding(
+  rawLine: string,
+): { readonly severity: string; readonly kind: string; readonly rest: string } | undefined {
+  const open = rawLine.indexOf("[");
+  if (open < 0 || !BEFORE_RATING.test(rawLine.slice(0, open))) return undefined;
+  const close = rawLine.indexOf("]", open);
+  if (close < 0) return undefined;
+  const at: Array<number> = [];
+  let plain = "";
+  let kindChars = 0;
+  for (let index = 0; index < rawLine.length && kindChars < KIND_SPAN; index += 1) {
+    const char = rawLine[index];
+    if ("*_`".includes(char)) continue;
+    at.push(index);
+    plain += char;
+    if (index > close && !/\s/.test(char)) kindChars += 1;
+  }
+  const match = RATED_PLAN_FINDING.exec(plain);
+  if (!match) return undefined;
+  const kindEnd = at[match[0].length - 1] + 1;
+  const after = AFTER_KIND.exec(rawLine.slice(kindEnd))?.[0] ?? "";
+  return {
+    severity: match[1].toUpperCase(),
+    kind: PLAN_KINDS[match[2].toLowerCase()],
+    rest: rawLine.slice(kindEnd + after.length),
+  };
+}
 // One comment can hold several blocks of the same kind, such as the lens blocks of one code-review round (#98).
 // A block starts at the first line or at a later Markdown heading line that names the comment's review kind. A
 // quoted or list-item heading is prose, so a block that quotes an earlier round cannot open a block of its own. A
@@ -182,6 +258,7 @@ export function parseReviewComment(
     verdict = masked;
   if (kind === "code" && verdict === "pass" && allLines.some(severeFinding))
     verdict = "fixes-required";
+  if (kind === "plan" && verdict === "pass" && !planPassStands(allLines)) verdict = "repair";
   return { kind, verdict };
 }
 

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-04"
-  content_hash: "44dde95f41081776c38e1e1ff620f8f91657cf722501bca165ea1b9a159774a4"
+  content_hash: "87bad7a60a4ea21598add08a2d50bf7d5d43fbf556f8bd20ad9343dbd9472935"
 ---
 
 # Yolo
@@ -28,7 +28,10 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   answers in them.
 
 Run the helper as `docks-kit plan` from the target
-repository root. If these files are missing, stop and name the missing
+repository root. Before the first write of the run, run `docks-kit --version`;
+when it is older than 0.33.16, which reads the plan-review verdict and the
+records that the contract's Follow-up issues check, stop and tell the user to
+run `docks-kit update`. If these files are missing, stop and name the missing
 docks-kit kit plugin.
 
 <constraint>
@@ -73,9 +76,9 @@ practice.
 | Decide | Apply Existing plans and incomplete requests below. Otherwise the path is a new plan with Mode `plan-and-implement`. Ask nothing. | The run adopted a plan, or the goal fits in one sentence |
 | Draft | Skip when the run adopted a plan. Run the preflight, create the issue, and set up the linked branch, or for a parent create its children, as Draft below says | The run adopted a plan, or `show <n>` reads drafting and the branch is listed, or for a parent each child is listed |
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
-| Plan review | Run Review loops below | `show <n>` reads `plan=pass` |
+| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says, and on adoption or recovery Plan pass picks the round to resume or the fresh round to run. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | Code review is done as the contract's Code pass says: `show <n>` reads `code=pass`, the trusted pass response of that round holds the `Landing:` line for the current reviewed head, and the trusted round comment holds the `Reviewed head:` line with that head and the current base tip. On adoption or recovery, when the trusted round comment of the passing round holds the `Reviewed head:` line with the current head and the current base tip but the pass response has no `Landing:` line, resume that round: apply the contract's Code pass to it, and post the `Landing:` line only when that pass lands under Code pass; otherwise its findings follow Repairs and the next round. When that `Reviewed head:` line is missing or names another head or another base tip, also when an update from the default branch left the head unchanged, `code=pass` continues Review loops as the contract's Code pass says, with a fresh round on the current head |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says (the `Landing:` line for the current reviewed head, and the `Reviewed head:` line of the trusted round comment with that head and the current base tip), and on adoption or recovery Code pass picks the round to resume or the fresh round on the current head, also when an update from the default branch left the head unchanged. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -102,13 +105,19 @@ To adopt a plan:
 
 1. Run `show <n>`, and confirm the plan target as the contract's Plan target
    says. Adopt only an open plan. When the helper reports that
-   another login owns the plan, stop and report. When the plan is a parent
+   another login owns the plan, stop and report. Then run the filing check of
+   the contract's Follow-up issues; when it stops, stop before any write and
+   report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
-   step 5. Then get a plan pass that covers the current parent body: when
-   `show <n>` does not read `plan=pass`, run Research and Plan review on the
-   parent; when, after `plan=pass`, step 2 replaced a delegation line or
-   step 4 changed the parent, run the re-review round that the step names,
-   and wait for its pass. The earlier pass does not cover the edited body.
+   step 5. Then, after the edits of steps 2 and 4, get a plan pass that covers
+   the current parent body: when plan review is not done (the contract's Plan
+   pass), Plan pass is the only route that resumes or dispatches a review. It
+   resumes a round only for a current `plan=pass` whose pass response is
+   missing, keeps the review-loop route of a `repair` or `blocked` verdict,
+   and starts a fresh round when the review evidence is missing, invalid, or
+   stale, as an edit of step 2 or 4 that needs a round makes it. Run Research
+   first only when `show <n>` does not read planned or ongoing. The earlier
+   pass does not cover an edited body.
    After that pass, adopt the child that the contract's
    Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
@@ -192,11 +201,12 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round, as the contract's review loop says:
-the blocks of the round, then, for a code round, the `Reviewed head:` footer
-of the contract's Code-review rounds, then the manager response to the
-previous round. A plan round has no footer. That comment counts as one round
-of the ceiling.
+instructions. Post one comment per round, with the blocks of the round, its
+footer line, and the manager response to the previous round in the formats and
+the order that the contract's review loop item 2 and Code-review rounds give:
+a plan round's `Reviewed export:` line, which Plan pass needs, and a code
+round's `Reviewed head:` line. That comment counts as one round of the
+ceiling.
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of
@@ -210,6 +220,7 @@ comments says. The helper advises when an edit needs that round.
 |---|---|
 | Plan `repair` | Run item 4 of the contract's review loop: apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
+| Plan `pass` | Apply the contract's Plan pass; it decides whether the pass completes and what follows |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
@@ -298,7 +309,9 @@ trigger, follow the repository's documented request procedure instead.
    contract's Checks and merge says, including `git branch -d <branch>`.
 9. On `Merge now`, merge as the contract says. Ask separately before each plan
    step that runs after the merge, and run it. Then archive with
-   `archive <n> --pr <pr>`. For a child, set its parent row done; when
+   `archive <n> --pr <pr>`. For a child, before the first write on its parent,
+   run the filing check of the contract's Follow-up issues on the parent; when
+   it stops, stop. Then set the parent row done; when
    `show <parent>` lists no open child, run `archive <parent>`. Run the
    contract's Teardown, and report Kept resources. Ask separately before each
    production cleanup.

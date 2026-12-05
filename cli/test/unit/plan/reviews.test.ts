@@ -433,6 +433,147 @@ describe("plan reviews", () => {
       expect(parseReviewComment(text), text).toStrictEqual(expected);
   });
 
+  it("a plan pass stands with findings only from round 3, when each finding prefix is [LOW] and no kind is security_risk (#355)", () => {
+    const low = "- [LOW] research_gap - Research, D2 - an empty title - Refuse it. - class: x";
+    const round = (heading: string, ...lines: ReadonlyArray<string>): string =>
+      [heading, "", "Plan-review: pass", "", ...lines].join("\n");
+    const pass = { kind: "plan", verdict: "pass" } as const;
+    const repair = { kind: "plan", verdict: "repair" } as const;
+    const cases: ReadonlyArray<ReviewCase> = [
+      [round("### Plan review round 3", low), pass],
+      [
+        round(
+          "### Plan review round 12, delta",
+          "Previous findings:",
+          "",
+          "- Round-11 finding on Research, D2: resolved - the title is refused.",
+          "",
+          low,
+        ),
+        pass,
+      ],
+      // The rating and the kind read through bold and code marks, also when the marks wrap the separator.
+      [
+        round(
+          "### Plan review round 3",
+          "- **[LOW]** `research_gap` - Research, D2 - an empty title - Refuse it.",
+          "- **[LOW] goal_fit -** Steps s2 - a tab splits no item - Split at tabs too.",
+        ),
+        pass,
+      ],
+      // Only the prefix names the kind, so a defect that names security_risk keeps the pass.
+      [
+        round(
+          "### Plan review round 3",
+          "- [LOW] research_gap - Research, D2 - the security_risk note cites a removed file - Cite the current file.",
+        ),
+        pass,
+      ],
+      // The reviewed-export line and the manager response below the cut are no finding records: without the cut, the
+      // blocking prefix below the response heading would keep the plan in repair.
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "",
+          `Reviewed export: plan-review round 3 blob ${"a".repeat(40)}`,
+          "",
+          "#### Manager response to round 2",
+          "",
+          "- [HIGH] goal_fit - Steps s1 - no step - Add it.",
+        ),
+        pass,
+      ],
+      [round("### Plan review round 1", "None."), pass],
+      // Quote and list markers in any nesting order still show a LOW finding (code round 1).
+      [round("### Plan review round 3", low.replace("- ", "- > ")), pass],
+      // Before round 3, or without a round, a LOW finding keeps the plan in repair.
+      [round("### Plan review round 2", low), repair],
+      [round("### Plan review", low), repair],
+      [round("## Plan review (round 3)", low), repair],
+      // A round number is whole, so round 3.5 names no round (code round 1).
+      [round("### Plan review round 3.5", low), repair],
+      // A rating other than LOW, or a security_risk kind, keeps the plan in repair.
+      ...["MEDIUM", "HIGH", "CRITICAL"].map((rating): ReviewCase => [
+        round("### Plan review round 3", low.replace("[LOW]", `[${rating}]`)),
+        repair,
+      ]),
+      [round("### Plan review round 3", low.replace("research_gap", "security_risk")), repair],
+      // A finding record without the [LOW] prefix and a kind keeps the plan in repair.
+      [
+        round(
+          "### Plan review round 3",
+          "- goal_fit - Steps s2 - the reviewer rated it [LOW], but the step drops records - Keep them.",
+        ),
+        repair,
+      ],
+      [
+        round("### Plan review round 3", "- [LOW] Bug - src/a.mjs:4 - stale read - re-read"),
+        repair,
+      ],
+      [round("### Plan review round 3", low, "Severity: low"), repair],
+      // A kind is a whole token, so a longer word that starts with a kind keeps the plan in repair (code round 1).
+      [round("### Plan review round 3", low.replace("research_gap", "research_gap-extra")), repair],
+      // A blocking finding in a quote inside a list item still counts (code round 1).
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "- > [HIGH] security_risk - Steps s1 - the token reaches the log - Redact it.",
+        ),
+        repair,
+      ],
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "1. > - [MEDIUM] goal_fit - Steps s1 - no step - Add one.",
+        ),
+        repair,
+      ],
+      [
+        round(
+          "### Plan review round 3",
+          low,
+          "",
+          "```",
+          "- [MEDIUM] goal_fit - Steps s1 - no step - Add one.",
+          "```",
+        ),
+        repair,
+      ],
+      [
+        round("### Plan review round 3", low).replace("Plan-review: pass", "Plan-review: repair"),
+        repair,
+      ],
+    ];
+    for (const [text, expected] of cases)
+      expect(parseReviewComment(text), text).toStrictEqual(expected);
+  });
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "show reads a plan pass with only LOW findings as pass from round 3 and as repair before it (#355)",
+    () => {
+      const { run, addIssueComment, createPlan } = planCliContext();
+      const plan = createPlan("plan pass with LOW findings");
+      const verdicts: ReadonlyArray<[number, string, string]> = [
+        [2, "research_gap", "repair"],
+        [3, "research_gap", "pass"],
+        [4, "security_risk", "repair"],
+      ];
+      for (const [round, kind, verdict] of verdicts) {
+        addIssueComment(
+          plan,
+          `### Plan review round ${round}\n\nPlan-review: pass\n\n- [LOW] ${kind} - Research, D2 - an empty title - Refuse it.`,
+        );
+        const shown = run("show", String(plan));
+        expectSuccess(shown, `show plan review round ${round}`);
+        expect(shown.stdout).toMatch(new RegExp(`^reviews: plan=${verdict} code=none$`, "m"));
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "show reads a pass from a round comment that holds the manager response (E5)",
     () => {

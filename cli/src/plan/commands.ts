@@ -27,6 +27,7 @@ import {
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
+  readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
   runGh,
@@ -99,14 +100,16 @@ import {
   type AuthorityEvent,
   type GrantState,
 } from "./reviews";
-import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
+import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
 import {
   attempt,
   fail,
   field,
   GhError,
+  GitError,
   GraphqlError,
   PlanRefusal,
+  UnknownCreateError,
   type Closer,
   type IssueSummary,
   type PlanFailure,
@@ -134,7 +137,26 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up> ...";
+const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
+  "--repo",
+  "--pending",
+  "--phase",
+  "--round",
+  "--title",
+  "--body-file",
+  "--reviewed-blob",
+]);
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+const PENDING_LINE = "Follow-up issue: pending";
+// An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
+const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
+// head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
+const PASS_LINE =
+  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
+// The pass line of a code pass that files (Code pass item 4).
+const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1193,6 +1215,170 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* printLine(`plan #${issue.number} retired`);
 });
 
+/** The blob ID that `git hash-object --no-filters` gives the bytes that `export` writes for `body`. */
+const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
+  const processes = yield* PlanProcess;
+  const result = yield* processes.run(
+    "git",
+    ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
+    { input: body },
+  );
+  if (result.error?.code === "ENOENT")
+    return yield* new GitError({ message: "git is not installed or not on PATH" });
+  if (result.error)
+    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
+  if (result.status !== 0)
+    return yield* new GitError({
+      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+    });
+  const oid = result.stdout.trim();
+  if (!BLOB_ID.test(oid))
+    return yield* new GitError({ message: "git hash-object printed no blob ID" });
+  return oid;
+});
+
+/** Run the create of `follow-up`: a failure once gh started, or output without an issue URL, leaves the result unknown. */
+const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
+  argv: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+) {
+  const unknown = (detail: string) =>
+    new UnknownCreateError({
+      message: `gh issue create ${detail}: the create result is unknown; do not retry`,
+    });
+  const processes = yield* PlanProcess;
+  const result = yield* processes
+    .run("gh", argv, { env })
+    .pipe(Effect.mapError((error) => unknown(`failed: ${error.message}`)));
+  if (result.error?.code === "ENOENT")
+    return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error) return yield* unknown(`failed: ${result.error.message}`);
+  if (result.status !== 0)
+    return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
+  const url = result.stdout.trim();
+  if (!/^https:\/\/\S+\/issues\/[1-9]\d*$/.test(url)) return yield* unknown("printed no issue URL");
+  return url;
+});
+
+/**
+ * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
+ * `round`, line 3 the pass line of `phase` (for code with a 40- or 64-hex reviewed head), line 5 the pending line, and lines
+ * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
+ * undefined. A header that starts the comment is in no list, quote, code block, or HTML block.
+ */
+function headerMismatch(
+  lines: ReadonlyArray<string>,
+  phase: "plan" | "code",
+  round: string,
+): number | undefined {
+  const passLine = (line: string | undefined) =>
+    phase === "plan"
+      ? line === `Plan pass: item 3, round ${round}`
+      : CODE_FILING_LINE.test(line ?? "");
+  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
+    (line) => line === `#### Manager response to round ${round}`,
+    (line) => line === "",
+    passLine,
+    (line) => line === "",
+    (line) => line === PENDING_LINE,
+    (line) => line === undefined || line === "",
+  ];
+  const index = checks.findIndex((check, at) => !check(lines[at]));
+  return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
+ * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` with
+ * `gh auth token` and gives it to every later GitHub call as their only credential, in their child environment. Then
+ * `readFollowUpIssue` reads the issue page by page, comparing the issue facts on every page and finding comment `<c>`,
+ * and makes the final authorization read of the issue facts and comment `<c>`; then `gh issue create` runs. Only the
+ * final read authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment
+ * `<c>` is that login's unedited response that starts with the pending header of its phase and round (D20) and holds no
+ * other pass or pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass
+ * passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
+ */
+const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
+  const [value, ...flags] = args;
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
+  const repo = options.get("--repo");
+  const pending = options.get("--pending");
+  const phase = options.get("--phase");
+  const roundValue = options.get("--round");
+  const title = options.get("--title");
+  const bodyFile = options.get("--body-file");
+  const reviewedBlob = options.get("--reviewed-blob");
+  if (
+    !repo ||
+    !pending ||
+    !phase ||
+    !roundValue ||
+    !title?.trim() ||
+    !bodyFile ||
+    reviewedBlob === undefined
+  )
+    return yield* refuse(
+      "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, and --reviewed-blob",
+    );
+  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(repo);
+  if (!target) return yield* refuse(`invalid --repo: ${repo} (use <host>/<owner>/<repo>)`);
+  if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
+  if (phase !== "plan" && phase !== "code")
+    return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
+  const roundNumber = Number(roundValue);
+  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber) || roundNumber < 3)
+    return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
+  const round = roundValue;
+  if (phase === "plan" && !BLOB_ID.test(reviewedBlob))
+    return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
+  if (phase === "code" && reviewedBlob !== "-")
+    return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
+  const [, host, owner, name] = target;
+  const credential = (yield* runGh(["auth", "token", "--hostname", host])).trim();
+  if (!credential)
+    return yield* refuse(`gh auth token printed no token for ${host}; no issue created`);
+  // GH_TOKEN authenticates github.com and ghe.com, GH_ENTERPRISE_TOKEN other hosts; both outrank stored logins.
+  const env = { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential };
+  const read = yield* readFollowUpIssue({ host, owner, name, env }, number, pending);
+  if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
+  const { login, actors, actorCount, comment } = read;
+  if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
+    return yield* refuse(
+      `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}; count ${actorCount}); no issue created`,
+    );
+  const author = comment.author?.login;
+  if (author !== login)
+    return yield* refuse(
+      `comment ${pending} is by ${author ?? "a deleted account"}, not ${login}; no issue created`,
+    );
+  if (comment.lastEditedAt !== null)
+    return yield* refuse(`comment ${pending} was edited; no issue created`);
+  // Markdown line endings, as `parseReviewComment` splits a comment: CRLF, LF, or a bare CR.
+  const lines = comment.body.split(/\r\n|\r|\n/);
+  const mismatch = headerMismatch(lines, phase, round);
+  if (mismatch !== undefined)
+    return yield* refuse(
+      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch}); no issue created`,
+    );
+  const extra = lines.findIndex(
+    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
+  );
+  if (extra >= 0)
+    return yield* refuse(
+      `comment ${pending} holds another pass or pending line (line ${extra + 1}); no issue created`,
+    );
+  if (phase === "plan") {
+    const current = yield* bodyBlobId(read.body);
+    if (current !== reviewedBlob)
+      return yield* refuse(
+        `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
+      );
+  }
+  const argv = ["issue", "create", "--title", title, "--body-file", bodyFile, "--repo", repo];
+  yield* printLine(yield* createFollowUp(argv, env));
+});
+
 // Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
 // with it; false while that close predates the merge or the plan has none. Refuses a stuck plan and a close by
 // another closer after the merge.
@@ -1582,6 +1768,7 @@ const COMMANDS: Readonly<
   archive: archivePlan,
   retire: retirePlan,
   reopen: reopenPlan,
+  "follow-up": fileFollowUp,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
@@ -1589,7 +1776,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown exits 3. `base-blob` and `checkout-state` keep
+ * the exit codes of their shell scripts.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1610,6 +1798,7 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
       GitError: printFailure,
       FileError: printFailure,
       SpawnError: printFailure,
+      UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
     }),
   );
 });

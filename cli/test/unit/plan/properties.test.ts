@@ -194,6 +194,10 @@ const verdictFor = (kind: ReviewKind, alias: string): Verdict => {
   return kind === "plan" ? "repair" : "fixes-required";
 };
 const SEVERE_FINDING = "- [HIGH] src/a.mjs:4 - data loss - fix";
+// A finding without a plan kind, and a LOW plan finding that passes only from round 3 (#355).
+const UNKINDED_FINDING = "- [low] src/a.mjs:3 - the name is unclear - rename";
+const LOW_PLAN_FINDING = "- [low] research_gap - Steps s1 - the name is unclear - rename";
+const FROM_ROUND_3 = [" round 3", " round 12, delta"];
 type ReviewBlock = {
   readonly hashes: string;
   readonly level: string;
@@ -214,7 +218,13 @@ const reviewBlock = (first: boolean): fc.Arbitrary<ReviewBlock> =>
     level: fc.constantFrom("#", "##", "###", "####"),
     indent: fc.constantFrom("", " ", "   "),
     kindCase: letterCase,
-    suffix: fc.constantFrom("", " round 2", " round 1, lens correctness", " - 2026-11-17"),
+    suffix: fc.constantFrom(
+      "",
+      " round 2",
+      " round 1, lens correctness",
+      " - 2026-11-17",
+      ...FROM_ROUND_3,
+    ),
     // A block after the first may have no verdict line; it then belongs to the block before it.
     verdict: first
       ? fc.constantFrom<string | undefined>(...ALIASES)
@@ -227,11 +237,7 @@ const reviewBlock = (first: boolean): fc.Arbitrary<ReviewBlock> =>
       { maxLength: 2 },
     ),
     after: fc.array(
-      fc.constantFrom(
-        "None.",
-        "- [low] src/a.mjs:3 - the name is unclear - rename",
-        "KIND-review: blocked",
-      ),
+      fc.constantFrom("None.", UNKINDED_FINDING, LOW_PLAN_FINDING, "KIND-review: blocked"),
       { maxLength: 2 },
     ),
     severe: fc.boolean(),
@@ -321,6 +327,23 @@ function expectedReview({ kind, blocks }: ReviewModel): { kind: ReviewKind; verd
   let verdict = verdicts.reduce((worst, next) => (SEVERITY[next] > SEVERITY[worst] ? next : worst));
   if (kind === "code" && verdict === "pass" && blocks.some((block) => block.severe))
     verdict = "fixes-required";
+  // A plan pass holds only when each finding is a LOW plan finding, and a finding stands only from round 3.
+  const findings = blocks.flatMap((block) => [
+    ...(block.verdict === undefined ? [] : block.after),
+    ...(block.severe ? [SEVERE_FINDING] : []),
+  ]);
+  const fromRound3 = FROM_ROUND_3.includes(blocks[0].suffix);
+  if (
+    kind === "plan" &&
+    verdict === "pass" &&
+    findings.some(
+      (line) =>
+        line === SEVERE_FINDING ||
+        line === UNKINDED_FINDING ||
+        (line === LOW_PLAN_FINDING && !fromRound3),
+    )
+  )
+    verdict = "repair";
   return { kind, verdict };
 }
 

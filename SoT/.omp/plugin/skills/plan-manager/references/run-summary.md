@@ -18,7 +18,7 @@ Pull request: <url>. Checks: <state>. Reviewed head: `<sha>`.
 
 ### Reviews
 Plan review passed in round <k>. Code review passed in round <k>.
-Open findings: <LOW findings that landed from round 3, with the follow-up issue URL; findings that landed at the last round of the ceiling; or none>.
+Open findings: <LOW plan findings of a plan pass that completed from round 3 and LOW code findings that landed from round 3, each with its follow-up issue URL; findings that landed at the last round of the ceiling; or none>.
 
 ### Verification
 - `<command>`: <result>

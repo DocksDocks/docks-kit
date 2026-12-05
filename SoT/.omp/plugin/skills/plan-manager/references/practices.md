@@ -101,9 +101,12 @@ After a round without a pass from round 3, before the repairs of that round
 (item 4 of the contract's review loop) and before work starts, split only a
 child of an existing parent `<p>`, and only when every existing Depends cell of
 `<p>` stays correct after the scope moves, so no existing child depends on an
-area that moves. Create each sibling with `new --parent <p>`, under the
-contract's rules for a new child, its grant event included (Authority events),
-and append its row to `<p>`. The split changes the scope, so without a grant ask
+area that moves. Before the first `new --parent <p>` and before any edit of a
+row of `<p>`, run the filing check of the contract's Follow-up issues on `<p>`;
+when it stops, stop. Create and link each sibling with `new --parent <p>`,
+under the contract's rules for a new child, its grant event included (Authority
+events); `new` adds no row, so append the sibling's Steps row to `<p>` with a
+separate `edit`. The split changes the scope, so without a grant ask
 the user first (item 5 of the contract's review loop). Move the Goal outcomes,
 Steps rows, Acceptance rows, Research, decisions, and open findings of each
 moved area, with the history of its returning classes (approaches, evidence, and
@@ -571,17 +574,15 @@ run, the final report after the merge lists what the run removed, as
 The issue is the run record. Name it by its issue reference (`<owner>/<repo>#<n>`),
 not by its number alone. Run `show <n>` for the status and verdicts, and
 confirm the plan target as the contract's Plan target says before any write.
-`code=pass` ends code review only when the trusted pass response of that round
-holds the `Landing:` line for the current reviewed head and the
-`Reviewed head:` line of the trusted round comment names that head and the
-current base tip (the contract's Code pass). Otherwise resume that round only
-when the `Reviewed head:` line of its trusted round comment names the current
-head and the current base tip: apply Code pass to it, and post the `Landing:`
-line only when that pass lands under Code pass; otherwise its findings follow
-Repairs and the next round. Run a fresh round on the current head when that
-`Reviewed head:` line is missing or names another head or another base tip,
-also when an update from the default branch left the head unchanged, or when
-the head cannot be established.
+Then run the filing check of the contract's Follow-up issues before any write;
+when it stops, stop and report. `plan=pass` ends plan review only when the
+contract's Plan pass finds plan review done, and `code=pass` ends code review
+only when its Code pass finds code review done for the current reviewed head:
+the trusted pass response of that round holds the `Landing:` line for that
+head, and the `Reviewed head:` line of the trusted round comment names that
+head and the current base tip. Otherwise follow those rules: they say when to
+resume a round and when to run a fresh one, also when an update from the
+default branch left the head unchanged or the head cannot be established.
 Find the branch as the contract's Linked branch defines the plan's branch: the
 issue link with its repository URL, or, after the pull request exists and
 GitHub lists no branch there, the head of the open pull request whose head

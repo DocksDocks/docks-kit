@@ -2015,8 +2015,9 @@ function commitTree(repo, tree, parent, message) {
   return git(repo, args, { env: LOOP_IDENTITY }).toString().trim();
 }
 
-// A finding as the reviewer wrote it: `- [<severity>] <category> - <locator> - <text>` for a code finding, and
-// `- <kind> - <locator> - <text>` for a plan finding, which has no severity.
+// A finding as the reviewer wrote it: `- [<severity>] <category> - <locator> - <text>` for a code finding and for a
+// rated plan finding, whose category is its kind, and `- <kind> - <locator> - <text>` for an unrated plan finding of a
+// legacy record, which has no severity.
 function findingLine({ severity, category, locator, text }) {
   const fields = [category, locator, text].filter(Boolean).join(' - ');
   return severity ? `- [${severity}] ${fields}` : `- ${fields}`;

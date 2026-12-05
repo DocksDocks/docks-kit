@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "60c0558687f5ac9353ea635f871c17c59fa993c5ad9bbbb1774f80d4ce699984"
+  updated: "2026-12-05"
+  content_hash: "02f22c431e1574eabaf2758d901b011a8941a765c7ad591cd15d17b09f929288"
 ---
 
 # Plan Manager
@@ -47,7 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.26.0 or later; `docks-kit update` installs it. Never copy a helper into the
+0.33.16 or later, which reads the plan-review verdict and the records that the
+contract's Follow-up issues check: before the first write of a run, run
+`docks-kit --version`, and when it is older, stop and tell the user to run
+`docks-kit update`. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -110,10 +113,19 @@ questions and `ask`, unless a grant answers it (the contract's Delegated
 decisions; its Grant check reads the `grant:` line of `show <n>`).
 Never implement a repaired plan that has not passed review.
 
-A plan-only run stops after the pass, at planned. Report the issue and verdict.
-Do not create a branch or implement without a new instruction.
+After each plan pass, apply the contract's Plan pass: it checks the rating of
+each open finding and completes the pass only when all stay `LOW`.
 
-Done when: `show <n>` reports `plan=pass`.
+A plan-only run stops after the pass, at planned. Report the issue and verdict.
+When the pass completed with open findings, the final report also holds the
+`Open findings` entry of `references/run-summary.md`: each finding with its
+rating and the follow-up issue URL. Do not create a branch or pull request, or
+implement, without a new instruction.
+
+Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
+plan review done for verified and current review evidence. On a resume, the
+filing check of the contract's Follow-up issues runs before any write; when it
+stops, the run stops.
 
 ### 5. Implement
 
@@ -300,18 +312,15 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: code review is done as the contract's Code pass says: `show <n>`
-reports `code=pass`, the trusted pass response of that round holds the
-`Landing:` line for the current reviewed head, and the trusted round comment
-holds the `Reviewed head:` line with that head and the current base tip, the
-default-branch tip of a new fetch. When the trusted round comment of a passing
-round holds the `Reviewed head:` line with the current head and the current
-base tip, but the pass response has no `Landing:` line, for example after a
-stop, resume that round: apply Code pass to it, and post the `Landing:` line
-only when that pass lands under Code pass; otherwise its findings follow
-Repairs and the next round. Dispatch a fresh round on the current head when
-that `Reviewed head:` line is missing or names another head or another base
-tip, also when an update from the default branch left the head unchanged.
+Done when: the contract's Code pass finds code review done for the current
+reviewed head. On a resume, the filing check of the contract's Follow-up
+issues runs before any write; when it stops, the run stops. Code pass reads
+the `Reviewed head:` line of the trusted round comment: a passing round with
+the current head and the current base tip, the default-branch tip of a new
+fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
+that names another head or another base tip, needs a fresh round on the
+current head, also when an update from the default branch left the head
+unchanged.
 
 ## Landing and reporting
 
@@ -327,7 +336,9 @@ lists. A v5 plan has no partial merge; each part lands as a child
 plan. Only a v4 plan whose work started runs `reopen <n> --pr <pr>` after a
 partial merge, as the contract states. After the landing merge, run each step that
 runs after the merge. Once every step is terminal, run `archive <n> --pr <pr>`
-with the landing pull request. For a child, then set its parent row done; when
+with the landing pull request. For a child, run the filing check of the
+contract's Follow-up issues on its parent before the first write on the parent,
+and stop when it stops; then set its parent row done; when
 `show <parent>` lists no open child, run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
 Teardown's exit without a merge. Report Kept resources in both cases.
