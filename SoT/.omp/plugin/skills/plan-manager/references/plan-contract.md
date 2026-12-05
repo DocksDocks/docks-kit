@@ -1191,9 +1191,9 @@ branch; when it fails, commit nothing and return as that check says. Commit
 the plan's own changes, the paths of the Steps Files cells, never ambient
 work, and push them as Linked branch says. When the pull request is open,
 update its body as Checklist says. A hook that refuses the commit or the push
-follows the Work preservation paragraph of Repository hooks. When the
-disposition gate of a gated plan refused on a head that is not pushed, commit
-the plan's own changes but push nothing: keep the commit local, list the branch
+follows the Work preservation paragraph of Repository hooks. A gated plan
+pushes a head, also the head that this rule would publish, only after its gate
+passed on that exact head. Otherwise the commit stays local: list the branch
 under Kept resources as `not pushed`, and build no Checklist for that head.
 Then continue with the rule that called this one: it records its step state,
 then blocks, asks, or keeps the status.
@@ -1232,7 +1232,8 @@ hooks off, such as `HUSKY=0`. When a hook fails on a commit or a push:
 4. When the check passes on `<sha>`, this plan causes the failure. Fix it as
    item 1 says.
 
-Work preservation (above) needs a commit and a push of the plan's own changes
+Work preservation (above) needs a commit and a push of the plan's own changes,
+or for a gated plan a local commit as its gated-push rule says,
 before a block, a stall exit, or an ended grant. The run is already leaving,
 so when a hook refuses that commit or push, do not diagnose it with items 2
 to 4, and write nothing to the issue for it. Fix a failure that this plan
@@ -1458,7 +1459,8 @@ index holds exactly the entries of the tree of the reviewed head, stage 0
 only; each name of each reviewed path is an entry of its folder with the same
 bytes, and each reviewed path holds its reviewed bytes, read and hashed by the
 helper itself, with the reviewed type and, on hosts other than Windows, the
-executable bit; and every file that is not ignored is a reviewed path. No Git
+executable bit; and every non-ignored file that Git lists is a reviewed path.
+Sockets and named pipes, which Git does not list, are outside that check. No Git
 call of the gate fetches a missing object (the helper refuses Git older than
 2.45 before its first other Git call), writes an index or an object, or
 runs a filter, a hook, or a monitor; a difference, a failed call, or any byte
@@ -1476,12 +1478,14 @@ Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the
 code pass says. A reopened rejection needs a fix and a new code round. Both
 merge paths, also when no push is needed, as on a resume of an open pull
-request, rerun the gate row with `--results` and the row statuses that
+request, run the filing check of Follow-up issues and then
+rerun the gate row with `--results` and the row statuses that
 Verification Results recorded, for the current head, export blob, and code
 round: right before the merge question and again right before the merge, and,
 on Merge without the question, as its gate 6, with the linked-issue read of
 this section, before the fresh pull request target read (gate 7) and the
-final authority read (gate 8). A stored result is never reused; a refusal blocks the merge, and the run
+final authority read (gate 8). A successful `--results` is no evidence that
+the filing check passed. A stored result is never reused; a refusal blocks the merge, and the run
 reports it. Without recorded row statuses, run the gate as this section says
 first.
 
@@ -2359,7 +2363,8 @@ Teardown's exit without a merge, and report.
 When the Grant check of Delegated decisions finds that the grant has ended, or
 the Verified-grant check of Ultra-yolo runs fails, the run stops at once and
 decides nothing more. Run Work preservation first, when implementation changed
-files, as a stall does. Post one issue comment that names the failure that the
+files, as a stall does; a gated head without a gate pass stays local as Work
+preservation says. Post one issue comment that names the failure that the
 check observed, for example a pending, missing, or second `Verified grant:`
 line, or a `grant:` line that names another comment, and that names the ending
 event only when one exists. Keep the plan status unchanged, and report. Do not
@@ -2727,8 +2732,9 @@ merge question only when all of them hold:
    reports `enforcement` `active` and `current_user_can_bypass` `never`. So
    the rule applies to the merge credential, and the merge write refuses a
    changed head or a base that the head does not contain.
-6. For a gated plan, the gate row run with `--results` exits 0 and the
-   linked-issue read passes (Disposition gate).
+6. For a gated plan, the filing check of Follow-up issues passes, then the
+   gate row run with `--results` exits 0 and the linked-issue read passes
+   (Disposition gate).
 7. After every other gate but the last, a new read of the pull request target with
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.

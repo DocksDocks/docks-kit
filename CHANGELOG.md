@@ -6,7 +6,8 @@
 
 - `docks-kit plan dispositions` checks the reviewed export against the issue,
   the completed plan pass and the landed code pass of their rounds (with the
-  reviewed head of the code round and the receipt of each follow-up filing),
+  reviewed head of the code round and, for each follow-up filing, a bound
+  receipt or a legacy inline issue URL),
   the head, and a clean checkout, then lists the Acceptance rows that the
   `### Dispositions` list names. After the rows run, `--results` maps their
   exit statuses to the findings of each issue that the Goal closes and exits

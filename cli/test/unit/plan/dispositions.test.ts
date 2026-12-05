@@ -20,6 +20,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
 import {
+  GH_STUB_DIR,
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
@@ -89,8 +90,8 @@ interface PlanParts {
   readonly verification: string;
 }
 
-// A gated plan body as the helper writes it: Goal, the finding inventory and the Dispositions list in Research, the
-// steps, and Acceptance with the gate row.
+// A gated plan as a raw issue body, which the fake gh stores as given: Goal, the finding inventory and the
+// Dispositions list in Research, the steps, and Acceptance with the gate row.
 function planText(number: number, parts: Partial<PlanParts> = {}): string {
   const {
     goal = GOAL,
@@ -863,9 +864,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const withMonitor = gate(monitored);
       // Git runs the monitor through a shell in the work tree root, so a fixed relative path holds no scratch path
       // character that the shell would split or unquote.
+      // The monitor leaves a marker when it runs; the gate must not recreate it.
       writeFileSync(
         join(monitored.scratch, ".git", "fsmonitor-hook"),
-        "#!/bin/sh\nprintf 'token\\0'\n",
+        "#!/bin/sh\ntouch .git/fsmonitor-ran\nprintf 'token\\0'\n",
         {
           mode: 0o755,
         },
@@ -875,7 +877,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       monitored.git("status", "--porcelain=v1");
       writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
       expect(monitored.git("status", "--porcelain=v1"), "the monitor hides the change").toBe("");
+      const monitorMarker = join(monitored.scratch, ".git", "fsmonitor-ran");
+      expect(existsSync(monitorMarker), "the control calls run the monitor").toBe(true);
+      unlinkSync(monitorMarker);
       refused(list(withMonitor), `the checkout differs from ${withMonitor.R}: tracked.txt`);
+      expect(existsSync(monitorMarker), "the gate runs no monitor").toBe(false);
+      // A clean file larger than one 64 KiB read passes; a change after the first read refuses.
+      const chunked = planCliContext();
+      const large = Buffer.alloc(70_000, "a");
+      writeFileSync(join(chunked.scratch, "large.bin"), large);
+      chunked.git("add", "large.bin");
+      chunked.git("commit", "--quiet", "-m", "large");
+      const withLarge = gate(chunked);
+      listed(list(withLarge));
+      large[69_999] = "b".charCodeAt(0);
+      writeFileSync(join(chunked.scratch, "large.bin"), large);
+      refused(list(withLarge), `the checkout differs from ${withLarge.R}: large.bin`);
       // Under `core.trustctime=false`, a same-size edit that keeps an old modification time stays hidden from git
       // status, and under `core.fileMode=false` an executable-bit change does; the proof hashes each file again and
       // reads the executable bit.
@@ -1040,6 +1057,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     () => {
       // A missing tree object of the reviewed head makes the tree read fail; an index file without its header refuses
       // before git opens it.
+      // A missing index with an empty reviewed tree is the reviewed checkout.
+      const empty = planCliContext();
+      const withEmpty = gate(empty);
+      unlinkSync(join(empty.scratch, ".git", "index"));
+      listed(list(withEmpty));
       const context = planCliContext();
       mkdirSync(join(context.scratch, "sub"));
       writeFileSync(join(context.scratch, "sub", "tracked.txt"), "one\n");
@@ -1491,9 +1513,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // Prose before the first item is no list item when its number has ten digits or a no-break space follows its
-      // marker, as GFM reads it.
-      for (const prose of ["1234567890. Export batch of #41.", "-\u00a0Export batch of #41."]) {
+      // Before the first item, only a list marker followed by a code span starts an item: any other line is prose, as a
+      // ten-digit number, a no-break space after the marker, a wrapped `2026.` line, or a `- - -` break.
+      for (const prose of [
+        "1234567890. Export batch of #41.",
+        "-\u00a0Export batch of #41.",
+        "The oldest export is from\n2026. It is the first batch.",
+        "The first note.\n\n- - -\n\nThe second note.",
+      ]) {
         const text = gate(planCliContext(), {
           text: (number) =>
             planText(number, {
@@ -1826,6 +1853,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         "results line 3 is not <row> <status>: \u00a0",
       );
       passed(results(g, ["pass_a 0", " \t", "pass_b 0"]));
+      // Status 255 is a row failure, and 256 refuses the file before any row output.
+      const failed = results(g, ["pass_a 0", "pass_b 255"]);
+      expect(failed.status).toBe(1);
+      expect(failed.stdout).toMatch(/^row pass_b: fail \(status 255\)$/m);
+      refused(
+        results(g, ["pass_a 0", "pass_b 256"]),
+        "results line 3 is not <row> <status>: pass_b 256",
+      );
+      // A results file or an export larger than the gate reads refuses before it is read.
+      writeFileSync(g.resultsFile, `${g.header}\n${" ".repeat(65_536)}`);
+      refused(
+        dispositions(g, ["--results", g.resultsFile]),
+        `${g.resultsFile} holds ${g.header.length + 1 + 65_536} bytes, more than the 65536 that the gate reads`,
+      );
+      writeFileSync(g.exportFile, " ".repeat(262_145));
+      refused(
+        list(g),
+        `${g.exportFile} holds 262145 bytes, more than the 262144 that the gate reads`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1964,6 +2010,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeRecord(R, S)]),
       });
       refused(list(g), "code review round 1 has no single completion response before its record");
+      // Two complete responses to the round refuse too.
+      const twoResponses = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)]),
+      });
+      refused(
+        list(twoResponses),
+        "code review round 1 has no single completion response before its record",
+      );
       const planless = gate(planCliContext(), {
         thread: (values) => passedThread(values).filter((_, index) => index !== PLAN_RESPONSE),
       });
@@ -2570,7 +2624,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions on an older Git", (
       refused(
         list(g, {
           env: {
-            PATH: `${bin}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
+            PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
             DISPOSITIONS_GIT_LOG: calls,
           },
         }),

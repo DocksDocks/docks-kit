@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-05"
-  content_hash: "48c44624abbabb8c63c779457f6a4358b4c997968cb603f799d40d8fdfda5b6e"
+  content_hash: "1a8f59476ae2f2ca71982dcac19844d7d61d7c671977a42d10cb4df14c5a5432"
 ---
 
 # Ultra-yolo
@@ -94,11 +94,8 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
    0.33.16, stop before any write and tell the user to run `docks-kit update`.
-   For each plan, once its Goal is known, at startup and at adoption, run the
-   contract's version check before any write for it: a gated plan also needs
-   docks-kit 0.33.17 and Git 2.45. Then run the hash command check of the
-   contract's Startup, and stop before any write when it does not print the
-   known result.
+   Then run the hash command check of the contract's Startup, and stop
+   before any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup
@@ -113,7 +110,10 @@ with evidence against the finding itself, never because fixes failed.
    that those rules skip gets no Goal edit and no post; a named child with
    unfinished Depends still gets its startup grant and waits to implement.
    For each plan that the run creates, a child included, run every Startup
-   step, 1 to 9, right after `new`.
+   step, 1 to 9, right after `new`. Once a plan's Goal is read, and before
+   the first write for it, run the contract's version check: a gated plan
+   also needs docks-kit 0.33.17 and Git 2.45. When Draft already knows that
+   a plan is gated, run that check before `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
 6. Make no delegated decision before every startup plan passes the
@@ -199,16 +199,14 @@ phase only on a pass that lands under Code pass.
 Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 
 1. Print the run summary. Check the gates of the contract's Merge without the
-   question in their order: the Branch check and the target, positive check
-   evidence (run, attempt, head SHA, base SHA, source), the Checklist that you
-   rebuild from the template and the plan, the strict status-check rule, and
-   its ruleset. Then read the pull request target again, and run the
-   contract's Verified-grant check as the last read, one `show <n> --body`
-   that exits 0: its body holds the verified record of this run for the
-   grant comment that Startup or Continuation verified for this plan, and its
-   metadata still read `in force (ultra-yolo)` by that comment, with the
-   hashes of the binding on the `authority:` line. When it
-   fails, stop as the contract's Ended grant says.
+   question in their numbered order, gate 1 to gate 8, as that section states
+   them: gate 6, after the filing check, comes before the fresh target read of
+   gate 7, and the Verified-grant check of gate 8 is the last read, one
+   `show <n> --body` that exits 0: its body holds the verified record of this
+   run for the grant comment that Startup or Continuation verified for this
+   plan, and its metadata still read `in force (ultra-yolo)` by that comment,
+   with the hashes of the binding on the `authority:` line. When it fails,
+   stop as the contract's Ended grant says.
 2. When every gate holds, send the REST merge of that section with
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.

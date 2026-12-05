@@ -88,9 +88,13 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
 
-// A list item line in GFM: a bullet or an ordered marker of one to nine digits, then a space, a tab, or the line end, at
-// any indent of spaces and tabs, as the container scanner reads it.
-const LIST_ITEM = /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$)/;
+// The start of a finding item: a bullet or an ordered marker of one to nine digits, a space or a tab, then a code span,
+// at any indent of spaces and tabs. Before the first item, only such a line counts; any other line is prose, such as a
+// wrapped `2026. ...` line or a `- - -` thematic break.
+const ITEM_START = /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+`/;
+// The largest export the gate reads, the plan body limit, and the largest results file.
+const EXPORT_LIMIT = 262_144;
+const RESULTS_LIMIT = 65_536;
 const INVENTORY_ITEM = /^- `([^`]+)` \S/;
 const ISSUE = String.raw`(?:(${REPOSITORY_NAME}))?#(\d+)`;
 const FINDING_ID = new RegExp(String.raw`^${ISSUE}-[A-Za-z0-9._/-]+$`);
@@ -708,7 +712,7 @@ function findingInventory(
   const closing = new Set(closures);
   const covered = new Set<string>();
   subsection(research, "### Finding inventory").forEach((line, index) => {
-    if (isBlank(line) || (ids.length === 0 && !LIST_ITEM.test(line))) return;
+    if (isBlank(line) || (ids.length === 0 && !ITEM_START.test(line))) return;
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
@@ -837,12 +841,15 @@ function checkReopened(
       refused(`the code record reopens nothing for ${id}, which the map does not reject`);
 }
 
-/** The exit status of each mapped row from the results file, whose lines end with LF or CRLF. */
+/**
+ * The exit status of each mapped row from the results file, whose lines end with LF or CRLF: one validated pair per row,
+ * in the order of `rows`.
+ */
 function readResults(
   text: string,
   header: string,
   rows: ReadonlyArray<{ readonly id: string }>,
-): Map<string, number> {
+): Array<{ readonly id: string; readonly status: number }> {
   const lines = text.split(/\r?\n/);
   if (lines[0] !== header) refused(`the results file is for ${lines[0]}, not ${header}`);
   const statuses = new Map<string, number>();
@@ -858,22 +865,35 @@ function readResults(
     if (statuses.has(row)) refused(`results name row ${row} twice`);
     statuses.set(row, Number(status));
   });
-  for (const { id } of rows) if (!statuses.has(id)) refused(`results miss row ${id}`);
-  return statuses;
+  return rows.map(({ id }) => {
+    const status = statuses.get(id);
+    return status === undefined ? refused(`results miss row ${id}`) : { id, status };
+  });
 }
 
 /**
- * The bytes of a file option. `bytes` is its path as one character per byte, as `plan export` writes it, so a path
- * that is not UTF-8 opens; `file` is its text for messages. The path goes to the file system as given, as for `plan
- * edit`, whose file service takes no raw path for a byte read.
+ * The bytes of a file option, at most `limit` bytes. `bytes` is its path as one character per byte, as `plan export`
+ * writes it, so a path that is not UTF-8 opens; `file` is its text for messages. The size comes from the open file, so
+ * a larger file refuses before any byte of it is read.
  */
-function readFile(file: string, bytes: string): Buffer {
+function readFile(file: string, bytes: string, limit: number): Buffer {
+  let fd: number | undefined;
   try {
-    return fs.readFileSync(Buffer.from(bytes, "latin1"));
+    fd = fs.openSync(Buffer.from(bytes, "latin1"), "r");
+    const { size } = fs.fstatSync(fd);
+    if (size > limit)
+      refused(`${file} holds ${size} bytes, more than the ${limit} that the gate reads`);
+    const data = fs.readFileSync(fd);
+    if (data.length > limit)
+      refused(`${file} holds more than the ${limit} bytes that the gate reads`);
+    return data;
   } catch (error) {
+    if (error instanceof PlanRefusal) throw error;
     return refused(
       `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
     );
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -919,7 +939,9 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
       `the disposition gate needs Git 2.45 or later, and git reports ${version === "" ? "no version" : version}`,
     );
   // a. The reviewed export.
-  const exportBytes = yield* attempt(() => readFile(gate.exportFile, paths.exportFile));
+  const exportBytes = yield* attempt(() =>
+    readFile(gate.exportFile, paths.exportFile, EXPORT_LIMIT),
+  );
   // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it: the object format of the repository
   // is the one whose ID length `--export-blob` has.
   const exportBlob = createHash(gate.blob.length === 40 ? "sha1" : "sha256")
@@ -997,21 +1019,22 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   }
   const { resultsFile } = gate;
   const resultsBytes = paths.resultsFile;
-  const resultsText = (yield* attempt(() => readFile(resultsFile, resultsBytes))).toString("utf8");
+  const resultsText = (yield* attempt(() =>
+    readFile(resultsFile, resultsBytes, RESULTS_LIMIT),
+  )).toString("utf8");
   const statuses = yield* attempt(() => readResults(resultsText, header, rows));
   yield* printLine(`dispositions: ${values}`);
   yield* printLine(`closes: ${closures.join(", ")}`);
-  for (const row of rows) {
-    const status = statuses.get(row.id) ?? 0;
-    yield* printLine(`row ${row.id}: ${status === 0 ? "pass" : `fail (status ${status})`}`);
-  }
+  for (const { id, status } of statuses)
+    yield* printLine(`row ${id}: ${status === 0 ? "pass" : `fail (status ${status})`}`);
+  const statusOf = new Map(statuses.map(({ id, status }) => [id, status]));
   let open = 0;
   for (const entry of entries) {
     if (entry.kind === "rejected") {
       yield* printLine(`${entry.id} rejected: ${escapeControls(entry.evidence)}`);
       continue;
     }
-    const failed = entry.rows.filter((row) => statuses.get(row) !== 0);
+    const failed = entry.rows.filter((row) => statusOf.get(row) !== 0);
     if (failed.length > 0) open += 1;
     yield* printLine(
       failed.length > 0

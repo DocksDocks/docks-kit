@@ -507,11 +507,16 @@ export function completionResponse(
   return responses.length === 1 ? responses[0] : "ambiguous";
 }
 
-/** The evidence lines of `text` that match a decision field of either kind, `Plan pass:` or `Landing:`. */
+// A decision line of either kind, `Plan pass:` or `Landing:`, by the record field patterns: the one grammar of a pass
+// line for the completion response, the pending response, and the filing header.
+const isDecisionLine = (line: string): boolean =>
+  PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line);
+
+/** The evidence lines of `text` that match a decision field of either kind. */
 export const decisionLines = (text: string): Array<string> =>
   evidenceLines(text)
     .map((entry) => entry.line)
-    .filter((line) => PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line));
+    .filter(isDecisionLine);
 
 const REVIEWED_HEAD_LINE =
   /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -580,13 +585,6 @@ export function filingReceipts(
 
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
 const PENDING_LINE = "Follow-up issue: pending";
-// The pass line of a code pass that files (Code pass item 4).
-const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-// A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
-// head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
-const PASS_LINE =
-  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
-
 /** Where a pending response breaks its form: in the pending header, or with a later pass or pending line. */
 export interface PendingMismatch {
   readonly kind: "header" | "extra";
@@ -607,10 +605,12 @@ export function pendingResponseMismatch(
   round: string,
 ): PendingMismatch | undefined {
   const lines = body.split(/\r\n|\r|\n/);
-  const passLine = (line: string | undefined) =>
-    phase === "plan"
-      ? line === `Plan pass: item 3, round ${round}`
-      : CODE_FILING_LINE.test(line ?? "");
+  // The filing pass line of `phase`, read by the record field pattern with its item checked on the parsed match.
+  const passLine = (line: string | undefined) => {
+    if (phase === "code") return LANDING_FIELD.exec(line ?? "")?.[1] === "4";
+    const pass = PLAN_PASS_FIELD.exec(line ?? "");
+    return pass?.[1] === "3" && pass[2] === round;
+  };
   const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
     (line) => line === `#### Manager response to round ${round}`,
     (line) => line === "",
@@ -622,7 +622,7 @@ export function pendingResponseMismatch(
   const header = checks.findIndex((check, at) => !check(lines[at]));
   if (header >= 0) return { kind: "header", line: header + 1 };
   const extra = lines.findIndex(
-    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
+    (line, index) => index >= 5 && (isDecisionLine(line.trim()) || line.trim() === PENDING_LINE),
   );
   return extra < 0 ? undefined : { kind: "extra", line: extra + 1 };
 }
