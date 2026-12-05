@@ -91,6 +91,8 @@ import {
   formatGrant,
   landingRecord,
   parentRecord,
+  PENDING_LINE,
+  pendingHeaderMismatch,
   recorded,
   reviewVerdicts,
   trustedComments,
@@ -148,16 +150,12 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--body-file",
   "--reviewed-blob",
 ]);
-// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
-const PENDING_LINE = "Follow-up issue: pending";
 // An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
 // head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
 const PASS_LINE =
   /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
-// The pass line of a code pass that files (Code pass item 4).
-const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1178,33 +1176,6 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
 });
 
 /**
- * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
- * `round`, line 3 the pass line of `phase` (for code with a 40- or 64-hex reviewed head), line 5 the pending line, and lines
- * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
- * undefined. A header that starts the comment is in no list, quote, code block, or HTML block.
- */
-function headerMismatch(
-  lines: ReadonlyArray<string>,
-  phase: "plan" | "code",
-  round: string,
-): number | undefined {
-  const passLine = (line: string | undefined) =>
-    phase === "plan"
-      ? line === `Plan pass: item 3, round ${round}`
-      : CODE_FILING_LINE.test(line ?? "");
-  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
-    (line) => line === `#### Manager response to round ${round}`,
-    (line) => line === "",
-    passLine,
-    (line) => line === "",
-    (line) => line === PENDING_LINE,
-    (line) => line === undefined || line === "",
-  ];
-  const index = checks.findIndex((check, at) => !check(lines[at]));
-  return index < 0 ? undefined : index + 1;
-}
-
-/**
  * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
  * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` with
  * `gh auth token` and gives it to every later GitHub call as their only credential, in their child environment. Then
@@ -1273,7 +1244,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(`comment ${pending} was edited; no issue created`);
   // Markdown line endings, as `parseReviewComment` splits a comment: CRLF, LF, or a bare CR.
   const lines = comment.body.split(/\r\n|\r|\n/);
-  const mismatch = headerMismatch(lines, phase, round);
+  const mismatch = pendingHeaderMismatch(lines, phase, round);
   if (mismatch !== undefined)
     return yield* refuse(
       `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch}); no issue created`,

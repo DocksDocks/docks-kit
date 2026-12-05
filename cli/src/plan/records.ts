@@ -72,11 +72,31 @@ export interface CodeSpan {
   readonly text: string;
 }
 
-// The code spans of one line (GFM): outside a span, a backslash escapes the next backtick; a backtick run opens a span
-// that the next run of the same length on the line closes, with no escape inside the span; a run without a closer is
-// literal.
-export function codeSpans(line: string): Array<CodeSpan> {
-  const spans: Array<CodeSpan> = [];
+// The length of the backtick run that starts at `at`.
+function runLength(line: string, at: number): number {
+  let end = at;
+  while (line[end] === "`") end += 1;
+  return end - at;
+}
+
+// The start of the first run of exactly `run` backticks at or after `from`, or -1.
+function closingRun(line: string, from: number, run: number): number {
+  let index = line.indexOf("`", from);
+  while (index >= 0) {
+    const length = runLength(line, index);
+    if (length === run) return index;
+    index = line.indexOf("`", index + length);
+  }
+  return -1;
+}
+
+// Calls `visit` with the bounds and the backtick run length of each code span of one line (GFM): outside a span, a
+// backslash escapes the next backtick; a backtick run opens a span that the next run of the same length on the line
+// closes, with no escape inside the span; a run without a closer is literal. It reads offsets only.
+function forEachCodeSpan(
+  line: string,
+  visit: (start: number, end: number, run: number) => void,
+): void {
   let index = 0;
   while (index < line.length) {
     if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
@@ -87,35 +107,42 @@ export function codeSpans(line: string): Array<CodeSpan> {
       index += 1;
       continue;
     }
-    const run = /^`+/.exec(line.slice(index))?.[0] ?? "`";
-    const close = new RegExp(`(?<!\`)${run}(?!\`)`).exec(line.slice(index + run.length));
-    if (!close) {
-      index += run.length;
+    const run = runLength(line, index);
+    const close = closingRun(line, index + run, run);
+    if (close < 0) {
+      index += run;
       continue;
     }
-    const end = index + run.length + close.index + run.length;
-    spans.push({ start: index, end, text: line.slice(index + run.length, end - run.length) });
-    index = end;
+    visit(index, close + run, run);
+    index = close + run;
   }
+}
+
+// The code spans of one line (`forEachCodeSpan`).
+export function codeSpans(line: string): Array<CodeSpan> {
+  const spans: Array<CodeSpan> = [];
+  forEachCodeSpan(line, (start, end, run) =>
+    spans.push({ start, end, text: line.slice(start + run, end - run) }),
+  );
   return spans;
 }
 
-// Code spans blanked to spaces, line by line (`codeSpans`). Other characters stay, so a path read on the result is the
-// path of the text.
+// Code spans blanked to spaces, line by line (`forEachCodeSpan`). Other characters stay, so a path read on the result
+// is the path of the text.
 function blankCodeSpans(text: string): string {
   if (!text.includes("`")) return text;
   // The result has the length of `text`, so an offset into it is an offset into `text`.
   let changed = false;
   const lines = text.split("\n").map((line) => {
-    const spans = line.includes("`") ? codeSpans(line) : [];
-    if (spans.length === 0) return line;
-    changed = true;
+    if (!line.includes("`")) return line;
     let blanked = "";
     let copied = 0;
-    for (const span of spans) {
-      blanked += line.slice(copied, span.start) + " ".repeat(span.end - span.start);
-      copied = span.end;
-    }
+    forEachCodeSpan(line, (start, end) => {
+      blanked += line.slice(copied, start) + " ".repeat(end - start);
+      copied = end;
+    });
+    if (copied === 0) return line;
+    changed = true;
     return blanked + line.slice(copied);
   });
   return changed ? lines.join("\n") : text;
@@ -305,14 +332,16 @@ function sectionMap(body: string, strictInfo = false): Map<string, string> {
   return sections;
 }
 
-// Split a table row on pipes that are not escaped; a pipe is escaped only when an odd
-// run of backslashes precedes it, so `\\|` is a literal backslash followed by a delimiter.
-function splitCells(row: string): Array<string> {
+// Split a table row on pipes that are not escaped. The legacy reading escapes a pipe only after an odd run of
+// backslashes, so `\\|` is a literal backslash followed by a delimiter. The strict reading of the disposition gate
+// (`strict`) is the GFM table scanner's: a backslash right before a pipe escapes it, whatever precedes the backslash
+// (`delimiterOffsets`).
+function splitCells(row: string, strict = false): Array<string> {
   const cells: Array<string> = [];
   let cell = "";
   let backslashes = 0;
   for (const char of row) {
-    if (char === "|" && backslashes % 2 === 0) {
+    if (char === "|" && (strict ? backslashes === 0 : backslashes % 2 === 0)) {
       cells.push(cell);
       cell = "";
     } else cell += char;
@@ -336,7 +365,8 @@ function table(text: string, header: string, strictInfo = false): Table {
   const scan = blankFencedRegions(text, strictInfo)
     .split("\n")
     .map((line) => (indentedCodeLine(line) ? "" : line));
-  const cells = (line: string): Array<string> => splitCells(line.trim()).map((cell) => cell.trim());
+  const cells = (line: string): Array<string> =>
+    splitCells(line.trim(), strictInfo).map((cell) => cell.trim());
   const headerKey = cells(header).map(token).join("|");
   const start = scan.findIndex((line) => cells(line).map(token).join("|") === headerKey);
   if (start < 0) return { lines, start, end: start, rows: [] };
@@ -642,15 +672,12 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
-// The offsets of the cell delimiters of a table row: each `|` that no odd run of backslashes escapes, as `splitCells`
-// reads them.
+// The offsets of the cell delimiters of a table row as the strict reading of `splitCells` reads them: each `|` that no
+// backslash directly precedes (the GFM table scanner).
 function delimiterOffsets(row: string): Array<number> {
   const offsets: Array<number> = [];
-  let backslashes = 0;
-  for (let index = 0; index < row.length; index += 1) {
-    if (row[index] === "|" && backslashes % 2 === 0) offsets.push(index);
-    backslashes = row[index] === "\\" ? backslashes + 1 : 0;
-  }
+  for (let index = 0; index < row.length; index += 1)
+    if (row[index] === "|" && row[index - 1] !== "\\") offsets.push(index);
   return offsets;
 }
 

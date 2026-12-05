@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -388,6 +388,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           planText(number, { acceptance: [...ROWS, gateRow(number, "./docks-kit")] }),
       });
       listed(list(checkout));
+      // A backslash right before a pipe escapes it, whatever precedes the backslash, as the GFM table scanner reads
+      // it: `\\|` stays in one cell and reads as a backslash and a pipe.
+      const escaped = list(
+        gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              acceptance: [
+                ROWS[0],
+                "| pass_b | `printf a \\\\| cat` | Exit 0 |",
+                ROWS[2],
+                gateRow(number),
+              ],
+            }),
+        }),
+      );
+      expect(escaped.status, escaped.stderr).toBe(0);
+      expect(escaped.stdout).toContain("\nrow pass_b: printf a \\| cat\n");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -585,14 +602,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(dash),
         "the plan changed after its reviewed export in Acceptance; review those edits first",
       );
-      // A step whose Status cell the live edit deleted is a change, not a status edit.
+      // A step whose Status cell the live edit deleted is a malformed row, not a status edit.
       const noStatus = gate(planCliContext(), {
         live: (text) => text.replace("| local | planned | `pass_a`", "| local | `pass_a`"),
       });
-      refused(
-        list(noStatus),
-        "the plan changed after its reviewed export in Steps; review those edits first",
-      );
+      refused(list(noStatus), "plan #1 holds Steps row 1 with 7 cells, not 8");
       // A live edit that deletes the delimiter row of the Steps table is a change, not a status edit.
       const noDelimiter = gate(planCliContext(), {
         live: (text) => text.replace("|---:|---|---|---|---|---|---|---|\n", ""),
@@ -669,6 +683,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           ),
       });
       passed(results(example));
+      // A v4 contract marker is a supported line 1, and `-## note` is text, not a list item that holds a heading.
+      const legacy = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, { verification: "-## note" }).replace(
+            "<!-- plan-contract: v5 -->",
+            "<!-- plan-contract: v4 -->",
+          ),
+      });
+      listed(list(legacy));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -808,6 +831,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(g),
         "git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none failed: fatal: .git/index: index file smaller than expected",
       );
+      // A folder that git cannot open leaves the scan incomplete though git exits 0, so its warning refuses.
+      const locked = planCliContext();
+      const lockedGate = gate(locked);
+      const folder = join(locked.scratch, "locked");
+      mkdirSync(folder);
+      writeFileSync(join(folder, "hidden.txt"), "hidden\n");
+      chmodSync(folder, 0o000);
+      try {
+        refused(
+          list(lockedGate),
+          "git status could not scan the whole checkout: warning: could not open directory 'locked/': Permission denied",
+        );
+      } finally {
+        chmodSync(folder, 0o755);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1333,6 +1371,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_b belongs to step probe_pipe with effect probe");
+      // A Steps row with a ninth cell refuses before the table proves an effect, though GitHub shows its eight cells.
+      const ninth = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            steps: [
+              STEPS[0],
+              "| 2 | check_comments | Check the comments | - | 1 | probe | planned | `pass_b` passes | extra |",
+            ],
+          }),
+      });
+      refused(list(ninth), "the reviewed export holds Steps row 2 with 9 cells, not 8");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1568,6 +1617,37 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         list(broken, ROUND_3),
         `the receipt For: ${broken.posted[1]} holds a line break other than LF or CRLF: line 2`,
+      );
+      // A receipt-backed filing needs the pending header in its response; the inline URL route needs none.
+      const headless = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 1
+              ? "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nThe open finding stays LOW."
+              : entry,
+          ),
+      });
+      refused(
+        list(headless, ROUND_3),
+        "the pass response to plan round 3 does not start with the pending header (line 5)",
+      );
+      // A pass that files nothing holds no Follow-up issue field, in its record or in its response.
+      const extraRecord = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`]),
+      });
+      refused(
+        list(extraRecord),
+        `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+      );
+      const extraResponse = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `${codeResponse(R)}\n\nFollow-up issue: pending`,
+          codeRecord(R, S),
+        ]),
+      });
+      refused(
+        list(extraResponse),
+        "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
       );
     },
     SPAWN_TIMEOUT_MS,

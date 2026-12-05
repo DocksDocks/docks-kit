@@ -20,6 +20,7 @@ import {
   codeSpans,
   contractVersion,
   delegationLinesRemovedOnly,
+  LEGACY_MARKER,
   MARKER,
   parseIssueNumber,
   parseRawPlan,
@@ -41,6 +42,7 @@ import {
   isBlank,
   LANDING_FIELD,
   lineBreakCharacter,
+  pendingHeaderMismatch,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
   receiptIndex,
@@ -127,8 +129,6 @@ const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
 // can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
-// The indent, blockquote markers, and list markers that can open a line before its content (GFM).
-const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t]))[ \t]*)*[ \t]*/;
 // The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
 // tree that the checkout check compares with, and no inherited pathspec mode changes what a listing covers.
 const PATHSPEC_ENV = [
@@ -143,14 +143,13 @@ const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
   ),
 );
 // A leading run of Markdown container prefixes: spaces and tabs, `>`, and list markers (`-`, `*`, `+`, or one to nine
-// digits with `.` or `)`), each with optional spaces or tabs after it.
-const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])[ \t]*)*/;
+// digits with `.` or `)`), a list marker only when a space, a tab, or the line end follows it, so `-## note` is text.
+const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
 
 // A fence line of a Research list: after any indent, blockquote markers, and list markers, a run of three or more
 // backticks or tildes. A backtick run whose line holds another backtick later is an inline code span (GFM).
 function holdsFence(line: string): boolean {
-  const prefix = CONTAINER_PREFIX.exec(line)?.[0] ?? "";
-  const run = /^(`{3,}|~{3,})(.*)$/.exec(line.slice(prefix.length));
+  const run = /^(`{3,}|~{3,})(.*)$/.exec(line.replace(CONTAINER_RUN, ""));
   return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
 }
 
@@ -254,11 +253,15 @@ function spanText(span: CodeSpan): string {
     : text;
 }
 
-/** The command of a cell that is one code span, with `\|` read as `|`, or undefined. */
+/**
+ * The command of a cell that is one code span, or undefined. As GFM does, `\|` reads as `|` in the cell before its
+ * inline content is read, so the span text holds the decoded pipe.
+ */
 function cellCommand(cell: string): string | undefined {
-  const spans = codeSpans(cell);
-  return spans.length === 1 && spans[0].start === 0 && spans[0].end === cell.length
-    ? spanText(spans[0]).replaceAll("\\|", "|")
+  const text = cell.replaceAll("\\|", "|");
+  const spans = codeSpans(text);
+  return spans.length === 1 && spans[0].start === 0 && spans[0].end === text.length
+    ? spanText(spans[0])
     : undefined;
 }
 
@@ -273,15 +276,20 @@ const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "")
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
 
-/** The plan as written, or a refusal that names `label`. */
+/** The plan as written, or a refusal that names `label`; a Steps row with another cell count than 8 refuses. */
 function rawPlan(text: string, label: string): ParsedPlan {
+  let plan: ParsedPlan;
   try {
-    return parseRawPlan(text);
+    plan = parseRawPlan(text);
   } catch (error) {
     return refused(
       `${label} cannot be read: ${error instanceof PlanRefusal ? error.message : String(error)}`,
     );
   }
+  const [malformed] = plan.malformedSteps;
+  if (malformed !== undefined)
+    refused(`${label} holds Steps row ${malformed.line} with ${malformed.cells} cells, not 8`);
+  return plan;
 }
 
 /**
@@ -301,8 +309,9 @@ function gateClosures(
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   // The Acceptance section is one canonical table: exactly the canonical header, a delimiter row of three cells, then
-  // rows, each a line that starts with `|` and ends with `|` and only spaces or tabs, and no other line, so the rows
-  // that the gate reads are every row that GitHub shows. The header and the delimiter are checked before any row.
+  // rows, each a line that starts with `|` and ends with an unescaped `|` and only spaces or tabs, and no other line,
+  // so the rows that the gate reads are every row that GitHub shows. The header and the delimiter are checked before
+  // any row.
   const lines = (exported.sections.get("Acceptance") ?? "").split("\n");
   const closed = (line: string): string => line.replace(/[ \t]+$/, "");
   lines.forEach((line, index) => {
@@ -311,7 +320,7 @@ function gateClosures(
         ? closed(line) === ACCEPTANCE_HEADER
         : index === 1
           ? /^\|(?:[ \t]*:?-+:?[ \t]*\|){3}$/.test(closed(line))
-          : /^\|.*\|$/.test(closed(line));
+          : /^\|(?:.*[^\\])?\|$/.test(closed(line));
     if (!canonical)
       refused(
         `Acceptance line ${index + 1} is not a row of its one table: ${escapeControls(line)}`,
@@ -334,13 +343,13 @@ function gateClosures(
 
 /**
  * The text holds no HTML, whose end the line reader and GitHub can see in different places (contract, Disposition
- * gate): after a leading run of container prefixes, no line starts with `<`, and no line holds `<!--`, except the
- * contract marker as line 1.
+ * gate): after a leading run of container prefixes, no line starts with `<`, and no line holds `<!--`, except a
+ * supported contract marker (v5 or v4) as line 1.
  */
 function checkHtml(text: string, label: string): void {
   text.split("\n").forEach((raw, index) => {
     const line = raw.replace(/\r$/, "");
-    if (index === 0 && line === MARKER) return;
+    if (index === 0 && (line === MARKER || line === LEGACY_MARKER)) return;
     if (line.replace(CONTAINER_RUN, "").startsWith("<") || line.includes("<!--"))
       refused(`${label} holds HTML on line ${index + 1}`);
   });
@@ -430,9 +439,10 @@ function checkMarkup(body: string, label: string, round: number): void {
 }
 
 /**
- * The completion response must hold the record's decision line as its only decision evidence line. A pass that files a
- * follow-up issue (Plan pass item 3, Code pass item 4) also needs its receipt before the record, or the URL line of an
- * earlier docks-kit response, and the record must name that URL.
+ * The completion response must hold the record's decision line as its only decision evidence line. A pass that files no
+ * follow-up issue holds no `Follow-up issue:` field in its response or record. A pass that files one (Plan pass item 3,
+ * Code pass item 4) also needs its receipt before the record, with a response that starts with the pending header as
+ * `plan follow-up` checks it, or the URL line of an earlier docks-kit response, and the record must name that URL.
  */
 function checkResponse(
   deciding: DecidingRecord,
@@ -453,10 +463,33 @@ function checkResponse(
   if (unsafeMarkup(response.body) !== undefined) refused(disagree);
   const lines = decisionLines(response.body, decision);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
-  if (!files) return;
+  if (!files) {
+    const fields = [
+      ...evidenceLines(response.body).map((entry) => entry.line),
+      ...record.lines,
+    ].filter((entry) => entry.startsWith("Follow-up issue:"));
+    if (fields.length > 0)
+      refused(
+        `the ${phase} pass of round ${round} files no follow-up issue, but it holds ${escapeControls(fields[0])}`,
+      );
+    return;
+  }
   const receipts = filingReceipts(deciding, response, record.comment);
   for (const receipt of receipts)
     checkBreaks(receipt.comment.body, `the receipt For: ${response.fullDatabaseId}`);
+  // A receipt-backed filing ran `plan follow-up`, which needs the pending header; the inline URL line of an earlier
+  // docks-kit response is the only other route.
+  if (receipts.length > 0) {
+    const mismatch = pendingHeaderMismatch(
+      response.body.split(/\r?\n/),
+      decision === "Plan pass" ? "plan" : "code",
+      String(round),
+    );
+    if (mismatch !== undefined)
+      refused(
+        `the pass response to ${phase} round ${round} does not start with the pending header (line ${mismatch})`,
+      );
+  }
   const urls = new Set(receipts.map((receipt) => receipt.line));
   const inline = inlineFollowUp(response);
   if (inline !== undefined) urls.add(inline);
@@ -818,7 +851,18 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     return yield* refusal(
       `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
     );
-  const status = yield* runGit(STATUS_ARGS);
+  // Git can exit 0 after a scan that skipped part of the checkout (an unreadable folder); it then writes a warning, so
+  // any diagnostic of the status scan refuses.
+  const scan = yield* gitResult(STATUS_ARGS, "utf8", [0]);
+  const diagnostic = scan.stderr
+    .split("\n")
+    .find((line) => line.trim() !== "")
+    ?.trim();
+  if (diagnostic !== undefined)
+    return yield* refusal(
+      `git status could not scan the whole checkout: ${escapeControls(diagnostic)}`,
+    );
+  const status = scan.stdout;
   const fields = status.split("\0").filter((entry) => entry !== "");
   const paths: Array<string> = [];
   for (let index = 0; index < fields.length; index += 1) {

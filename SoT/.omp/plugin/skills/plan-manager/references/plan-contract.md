@@ -1279,8 +1279,10 @@ any section of the export or of the live issue body, it refuses a text that
 holds U+2028, U+2029, U+0085, or a carriage return that no line feed follows
 anywhere, and it finds sections at LF or CRLF only, with each heading at
 column 0; it refuses any line that starts with `<` after a leading run of
-container prefixes (spaces, tabs, `>`, and list markers) and any `<!--`,
-except the contract marker as line 1. A fence opens and closes only at column
+container prefixes (spaces, tabs, `>`, and list markers, a list marker only
+when a space, a tab, or the line end follows it) and any `<!--`, except a
+supported contract marker, `<!-- plan-contract: v5 -->` or
+`<!-- plan-contract: v4 -->`, as line 1. A fence opens and closes only at column
 0, and a closing run of its character is at least as long with only spaces and
 tabs after it; any other line that starts with three or more backticks or
 tildes after container prefixes refuses, and so does an unclosed fence; the
@@ -1291,8 +1293,10 @@ or a contiguous run of only `-` after a non-blank line (`- - -` stays a
 thematic break), so only column-0 headings end a section or a Research
 list. It refuses an Acceptance section that is
 not one canonical table: exactly the canonical header, a delimiter row of
-three cells, then rows, each a line that starts with `|` and ends with `|` and
-only spaces or tabs, and no other line.
+three cells, then rows, each a line that starts with `|` and ends with an
+unescaped `|` and only spaces or tabs, and no other line; as GitHub's table
+scanner does, a backslash right before a pipe escapes it, whatever precedes
+the backslash. It refuses a Steps row with another cell count than 8.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
@@ -1335,9 +1339,12 @@ that files a follow-up issue (Plan pass item 3, Code pass item 4) keeps this
 order: the pass response that starts with the pending header of Follow-up
 issues item 1, whose pass line counts, then `plan follow-up`, then the receipt
 `For: <c>` of that response, then the record comment. These two items count
-only from round 3. For them the helper refuses unless that receipt, or, in a
-response without a `Follow-up issue: pending` line, one `Follow-up issue: <url>`
-evidence line, comes before the record, and the record names that same URL.
+only from round 3. For them the helper refuses unless that receipt, with a
+response that starts with that pending header as `plan follow-up` checks it,
+or, in a response without a `Follow-up issue: pending` line, one
+`Follow-up issue: <url>` evidence line, comes before the record, and the
+record names that same URL. A pass of another item holds no
+`Follow-up issue:` line in its response or its record.
 For a gated plan, a plan pass ends
 the review loop (item 3) only once all three records exist.
 
@@ -1390,7 +1397,8 @@ submodule, so a checkout whose reviewed commit tree holds a gitlink
 refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 `GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
 `GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and while the Git
-configuration holds the `core.worktree` key, a blank value included), then prints the closure set, each mapped row with its command, and
+configuration holds the `core.worktree` key, a blank value included, and when
+`git status` writes any diagnostic, such as a folder that it cannot open), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
@@ -1400,10 +1408,13 @@ Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the
 code pass says. A reopened rejection needs a fix and a new code round. Both
 merge paths, also when no push is needed, as on a resume of an open pull
-request, need a successful `--results` run of the gate row for the current
-head, export blob, and code round, recorded in Verification Results, before
-the merge question or the merge; without one, run the gate as this section
-says first.
+request, rerun the gate row with `--results` and the row statuses that
+Verification Results recorded, for the current head, export blob, and code
+round: right before the merge question and again right before the merge, and,
+on Merge without the question, right before its final authority read (gate
+7). A stored result is never reused; a refusal blocks the merge, and the run
+reports it. Without recorded row statuses, run the gate as this section says
+first.
 
 The landing description of every plan ends with one closing footer:
 `Closes #<n>` on its own line. For a gated plan, the footer goes on after
@@ -1417,7 +1428,9 @@ links; an ungated landing skips this read:
 
 Merge only when the read succeeds, `isMergeQueueEnabled` is `false`, and the
 nodes are exactly the plan and the identities of the `closes:` line, with
-`totalCount` below 100. A failed read or a merge queue leaves the pull request
+`totalCount` below 100. The identity of a node and of the plan is the
+lowercase `owner/repo` of its repository and its issue number, as the
+`closes:` line writes it. A failed read or a merge queue leaves the pull request
 open, and the run reports it; other nodes need a corrected description or
 linked issues and a new read. The gate proves only these linked issues: a
 commit message can close an issue that the pull request does not link, and
@@ -2646,7 +2659,8 @@ merge question only when all of them hold:
 6. After every other gate, a new read of the pull request target with
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
-7. Last, right before the merge write, the Verified-grant check passes for
+7. Last, right before the merge write, for a gated plan the gate row run with
+   `--results` exits 0 (Disposition gate), and then the Verified-grant check passes for
    this plan. Its `show <n> --body`, with the re-read of the plan issue that
    the helper makes, is the last authority read before the merge write: its
    body holds the record, and its `grant:` and `authority:` lines must name

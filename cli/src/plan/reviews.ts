@@ -528,14 +528,47 @@ export function filingReceipts(
   });
 }
 
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+export const PENDING_LINE = "Follow-up issue: pending";
+// The pass line of a code pass that files (Code pass item 4).
+export const CODE_FILING_LINE =
+  /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
+ * `round`, line 3 the pass line of `phase` (for code with a 40- or 64-hex reviewed head), line 5 the pending line, and lines
+ * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
+ * undefined. A header that starts the comment is in no list, quote, code block, or HTML block. `plan follow-up` and the
+ * disposition gate both check it.
+ */
+export function pendingHeaderMismatch(
+  lines: ReadonlyArray<string>,
+  phase: "plan" | "code",
+  round: string,
+): number | undefined {
+  const passLine = (line: string | undefined) =>
+    phase === "plan"
+      ? line === `Plan pass: item 3, round ${round}`
+      : CODE_FILING_LINE.test(line ?? "");
+  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
+    (line) => line === `#### Manager response to round ${round}`,
+    (line) => line === "",
+    passLine,
+    (line) => line === "",
+    (line) => line === PENDING_LINE,
+    (line) => line === undefined || line === "",
+  ];
+  const index = checks.findIndex((check, at) => !check(lines[at]));
+  return index < 0 ? undefined : index + 1;
+}
+
 /**
  * The `Follow-up issue: <url>` line of a response as earlier docks-kit versions wrote it: the one evidence line of the
  * field, in a response that holds no `Follow-up issue: pending` line, so that neither an example nor a pending
  * response counts. Undefined otherwise.
  */
 export function inlineFollowUp(response: IssueComment): string | undefined {
-  if (textLines(response.body).some((line) => line.trim() === "Follow-up issue: pending"))
-    return undefined;
+  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return undefined;
   const lines = evidenceLines(response.body)
     .map((entry) => entry.line)
     .filter((line) => FOLLOW_UP_FIELD.test(line));
