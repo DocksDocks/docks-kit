@@ -1841,7 +1841,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           codeRecord(R, S, ["Reopened: none (`#41-3`)", REOPENED[1]]),
         ]),
       });
-      refused(list(g), "code review round 1 has no single record comment with a Landing line");
+      refused(
+        list(g),
+        "the record of code round 1 holds a line that is no field: Reopened: none (`#41-3`)",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1861,12 +1864,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(unfiled, ROUND_3),
         `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${unfiled.posted[1]} comes before its record`,
       );
+      // A receipt candidate is any comment of the window whose first line starts with `Follow-up issue:`; it names its
+      // own comment ID when it refuses.
+      const receiptOf = (built: Gate, at: number, phase = "plan"): string =>
+        `the receipt ${built.posted[at]} after the pass response to ${phase} round 3`;
       const unbound = gate(planCliContext(), {
         thread: (values) => filingThread(values, (posted) => posted[1]),
       });
       refused(
         list(unbound, ROUND_3),
-        `the pass response to code round 3 files a follow-up issue, and no receipt For: ${unbound.posted[5]} comes before its record`,
+        `${receiptOf(unbound, 6, "code")} is not exactly its Follow-up issue line and the line For: ${unbound.posted[5]}`,
       );
       // A URL only in a fenced example, or in a response that is pending, is no filing evidence.
       for (const tail of [
@@ -1918,7 +1925,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(broken, ROUND_3),
-        `the receipt For: ${broken.posted[1]} holds a line break other than LF or CRLF: line 2`,
+        `${receiptOf(broken, 2)} holds a line break other than LF or CRLF: line 2`,
       );
       // A receipt-backed filing needs the pending header in its response; the inline URL route needs none.
       const headless = gate(planCliContext(), {
@@ -1962,7 +1969,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(badReceipt, ROUND_3),
-        `the receipt For: ${badReceipt.posted[1]} holds ${dotted}, which names no issue URL`,
+        `${receiptOf(badReceipt, 2)} holds ${dotted}, which names no issue URL`,
       );
       const page = "Follow-up issue: https://github.com/DocksDocks/fixture";
       const twoReceipts = gate(planCliContext(), {
@@ -1976,7 +1983,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(twoReceipts, ROUND_3),
-        `the receipt For: ${twoReceipts.posted[1]} holds ${page}, which names no issue URL`,
+        `${receiptOf(twoReceipts, 3)} holds ${page}, which names no issue URL`,
       );
       const port = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issues/50";
       const legacy = (line: string): Gate =>
@@ -2020,7 +2027,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(bareReceipt, ROUND_3),
-        `the receipt For: ${bareReceipt.posted[1]} holds ${bare}, which names no issue URL`,
+        `${receiptOf(bareReceipt, 2)} holds ${bare}, which names no issue URL`,
       );
       // A U+2028 inside the value of a bound receipt keeps the receipt a candidate, so its line break refuses.
       const brokenValue = gate(planCliContext(), {
@@ -2033,7 +2040,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(brokenValue, ROUND_3),
-        `the receipt For: ${brokenValue.posted[1]} holds a line break other than LF or CRLF: line 1`,
+        `${receiptOf(brokenValue, 2)} holds a line break other than LF or CRLF: line 1`,
       );
       const bareRecord = gate(planCliContext(), {
         thread: (values) =>
@@ -2044,6 +2051,38 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(
         list(bareRecord, ROUND_3),
+        "plan review round 3 has no single record comment with a Plan pass line",
+      );
+      // Next to valid evidence, a candidate refuses before any split can drop it: a second bound receipt with a third
+      // line, a second receipt whose URL a bare CR splits, and a competing record whose field value a bare CR splits.
+      const second = (text: (posted: ReadonlyArray<string>) => string): Gate =>
+        gate(planCliContext(), {
+          thread: (values) =>
+            filingThread(
+              values,
+              (posted, response) => posted[response === 5 ? 6 : response],
+            ).flatMap((entry, index): Array<Entry> => (index === 2 ? [entry, text] : [entry])),
+        });
+      const thirdLine = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n${bare}`);
+      refused(
+        list(thirdLine, ROUND_3),
+        `${receiptOf(thirdLine, 3)} is not exactly its Follow-up issue line and the line For: ${thirdLine.posted[1]}`,
+      );
+      const splitUrl = FOLLOW_UP.replace("/fixture/", "/fix\rture/");
+      const crReceipt = second((posted) => `${splitUrl}\nFor: ${posted[1]}`);
+      refused(
+        list(crReceipt, ROUND_3),
+        `${receiptOf(crReceipt, 3)} holds a line break other than LF or CRLF: line 1`,
+      );
+      const crRecord = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
+            (entry, index): Array<Entry> =>
+              index === 3 ? [entry, `Plan pass: item 3, round 3\n${splitUrl}`] : [entry],
+          ),
+      });
+      refused(
+        list(crRecord, ROUND_3),
         "plan review round 3 has no single record comment with a Plan pass line",
       );
       // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.

@@ -345,6 +345,17 @@ const FIELDS = [
   REOPENED_FIELD,
   FOLLOW_UP_FIELD,
 ];
+// Whether `line` is a field line in its exact form.
+export const isField = (line: string): boolean => FIELDS.some((pattern) => pattern.test(line));
+// The field names, each with its colon: a comment whose first non-blank line starts with one is a record candidate.
+const FIELD_NAMES = [
+  "Reviewed export:",
+  "Plan pass:",
+  "Landing:",
+  "Reviewed plan:",
+  "Reopened:",
+  "Follow-up issue:",
+];
 
 /** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
 export type Decision = "Plan pass" | "Landing";
@@ -359,10 +370,16 @@ export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 // An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
 const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 
-/** The non-blank lines of a record comment, whose every non-blank line is a field; undefined for another comment. */
-function recordLines(body: string): Array<string> | undefined {
+/**
+ * The non-blank lines of a record candidate of `decision`: a comment whose first non-blank line starts with a field
+ * name and that holds a line that starts with the name of `decision`. Only names count, so that a line break inside a
+ * field value cannot hide the candidate; the caller checks its line breaks and that every line is a field.
+ */
+function recordCandidate(body: string, decision: Decision): Array<string> | undefined {
   const lines = textLines(body).filter((line) => !isBlank(line));
-  return lines.length > 0 && lines.every((line) => FIELDS.some((pattern) => pattern.test(line)))
+  return lines.length > 0 &&
+    FIELD_NAMES.some((name) => lines[0].startsWith(name)) &&
+    lines.some((line) => line.startsWith(`${decision}:`))
     ? lines
     : undefined;
 }
@@ -463,8 +480,8 @@ export function decidingRecord(
   const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
   const round = /round ([0-9]+)/i.exec(firstLine)?.[1];
   const records = window.flatMap((comment) => {
-    const lines = recordLines(comment.body);
-    return lines?.some((line) => DECISION_FIELD[decision].test(line)) ? [{ comment, lines }] : [];
+    const lines = recordCandidate(comment.body, decision);
+    return lines === undefined ? [] : [{ comment, lines }];
   });
   return {
     review,
@@ -548,25 +565,21 @@ export function lineBreakCharacter(text: string): number | undefined {
 }
 
 /**
- * The receipts of a filing (contract, Follow-up issues): the trusted comments of the window after `response` and
- * before `record` whose only lines are a `Follow-up issue:` field line and `For: <id>` with the `fullDatabaseId` of the
- * response, each with its `Follow-up issue:` line, whose value the caller checks.
+ * The receipt candidates of a filing (contract, Follow-up issues): the trusted comments of the window after `response`
+ * and before `record` whose first line starts with `Follow-up issue:`, each with its lines up to the last non-blank one.
+ * The caller refuses a candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
   response: IssueComment,
   record: IssueComment,
-): Array<{ readonly comment: IssueComment; readonly line: string }> {
+): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
   const from = deciding.window.indexOf(response);
   const to = deciding.window.indexOf(record);
   return deciding.window.slice(from + 1, to < 0 ? undefined : to).flatMap((comment) => {
     const lines = textLines(comment.body);
     while (lines.length > 0 && isBlank(lines[lines.length - 1])) lines.pop();
-    return lines.length === 2 &&
-      FOLLOW_UP_FIELD.test(lines[0]) &&
-      lines[1] === `For: ${response.fullDatabaseId}`
-      ? [{ comment, line: lines[0] }]
-      : [];
+    return FOLLOW_UP_FIELD.test(lines[0] ?? "") ? [{ comment, lines }] : [];
   });
 }
 

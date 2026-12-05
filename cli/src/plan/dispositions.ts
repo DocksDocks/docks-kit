@@ -44,6 +44,7 @@ import {
   followUpUrl,
   inlineFollowUps,
   isBlank,
+  isField,
   LANDING_FIELD,
   lineBreakCharacter,
   pendingResponseMismatch,
@@ -464,13 +465,21 @@ function checkPlanText(text: string, label: string): void {
   checkHeadings(text, label);
 }
 
-/** The one record comment of a deciding round, or a refusal with `missing`. */
+/**
+ * The one record comment of a deciding round, or a refusal with `missing`. The record refuses a line break other than LF
+ * or CRLF anywhere in its body and a non-blank line that is not a field in its exact form.
+ */
 function singleRecord(
   deciding: DecidingRecord,
   missing: string,
+  label: string,
 ): { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> } {
   if (typeof deciding.record === "string") return refused(missing);
-  const { lines } = deciding.record;
+  const { comment, lines } = deciding.record;
+  checkBreaks(comment.body, label);
+  const other = lines.find((line) => !isField(line));
+  if (other !== undefined)
+    refused(`${label} holds a line that is no field: ${escapeControls(other)}`);
   for (const [name, pattern] of SINGLE_FIELDS) {
     const count = lines.filter((line) => pattern.test(line)).length;
     if (count > 1) refused(`the record holds ${count} ${name} lines`);
@@ -511,7 +520,6 @@ function checkResponse(
   files: boolean,
 ): void {
   const phase = label.replace(" review", "");
-  checkBreaks(record.comment.body, `the record of ${phase} round ${round}`);
   const response = completionResponse(deciding, record.comment, round, decision);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response before its record`);
@@ -538,10 +546,16 @@ function checkResponse(
       refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
     return candidate;
   };
+  // Each receipt candidate, found by its first line alone, must be exactly the `Follow-up issue:` line and the line
+  // `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses and is never dropped.
   const receipts = filingReceipts(deciding, response, record.comment);
+  const bound = `For: ${response.fullDatabaseId}`;
   for (const receipt of receipts) {
-    checkBreaks(receipt.comment.body, `the receipt For: ${response.fullDatabaseId}`);
-    issueUrl(receipt.line, `the receipt For: ${response.fullDatabaseId}`);
+    const where = `the receipt ${receipt.comment.fullDatabaseId} after the pass response to ${phase} round ${round}`;
+    checkBreaks(receipt.comment.body, where);
+    if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
+      refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
+    issueUrl(receipt.lines[0], where);
   }
   // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
   // earlier docks-kit response is the only other route.
@@ -560,7 +574,7 @@ function checkResponse(
         `the pass response to ${phase} round ${round} holds another pass or pending line (line ${mismatch.line})`,
       );
   }
-  const urls = new Set(receipts.map((receipt) => receipt.line));
+  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
   const inline = inlineFollowUps(response);
   for (const candidate of inline)
     urls.add(issueUrl(candidate, `the pass response to ${phase} round ${round}`));
@@ -612,6 +626,7 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
   const record = singleRecord(
     deciding,
     `plan review round ${round} has no single record comment with a Plan pass line`,
+    `the record of plan round ${round}`,
   );
   const pass = oneField(record.lines, PLAN_PASS_FIELD, "Plan pass");
   if (!COMPLETING_PLAN_ITEMS.has(Number(pass[1])) || Number(pass[2]) !== round)
@@ -651,6 +666,7 @@ function checkCodeRecord(
   const record = singleRecord(
     deciding,
     `code review round ${round} has no single record comment with a Landing line`,
+    `the record of code round ${round}`,
   );
   const landing = oneField(record.lines, LANDING_FIELD, "Landing");
   const reviewedPlan = oneField(record.lines, REVIEWED_PLAN_FIELD, "Reviewed plan");
