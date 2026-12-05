@@ -105,9 +105,6 @@ function planText(number: number, parts: Partial<PlanParts> = {}): string {
     "",
     "## Acceptance",
     "",
-    // An inline code span at the start of a line opens no fence, so the table below stays visible.
-    "```git status``` lists the checks of the plan.",
-    "",
     "| ID | Command | Expected |",
     "|---|---|---|",
     ...acceptance,
@@ -681,8 +678,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       context.git("clean", "--quiet", "-f");
       writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
       refused(list(g), "the checkout has changes: stray\\x1b[31m.txt");
-      // A checkout whose index holds a gitlink refuses, because the gate supports no submodule; the path prints
-      // escaped.
+      // A checkout whose reviewed commit tree holds a gitlink refuses, because the gate supports no submodule; the path
+      // prints escaped.
       const nested = planCliContext();
       const parent = nested.git("rev-parse", "HEAD");
       nested.git("update-index", "--add", "--cacheinfo", `160000,${parent},sub\x1b[31m`);
@@ -885,7 +882,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ["Done.\u2028", separator],
         [
           "<pre>\n```\n</pre>\n\nCloses #42\n\n<pre>\n```\n</pre>",
-          "the reviewed export holds an HTML block in Goal: line 3",
+          "the reviewed export holds HTML on line 7",
         ],
       ]) {
         const fenced = gate(context, {
@@ -1067,6 +1064,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "Dispositions line 4 is not a disposition: \u00a0");
+      // A no-break space line after the last item at the end of Research stays text: the reader trims only blank lines.
+      const last = gate(planCliContext(), {
+        text: (number) => planText(number, { research: `${RESEARCH}\n\u00a0` }),
+      });
+      refused(list(last), "Dispositions line 6 is not a disposition: \u00a0");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1115,11 +1117,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // An HTML block in Research refuses before any list is read.
-      const html = gate(planCliContext(), {
-        text: (number) => planText(number, { research: `<pre>\n${RESEARCH}\n</pre>` }),
-      });
-      refused(list(html), "the reviewed export holds an HTML block in Research: line 1");
+      // HTML anywhere in the export refuses before any section is read: a block in Research, a comment around the Goal
+      // and Research headings, and a `<pre>` block around the Acceptance heading and table.
+      for (const [edit, line] of [
+        [(text: string) => text.replace("The parser loses", "<pre>\nThe parser loses"), 11],
+        [
+          (text: string) =>
+            text.replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
+          3,
+        ],
+        [
+          (text: string) =>
+            text
+              .replace("## Acceptance", "<pre>\n## Acceptance")
+              .replace("## Do not touch", "</pre>\n\n## Do not touch"),
+          35,
+        ],
+      ] as const) {
+        const html = gate(planCliContext(), { text: (number) => edit(planText(number)) });
+        refused(list(html), `the reviewed export holds HTML on line ${line}`);
+      }
       // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
       for (const [research, line] of [
         [RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"), 19],
@@ -1147,21 +1164,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_a appears 2 times in Acceptance");
-      // A second Acceptance table refuses, so no row count covers only part of the rows.
-      const tables = gate(planCliContext(), {
-        text: (number) =>
-          planText(number, {
-            acceptance: [
-              ...ROWS,
-              gateRow(number),
-              "",
-              "| ID | Command | Expected |",
-              "|---|---|---|",
-              "| pass_a | `false` | Exit 1 |",
-            ],
-          }),
-      });
-      refused(list(tables), "the reviewed export has 2 Acceptance tables");
+      // Acceptance is one canonical table: a second table without leading pipes and a pipe-prefixed line inside a fence
+      // refuse, so no row count covers only part of the rows.
+      for (const [extra, line] of [
+        [["", "ID | Command | Expected", "--- | --- | ---", "pass_a | `false` | Exit 1"], ""],
+        [["```text", "| pass_a | `false` | Exit 1 |", "```"], "```text"],
+      ] as const) {
+        const tables = gate(planCliContext(), {
+          text: (number) => planText(number, { acceptance: [...ROWS, gateRow(number), ...extra] }),
+        });
+        refused(list(tables), `Acceptance line 7 is not a row of its one table: ${line}`);
+      }
       // A command with a control character refuses, so the list never shows a changed command.
       const control = gate(planCliContext(), {
         text: (number) =>

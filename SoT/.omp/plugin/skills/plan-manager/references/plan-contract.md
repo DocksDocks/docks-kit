@@ -1277,9 +1277,11 @@ such line (after `>` or a list marker, indented, inside a line, or in an
 unclosed fence) and any fence line in the two Research lists. Before it reads
 any section, it refuses an export that holds U+2028, U+2029, U+0085, or a
 carriage return that no line feed follows anywhere in its bytes, and it finds
-sections at LF or CRLF only; it refuses a Goal or Research line that starts
-with `<` after at most three spaces (an HTML block) and an Acceptance section
-with more than one table. It also refuses those line breaks in the deciding
+sections at LF or CRLF only; it refuses any line that starts with `<` after at
+most three spaces and any `<!--`, except the contract marker as line 1, and an
+Acceptance section that is not one canonical table: the header, the delimiter
+row, then rows, each a line that starts and ends with `|`, and no other line.
+It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
 one unindented `- ` item per requirement that starts with its ID in
@@ -1372,7 +1374,7 @@ the landing push, run the gate row with `--list` in place of
 `--results "$D/dispositions-<n>-results.txt"`.
 The helper runs no row: it checks the records, the head, and a clean
 checkout (with the index flags of the checkout; the gate supports no
-submodule, so a checkout whose index at the reviewed head holds a gitlink
+submodule, so a checkout whose reviewed commit tree holds a gitlink
 refuses), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file

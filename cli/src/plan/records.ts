@@ -218,6 +218,9 @@ export const terminal = (status: string | undefined): boolean =>
   status === "done" || status === "skipped";
 const trimBlankLines = (text: string): string =>
   text.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+// The raw reader trims only blank lines (empty, or spaces and tabs), so a line of other white space stays as text.
+const trimBlankLinesOnly = (text: string): string =>
+  text.replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
 
 export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
   return (labels ?? []).map((label) => token(label.name));
@@ -243,7 +246,8 @@ function sectionMap(body: string, strictInfo = false): Map<string, string> {
     const key = name ?? title;
     if (sections.has(key)) fail(`duplicate section heading: ${key}`);
     const start = (heading.index ?? 0) + heading[0].length;
-    sections.set(key, trimBlankLines(body.slice(start, headings[index + 1]?.index ?? body.length)));
+    const text = body.slice(start, headings[index + 1]?.index ?? body.length);
+    sections.set(key, strictInfo ? trimBlankLinesOnly(text) : trimBlankLines(text));
   });
   return sections;
 }

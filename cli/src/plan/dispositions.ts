@@ -14,11 +14,13 @@ import { readGrantState } from "./grant";
 import { currentRepository, readSnapshot } from "./github";
 import { printLine, refuse } from "./output";
 import {
+  ACCEPTANCE_HEADER,
   blankFencedRegions,
   closingReferences,
   codeSpans,
   contractVersion,
   delegationLinesRemovedOnly,
+  MARKER,
   parseIssueNumber,
   parseRawPlan,
   reviewedWorkChanges,
@@ -286,14 +288,25 @@ function gateClosures(
   );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
-  // One Acceptance table, so that each row count covers every row.
+  // The Acceptance section is one canonical table: the header, the delimiter row, then rows, each a line that starts
+  // and ends with `|`, and no other line, so the rows that the gate reads are every row that GitHub shows.
   const lines = (exported.sections.get("Acceptance") ?? "").split("\n");
-  const tableRow = (line: string | undefined): boolean =>
-    line !== undefined && /^[ \t]*\|/.test(line);
-  const tables = lines.filter(
-    (line, index) => tableRow(line) && !tableRow(lines[index - 1]),
-  ).length;
-  if (tables !== 1) refused(`the reviewed export has ${tables} Acceptance tables`);
+  lines.forEach((line, index) => {
+    const canonical =
+      index === 0
+        ? line.trimEnd() === ACCEPTANCE_HEADER
+        : index === 1
+          ? /^\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$/.test(line)
+          : /^\|.*\|[ \t]*$/.test(line);
+    if (!canonical)
+      refused(
+        `Acceptance line ${index + 1} is not a row of its one table: ${escapeControls(line)}`,
+      );
+  });
+  if (lines.length - 2 !== exported.acceptance.length)
+    refused(
+      `the Acceptance table holds ${lines.length - 2} rows, and the table reader read ${exported.acceptance.length}`,
+    );
   for (const row of exported.acceptance)
     if (
       gateLauncher(row, number) === undefined &&
@@ -306,16 +319,17 @@ function gateClosures(
 }
 
 /**
- * The reviewed export holds no Goal or Research line that starts an HTML block (`<` after at most three spaces),
- * whose end the line reader and GitHub can see in different places (contract, Disposition gate).
+ * The reviewed export holds no HTML, whose end the line reader and GitHub can see in different places (contract,
+ * Disposition gate): no line that starts with `<` after at most three spaces and no `<!--`, except the contract
+ * marker as line 1.
  */
-function checkHtmlBlocks(exported: ParsedPlan): void {
-  for (const name of ["Goal", "Research"]) {
-    const lines = (exported.sections.get(name) ?? "").split("\n");
-    const index = lines.findIndex((line) => /^ {0,3}</.test(line));
-    if (index >= 0)
-      refused(`the reviewed export holds an HTML block in ${name}: line ${index + 1}`);
-  }
+function checkHtml(text: string): void {
+  text.split("\n").forEach((raw, index) => {
+    const line = raw.replace(/\r$/, "");
+    if (index === 0 && line === MARKER) return;
+    if (/^ {0,3}</.test(line) || line.includes("<!--"))
+      refused(`the reviewed export holds HTML on line ${index + 1}`);
+  });
 }
 
 /** The one record comment of a deciding round, or a refusal with `missing`. */
@@ -705,14 +719,14 @@ const pathList = (paths: ReadonlyArray<string>): string =>
   `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
 
 /**
- * The reviewed head is HEAD, its index holds no gitlink (the gate supports no submodule; contract, Disposition gate),
- * and the checkout has no change, an untracked file included. A path that the index marks assume-unchanged or
- * skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
+ * The reviewed head is HEAD, the tree of that commit holds no gitlink (the gate supports no submodule; contract,
+ * Disposition gate), and the checkout has no change, an untracked file included. A path that the index marks
+ * assume-unchanged or skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
-  // The tree of the reviewed head holds no gitlink; a gitlink added after it is a change that `git status` shows.
+  // The tree of the reviewed commit holds no gitlink; a gitlink added after it is a change that `git status` shows.
   const gitlinks = (yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head]))
     .split("\0")
     .filter((entry) => entry.startsWith("160000 "))
@@ -730,8 +744,9 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`.
-  const flagged = (yield* runGit(["ls-files", "-v", "-z"]))
+  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`; the
+  // pathspec `:/` reads the whole index, also from a subfolder of the checkout.
+  const flagged = (yield* runGit(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))
     .split("\0")
     .filter((entry) => /^(?:[a-z]|S) /.test(entry))
     .map((entry) => entry.slice(2));
@@ -761,8 +776,8 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   // that the line reader and GitHub can read in different places, anywhere in its bytes, before any parsing.
   const exportText = exportBytes.toString("utf8");
   yield* attempt(() => checkBreaks(exportText, "the reviewed export"));
+  yield* attempt(() => checkHtml(exportText));
   const exported = yield* attempt(() => rawPlan(exportText, "the reviewed export"));
-  yield* attempt(() => checkHtmlBlocks(exported));
   // b. The plan and its repository, read without the plan normalization: the live body is parsed as the export is.
   // An issue read that fails refuses as each check of the helper does.
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
