@@ -657,7 +657,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         live: (text) =>
           text
             .replace("| local | planned | `pass_a`", "| local | done | `pass_a`")
-            .replace("\nNot run.\n", "\npass_a: exit 0; pass_b: exit 0.\n"),
+            .replace("\nNot run.\n", "\npass_a: exit 0; pass_b: exit 0.\n- - -\n"),
       });
       passed(results(g));
       // A column-0 fence masks its lines: an indented heading and setext-like lines inside it are example text.
@@ -699,18 +699,38 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(context);
       const head = commit(context);
       refused(list(g), `HEAD is ${head}, not ${g.R}`);
-      // A variable that points git at another repository, work tree, or index refuses before any git call.
-      for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"])
+      // A variable that points git at another repository, work tree, index, or configuration refuses before any git
+      // call.
+      for (const name of [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+      ])
         refused(
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
-      // A configured work tree refuses, because `git -C` could then read another repository than `git status`.
+      // A configured work tree refuses, because `git -C` could then read another repository than `git status`; a
+      // `GIT_CONFIG` file without the key cannot hide it, and a blank value counts as set (the blank folder exists
+      // under `.git`, so git can start and reads the key).
+      const emptyConfig = join(context.scratch, ".git", "empty-config");
+      writeFileSync(emptyConfig, "");
+      const worktree = "the repository sets core.worktree; run the gate in a checkout without it";
       context.git("config", "core.worktree", context.scratch);
+      refused(list(g), worktree);
       refused(
-        list(g),
-        `the repository sets core.worktree to ${context.scratch}; run the gate in a checkout without it`,
+        list(g, { env: { GIT_CONFIG: emptyConfig } }),
+        "the environment sets GIT_CONFIG; run the gate without it, in the reviewed checkout",
       );
+      mkdirSync(join(context.scratch, ".git", " "));
+      context.git("config", "core.worktree", " ");
+      refused(list(g), worktree);
     },
     SPAWN_TIMEOUT_MS,
   );

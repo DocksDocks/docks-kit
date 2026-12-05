@@ -186,28 +186,76 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-// With `strictInfo`, the reading of the disposition gate: a fence opens and closes only at column 0, and a backtick
-// fence whose info string holds a backtick does not open (GFM). The gate refuses every other fence-like line before it
-// reads a plan, so this mask and its checks agree. The plan commands keep the reading of their contract: a fence
-// after up to three spaces.
+/** A fence that the strict scan holds open: its character, its run length, and its 1-based line. */
+export interface OpenFence {
+  readonly char: string;
+  readonly length: number;
+  readonly line: number;
+}
+
+/** The strict fence scan of the disposition gate, one line at a time. */
+export interface StrictFenceScan {
+  /** The fence that is open after the lines so far, if any. */
+  readonly open: () => OpenFence | undefined;
+  /** Reads line `index` (0-based); true when the line opens or closes a fence. */
+  readonly step: (line: string, index: number) => boolean;
+}
+
+const STRICT_FENCE = /^(`{3,}|~{3,})(.*)$/;
+const LEGACY_OPENER = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * The one fence grammar of the disposition gate (contract, Disposition gate): a fence opens only at column 0 with three
+ * or more backticks or tildes and an info string (a backtick opener holds no other backtick, GFM) and closes only at
+ * column 0 with a run of its character at least as long and only spaces and tabs after it. The gate checks, the Goal
+ * mask, and the section reader all read fences by this scan, so they agree.
+ */
+export function strictFenceScan(): StrictFenceScan {
+  let open: OpenFence | undefined;
+  return {
+    open: () => open,
+    step: (line, index) => {
+      const run = STRICT_FENCE.exec(line);
+      if (run === null) return false;
+      const [, marks, after] = run;
+      if (open === undefined) {
+        if (marks[0] === "`" && after.includes("`")) return false;
+        open = { char: marks[0], length: marks.length, line: index + 1 };
+        return true;
+      }
+      if (marks[0] !== open.char || marks.length < open.length || !/^[ \t]*$/.test(after))
+        return false;
+      open = undefined;
+      return true;
+    },
+  };
+}
+
+const blankLine = (line: string): string => line.replace(/[^\r]/g, " ");
+
+// With `strictInfo`, the reading of the disposition gate (`strictFenceScan`); the gate refuses every other fence-like
+// line before it reads a plan, so this mask and its checks agree. The plan commands keep the reading of their
+// contract: a fence after up to three spaces.
 export function blankFencedRegions(text: string, strictInfo = false): string {
-  const indent = strictInfo ? "" : " {0,3}";
-  let fence: string | undefined;
-  return text
-    .split("\n")
+  const lines = text.split("\n");
+  if (strictInfo) {
+    const scan = strictFenceScan();
+    return lines
+      .map((line, index) => {
+        const inside = scan.open() !== undefined;
+        return scan.step(line, index) || inside ? blankLine(line) : line;
+      })
+      .join("\n");
+  }
+  let closer: RegExp | undefined;
+  return lines
     .map((line) => {
-      const opener = fence
-        ? undefined
-        : new RegExp(`^${indent}(\`{3,}|~{3,})([^\\n]*)$`).exec(line);
-      const openingFence =
-        opener && !(strictInfo && opener[1][0] === "`" && opener[2].includes("`"))
-          ? opener
-          : undefined;
-      if (openingFence) fence = openingFence[1];
-      else if (!fence) return line;
-      else if (new RegExp(`^${indent}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
-        fence = undefined;
-      return line.replace(/[^\r]/g, " ");
+      if (closer === undefined) {
+        const opener = LEGACY_OPENER.exec(line);
+        if (opener === null) return line;
+        closer = new RegExp(`^ {0,3}${opener[1][0]}{${opener[1].length},}[ \\t]*$`);
+      } else if (closer.test(line)) closer = undefined;
+      return blankLine(line);
     })
     .join("\n");
 }

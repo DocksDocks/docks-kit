@@ -176,12 +176,19 @@ function pullRequestEntry(
 }
 
 // The environment of git for a case: no inherited `GIT_` variable (a template folder, a repository override, or a
-// configuration), no system configuration, the empty global configuration `globalConfig`, and the C locale, so that
-// the host configuration changes no fixture and git prints its messages untranslated.
-function isolatedGitEnv(base: NodeJS.ProcessEnv, globalConfig: string): NodeJS.ProcessEnv {
+// configuration), no system configuration, the home folder `home` with an empty global configuration, and the C
+// locale, so that the host configuration changes no fixture and git prints its messages untranslated. The global
+// configuration comes from `HOME`, not `GIT_CONFIG_GLOBAL`, which the disposition gate refuses.
+function isolatedGitEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;
-  return { ...env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" };
+  return {
+    ...env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    LC_ALL: "C",
+  };
 }
 
 // The identity of fixture commits, which the empty global configuration does not hold.
@@ -275,9 +282,10 @@ export function planCliContext(): PlanCliContext {
   });
   const statePath = join(scratch, "gh-state.json");
   const waitLog = join(scratch, "waits.log");
-  const gitConfigGlobal = join(stateHome, "gitconfig");
-  writeFileSync(gitConfigGlobal, "");
-  const gitEnv = isolatedGitEnv(process.env, gitConfigGlobal);
+  const gitHome = join(stateHome, "git-home");
+  mkdirSync(gitHome);
+  writeFileSync(join(gitHome, ".gitconfig"), "");
+  const gitEnv = isolatedGitEnv(process.env, gitHome);
   git(scratch, ["init", "--quiet"], gitEnv);
   git(scratch, ["commit", "--quiet", "--allow-empty", "-m", "fixture"], gitEnv);
   const initial: StubState = {
@@ -327,7 +335,7 @@ export function planCliContext(): PlanCliContext {
   ): PlanResult {
     return runPlanCommand(args, {
       cwd: options.cwd ?? scratch,
-      env: { ...isolatedGitEnv(childEnv, gitConfigGlobal), ...options.env },
+      env: { ...isolatedGitEnv(childEnv, gitHome), ...options.env },
     });
   }
 

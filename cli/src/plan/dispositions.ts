@@ -24,6 +24,7 @@ import {
   parseIssueNumber,
   parseRawPlan,
   reviewedWorkChanges,
+  strictFenceScan,
   token,
   unquoteCode,
   type CodeSpan,
@@ -100,8 +101,19 @@ const DISPOSITION = new RegExp(
 );
 // A heading of level 1 to 3 at column 0 ends a Research subsection; the pre-parse checks refuse every other heading.
 const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
-// The variables that point git at another repository, work tree, or index than the one of the working folder.
-const GIT_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+// The variables that point git at another repository, work tree, or index than the one of the working folder, or at
+// other configuration than the repository reads, so that the `core.worktree` lookup and the later commands agree.
+const GIT_OVERRIDES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_CONFIG",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+];
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
 // wrapper checks that the reviewed head, the blob ID of the export, and the code round are set. The call reads the export in
@@ -144,37 +156,22 @@ function holdsFence(line: string): boolean {
 
 // A Goal line that holds a run of three or more backticks or tildes anywhere.
 const FENCE_RUN = /`{3,}|~{3,}/;
-// The one matcher of a Goal fence line: a run at column 0 and the rest of the line.
-const TOP_FENCE = /^(`{3,}|~{3,})(.*)$/;
 
 /**
- * The Goal with each fence blanked, by one matcher for the check and the mask (contract, Disposition gate): each line
- * that holds a run of three or more backticks or tildes must open a fence at column 0 (a backtick opener holds no
- * other backtick) or, inside it, close it at column 0 with a run of its character at least as long and only spaces
- * and tabs after it. Any other such line, and an unclosed fence, refuses, so no Markdown container can hide or show
- * a closure.
+ * The Goal with each fence blanked, by the strict fence scan (contract, Disposition gate): each line that holds a run
+ * of three or more backticks or tildes must open or close a fence of that scan. Any other such line, a run inside a
+ * line included, and an unclosed fence refuse, so no Markdown container can hide or show a closure.
  */
 function goalText(goal: string): string {
-  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  const scan = strictFenceScan();
   const masked = goal.split("\n").map((line, index) => {
-    if (!FENCE_RUN.test(line)) return open === undefined ? line : "";
-    const fence = TOP_FENCE.exec(line);
-    if (fence !== null && open === undefined && !(fence[1][0] === "`" && fence[2].includes("`"))) {
-      open = { char: fence[1][0], length: fence[1].length, line: index + 1 };
-      return "";
-    }
-    if (
-      fence !== null &&
-      open !== undefined &&
-      fence[1][0] === open.char &&
-      fence[1].length >= open.length &&
-      /^[ \t]*$/.test(fence[2])
-    ) {
-      open = undefined;
-      return "";
-    }
-    return refused(`the reviewed export holds an unsupported fence in Goal: line ${index + 1}`);
+    const inside = scan.open() !== undefined;
+    if (scan.step(line, index)) return "";
+    if (FENCE_RUN.test(line))
+      return refused(`the reviewed export holds an unsupported fence in Goal: line ${index + 1}`);
+    return inside ? "" : line;
   });
+  const open = scan.open();
   if (open !== undefined)
     refused(`the reviewed export holds an unsupported fence in Goal: line ${open.line}`);
   return masked.join("\n");
@@ -349,46 +346,34 @@ function checkHtml(text: string, label: string): void {
   });
 }
 
+// A line that starts with a run of three or more backticks or tildes.
+const FENCE_START = /^(?:`{3,}|~{3,})/;
+
 /**
- * The text holds only fences that the line reader and GitHub read alike (contract, Disposition gate): a fence opens at
- * column 0 with three or more backticks or tildes and an info string (no backtick after a backtick run) and closes at
- * column 0 with a run of its character at least as long and only spaces and tabs. Any other line whose text, after a
- * leading run of container prefixes, starts with such a run refuses, and so does an unclosed fence. The raw reader
- * masks the same column-0 fences.
+ * The text holds only fences that the line reader and GitHub read alike (contract, Disposition gate): every fence line
+ * opens or closes a fence of the strict scan (`strictFenceScan`), which the raw reader masks too. Any other line whose
+ * text, after a leading run of container prefixes, starts with three or more backticks or tildes refuses, and so does
+ * an unclosed fence.
  */
 function checkFences(text: string, label: string): void {
-  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  const scan = strictFenceScan();
   text
     .replaceAll("\r\n", "\n")
     .split("\n")
     .forEach((line, index) => {
-      const rest = line.replace(CONTAINER_RUN, "");
-      const run = /^(`{3,}|~{3,})(.*)$/.exec(rest);
-      if (run === null) return;
-      const [, marks, after] = run;
-      if (rest === line && open === undefined && !(marks[0] === "`" && after.includes("`"))) {
-        open = { char: marks[0], length: marks.length, line: index + 1 };
-        return;
-      }
-      const closes =
-        open !== undefined &&
-        marks[0] === open.char &&
-        marks.length >= open.length &&
-        /^[ \t]*$/.test(after);
-      if (rest === line && closes) {
-        open = undefined;
-        return;
-      }
-      refused(`${label} holds an unsupported fence on line ${index + 1}`);
+      if (!scan.step(line, index) && FENCE_START.test(line.replace(CONTAINER_RUN, "")))
+        refused(`${label} holds an unsupported fence on line ${index + 1}`);
     });
+  const open = scan.open();
   if (open !== undefined) refused(`${label} holds an unclosed fence on line ${open.line}`);
 }
 
 /**
  * The text holds no heading that the line reader and GitHub can read in different places (contract, Disposition
  * gate). Outside the column-0 fences, an ATX heading line that is not at column 0 (after a leading run of container
- * prefixes) refuses; a line of only `=` after container prefixes refuses; and a line of only `-`, with optional spaces
- * between, after `>` and spaces refuses when the line before it is not blank. Only column-0 headings are boundaries.
+ * prefixes) refuses; a line of only `=` after container prefixes refuses; and a contiguous run of `-` after `>` and
+ * spaces refuses when the line before it is not blank. A `- - -` line stays a thematic break. Only column-0 headings
+ * are boundaries.
  */
 function checkHeadings(text: string, label: string): void {
   const lines = blankFencedRegions(text.replaceAll("\r\n", "\n"), true).split("\n");
@@ -397,7 +382,7 @@ function checkHeadings(text: string, label: string): void {
     if (rest !== line && /^#{1,6}(?:[ \t]|$)/.test(rest))
       refused(`${label} holds a heading that is not at column 0 on line ${index + 1}`);
     const before = lines[index - 1];
-    const dashes = /^-(?:[ \t]*-)*[ \t]*$/.test(line.replace(/^(?:[ \t]|>)*/, ""));
+    const dashes = /^-+[ \t]*$/.test(line.replace(/^(?:[ \t]|>)*/, ""));
     if (/^=+[ \t]*$/.test(rest) || (dashes && before !== undefined && !isBlank(before)))
       refused(`${label} holds a setext heading on line ${index + 1}`);
   });
@@ -754,13 +739,15 @@ function readFile(file: string, bytes: string): Buffer {
   }
 }
 
-const runGit = Effect.fn("plan.dispositions.runGit")(function* (
+/** A git call whose exit status is one of `accepted`, or a refusal that names the call and its last error line. */
+const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
   args: ReadonlyArray<string>,
-  encoding: "utf8" | "latin1" = "utf8",
+  encoding: "utf8" | "latin1",
+  accepted: ReadonlyArray<number>,
 ) {
   const processes = yield* PlanProcess;
   const result = yield* processes.run("git", args, { env: GIT_ENV, encoding });
-  if (result.error !== undefined || result.status !== 0) {
+  if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
     const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
     const detail =
       result.error?.message ??
@@ -771,7 +758,14 @@ const runGit = Effect.fn("plan.dispositions.runGit")(function* (
       `exit ${result.status}`;
     return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
   }
-  return result.stdout;
+  return result;
+});
+
+const runGit = Effect.fn("plan.dispositions.runGit")(function* (
+  args: ReadonlyArray<string>,
+  encoding: "utf8" | "latin1" = "utf8",
+) {
+  return (yield* gitResult(args, encoding, [0])).stdout;
 });
 
 /**
@@ -805,11 +799,13 @@ const pathList = (paths: ReadonlyArray<string>): string =>
  * assume-unchanged or skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
-  // A configured work tree can make `git -C` find another repository than `git status` reads, so it refuses.
-  const worktree = (yield* runGit(["config", "--get", "--default", "", "core.worktree"])).trim();
-  if (worktree !== "")
+  // A configured work tree can make `git -C` find another repository than `git status` reads, so the key refuses when
+  // it is present at all, an empty or blank value included: `git config --get-all` exits 0 when it is set and 1 when
+  // it is not. The gate has refused every variable that points git at other configuration.
+  const lookup = yield* gitResult(["config", "--get-all", "core.worktree"], "utf8", [0, 1]);
+  if (lookup.status === 0)
     return yield* refusal(
-      `the repository sets core.worktree to ${escapeControls(worktree)}; run the gate in a checkout without it`,
+      "the repository sets core.worktree; run the gate in a checkout without it",
     );
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);

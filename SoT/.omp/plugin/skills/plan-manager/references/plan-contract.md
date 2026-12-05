@@ -1284,10 +1284,11 @@ except the contract marker as line 1. A fence opens and closes only at column
 0, and a closing run of its character is at least as long with only spaces and
 tabs after it; any other line that starts with three or more backticks or
 tildes after container prefixes refuses, and so does an unclosed fence; the
-section reader masks the same fences. Outside them, it refuses an ATX heading
-line that is not at column 0, also after container prefixes, and a setext
-underline: a line of only `=` after container prefixes, or a line of only `-`
-after a non-blank line, so only column-0 headings end a section or a Research
+section reader and the Goal mask read the same fences. Outside them, it
+refuses an ATX heading line that is not at column 0, also after container
+prefixes, and a setext underline: a line of only `=` after container prefixes,
+or a contiguous run of only `-` after a non-blank line (`- - -` stays a
+thematic break), so only column-0 headings end a section or a Research
 list. It refuses an Acceptance section that is
 not one canonical table: exactly the canonical header, a delimiter row of
 three cells, then rows, each a line that starts with `|` and ends with `|` and
@@ -1387,7 +1388,9 @@ The helper runs no row: it checks the records, the head, and a clean
 checkout (with the index flags of the checkout; the gate supports no
 submodule, so a checkout whose reviewed commit tree holds a gitlink
 refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
-or `GIT_COMMON_DIR` is set, and while the repository sets `core.worktree`), then prints the closure set, each mapped row with its command, and
+`GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
+`GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and while the Git
+configuration holds the `core.worktree` key, a blank value included), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
