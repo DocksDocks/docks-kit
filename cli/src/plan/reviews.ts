@@ -577,16 +577,18 @@ export interface ReceiptCandidate {
 }
 
 /**
- * The receipt candidates of `comments`: those whose raw body starts with `Follow-up issue:`, each with its lines: the
- * raw body without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller
- * refuses a candidate whose line breaks, shape, binding, or field is not that of the receipt of its response.
+ * The receipt candidate of `comment` when its raw body starts with `Follow-up issue:`, with its lines: the raw body
+ * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
+ * candidate whose line breaks, shape, binding, or field is not that of the receipt of its response.
  */
+export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | undefined =>
+  FOLLOW_UP_FIELD.test(comment.body)
+    ? { comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }
+    : undefined;
+
+/** The receipt candidates of `comments`, in order (`receiptCandidate`). */
 export const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
-  comments.flatMap((comment) =>
-    FOLLOW_UP_FIELD.test(comment.body)
-      ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
-      : [],
-  );
+  comments.flatMap((comment) => receiptCandidate(comment) ?? []);
 
 /**
  * The receipt candidates after a pass response (contract, Follow-up issues): those of the trusted comments of the

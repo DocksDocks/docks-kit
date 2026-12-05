@@ -28,7 +28,7 @@ import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
-import { holdsRoundHeading, receiptCandidates, type ReceiptCandidate } from "./reviews";
+import { holdsRoundHeading, receiptCandidate, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { attempt, field, type IssueComment, type PlanFailure } from "./types";
 
@@ -1011,15 +1011,17 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     string,
     Array<{ readonly position: number; readonly receipt: ReceiptCandidate }>
   >();
-  for (const [position, comment] of trusted.entries())
-    for (const receipt of receiptCandidates([comment]))
-      for (const line of receipt.lines) {
-        const id = /^For: (.+)$/.exec(line)?.[1];
-        if (id === undefined) continue;
-        const entries = bound.get(id) ?? [];
-        entries.push({ position, receipt });
-        bound.set(id, entries);
-      }
+  for (const [position, comment] of trusted.entries()) {
+    const receipt = receiptCandidate(comment);
+    if (receipt === undefined) continue;
+    for (const line of receipt.lines) {
+      const id = /^For: (.+)$/.exec(line)?.[1];
+      if (id === undefined) continue;
+      const entries = bound.get(id) ?? [];
+      entries.push({ position, receipt });
+      bound.set(id, entries);
+    }
+  }
   for (const [index, comment] of trusted.entries()) {
     const id = comment.fullDatabaseId;
     if (!comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE)) continue;

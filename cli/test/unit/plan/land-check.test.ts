@@ -1768,4 +1768,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     ];
     return "the pending response 9101 has receipts for 2 follow-up issues";
   });
+
+  // The only receipt bound to the pending response comes before it.
+  stopCase("stops at gate 6 on an earlier receipt", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9102`),
+      historyComment(9102, `${FILING_RESPONSE}\n\nFollow-up issue: pending`),
+    ];
+    return "the pending response 9102 has no receipt";
+  });
 });

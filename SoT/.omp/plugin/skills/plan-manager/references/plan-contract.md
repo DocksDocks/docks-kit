@@ -1491,12 +1491,13 @@ merge paths, also when no push is needed, as on a resume of an open pull
 request, run the filing check of Follow-up issues and then
 rerun the gate row with `--results` and the row statuses that
 Verification Results recorded, for the current head, export blob, and code
-round: right before the merge question and again right before the merge, and,
-on Merge without the question, as its gate 6 with the partial filing check in
-place of the filing check and the linked-issue read of this section, before
-the fresh pull request target read (gate 7) and the final authority read (gate
-8). Before `land-check`, run the full filing check of Follow-up issues, its
-historical condition included. A successful `--results` is no evidence that
+round: right before the merge question and again right before the merge. On
+Merge without the question, gate 6 is that last run, in this order: the
+partial filing check, the replay of the gate row with `--results`, and the
+linked-issue read of this section, before the fresh pull request target read
+(gate 7) and the final authority read (gate 8). Before `land-check`, run the
+full filing check of Follow-up issues, its historical condition included. A
+successful `--results` is no evidence that
 the filing check passed. A stored result is never reused; a refusal blocks the merge, and the run
 reports it. Without recorded row statuses, run the gate as this section says
 first.
