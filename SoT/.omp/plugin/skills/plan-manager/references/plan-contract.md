@@ -1280,11 +1280,15 @@ holds U+2028, U+2029, U+0085, or a carriage return that no line feed follows
 anywhere, and it finds sections at LF or CRLF only, with each heading at
 column 0; it refuses any line that starts with `<` after a leading run of
 container prefixes (spaces, tabs, `>`, and list markers) and any `<!--`,
-except the contract marker as line 1. Outside top-level fences, it refuses an
-ATX heading line that is not at column 0, also after container prefixes, and a
-setext underline, a line of only `=` or only `-`, that directly follows a
-non-blank line that is no table line, so only column-0 headings end a section
-or a Research list. It refuses an Acceptance section that is
+except the contract marker as line 1. A fence opens and closes only at column
+0, and a closing run of its character is at least as long with only spaces and
+tabs after it; any other line that starts with three or more backticks or
+tildes after container prefixes refuses, and so does an unclosed fence; the
+section reader masks the same fences. Outside them, it refuses an ATX heading
+line that is not at column 0, also after container prefixes, and a setext
+underline: a line of only `=` after container prefixes, or a line of only `-`
+after a non-blank line, so only column-0 headings end a section or a Research
+list. It refuses an Acceptance section that is
 not one canonical table: exactly the canonical header, a delimiter row of
 three cells, then rows, each a line that starts with `|` and ends with `|` and
 only spaces or tabs, and no other line.
@@ -1383,7 +1387,7 @@ The helper runs no row: it checks the records, the head, and a clean
 checkout (with the index flags of the checkout; the gate supports no
 submodule, so a checkout whose reviewed commit tree holds a gitlink
 refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
-or `GIT_COMMON_DIR` is set), then prints the closure set, each mapped row with its command, and
+or `GIT_COMMON_DIR` is set, and while the repository sets `core.worktree`), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`

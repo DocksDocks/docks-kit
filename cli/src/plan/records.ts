@@ -186,22 +186,26 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-// With `strictInfo`, a backtick fence whose info string holds a backtick does not open (GFM), so a line such as
-// ```` ```git status``` ```` is an inline code span, not a fence. The disposition gate reads plans so; the plan
-// commands keep the reading of their contract.
+// With `strictInfo`, the reading of the disposition gate: a fence opens and closes only at column 0, and a backtick
+// fence whose info string holds a backtick does not open (GFM). The gate refuses every other fence-like line before it
+// reads a plan, so this mask and its checks agree. The plan commands keep the reading of their contract: a fence
+// after up to three spaces.
 export function blankFencedRegions(text: string, strictInfo = false): string {
+  const indent = strictInfo ? "" : " {0,3}";
   let fence: string | undefined;
   return text
     .split("\n")
     .map((line) => {
-      const opener = fence ? undefined : /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+      const opener = fence
+        ? undefined
+        : new RegExp(`^${indent}(\`{3,}|~{3,})([^\\n]*)$`).exec(line);
       const openingFence =
         opener && !(strictInfo && opener[1][0] === "`" && opener[2].includes("`"))
           ? opener
           : undefined;
       if (openingFence) fence = openingFence[1];
       else if (!fence) return line;
-      else if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
+      else if (new RegExp(`^${indent}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
         fence = undefined;
       return line.replace(/[^\r]/g, " ");
     })

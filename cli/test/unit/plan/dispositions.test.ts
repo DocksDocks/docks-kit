@@ -20,7 +20,7 @@ const GOAL = "Fix the parser, and close #41.";
 const INVENTORY = [
   "### Finding inventory",
   "",
-  "```git status``` shows the findings of #41.",
+  "Run `git status` to see the findings of #41.",
   "",
   "- `#41-1` The parser keeps the case of a record.",
   "- `#41-2` The parser keeps the order of the records.",
@@ -624,6 +624,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             `${text}\n  ## Acceptance\n\n| ID | Command | Expected |\n|---|---|---|\n| pass_a | \`false\` | Exit 1 |\n`,
           "plan #1 holds a heading that is not at column 0 on line 56",
         ],
+        // A fence inside a list item is no column-0 fence, so it refuses before it could mask the outdented heading.
+        [
+          (text: string) =>
+            text.replace(
+              "\nNot run.\n",
+              "\n- Notes:\n\n  ```text\n  x\n  ```\n\n## Acceptance\n\n| ID | Command | Expected |\n|---|---|---|\n| pass_a | `false` | Exit 1 |\n",
+            ),
+          "plan #1 holds an unsupported fence on line 56",
+        ],
       ] as const) {
         const heading = gate(planCliContext(), { live });
         refused(list(heading), reason);
@@ -651,11 +660,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             .replace("\nNot run.\n", "\npass_a: exit 0; pass_b: exit 0.\n"),
       });
       passed(results(g));
-      // The live body is read only as the export is read: an inline triple-backtick span opens no fence, so the
-      // heading inside the fenced example below is example text.
+      // A column-0 fence masks its lines: an indented heading and setext-like lines inside it are example text.
       const example = gate(planCliContext(), {
         live: (text) =>
-          text.replace("\nNot run.\n", "\n```a``` is inline.\n\n```\n## Expected output\n```\n"),
+          text.replace(
+            "\nNot run.\n",
+            "\n```\n## Expected output\n  ## Indented heading\nText\n===\n---\n```\n",
+          ),
       });
       passed(results(example));
     },
@@ -694,6 +705,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
+      // A configured work tree refuses, because `git -C` could then read another repository than `git status`.
+      context.git("config", "core.worktree", context.scratch);
+      refused(
+        list(g),
+        `the repository sets core.worktree to ${context.scratch}; run the gate in a checkout without it`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -902,21 +919,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         text: (number) => planText(number, { goal: `Fix the parser.\n\nCloses #${number}` }),
       });
       refused(list(g), "plan #1 closes no other issue in its Goal, so it has no disposition gate");
-      // A Goal line with a run of three or more backticks or tildes must open or close a top-level fence at column 0:
-      // a quoted, listed, indented, or unclosed fence, a run inside a line, and a closing run with text after it
-      // refuse; a line break other than LF or CRLF refuses first.
+      // A Goal line with a run of three or more backticks or tildes must open or close a fence at column 0: a quoted,
+      // listed, indented, or unclosed fence and a closing run with text after it refuse before any section is read,
+      // and a run inside a line refuses in the Goal; a line break other than LF or CRLF refuses first.
       const context = planCliContext();
-      const unsupported = (line: number): string =>
-        `the reviewed export holds an unsupported fence in Goal: line ${line}`;
+      const fence = (line: number): string =>
+        `the reviewed export holds an unsupported fence on line ${line}`;
       const separator = "the reviewed export holds a line break other than LF or CRLF: line 7";
       for (const [example, reason] of [
-        ["> ```text\n> Closes #42\n> ```", unsupported(3)],
-        ["- ```text\n  Closes #42\n  ```", unsupported(3)],
-        ["   ```text\n   Closes #42\n   ```", unsupported(3)],
-        // An unclosed fence hides the later headings, so the Goal runs on to the inline span of the inventory.
-        ["```text\nCloses #42", unsupported(14)],
-        ["Use ```a``` here.", unsupported(3)],
-        ["```text\nCloses #42\n``` x\n```", unsupported(5)],
+        ["> ```text\n> Closes #42\n> ```", fence(7)],
+        ["- ```text\n  Closes #42\n  ```", fence(7)],
+        ["   ```text\n   Closes #42\n   ```", fence(7)],
+        ["```text\nCloses #42", "the reviewed export holds an unclosed fence on line 7"],
+        ["Use ```a``` here.", "the reviewed export holds an unsupported fence in Goal: line 3"],
+        ["```text\nCloses #42\n``` x\n```", fence(9)],
         ["> ```text\u2028x\n> Closes #42", separator],
         ["Done.\rCloses #42", separator],
         ["Done.\u0085Closes #42", separator],
@@ -1150,7 +1166,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             ),
           }),
       });
-      refused(list(quoted), "the reviewed export holds a fence in ### Finding inventory: line 8");
+      refused(list(quoted), "the reviewed export holds an unsupported fence on line 21");
       // A no-break space line after the first item is text, not a blank line.
       const space = gate(planCliContext(), {
         text: (number) =>
@@ -1193,6 +1209,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         [
           (text: string) => text.replace("## Acceptance", "Acceptance\n=========="),
           "the reviewed export holds a setext heading on line 36",
+        ],
+        [
+          (text: string) => text.replace("## Acceptance", "> Acceptance\n> =========="),
+          "the reviewed export holds a setext heading on line 36",
+        ],
+        [
+          (text: string) => text.replace("Release tooling.", "| a note on the tooling\n---"),
+          "the reviewed export holds a setext heading on line 47",
         ],
       ] as const) {
         const heading = gate(planCliContext(), { text: (number) => edit(planText(number)) });

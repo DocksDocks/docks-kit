@@ -350,10 +350,45 @@ function checkHtml(text: string, label: string): void {
 }
 
 /**
+ * The text holds only fences that the line reader and GitHub read alike (contract, Disposition gate): a fence opens at
+ * column 0 with three or more backticks or tildes and an info string (no backtick after a backtick run) and closes at
+ * column 0 with a run of its character at least as long and only spaces and tabs. Any other line whose text, after a
+ * leading run of container prefixes, starts with such a run refuses, and so does an unclosed fence. The raw reader
+ * masks the same column-0 fences.
+ */
+function checkFences(text: string, label: string): void {
+  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  text
+    .replaceAll("\r\n", "\n")
+    .split("\n")
+    .forEach((line, index) => {
+      const rest = line.replace(CONTAINER_RUN, "");
+      const run = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+      if (run === null) return;
+      const [, marks, after] = run;
+      if (rest === line && open === undefined && !(marks[0] === "`" && after.includes("`"))) {
+        open = { char: marks[0], length: marks.length, line: index + 1 };
+        return;
+      }
+      const closes =
+        open !== undefined &&
+        marks[0] === open.char &&
+        marks.length >= open.length &&
+        /^[ \t]*$/.test(after);
+      if (rest === line && closes) {
+        open = undefined;
+        return;
+      }
+      refused(`${label} holds an unsupported fence on line ${index + 1}`);
+    });
+  if (open !== undefined) refused(`${label} holds an unclosed fence on line ${open.line}`);
+}
+
+/**
  * The text holds no heading that the line reader and GitHub can read in different places (contract, Disposition
- * gate). Outside top-level fences, an ATX heading line that is not at column 0 (after a leading run of container
- * prefixes) refuses, and so does a setext underline, a line of only `=` or only `-` after at most three spaces, that
- * directly follows a non-blank line that is no table line. Only column-0 headings are boundaries.
+ * gate). Outside the column-0 fences, an ATX heading line that is not at column 0 (after a leading run of container
+ * prefixes) refuses; a line of only `=` after container prefixes refuses; and a line of only `-`, with optional spaces
+ * between, after `>` and spaces refuses when the line before it is not blank. Only column-0 headings are boundaries.
  */
 function checkHeadings(text: string, label: string): void {
   const lines = blankFencedRegions(text.replaceAll("\r\n", "\n"), true).split("\n");
@@ -362,20 +397,19 @@ function checkHeadings(text: string, label: string): void {
     if (rest !== line && /^#{1,6}(?:[ \t]|$)/.test(rest))
       refused(`${label} holds a heading that is not at column 0 on line ${index + 1}`);
     const before = lines[index - 1];
-    if (
-      /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) &&
-      before !== undefined &&
-      !isBlank(before) &&
-      !/^[ \t]*\|/.test(before)
-    )
+    const dashes = /^-(?:[ \t]*-)*[ \t]*$/.test(line.replace(/^(?:[ \t]|>)*/, ""));
+    if (/^=+[ \t]*$/.test(rest) || (dashes && before !== undefined && !isBlank(before)))
       refused(`${label} holds a setext heading on line ${index + 1}`);
   });
 }
 
-/** The checks of a plan text before any parsing: line breaks, HTML, and headings (contract, Disposition gate). */
+/**
+ * The checks of a plan text before any parsing: line breaks, HTML, fences, and headings (contract, Disposition gate).
+ */
 function checkPlanText(text: string, label: string): void {
   checkBreaks(text, label);
   checkHtml(text, label);
+  checkFences(text, label);
   checkHeadings(text, label);
 }
 
@@ -771,6 +805,12 @@ const pathList = (paths: ReadonlyArray<string>): string =>
  * assume-unchanged or skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
+  // A configured work tree can make `git -C` find another repository than `git status` reads, so it refuses.
+  const worktree = (yield* runGit(["config", "--get", "--default", "", "core.worktree"])).trim();
+  if (worktree !== "")
+    return yield* refusal(
+      `the repository sets core.worktree to ${escapeControls(worktree)}; run the gate in a checkout without it`,
+    );
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
   // The tree of the reviewed commit holds no gitlink; a gitlink added after it is a change that `git status` shows.
