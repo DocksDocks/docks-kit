@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
-import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
+import { ULTRA_LINE, post, postUltra } from "../../lib/plan/grantFixtures";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
@@ -14,9 +15,11 @@ import {
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // `docks-kit plan land-check` (contract, Ultra-yolo runs, Merge without the question). Each case lands pull request 7
-// of plan #1 from branch 369-land, with recorded GitHub responses in the shapes that GitHub returned for #349: one
-// strict rule that requires the Full CI check of GitHub Actions, one Full CI check run, job 201 of run 101, and the
-// `Record the candidate` step of job 200 that logs the head, the base, and the test merge commit.
+// of the gated plan #1 from branch 369-land, with recorded GitHub responses in the shapes that GitHub returned for
+// #349: one strict rule that requires the Full CI check of GitHub Actions, one Full CI check run, job 201 of run 101,
+// and the `Record the candidate` step of job 200 that logs the head, the base, and the test merge commit. Gate 6 runs
+// the filing check and the disposition replay of the plan, which closes #2, against the reviewed export of the
+// review folder and the comments of the fake gh.
 
 const HOST = "github.com";
 const OWNER = "DocksDocks";
@@ -27,10 +30,21 @@ const PR = 7;
 const PR_URL = `https://${HOST}/${NWO}/pull/${PR}`;
 const BRANCH = "369-land";
 const DEFAULT = "main";
-const HEAD = "a1".repeat(20);
+// The reviewed head is the checkout's own commit, which the disposition replay checks: a root commit with the empty
+// tree, the fixture identity, and a fixed time, so that its ID is the same in every case.
+const COMMIT_IDENTITY = "Plan CLI test <plan-cli@example.invalid>";
+const COMMIT_TIME = "1764800000 +0000";
+const COMMIT_TEXT = `tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor ${COMMIT_IDENTITY} ${COMMIT_TIME}\ncommitter ${COMMIT_IDENTITY} ${COMMIT_TIME}\n\nland\n`;
+const HEAD = createHash("sha1")
+  .update(`commit ${Buffer.byteLength(COMMIT_TEXT)}\0${COMMIT_TEXT}`)
+  .digest("hex");
 const BASE = "b2".repeat(20);
 const TEST_MERGE = "c3".repeat(20);
 const OTHER = "e5".repeat(20);
+// A SHA-256 that is not the hash of the grant comment.
+const OTHER_HASH = "f6".repeat(32);
+// A blob ID of the SHA-1 object format that names no export.
+const OTHER_BLOB = "0".repeat(40);
 const RUN = 101;
 const REQUEST_JOB = 200;
 const CHECK_JOB = 201;
@@ -50,13 +64,47 @@ const BLOCK = "block the plan";
 const BACK = "back to landing";
 const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
-const GATES = ["branch", "checks", "checklist", "rule", "ruleset", "target", "grant"] as const;
+const NEITHER = "merge on neither path";
+// The gates of land-check by their numbers in the contract's Merge without the question.
+const GATES: Readonly<Record<number, string>> = {
+  1: "branch",
+  2: "checks",
+  3: "checklist",
+  4: "rule",
+  5: "ruleset",
+  6: "dispositions",
+  7: "target",
+  8: "grant",
+};
+// The identity that the plan closes besides itself, as the `closes:` line of the disposition replay prints it.
+const CLOSES = `${NWO.toLowerCase()}#2`;
+// The one paginated read of the filing check (contract, Follow-up issues), as the contract writes it.
+const FILING_QUERY =
+  "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
+const FILING_READ = [
+  "api",
+  "graphql",
+  "--paginate",
+  "--hostname",
+  HOST,
+  "-f",
+  `owner=${OWNER}`,
+  "-f",
+  `repo=${NAME}`,
+  "-F",
+  `n=${PLAN}`,
+  "-f",
+  `query=${FILING_QUERY}`,
+];
 
 // The pinned GraphQL reads of gate 1 (the E4 fields of the plan issue) and gate 2 (the latest ready event).
 const ISSUE_LINKS_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}}}}";
 const READY_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
+// The linked-issue read of the Disposition gate, as the contract writes it.
+const LINKED_ISSUES_QUERY =
+  "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}";
 
 // The argv of each read: REST reads pin the host and the repository of origin's push URLs, and lists read every page.
 const rest = (path: string): Array<string> => ["api", "--hostname", HOST, `repos/${NWO}/${path}`];
@@ -76,6 +124,20 @@ const graphqlRead = (query: string, number: number): Array<string> => [
   `number=${number}`,
 ];
 const prView = (fields: string): Array<string> => ["pr", "view", PR_URL, "--json", fields];
+const LINKED_ISSUES_READ = [
+  "api",
+  "graphql",
+  "--hostname",
+  HOST,
+  "-f",
+  `query=${LINKED_ISSUES_QUERY}`,
+  "-f",
+  `owner=${OWNER}`,
+  "-f",
+  `name=${NAME}`,
+  "-F",
+  `pr=${PR}`,
+];
 const JOB_LOG = [
   "api",
   "--hostname",
@@ -93,8 +155,11 @@ const CHECKLIST_ITEMS = [
   "- [x] Code review passed",
 ] as const;
 
-// A pull request body in the run-summary.md shape, with the Checklist `items`.
-function summaryBody(items: ReadonlyArray<string> = CHECKLIST_ITEMS): string {
+// A pull request body in the run-summary.md shape, with the Checklist `items` and the closing `footer`.
+function summaryBody(
+  items: ReadonlyArray<string> = CHECKLIST_ITEMS,
+  footer: ReadonlyArray<string> = [`Closes #${PLAN}`, `Closes ${NWO}#2`],
+): string {
   return [
     `## Plan run: ${NWO}#${PLAN} Land the helpers`,
     "",
@@ -114,8 +179,7 @@ function summaryBody(items: ReadonlyArray<string> = CHECKLIST_ITEMS): string {
     "## Checklist",
     ...items,
     "",
-    `Closes #${PLAN}`,
-    `Closes ${NWO}#2`,
+    ...footer,
     "",
   ].join("\n");
 }
@@ -410,6 +474,31 @@ const ruleset = (bypass = "never"): unknown => ({
   current_user_can_bypass: bypass,
 });
 
+// The closing references of pull request 7: issues of the fixture repository, with `totalCount` and the merge queue.
+function linkedIssues({
+  numbers = [PLAN, 2],
+  total = numbers.length,
+  queue = false,
+}: {
+  readonly numbers?: ReadonlyArray<number>;
+  readonly total?: number;
+  readonly queue?: boolean;
+} = {}): unknown {
+  return {
+    data: {
+      repository: {
+        pullRequest: {
+          isMergeQueueEnabled: queue,
+          closingIssuesReferences: {
+            totalCount: total,
+            nodes: numbers.map((number) => ({ number, repository: { nameWithOwner: NWO } })),
+          },
+        },
+      },
+    },
+  };
+}
+
 // The recorded response of each read, named for what it reads, in call order.
 type Evidence = {
   issueLinks: Reply;
@@ -433,6 +522,7 @@ type Evidence = {
   prBody: Reply;
   rulesAgain: Reply;
   ruleset: Reply;
+  links: Reply;
   prTarget: Reply;
   repoView: Reply;
 };
@@ -460,12 +550,15 @@ function passingEvidence(): Evidence {
     prBody: json({ body: summaryBody() }),
     rulesAgain: json(rules()),
     ruleset: json(ruleset()),
+    links: json(linkedIssues()),
     prTarget: json({ headRefOid: HEAD, baseRefName: DEFAULT, baseRefOid: BASE }),
     repoView: json({ defaultBranchRef: { name: DEFAULT } }),
   };
 }
 
-function recordedReplies(evidence: Evidence): NonNullable<StubState["recorded"]> {
+// The recorded reads in call order. The plan reads of gates 1, 6, and 8 and the reads of the disposition replay come
+// from the fake gh's own state; the filing read of gate 6 answers with `filing`.
+function recordedReplies(evidence: Evidence, filing: Reply): NonNullable<StubState["recorded"]> {
   const reads: ReadonlyArray<readonly [Array<string>, Reply]> = [
     [graphqlRead(ISSUE_LINKS_QUERY, PLAN), evidence.issueLinks],
     [
@@ -495,48 +588,224 @@ function recordedReplies(evidence: Evidence): NonNullable<StubState["recorded"]>
     [rest(`collaborators/${ACTOR}/permission`), evidence.permission],
     [prView("body"), evidence.prBody],
     [restList(`rules/branches/${DEFAULT}`), evidence.rulesAgain],
-    [rest(`rulesets/${RULESET}`), evidence.ruleset],
-    [prView("headRefOid,baseRefName,baseRefOid"), evidence.prTarget],
-    [["repo", "view", `${HOST}/${NWO}`, "--json", "defaultBranchRef"], evidence.repoView],
+    [RULESET_READ, evidence.ruleset],
+    [FILING_READ, filing],
+    [LINKED_ISSUES_READ, evidence.links],
+    [TARGET_READ, evidence.prTarget],
+    [DEFAULT_READ, evidence.repoView],
   ];
   return reads.map(([args, reply]) => ({ args, ...reply }));
 }
 
-/** One case: the scratch repository, the grant comment, and the evidence and Checklist file that a case changes. */
+const RULESET_READ = rest(`rulesets/${RULESET}`);
+const TARGET_READ = prView("headRefOid,baseRefName,baseRefOid");
+const DEFAULT_READ = ["repo", "view", `${HOST}/${NWO}`, "--json", "defaultBranchRef"];
+const GOAL = "Fix the parser, and close #2.";
+const UNGATED_GOAL = "Fix the parser.";
+const EDITED_AT = "2026-08-21T00:00:00Z";
+
+// The gate row of the contract's Disposition gate for plan #1, with the installed `docks-kit`.
+const GATE_COMMAND = `(: "\${R:?reviewed head}" "\${S:?export blob}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && docks-kit plan dispositions ${PLAN} --export "$D/plan-${PLAN}-reviewed.md" --head "$R" --export-blob "$S" --round "$K" --results "$D/dispositions-${PLAN}-results.txt")`;
+
+// Plan #1 as a raw issue body, with the ultra-yolo line, one step, the Acceptance row `pass_a`, and `verification` as its
+// Verification Results. With the gated Goal, it also has the finding inventory and the Dispositions list of #2 and the
+// gate row; an ungated plan has neither.
+function planBody(goal: string, verification: string): string {
+  const gated = goal === GOAL;
+  return [
+    "<!-- plan-contract: v5 -->",
+    "",
+    "## Goal",
+    "",
+    goal,
+    "",
+    ULTRA_LINE,
+    "",
+    "Mode: plan-and-implement",
+    "",
+    "## Research",
+    "",
+    "The parser loses mixed-case records.",
+    "",
+    ...(gated
+      ? [
+          "### Finding inventory",
+          "",
+          "- `#2-1` The parser keeps the case of a record.",
+          "",
+          "### Dispositions",
+          "",
+          "- `#2-1` fixed: pass_a",
+          "",
+        ]
+      : []),
+    "## Steps",
+    "",
+    "| # | Id | Task | Files | Depends | Effect | Status | Done when |",
+    "|---:|---|---|---|---|---|---|---|",
+    "| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | done | `pass_a` passes |",
+    "",
+    "## Acceptance",
+    "",
+    "| ID | Command | Expected |",
+    "|---|---|---|",
+    "| pass_a | `true` | Exit 0 |",
+    ...(gated ? [`| gate | \`${GATE_COMMAND}\` | Exit 0 |`] : []),
+    "",
+    "## Do not touch",
+    "",
+    "Release tooling.",
+    "",
+    "## Open questions",
+    "",
+    "None.",
+    "",
+    "## Verification Results",
+    "",
+    verification,
+    "",
+  ].join("\n");
+}
+
+// The Git blob ID of `text`, as `git hash-object --no-filters` gives it in a SHA-1 repository.
+function blobOf(text: string): string {
+  const bytes = Buffer.from(text, "utf8");
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+/**
+ * One case: the scratch repository, the grant comment, its binding (`<id>:<sha256 of the posted body>`), and its
+ * verified record line; the reviewed export, its blob, and the results file of the disposition replay; the comment
+ * that the filing read shows as edited, if any; and the evidence and Checklist file that a case changes.
+ */
 type Landing = {
   readonly context: PlanCliContext;
   readonly grant: string;
+  readonly hash: string;
+  readonly verified: string;
+  readonly exportFile: string;
+  readonly blob: string;
+  readonly resultsFile: string;
+  readonly thread: ReadonlyArray<string>;
   readonly record: string;
   readonly checklistFile: string;
+  edited: string | undefined;
   evidence: Evidence;
   checklist: string;
 };
 
-function git(context: PlanCliContext, ...args: ReadonlyArray<string>): void {
-  const result = spawnSync("git", args, { cwd: context.scratch, encoding: "utf8" });
+function git(
+  context: PlanCliContext,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const result = spawnSync("git", args, { cwd: context.scratch, encoding: "utf8", env });
   expect(result.status, result.stderr).toBe(0);
 }
 
-// Plan #1 with the ultra-yolo line and a grant, on branch 369-land of a checkout whose origin is the fixture
-// repository, without a review folder. The call log then holds only what the case runs.
-function landing(): Landing {
+// Plan #1 whose Goal is `goal`, gated by default, with a grant and the verified record of that grant in Verification
+// Results, on branch 369-land at the root commit HEAD of a checkout whose origin is the fixture repository. The passing
+// plan review of round 1 names the reviewed export, which equals the live body, in a receipt after `before`, the text
+// between the review's last block and that line. A gated plan also has its plan pass and code pass of round 1 with
+// their responses and records, and the review folder holds the results file with the status of `pass_a`. An ungated
+// plan has no gated-only record and no results file, and its pull request closes and links only #1. The call log then
+// holds only what the case runs.
+function landing(goal: string = GOAL, before = "\n\n"): Landing {
+  const gated = goal === GOAL;
   const context = planCliContext();
-  git(context, "checkout", "--quiet", "-b", BRANCH);
-  git(context, "remote", "add", "origin", `https://${HOST}/${NWO}.git`);
-  const plan = context.createPlan("Land the helpers", withGoal(ULTRA_LINE));
+  git(context, ["checkout", "--quiet", "--orphan", BRANCH]);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const identity = ["-c", "user.name=Plan CLI test", "-c", "user.email=plan-cli@example.invalid"];
+  const time = { GIT_AUTHOR_DATE: `@${COMMIT_TIME}`, GIT_COMMITTER_DATE: `@${COMMIT_TIME}` };
+  git(context, [...identity, "commit", "--quiet", "--allow-empty", "-m", "land"], {
+    ...env,
+    ...time,
+  });
+  expect(context.git("rev-parse", "HEAD"), "the fixed root commit").toBe(HEAD);
+  git(context, ["remote", "add", "origin", `https://${HOST}/${NWO}.git`]);
+  const plan = context.createPlan("Land the helpers", planBody(goal, "Not run."));
   expect(plan).toBe(PLAN);
   const grant = postUltra(context, plan, "none");
+  const event = context.issue(plan).comments?.find((comment) => String(comment.id) === grant);
+  if (event === undefined) throw new Error(`plan #${plan} has no comment ${grant}`);
+  const start = /^Run start: (.+)$/m.exec(event.body)?.[1];
+  const verified = `Verified grant: comment ${grant}, run start ${start}`;
+  const text = planBody(goal, verified);
+  context.updateIssue(plan, (entry) => {
+    entry.body = text;
+  });
+  const folder = join(context.scratch, ".git", "docks-review");
+  mkdirSync(folder, { recursive: true });
+  const exportFile = join(folder, `plan-${PLAN}-reviewed.md`);
+  writeFileSync(exportFile, text);
+  const blob = blobOf(text);
+  const review = `### Plan review round 1\n\nPlan-review: pass\n\nNone.${before}Reviewed export: plan-review round 1 blob ${blob}`;
+  const gatedRecords = [
+    "#### Manager response to round 1\n\nPlan pass: item 1, round 1",
+    "Plan pass: item 1, round 1",
+    `### Code review round 1\n\nCode-review: pass\n\nNone.\n\nReviewed head: ${HEAD} base tip ${HEAD}`,
+    `#### Manager response to round 1\n\nLanding: Code pass item 1, reviewed head ${HEAD}`,
+    `Landing: Code pass item 1, reviewed head ${HEAD}\nReviewed plan: blob ${blob}`,
+  ];
+  const thread = [review, ...(gated ? gatedRecords : [])].map((comment) =>
+    post(context, plan, comment),
+  );
+  const resultsFile = join(folder, `dispositions-${PLAN}-results.txt`);
+  if (gated)
+    writeFileSync(
+      resultsFile,
+      `results for plan #${PLAN} head ${HEAD} export ${blob} code round 1\npass_a 0\n`,
+    );
+  const evidence = passingEvidence();
+  if (!gated) {
+    const body = summaryBody(CHECKLIST_ITEMS, [`Closes #${PLAN}`]);
+    evidence.prBranch = json(prBranch({ body }));
+    evidence.prBody = json({ body });
+    evidence.links = json(linkedIssues({ numbers: [PLAN] }));
+  }
   context.updateState((state) => {
     state.calls = [];
   });
   return {
     context,
     grant,
-    record: join(context.scratch, ".git", "docks-review", `land-${PR}.record`),
-    checklistFile: join(context.scratch, "checklist.md"),
-    evidence: passingEvidence(),
+    hash: createHash("sha256").update(event.body).digest("hex"),
+    verified,
+    exportFile,
+    blob,
+    resultsFile,
+    thread,
+    record: join(folder, `land-${PR}.record`),
+    // Inside `.git`, so the checkout stays clean for the disposition replay.
+    checklistFile: join(context.scratch, ".git", "checklist.md"),
+    edited: undefined,
+    evidence,
     checklist: `${CHECKLIST_ITEMS.join("\n")}\n`,
   };
+}
+
+// The filing read of gate 6 as GitHub answers it now: the plan URL, its one assigned actor, and every comment, the
+// comment `land.edited` with an edit time.
+function filingReply(land: Landing): Reply {
+  const nodes = (land.context.issue(PLAN).comments ?? []).map((comment) => ({
+    __typename: "IssueComment",
+    fullDatabaseId: String(comment.id),
+    author: { login: typeof comment.author === "string" ? comment.author : ACTOR },
+    createdAt: comment.createdAt,
+    lastEditedAt: String(comment.id) === land.edited ? EDITED_AT : null,
+    body: comment.body,
+  }));
+  return json({
+    data: {
+      repository: {
+        issue: {
+          url: `https://${HOST}/${NWO}/issues/${PLAN}`,
+          assignedActors: { totalCount: 1, nodes: [{ login: ACTOR }] },
+          timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
+        },
+      },
+    },
+  });
 }
 
 // The same pushed body for gate 1 and gate 3.
@@ -545,12 +814,15 @@ function setBody(land: Landing, body: string): void {
   land.evidence.prBody = json({ body });
 }
 
-function landCheck(land: Landing, flags: Readonly<Record<string, string>> = {}): PlanResult {
+// Run land-check with git isolated from the host configuration, as the disposition replay needs; a flag set to null
+// is left out.
+function landCheck(land: Landing, flags: Readonly<Record<string, string | null>> = {}): PlanResult {
   writeFileSync(land.checklistFile, land.checklist);
+  const filing = filingReply(land);
   land.context.updateState((state) => {
-    state.recorded = recordedReplies(land.evidence);
+    state.recorded = recordedReplies(land.evidence, filing);
   });
-  const values: Record<string, string> = {
+  const values: Record<string, string | null> = {
     "--pr": String(PR),
     "--run": String(RUN),
     "--attempt": "1",
@@ -558,26 +830,46 @@ function landCheck(land: Landing, flags: Readonly<Record<string, string>> = {}):
     "--base": BASE,
     "--workflow": WORKFLOW,
     "--checklist": land.checklistFile,
-    "--grant": land.grant,
+    "--grant": `${land.grant}:${land.hash}`,
+    "--export": land.exportFile,
+    "--export-blob": land.blob,
+    "--round": "1",
+    "--results": land.resultsFile,
     ...flags,
   };
-  return land.context.run(
+  return land.context.runWithEnv(
+    {},
     "land-check",
     String(PLAN),
-    ...Object.entries(values).flatMap(([flag, value]) => [flag, value]),
+    ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
   );
 }
 
-function gateLines(land: Landing): Array<string> {
+// The ok line of each gate, with its number.
+function gateLines(land: Landing): ReadonlyArray<readonly [number, string]> {
   return [
-    `gate 1 branch: ok ${BRANCH} pull request ${PR} head ${HEAD} base ${BASE}`,
-    `gate 2 checks: ok run ${RUN} attempt 1 ${CHECK} test merge ${TEST_MERGE} mergeStateStatus CLEAN`,
-    `gate 3 checklist: ok ${CHECKLIST_ITEMS.length} items ticked`,
-    `gate 4 rule: ok ${CHECK} strict in ruleset ${RULESET}`,
-    `gate 5 ruleset: ok ${RULESET} active, bypass never`,
-    `gate 6 target: ok head ${HEAD} base ${BASE} on ${DEFAULT}`,
-    `gate 7 grant: ok in force (ultra-yolo) by comment ${land.grant}`,
+    [1, `gate 1 branch: ok ${BRANCH} pull request ${PR} head ${HEAD} base ${BASE}`],
+    [
+      2,
+      `gate 2 checks: ok run ${RUN} attempt 1 ${CHECK} test merge ${TEST_MERGE} mergeStateStatus CLEAN`,
+    ],
+    [3, `gate 3 checklist: ok ${CHECKLIST_ITEMS.length} items ticked`],
+    [4, `gate 4 rule: ok ${CHECK} strict in ruleset ${RULESET}`],
+    [5, `gate 5 ruleset: ok ${RULESET} active, bypass never`],
+    [
+      6,
+      `gate 6 dispositions: ok 1 of 1 IDs and parts fixed or rejected, links ${NWO.toLowerCase()}#${PLAN}, ${CLOSES}, no merge queue`,
+    ],
+    [7, `gate 7 target: ok head ${HEAD} base ${BASE} on ${DEFAULT}`],
+    [8, `gate 8 grant: ok in force (ultra-yolo) by comment ${land.grant}`],
   ];
+}
+
+// The ok lines of the gates before `gate`.
+function linesBefore(land: Landing, gate: number): Array<string> {
+  return gateLines(land)
+    .filter(([number]) => number < gate)
+    .map(([, line]) => line);
 }
 
 // land-check reads; it never merges.
@@ -602,14 +894,23 @@ function expectStop(
 ): void {
   expect(result.status, result.stderr).toBe(1);
   expect(result.stdout).toBe(
-    gateLines(land)
-      .slice(0, gate - 1)
+    linesBefore(land, gate)
       .map((line) => `${line}\n`)
       .join(""),
   );
   expect(result.stderr).toBe(
-    `land-check: gate ${gate} ${GATES[gate - 1]} failed: ${reason}; ${action}\n`,
+    `land-check: gate ${gate} ${GATES[gate]} failed: ${reason}; ${action}\n`,
   );
+  expect(existsSync(land.record), "no record").toBe(false);
+  expectNoMerge(land.context);
+}
+
+// A land-check run that refuses its arguments before any read.
+function expectRefusal(land: Landing, result: PlanResult, reason: string): void {
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe(`land-check: refused: ${reason}; ask the merge question\n`);
+  expect(land.context.loadState().calls).toStrictEqual([]);
   expect(existsSync(land.record), "no record").toBe(false);
   expectNoMerge(land.context);
 }
@@ -617,20 +918,21 @@ function expectStop(
 const outsideGrammar = (body: string, line: string): string =>
   `body line ${lineOf(body, line)} is outside the grammar`;
 
-// A case that changes the evidence with `arrange`, which returns the reason of the failure at `gate`.
+// A case that changes the evidence with `arrange`, which returns the reason of the failure at `gate`, and runs
+// land-check with the flags that `flags` gives for the case.
 function stopCase(
   title: string,
   gate: number,
   action: string,
   arrange: (land: Landing) => string,
-  flags: Readonly<Record<string, string>> = {},
+  flags: (land: Landing) => Readonly<Record<string, string | null>> = () => ({}),
 ): void {
   it(
     title,
     () => {
       const land = landing();
       const reason = arrange(land);
-      expectStop(land, landCheck(land, flags), gate, reason, action);
+      expectStop(land, landCheck(land, flags(land)), gate, reason, action);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -651,7 +953,7 @@ function bodyCase(
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   it(
-    "passes all seven gates and writes the record",
+    "passes all gates and writes the record",
     () => {
       const land = landing();
       const result = landCheck(land);
@@ -659,8 +961,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(
         [
-          ...gateLines(land),
-          `land-check: all 7 gates hold; send the REST merge with sha=${HEAD}, then run land-confirm --pr ${PR} --merge <merge-sha> --base ${BASE} --head ${HEAD}`,
+          ...linesBefore(land, 9),
+          `land-check: all gates hold; send the REST merge with sha=${HEAD}, then run land-confirm --pr ${PR} --merge <merge-sha> --base ${BASE} --head ${HEAD}`,
           "",
         ].join("\n"),
       );
@@ -687,8 +989,29 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
           call.some((argument, index) => argument === flag && call[index + 1] === value);
         expect(pair("--hostname", HOST), call.join(" ")).toBe(true);
         expect(pair("-f", `owner=${OWNER}`), call.join(" ")).toBe(true);
-        expect(pair("-f", `name=${NAME}`), call.join(" ")).toBe(true);
+        // The filing read of the contract names the repository as `repo`.
+        expect(pair("-f", `name=${NAME}`) || pair("-f", `repo=${NAME}`), call.join(" ")).toBe(true);
       }
+      // Gate 6 runs after the ruleset read of gate 5: the filing read, then the GraphQL reads of the disposition
+      // replay, then the linked-issue read. The target read of gate 7 and the default branch read follow, and the
+      // GraphQL reads of gate 8 come last.
+      const index = (args: ReadonlyArray<string>): number =>
+        state.calls.findIndex((call) => JSON.stringify(call) === JSON.stringify(args));
+      const graphqlBetween = (from: number, to: number): boolean =>
+        state.calls
+          .slice(from + 1, to)
+          .some(([group, command]) => group === "api" && command === "graphql");
+      const filing = index(FILING_READ);
+      const links = index(LINKED_ISSUES_READ);
+      expect(index(RULESET_READ)).toBeGreaterThanOrEqual(0);
+      expect(index(RULESET_READ)).toBeLessThan(filing);
+      expect(graphqlBetween(filing, links), "the replay reads").toBe(true);
+      expect(links).toBeLessThan(index(TARGET_READ));
+      expect(index(TARGET_READ)).toBeLessThan(index(DEFAULT_READ));
+      expect(
+        graphqlBetween(index(DEFAULT_READ), state.calls.length),
+        "the gate 8 reads follow the target read",
+      ).toBe(true);
       expectNoMerge(land.context);
     },
     SPAWN_TIMEOUT_MS,
@@ -700,24 +1023,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       "a push URL of another repository",
       BLOCK,
       (land) => {
-        git(
-          land.context,
+        git(land.context, [
           "remote",
           "set-url",
           "--add",
           "--push",
           "origin",
           `https://${HOST}/${NWO}.git`,
-        );
-        git(
-          land.context,
+        ]);
+        git(land.context, [
           "remote",
           "set-url",
           "--add",
           "--push",
           "origin",
           `https://${HOST}/${OWNER}/other.git`,
-        );
+        ]);
         return "the push URLs of origin do not name one repository";
       },
     ],
@@ -769,7 +1090,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       },
     ],
     [
-      6,
+      7,
       "a new default branch of the repository",
       BACK,
       (land) => {
@@ -778,7 +1099,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       },
     ],
     [
-      7,
+      8,
       "a revocation after the grant",
       ENDED,
       (land) => {
@@ -801,7 +1122,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   );
 
   stopCase("blocks the plan on a remote group named origin", 1, BLOCK, (land) => {
-    git(land.context, "config", "remotes.origin", "origin");
+    git(land.context, ["config", "remotes.origin", "origin"]);
     return "origin is also a remote group";
   });
 
@@ -1056,7 +1377,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     "asks when the review folder cannot be made",
     () => {
       const land = landing();
-      writeFileSync(join(land.context.scratch, ".git", "docks-review"), "not a folder\n");
+      const folder = join(land.context.scratch, ".git", "docks-review");
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, "not a folder\n");
       const result = landCheck(land);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toBe("");
@@ -1070,26 +1393,190 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   stopCase(
     "stops when the grant line names another comment",
-    7,
+    8,
+    ENDED,
+    (land) => `the Verified grant line names comment ${land.grant}, not 1`,
+    (land) => ({ "--grant": `1:${land.hash}` }),
+  );
+
+  stopCase(
+    "stops on a binding with another hash",
+    8,
     ENDED,
     (land) =>
-      `the plan reads "grant: in force (ultra-yolo) by comment ${land.grant}", not "grant: in force (ultra-yolo) by comment 1"`,
-    { "--grant": "1" },
+      `the plan reads "authority: latest comment ${land.grant} sha256 ${land.hash}", not "authority: latest comment ${land.grant} sha256 ${OTHER_HASH}"`,
+    (land) => ({ "--grant": `${land.grant}:${OTHER_HASH}` }),
+  );
+
+  // The plan, then the identities that its reviewed Goal closes, as gate 6 names the linked issues.
+  const linked = (...numbers: ReadonlyArray<number>): string =>
+    numbers.map((number) => `${NWO.toLowerCase()}#${number}`).join(", ");
+
+  stopCase("stops at gate 6 on an added closing link", 6, NEITHER, (land) => {
+    land.evidence.links = json(linkedIssues({ numbers: [PLAN, 2, 3] }));
+    return `pull request ${PR} links ${linked(PLAN, 2, 3)}, not ${linked(PLAN, 2)}`;
+  });
+
+  stopCase("stops at gate 6 on a missing closing link", 6, NEITHER, (land) => {
+    land.evidence.links = json(linkedIssues({ numbers: [PLAN] }));
+    return `pull request ${PR} links ${linked(PLAN)}, not ${linked(PLAN, 2)}`;
+  });
+
+  stopCase("stops at gate 6 on a link count that differs from its nodes", 6, NEITHER, (land) => {
+    land.evidence.links = json(linkedIssues({ total: 3 }));
+    return `pull request ${PR} reads totalCount 3 for 2 linked issues`;
+  });
+
+  stopCase("stops at gate 6 on a merge queue", 6, NEITHER, (land) => {
+    land.evidence.links = json(linkedIssues({ queue: true }));
+    return `pull request ${PR} uses a merge queue`;
+  });
+
+  // Open questions is no reviewed work, so the disposition replay still holds.
+  stopCase("stops on a Verified grant line outside Verification Results", 8, ENDED, (land) => {
+    land.context.updateIssue(PLAN, (entry) => {
+      entry.body = entry.body
+        .replace(`\n${land.verified}\n`, "\nNot run.\n")
+        .replace("## Open questions\n\nNone.\n", `## Open questions\n\n${land.verified}\n`);
+    });
+    return "the Verified grant line is outside Verification Results";
+  });
+
+  stopCase("stops at gate 6 on an edited comment", 6, NEITHER, (land) => {
+    const [review] = land.thread;
+    land.edited = review;
+    return `comment ${review} was edited (its lastEditedAt is not null)`;
+  });
+
+  // A results file bound to this plan, head, export, and round, whose row of #2-1 failed.
+  stopCase("stops at gate 6 when the replay finds an open ID", 6, NEITHER, (land) => {
+    writeFileSync(
+      land.resultsFile,
+      `results for plan #${PLAN} head ${HEAD} export ${land.blob} code round 1\npass_a 1\n`,
+    );
+    return "1 of 1 IDs and parts open: #2-1 (pass_a)";
+  });
+
+  stopCase(
+    "stops at gate 6 on a wrong --export-blob",
+    6,
+    NEITHER,
+    (land) => `${land.exportFile} has blob ${land.blob}, not ${OTHER_BLOB}`,
+    () => ({ "--export-blob": OTHER_BLOB }),
+  );
+
+  // A self-consistent export that closes no other issue: its file and blob match, but no plan review names it.
+  const UNGATED_TEXT = (land: Landing): string => planBody(UNGATED_GOAL, land.verified);
+  const ungatedExport = (land: Landing): Readonly<Record<string, string>> => {
+    const file = join(land.context.scratch, ".git", "docks-review", "ungated.md");
+    writeFileSync(file, UNGATED_TEXT(land));
+    return { "--export": file, "--export-blob": blobOf(UNGATED_TEXT(land)) };
+  };
+
+  stopCase(
+    "stops at gate 6 on an unreviewed export",
+    6,
+    NEITHER,
+    (land) =>
+      `plan review round 1 reviewed round 1 blob ${land.blob}, not round 1 blob ${blobOf(UNGATED_TEXT(land))}`,
+    ungatedExport,
+  );
+
+  stopCase("stops at gate 6 when the live Goal drops a closure", 6, NEITHER, (land) => {
+    land.context.updateIssue(PLAN, (entry) => {
+      entry.body = entry.body.replace(GOAL, UNGATED_GOAL);
+    });
+    return `the live Goal closes no other issue, not ${CLOSES}`;
+  });
+
+  it(
+    "stops at gate 6 on --results for an ungated plan",
+    () => {
+      const land = landing(UNGATED_GOAL);
+      expectStop(
+        land,
+        landCheck(land),
+        6,
+        "the reviewed export closes no other issue, so the plan takes no --round or --results",
+        NEITHER,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Missing gated evidence is no argument refusal: it merges on neither path.
+  stopCase(
+    "stops at gate 6 on a gated export without --results",
+    6,
+    NEITHER,
+    () => `the reviewed export closes ${CLOSES}, so the plan needs --round and --results`,
+    () => ({ "--results": null }),
+  );
+
+  // The read of gate 7's default branch gives the plan a new body that keeps the grant, so every read of gate 8
+  // agrees with the others but not with the body that gate 6 checked.
+  stopCase("stops at gate 8 on a body that changed after gate 6", 8, NEITHER, (land) => {
+    const body = land.context.issue(PLAN).body;
+    land.context.updateState((state) => {
+      state.bodyAfterCall = {
+        args: [...DEFAULT_READ],
+        issue: PLAN,
+        body: body.replace("## Open questions\n\nNone.\n", "## Open questions\n\nOne more.\n"),
+      };
+    });
+    return "the plan body changed after gate 6";
+  });
+
+  it(
+    "passes an ungated plan",
+    () => {
+      const land = landing(UNGATED_GOAL);
+      const result = landCheck(land, { "--round": null, "--results": null });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      const lines = gateLines(land).map(([gate, line]) =>
+        gate === 6
+          ? `gate 6 dispositions: ok ungated, links ${NWO.toLowerCase()}#${PLAN}, no merge queue`
+          : line,
+      );
+      expect(result.stdout).toBe(
+        [
+          ...lines,
+          `land-check: all gates hold; send the REST merge with sha=${HEAD}, then run land-confirm --pr ${PR} --merge <merge-sha> --base ${BASE} --head ${HEAD}`,
+          "",
+        ].join("\n"),
+      );
+      expect(existsSync(land.record), "the record").toBe(true);
+      // Gate 6 of an ungated plan makes the linked-issue read only: no filing read and no replay.
+      const calls = land.context.loadState().calls.map((call) => JSON.stringify(call));
+      expect(calls).toContain(JSON.stringify(LINKED_ISSUES_READ));
+      expect(calls).not.toContain(JSON.stringify(FILING_READ));
+      expectNoMerge(land.context);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // An older ungated round wrote its receipt right after the last block, so no line of the review is a receipt.
+  it(
+    "stops at gate 6 on a receipt without a blank line",
+    () => {
+      const land = landing(UNGATED_GOAL, "\n");
+      expectStop(
+        land,
+        landCheck(land, { "--round": null, "--results": null }),
+        6,
+        "plan review round 1 holds 0 Reviewed export lines",
+        NEITHER,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
   );
 
   it(
     "refuses a malformed --base before any read",
     () => {
       const land = landing();
-      const result = landCheck(land, { "--base": BASE.toUpperCase() });
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(result.stderr).toBe(
-        "land-check: refused: --base is malformed; ask the merge question\n",
-      );
-      expect(land.context.loadState().calls).toStrictEqual([]);
-      expect(existsSync(land.record), "no record").toBe(false);
-      expectNoMerge(land.context);
+      expectRefusal(land, landCheck(land, { "--base": BASE.toUpperCase() }), "--base is malformed");
     },
     SPAWN_TIMEOUT_MS,
   );

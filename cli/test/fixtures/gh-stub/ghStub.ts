@@ -59,6 +59,14 @@ if (state.recordTokens)
     process.env["GH_ENTERPRISE_TOKEN"] ?? null,
   ]);
 const args = process.argv.slice(2);
+const swap = state.bodyAfterCall;
+if (swap?.args.length === args.length && swap.args.every((argument, index) => argument === args[index])) {
+  const issue = state.issues.find((entry) => entry.number === swap.issue);
+  if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
+  issue.body = swap.body;
+  touch(issue);
+  delete state.bodyAfterCall;
+}
 
 function save(): void {
   fs.writeFileSync(statePath as string, `${JSON.stringify(state, null, 2)}\n`);
