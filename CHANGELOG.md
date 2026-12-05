@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-05 - docks-kit 0.33.18: plan helpers for the ultra-yolo landing
+
+### Added
+
+- `docks-kit plan land-check` checks gates 1 to 5, 7, and 8 of the ultra-yolo merge
+  without the question in order and asks the merge question on anything else.
+  `docks-kit plan land-confirm` checks the landing. Neither command merges.
+  `ultra-yolo` needs docks-kit 0.33.18 or later.
+
 ## 2026-12-05 - docks-kit 0.33.17: a plan helper for the disposition gate
 
 ### Added
