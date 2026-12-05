@@ -1280,7 +1280,11 @@ holds U+2028, U+2029, U+0085, or a carriage return that no line feed follows
 anywhere, and it finds sections at LF or CRLF only, with each heading at
 column 0; it refuses any line that starts with `<` after a leading run of
 container prefixes (spaces, tabs, `>`, and list markers) and any `<!--`,
-except the contract marker as line 1. It refuses an Acceptance section that is
+except the contract marker as line 1. Outside top-level fences, it refuses an
+ATX heading line that is not at column 0, also after container prefixes, and a
+setext underline, a line of only `=` or only `-`, that directly follows a
+non-blank line that is no table line, so only column-0 headings end a section
+or a Research list. It refuses an Acceptance section that is
 not one canonical table: exactly the canonical header, a delimiter row of
 three cells, then rows, each a line that starts with `|` and ends with `|` and
 only spaces or tabs, and no other line.
@@ -1378,7 +1382,8 @@ the landing push, run the gate row with `--list` in place of
 The helper runs no row: it checks the records, the head, and a clean
 checkout (with the index flags of the checkout; the gate supports no
 submodule, so a checkout whose reviewed commit tree holds a gitlink
-refuses), then prints the closure set, each mapped row with its command, and
+refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+or `GIT_COMMON_DIR` is set), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`

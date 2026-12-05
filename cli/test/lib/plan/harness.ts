@@ -232,14 +232,11 @@ export type PlanCliContext = {
   readonly scratch: string;
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
   /**
-   * `run` with `env` added to the environment of the command, and git isolated from the host configuration as for
-   * `git`.
+   * `run` with git isolated from the host configuration as for `git`, then the explicit `env` of the case added, so a
+   * case can set a `GIT_*` variable; `cwd` is the working folder, the scratch repository by default.
    */
-  readonly runWithEnv: (env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>) => PlanResult;
-  /** `runWithEnv` with the working folder `cwd`, such as a child folder of the scratch repository. */
-  readonly runWithEnvIn: (
-    cwd: string,
-    env: NodeJS.ProcessEnv,
+  readonly runWithEnv: (
+    options: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string },
     ...args: ReadonlyArray<string>
   ) => PlanResult;
   /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
@@ -324,19 +321,14 @@ export function planCliContext(): PlanCliContext {
     return spawnPlan(args, false);
   }
 
-  function runWithEnvIn(
-    cwd: string,
-    env: NodeJS.ProcessEnv,
+  function runWithEnv(
+    options: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string },
     ...args: ReadonlyArray<string>
   ): PlanResult {
     return runPlanCommand(args, {
-      cwd,
-      env: isolatedGitEnv({ ...childEnv, ...env }, gitConfigGlobal),
+      cwd: options.cwd ?? scratch,
+      env: { ...isolatedGitEnv(childEnv, gitConfigGlobal), ...options.env },
     });
-  }
-
-  function runWithEnv(env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>): PlanResult {
-    return runWithEnvIn(scratch, env, ...args);
   }
 
   function scratchGit(...args: ReadonlyArray<string>): string {
@@ -516,7 +508,6 @@ export function planCliContext(): PlanCliContext {
     scratch,
     run,
     runWithEnv,
-    runWithEnvIn,
     git: scratchGit,
     runSkippingWaits,
     waits,

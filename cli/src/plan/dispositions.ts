@@ -98,8 +98,10 @@ const ROW = "[A-Za-z0-9_.-]+";
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
 );
-// A heading of level 1 to 3 ends a Research subsection.
-const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
+// A heading of level 1 to 3 at column 0 ends a Research subsection; the pre-parse checks refuse every other heading.
+const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
+// The variables that point git at another repository, work tree, or index than the one of the working folder.
+const GIT_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
 // wrapper checks that the reviewed head, the blob ID of the export, and the code round are set. The call reads the export in
@@ -347,10 +349,34 @@ function checkHtml(text: string, label: string): void {
   });
 }
 
-/** The checks of a plan text before any parsing: its line breaks and its HTML (contract, Disposition gate). */
+/**
+ * The text holds no heading that the line reader and GitHub can read in different places (contract, Disposition
+ * gate). Outside top-level fences, an ATX heading line that is not at column 0 (after a leading run of container
+ * prefixes) refuses, and so does a setext underline, a line of only `=` or only `-` after at most three spaces, that
+ * directly follows a non-blank line that is no table line. Only column-0 headings are boundaries.
+ */
+function checkHeadings(text: string, label: string): void {
+  const lines = blankFencedRegions(text.replaceAll("\r\n", "\n"), true).split("\n");
+  lines.forEach((line, index) => {
+    const rest = line.replace(CONTAINER_RUN, "");
+    if (rest !== line && /^#{1,6}(?:[ \t]|$)/.test(rest))
+      refused(`${label} holds a heading that is not at column 0 on line ${index + 1}`);
+    const before = lines[index - 1];
+    if (
+      /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) &&
+      before !== undefined &&
+      !isBlank(before) &&
+      !/^[ \t]*\|/.test(before)
+    )
+      refused(`${label} holds a setext heading on line ${index + 1}`);
+  });
+}
+
+/** The checks of a plan text before any parsing: line breaks, HTML, and headings (contract, Disposition gate). */
 function checkPlanText(text: string, label: string): void {
   checkBreaks(text, label);
   checkHtml(text, label);
+  checkHeadings(text, label);
 }
 
 /** The one record comment of a deciding round, or a refusal with `missing`. */
@@ -784,6 +810,12 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   const recovered = yield* argumentBytes(args);
   if (!recovered.ok) return yield* refusal(recovered.cause);
   const paths = yield* attempt(() => parseArguments(recovered.value));
+  // Every git call reads the repository, work tree, and index of the working folder, so no variable may move them.
+  const override = GIT_OVERRIDES.find((name) => process.env[name] !== undefined);
+  if (override !== undefined)
+    return yield* refusal(
+      `the environment sets ${override}; run the gate without it, in the reviewed checkout`,
+    );
   // a. The reviewed export.
   const exportBytes = yield* attempt(() => readFile(gate.exportFile, paths.exportFile));
   // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it: the object format of the repository

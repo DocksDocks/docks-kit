@@ -290,9 +290,8 @@ interface Overrides {
 }
 
 function dispositions(g: Gate, mode: ReadonlyArray<string>, overrides: Overrides = {}): PlanResult {
-  return g.context.runWithEnvIn(
-    overrides.cwd ?? g.context.scratch,
-    overrides.env ?? {},
+  return g.context.runWithEnv(
+    { cwd: overrides.cwd, env: overrides.env },
     "dispositions",
     String(g.number),
     "--export",
@@ -613,6 +612,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           text.replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
       });
       refused(list(comment), "plan #1 holds HTML on line 3");
+      // A heading that is not at column 0 refuses in the live body: a one-space Goal heading before the Goal, and a
+      // two-space Acceptance heading with a second table after Verification Results.
+      for (const [live, reason] of [
+        [
+          (text: string) => text.replace("## Goal", " ## Goal\n\nOther goal.\n\n## Goal"),
+          "plan #1 holds a heading that is not at column 0 on line 3",
+        ],
+        [
+          (text: string) =>
+            `${text}\n  ## Acceptance\n\n| ID | Command | Expected |\n|---|---|---|\n| pass_a | \`false\` | Exit 1 |\n`,
+          "plan #1 holds a heading that is not at column 0 on line 56",
+        ],
+      ] as const) {
+        const heading = gate(planCliContext(), { live });
+        refused(list(heading), reason);
+      }
       // A failed GitHub read refuses with the prefix of the helper too.
       const failed = gate(planCliContext());
       failed.context.updateIssue(failed.number, (entry) => {
@@ -673,6 +688,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(context);
       const head = commit(context);
       refused(list(g), `HEAD is ${head}, not ${g.R}`);
+      // A variable that points git at another repository, work tree, or index refuses before any git call.
+      for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"])
+        refused(
+          list(g, { env: { [name]: join(context.scratch, ".git") } }),
+          `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
+        );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1161,6 +1182,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       ] as const) {
         const html = gate(planCliContext(), { text: (number) => edit(planText(number)) });
         refused(list(html), `the reviewed export holds HTML on line ${line}`);
+      }
+      // A heading that is not at column 0, here nested under a finding, and a setext heading refuse before any
+      // section is read, so only column-0 headings end a section or a Research list.
+      for (const [edit, reason] of [
+        [
+          (text: string) => text.replace("record.\n- `#41-2`", "record.\n  ### Notes\n- `#41-2`"),
+          "the reviewed export holds a heading that is not at column 0 on line 18",
+        ],
+        [
+          (text: string) => text.replace("## Acceptance", "Acceptance\n=========="),
+          "the reviewed export holds a setext heading on line 36",
+        ],
+      ] as const) {
+        const heading = gate(planCliContext(), { text: (number) => edit(planText(number)) });
+        refused(list(heading), reason);
       }
       // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
       for (const [research, line] of [
