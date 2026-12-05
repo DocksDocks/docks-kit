@@ -41,8 +41,10 @@ export function escapeControls(text: string): string {
   return escaped;
 }
 
+/** The start of each refusal of the gate; `land-check` names only the reason after it. */
+export const DISPOSITIONS_REFUSED = "dispositions: refused: ";
 export const refusal = (reason: string): PlanRefusal =>
-  refuse(`dispositions: refused: ${escapeControls(reason)}`);
+  refuse(`${DISPOSITIONS_REFUSED}${escapeControls(reason)}`);
 export const refused = (reason: string): never => {
   throw refusal(reason);
 };

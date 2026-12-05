@@ -3,8 +3,9 @@
  * it, and the harness puts that folder first on PATH.
  *
  * Protocol: `GH_STUB_STATE` names a JSON state file (see `state.ts`). Each
- * call appends its argv to `state.calls`, serves the request from the state,
- * and writes the state back. The fake gh simulates issues, labels, comments,
+ * call appends its argv to `state.calls`, replays a recorded response for its
+ * argv when `state.recorded` holds one, or else serves the request from the
+ * state, and writes the state back. The fake gh simulates issues, labels, comments,
  * pull requests, commits, and sub-issues. A GraphQL response holds only the
  * fields that the query selects, so a query that selects too little fails as
  * it would on GitHub.
@@ -58,6 +59,29 @@ if (state.recordTokens)
     process.env["GH_ENTERPRISE_TOKEN"] ?? null,
   ]);
 const args = process.argv.slice(2);
+const swap = state.bodyAfterCall;
+if (swap !== undefined) {
+  const holds = (text: string | undefined) =>
+    text !== undefined && args.some((argument) => argument.includes(text));
+  const matches =
+    (swap.args !== undefined &&
+      swap.args.length === args.length &&
+      swap.args.every((argument, index) => argument === args[index])) ||
+    holds(swap.contains);
+  let due = false;
+  if (swap.armed === true) due = holds(swap.next);
+  else if (matches) {
+    if (swap.next === undefined) due = true;
+    else swap.armed = true;
+  }
+  if (due) {
+    const issue = state.issues.find((entry) => entry.number === swap.issue);
+    if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
+    issue.body = swap.body;
+    touch(issue);
+    delete state.bodyAfterCall;
+  }
+}
 
 function save(): void {
   fs.writeFileSync(statePath as string, `${JSON.stringify(state, null, 2)}\n`);
@@ -73,16 +97,35 @@ function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 }
 
-// Write stdout synchronously: process.exit() after console.log() truncates large responses.
-function emit(text: string): void {
-  const buffer = Buffer.from(`${text}\n`);
+// Write to a descriptor synchronously: process.exit() after console.log() truncates large responses.
+function writeAll(descriptor: number, text: string): void {
+  const buffer = Buffer.from(text);
   for (let offset = 0; offset < buffer.length; ) {
     try {
-      offset += fs.writeSync(1, buffer, offset);
+      offset += fs.writeSync(descriptor, buffer, offset);
     } catch (error) {
       if (errorCode(error) !== "EAGAIN") throw error;
     }
   }
+}
+
+function emit(text: string): void {
+  writeAll(1, `${text}\n`);
+}
+
+// A recorded response answers its argv before every other handler, once: the first remaining entry with equal argv
+// is removed, so identical calls replay in order across processes.
+const recordedIndex = (state.recorded ?? []).findIndex(
+  (entry) =>
+    entry.args.length === args.length &&
+    entry.args.every((argument, index) => argument === args[index]),
+);
+if (recordedIndex >= 0) {
+  const [reply] = (state.recorded ?? []).splice(recordedIndex, 1);
+  save();
+  if (reply?.stdout) writeAll(1, reply.stdout);
+  if (reply?.stderr) writeAll(2, reply.stderr);
+  process.exit(reply?.status ?? 0);
 }
 
 function values(flag: string): Array<string> {
@@ -1122,6 +1165,9 @@ if (group === "auth" && command === "token") {
 }
 
 if (group === "api" && command === "graphql") {
+  // The fake gh serves only github.com, so a read pinned to another host fails as gh does for an unknown host.
+  const hostname = value("--hostname");
+  if (hostname !== undefined && hostname !== "github.com") die(`unknown host: ${hostname}`);
   const { query, ...variables } = graphqlFields();
   if (typeof query !== "string" || !query) die("graphql requires -f query=<query>");
   // A mutation addresses nodes by id, so it names no repository.

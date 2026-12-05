@@ -2,7 +2,6 @@
  * The subcommands of `docks-kit plan`, one function each, and the dispatcher. Each port keeps the arguments, the
  * output lines, and the refusals of plan.mjs; a line that named `plan.mjs` names `docks-kit plan`.
  */
-import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -86,7 +85,6 @@ import { argumentBytes, asBytes } from "./bytes";
 import { reviewDirectory } from "./repository";
 import {
   archiveKind,
-  authorityEvents,
   cycleComments,
   formatGrant,
   isIssueUrl,
@@ -97,11 +95,19 @@ import {
   reviewVerdicts,
   trustedComments,
   type Authority,
-  type AuthorityEvent,
   type GrantState,
 } from "./reviews";
 import { dispositions } from "./dispositions";
-import { readGrantDecision, readGrantState, resolveGrant } from "./grant";
+import { landCheck, landConfirm } from "./landing";
+import {
+  authorityLine,
+  inForce,
+  readGrantState,
+  readPlanGrant,
+  readShownPlan,
+  resolveGrant,
+  SHOW_CONNECTIONS,
+} from "./grant";
 import { printErrorLine, printLine, refuse, writeOut } from "./output";
 import { readPlanIssue, type PlanRead } from "./planRead";
 import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
@@ -140,7 +146,7 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -360,28 +366,6 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
-
-const bodyHash = (event: AuthorityEvent): string =>
-  createHash("sha256").update(event.body, "utf8").digest("hex");
-
-// The `authority:` line of `show`, from one decision: the latest trusted authority event on the plan issue itself,
-// with the SHA-256 of its body, and, when that decision puts a linked child grant in force, the parent comment that it
-// names and the SHA-256 of that body. The bytes that decide the grant are the bytes that the hashes cover, so a run
-// compares them with the bodies it posted. Only the printed bodies are hashed.
-function authorityLine(
-  latest: AuthorityEvent | undefined,
-  authority: Authority,
-  state: GrantState,
-): string {
-  if (!latest) return "authority: none";
-  const parent =
-    authority.kind === "event" && authority.parent && inForce(state)
-      ? ` parent comment ${authority.parent.id} sha256 ${bodyHash(authority.parent)}`
-      : "";
-  return `authority: latest comment ${latest.id} sha256 ${bodyHash(latest)}${parent}`;
-}
-
 // The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
 // the deciding grant event puts in force alone, or why no line was checked or matched.
 function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
@@ -395,80 +379,44 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
   return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
 }
 
-// What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
-// body, the owners, the parent link, and the trusted authority events, IDs and bodies, from a read with every comment
-// page, then the body, the owners, and the parent link from a last read after those pages. `events` are the deciding
-// events.
-const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
-  issue: PlanIssue,
-  events: ReadonlyArray<AuthorityEvent>,
-) {
-  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true, parent: true });
-  const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
-  const owners = (source: PlanIssue): string =>
-    source.assignees
-      .map((owner) => owner.login)
-      .sort()
-      .join(" ");
-  const parent = (source: PlanIssue): string =>
-    source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
-  const pagedEvents = authorityEvents(paged);
-  const sameEvents =
-    pagedEvents.length === events.length &&
-    pagedEvents.every(
-      (event, index) => event.id === events[index].id && event.body === events[index].body,
-    );
-  const changes: Array<string> = [];
-  if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
-  if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
-  if (parent(paged) !== parent(issue) || parent(last) !== parent(issue))
-    changes.push("the parent link");
-  if (!sameEvents) changes.push("the trusted authority events");
-  return changes;
-});
-
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   if (!value || flags.length > 1 || flags.some((flag) => flag !== "--body"))
     return yield* refuse("show requires an issue and optional --body");
-  const connections = { comments: true, closure: true, children: true, parent: true };
-  const { issue, parsed, status } = yield* readPlanIssue(value, connections);
-  const reviews = reviewVerdicts(issue);
-  const {
-    authority,
-    events,
-    latest,
-    state: grant,
-  } = yield* readGrantDecision(issue, parsed.sections.get("Goal") ?? "");
-  const metadata = [
-    headerStrip(issue, status),
-    `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
-    grant.line,
-    // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
-    authorityLine(latest, authority, grant),
-    ...issue.children.map(
-      (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
-    ),
-  ].join("\n");
+  const metadataOf = (
+    { issue, status }: PlanRead,
+    grant: { readonly state: GrantState },
+    authority: string,
+  ): string => {
+    const reviews = reviewVerdicts(issue);
+    return [
+      headerStrip(issue, status),
+      `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
+      grant.state.line,
+      // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+      authority,
+      ...issue.children.map(
+        (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
+      ),
+    ].join("\n");
+  };
   if (flags.length) {
-    // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
-    // print only when its body, owners, parent link, and trusted authority events did not change in between.
-    const changes = yield* changesSinceRead(issue, events);
-    if (changes.length)
-      return yield* refuse(
-        `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
-      );
-    yield* printErrorLine(metadata);
-    yield* writeOut(issue.body);
+    const shown = yield* readShownPlan(value);
+    yield* printErrorLine(metadataOf(shown.plan, shown.grant, shown.authority));
+    yield* writeOut(shown.plan.issue.body);
     return;
   }
-  yield* printLine(metadata);
+  const { plan, grant } = yield* readPlanGrant(value, SHOW_CONNECTIONS);
+  const { issue, parsed, status } = plan;
+  yield* printLine(
+    metadataOf(plan, grant, authorityLine(grant.latest, grant.authority, grant.state)),
+  );
   const unfinished =
     status === "finished" ? parsed.steps.find((step) => !terminal(step.status)) : undefined;
   const extra = unfinished ? [unfinishedStepAdvice(issue, unfinished)] : [];
   if (stuckClosed(issue)) extra.push(STUCK_ADVICE);
   if (status === "finished") extra.push(...closedChildAdvice(issue, parsed));
-  extra.push(...budgetAdvice(issue.body, parsed, issue.comments.length), ...grant.advice);
+  extra.push(...budgetAdvice(issue.body, parsed, issue.comments.length), ...grant.state.advice);
   yield* printAdvice(issue.body, status, extra);
 });
 
@@ -1649,6 +1597,8 @@ const COMMANDS: Readonly<
   reopen: reopenPlan,
   "follow-up": fileFollowUp,
   dispositions,
+  "land-check": landCheck,
+  "land-confirm": landConfirm,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>

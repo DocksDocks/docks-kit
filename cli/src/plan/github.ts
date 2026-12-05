@@ -190,6 +190,10 @@ export const ghResult = Effect.fn("plan.ghResult")(function* (
   const result = yield* processes.run("gh", argv, options);
   if (result.error?.code === "ENOENT")
     return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error?.code === "ETIMEDOUT")
+    return yield* new GhError({
+      message: `gh ${ghCommand(argv)} did not finish within its deadline`,
+    });
   if (result.error?.code === "ENOBUFS")
     return yield* new GhError({
       message: `gh ${ghCommand(argv)} output exceeded ${MAX_OUTPUT_MIB} MiB`,
@@ -245,13 +249,35 @@ export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   return data;
 });
 
+/**
+ * A GraphQL read of the repository: gh fills the owner and the name from its own repository resolution, or, with the
+ * target that `land-check` sets, every read names the host and the repository in full, numbers with `-F` and text with
+ * `-f`, as `pinnedGraphql` does.
+ */
 export const graphql = Effect.fn("plan.graphql")(function* (
   query: string,
   variables: Readonly<Record<string, string | number>> = {},
 ) {
-  const fields = ["-f", `query=${query}`, "-F", "owner={owner}", "-F", "name={repo}"];
-  for (const [key, value] of Object.entries(variables)) fields.push("-F", `${key}=${value}`);
-  return yield* graphqlData(fields);
+  const { target } = yield* PlanRepository;
+  if (target === undefined) {
+    const fields = ["-f", `query=${query}`, "-F", "owner={owner}", "-F", "name={repo}"];
+    for (const [key, value] of Object.entries(variables)) fields.push("-F", `${key}=${value}`);
+    return yield* graphqlData(fields);
+  }
+  const [owner, name] = target.nameWithOwner.split("/");
+  return yield* graphqlData([
+    "--hostname",
+    target.host,
+    "-f",
+    `query=${query}`,
+    "-f",
+    `owner=${owner}`,
+    "-f",
+    `name=${name}`,
+    ...Object.entries(variables).flatMap(([key, value]) =>
+      typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+    ),
+  ]);
 });
 
 export function issueConnectionSelection(
@@ -267,7 +293,7 @@ export function issueConnectionSelection(
 export const connectionNodes = Effect.fn("plan.connectionNodes")(function* (
   initial: unknown,
   name: string,
-  nextPage: (cursor: string) => Effect.Effect<unknown, GhFailure, PlanProcess>,
+  nextPage: (cursor: string) => Effect.Effect<unknown, GhFailure, PlanProcess | PlanRepository>,
   limit = Number.POSITIVE_INFINITY,
 ) {
   const decodePage = malformed(Connection, name);
@@ -653,6 +679,11 @@ const queryRepository = Effect.fn("plan.queryRepository")(function* (
     ? (yield* decodeDefaultBranch(field(repo, "defaultBranchRef"))).name
     : undefined;
   const repository = yield* PlanRepository;
+  const { target } = repository;
+  if (target !== undefined && nameWithOwner.toLowerCase() !== target.nameWithOwner.toLowerCase())
+    return yield* new PlanRefusal({
+      message: `${target.host}/${target.nameWithOwner} resolves to ${nameWithOwner}`,
+    });
   repository.current = { nameWithOwner, visibility, defaultBranch } satisfies RepositoryInfo;
   return { repo, viewer: field(data, "viewer") };
 });

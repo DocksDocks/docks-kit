@@ -14,6 +14,8 @@ import { FileError, SpawnError, type RepositoryInfo } from "./types";
 
 // plan.mjs reads gh output up to this size; a larger output is a refusal, not a cut.
 export const MAX_OUTPUT_MIB = 256;
+// The deadline of each read of `land-check` and `land-confirm`: a read that GitHub does not finish in this time fails.
+export const LANDING_READ_DEADLINE_MS = 120_000;
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -53,11 +55,21 @@ export class PlanProcess extends Context.Service<
       args: ReadonlyArray<string>,
       options?: ProcessOptions,
     ) => Effect.Effect<ProcessResult, SpawnError>;
+    /**
+     * End every later child after `ms` milliseconds; its result then carries the error code `ETIMEDOUT`. The landing
+     * commands set it before their first child; the other commands run their children without a deadline.
+     */
+    readonly setDeadline: (ms: number) => Effect.Effect<void>;
   }
 >()("docks-kit/plan/PlanProcess") {
   static readonly layer = Layer.effect(
     PlanProcess,
     Effect.sync(() => {
+      let deadline: number | undefined;
+      const setDeadline = (ms: number) =>
+        Effect.sync(() => {
+          deadline = ms;
+        });
       const run = Effect.fn("PlanProcess.run")(function* (
         command: string,
         args: ReadonlyArray<string>,
@@ -71,6 +83,9 @@ export class PlanProcess extends Context.Service<
               cwd: options.cwd,
               input: options.input,
               env: options.env,
+              timeout: deadline,
+              // A child that handles SIGTERM still ends at the deadline; an untimed child keeps the defaults.
+              ...(deadline === undefined ? {} : { killSignal: "SIGKILL" as const }),
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
             }),
           catch: (error) => new SpawnError({ message: errorMessage(error) }),
@@ -86,7 +101,7 @@ export class PlanProcess extends Context.Service<
         };
         return processResult;
       });
-      return PlanProcess.of({ run });
+      return PlanProcess.of({ run, setDeadline });
     }),
   );
 }
@@ -149,7 +164,7 @@ export class PlanFiles extends Context.Service<
      */
     readonly entry: (path: Buffer) => Effect.Effect<CheckoutEntry, FileError>;
     /** The bytes of a file, or undefined when it does not exist. */
-    readonly readBytes: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
+    readonly readBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
     /** The target bytes of a symbolic link, or undefined when the link does not exist. */
     readonly linkTarget: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
     /** Create the symbolic link `path` to `target`. */
@@ -175,7 +190,7 @@ export class PlanFiles extends Context.Service<
       mode: number,
     ) => Effect.Effect<void, FileError>;
     /** Remove a file; a missing file is no failure. */
-    readonly remove: (path: string) => Effect.Effect<void, FileError>;
+    readonly remove: (path: FilePath) => Effect.Effect<void, FileError>;
   }
 >()("docks-kit/plan/PlanFiles") {
   static readonly layer = Layer.effect(
@@ -251,11 +266,18 @@ export class PlanWaits extends Context.Service<
 /** The repository that the latest snapshot read named; one per command run. */
 export class PlanRepository extends Context.Service<
   PlanRepository,
-  { current: RepositoryInfo | undefined }
+  {
+    current: RepositoryInfo | undefined;
+    /**
+     * The host and repository that origin's push URLs name, set by `land-check`: every GraphQL read then names them in
+     * full, and a snapshot of another repository refuses.
+     */
+    target: { readonly host: string; readonly nameWithOwner: string } | undefined;
+  }
 >()("docks-kit/plan/PlanRepository") {
   static readonly layer = Layer.effect(
     PlanRepository,
-    Effect.sync(() => PlanRepository.of({ current: undefined })),
+    Effect.sync(() => PlanRepository.of({ current: undefined, target: undefined })),
   );
 }
 

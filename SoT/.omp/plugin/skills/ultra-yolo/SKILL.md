@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-05"
-  content_hash: "1a8f59476ae2f2ca71982dcac19844d7d61d7c671977a42d10cb4df14c5a5432"
+  content_hash: "06b6b32e8236435f764ae65e7eeb39b2ac9db24ae6a2737c0895f5ca63727498"
 ---
 
 # Ultra-yolo
@@ -29,8 +29,9 @@ docks-kit kit plugin (`docks-kit-omp`):
 
 The ultra-yolo grant form and the body hashes of the `authority:` line need
 docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
-of the contract's Follow-up issues need 0.33.16 or later, so this run needs
-0.33.16 or later; `docks-kit update` installs it. If these files are missing,
+of the contract's Follow-up issues need 0.33.16 or later, and the `land-check`
+and `land-confirm` commands need docks-kit 0.33.18 or later, so this run needs
+0.33.18 or later; `docks-kit update` installs it. If these files are missing,
 stop and name the missing docks-kit kit plugin.
 
 <constraint>
@@ -93,7 +94,7 @@ with evidence against the finding itself, never because fixes failed.
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.16, stop before any write and tell the user to run `docks-kit update`.
+   0.33.18, stop before any write and tell the user to run `docks-kit update`.
    Then run the hash command check of the contract's Startup, and stop
    before any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
@@ -198,26 +199,41 @@ phase only on a pass that lands under Code pass.
 
 Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 
-1. Print the run summary. Check the gates of the contract's Merge without the
-   question in their numbered order, gate 1 to gate 8, as that section states
-   them: gate 6, after the filing check, comes before the fresh target read of
-   gate 7, and the Verified-grant check of gate 8 is the last read, one
-   `show <n> --body` that exits 0: its body holds the verified record of this
-   run for the grant comment that Startup or Continuation verified for this
-   plan, and its metadata still read `in force (ultra-yolo)` by that comment,
-   with the hashes of the binding on the `authority:` line. When it fails,
-   stop as the contract's Ended grant says.
-2. When every gate holds, send the REST merge of that section with
-   `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
-   status table says.
-3. After a 200, confirm the landing with the checks of that section before any
-   later step, the `MergedEvent` check of the merge commit and the default
-   branch included. When a check fails, report the landing deviation in the
-   run summary and the final report, and run no later step.
-4. When a gate fails, act as the contract's Gates that differ says. For the
-   fallback, ask the yolo merge question after the ordinary landing gates pass
-   again. Its `Merge now` option names only the local teardown and
-   `git branch -d <branch>`. After a fresh `Merge now`, merge with the guarded
+1. Before `land-check`, run the full filing check of Follow-up issues, its
+   historical condition included. Print the run summary. Write the Checklist
+   items that you rebuild from the template and the plan, one per line, to
+   `checklist-<n>.md` in the review scratch directory. `<reviewed-base>` is the
+   base that this session recorded for the code-review round that passed, the
+   merge base of its full diff.
+   `<workflow>` is the full workflow path that the repository instructions
+   name for the required check. `<run>` is the run ID in the `link` of the one
+   required check from `gh pr checks <pr-url> --required --json name,link`,
+   and `<k>` the `attempt` of
+   `gh run view <run> --repo <host>/<owner>/<repo> --json attempt`.
+   When any of the four is missing or ambiguous, do not run `land-check`, and
+   never use the live base in its place: go to step 4 with the action
+   `ask the merge question`. Otherwise run `docks-kit plan land-check <n> --pr <pr> --run <run> --attempt <k> --head <reviewed-head> --base <reviewed-base> --workflow <workflow> --checklist <file> --grant <id>:<sha256> --export <export> --export-blob <blob>`,
+   with the comment ID and the hash of this run's binding for the plan, the
+   export and blob of the deciding plan-review round, for a linked child
+   `--parent-grant` with the parent's binding, and for a gated plan
+   `--round` and `--results` with the values of its gate row and a results
+   file of the row statuses that Verification Results recorded. At its gate
+   6, only a gated plan runs the partial filing check and the replay; both
+   shapes run the linked-issue read. Its gate 8, the Verified-grant check,
+   stays the last read before the merge.
+2. When it exits 0 after `land-check: all gates hold`, send the REST merge
+   of the contract's Merge without the question with `sha=<reviewed-head>`
+   and `--include`. Read the status line, and act as its status table says.
+3. After a 200, run `docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>`
+   before any later step, with the `sha` of the merge response. Continue only
+   on exit 0 after `land-confirm: the landing holds`; any other result is a
+   landing deviation: report it in the run summary and the final report, and
+   run no later step.
+4. When `land-check` exits 1, act on the action that its last line names, as
+   the contract's Gates that differ says. For the fallback, ask the yolo merge
+   question after the ordinary landing gates pass again. Its `Merge now`
+   option names only the local teardown and `git branch -d <branch>`. After a
+   fresh `Merge now` and, for a gated plan, its gate 6, merge with the guarded
    merge of the contract's Checks and merge.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before

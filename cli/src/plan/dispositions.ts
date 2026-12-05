@@ -55,6 +55,7 @@ import {
   unsafeMarkup,
   type Decision,
   type DecidingRecord,
+  type ReceiptCandidate,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
 import { escapeControls, refusal, refused, runGit } from "./gateGit";
@@ -176,7 +177,7 @@ function checkBreaks(text: string, label: string): void {
     refused(`${label} holds a line break other than LF or CRLF: line ${line}`);
 }
 
-interface GateArguments {
+export interface GateArguments {
   readonly issue: string;
   readonly exportFile: string;
   readonly head: string;
@@ -362,6 +363,14 @@ function rawPlan(text: string, label: string): ParsedPlan {
   return plan;
 }
 
+/** The closure set of a Goal: the identities that it closes, without plan `number` itself, by the strict fence scan. */
+export function goalClosures(goal: string, number: number, nameWithOwner: string): Array<string> {
+  const self = issueIdentity(undefined, String(number), nameWithOwner);
+  return [...closingReferences(goalText(goal), nameWithOwner)].filter(
+    (identity) => identity !== self,
+  );
+}
+
 /**
  * The closure set of the reviewed Goal, without the plan itself, and the launcher of the gate row, which must be the
  * only row that names the helper.
@@ -372,11 +381,7 @@ function gateClosures(
   number: number,
   nameWithOwner: string,
 ): { readonly closures: Array<string>; readonly launcher: string } {
-  const self = issueIdentity(undefined, String(number), nameWithOwner);
-  const goal = exported.sections.get("Goal") ?? "";
-  const closures = [...closingReferences(goalText(goal), nameWithOwner)].filter(
-    (identity) => identity !== self,
-  );
+  const closures = goalClosures(exported.sections.get("Goal") ?? "", number, nameWithOwner);
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   for (const row of rows)
@@ -534,57 +539,17 @@ function checkResponse(
       );
     return;
   }
-  // Each `Follow-up issue:` candidate, found by its field name alone and its position, must hold one space and an issue
-  // URL; a malformed one refuses, so that it is never dropped before the count.
-  const issueUrl = (candidate: string, where: string): string => {
-    if (followUpUrl(candidate) === undefined)
-      refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
-    return candidate;
-  };
-  // Each receipt candidate, found by the start of its raw body alone, must be exactly the `Follow-up issue:` line and
-  // the line `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses, never dropped.
-  const bound = `For: ${response.fullDatabaseId}`;
-  for (const receipt of receipts) {
-    const where = receiptLabel(receipt);
-    checkBreaks(receipt.comment.body, where);
-    if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
-      refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
-    issueUrl(receipt.lines[0], where);
-  }
-  // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
-  // earlier docks-kit response is the only other route.
-  if (receipts.length > 0) {
-    const mismatch = pendingResponseMismatch(
-      response.body,
-      decision === "Plan pass" ? "plan" : "code",
-      String(round),
-    );
-    if (mismatch?.kind === "header")
-      refused(
-        `the pass response to ${phase} round ${round} does not start with the pending header (line ${mismatch.line})`,
-      );
-    if (mismatch?.kind === "extra")
-      refused(
-        `the pass response to ${phase} round ${round} holds another pass or pending line (line ${mismatch.line})`,
-      );
-  }
-  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
-  const inline = inlineFollowUps(response);
-  for (const candidate of inline)
-    urls.add(issueUrl(candidate, `the pass response to ${phase} round ${round}`));
-  if (inline.length > 1)
-    refused(
-      `the pass response to ${phase} round ${round} holds ${inline.length} Follow-up issue lines`,
-    );
-  if (urls.size === 0)
+  const url = filingEvidence(
+    response,
+    receipts,
+    decision === "Plan pass" ? "plan" : "code",
+    String(round),
+    `the pass response to ${phase} round ${round}`,
+  );
+  if (url === undefined)
     refused(
       `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
     );
-  if (urls.size > 1)
-    refused(
-      `the pass response to ${phase} round ${round} has receipts for ${urls.size} follow-up issues`,
-    );
-  const [url] = urls;
   const named = record.lines.find((entry) => FOLLOW_UP_FIELD.test(entry));
   if (named !== undefined) issueUrl(named, `the record of ${phase} round ${round}`);
   if (named !== url)
@@ -593,8 +558,76 @@ function checkResponse(
     );
 }
 
-/** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
-function checkPlanRecord(issue: PlanIssue, blob: string): void {
+// Each `Follow-up issue:` candidate, found by its field name alone and its position, must hold one space and an issue
+// URL; a malformed one refuses, so that it is never dropped before the count.
+const issueUrl = (candidate: string, where: string): string => {
+  if (followUpUrl(candidate) === undefined)
+    refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
+  return candidate;
+};
+
+/**
+ * The one follow-up issue URL of the filing pass response `response` (`label` in reasons) of `phase` round `round`,
+ * or undefined when it names none: its receipt candidates `receipts` and its inline evidence, the URL line of an
+ * earlier docks-kit response outside every fence.
+ */
+function filingEvidence(
+  response: IssueComment,
+  receipts: ReadonlyArray<ReceiptCandidate>,
+  phase: "plan" | "code",
+  round: string,
+  label: string,
+): string | undefined {
+  for (const receipt of receipts)
+    checkReceipt(
+      receipt,
+      response.fullDatabaseId,
+      `the receipt ${receipt.comment.fullDatabaseId} after ${label}`,
+    );
+  // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
+  // earlier docks-kit response is the only other route.
+  if (receipts.length > 0) {
+    const mismatch = pendingResponseMismatch(response.body, phase, round);
+    if (mismatch?.kind === "header")
+      refused(`${label} does not start with the pending header (line ${mismatch.line})`);
+    if (mismatch?.kind === "extra")
+      refused(`${label} holds another pass or pending line (line ${mismatch.line})`);
+  }
+  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
+  const inline = inlineFollowUps(response);
+  for (const candidate of inline) urls.add(issueUrl(candidate, label));
+  if (inline.length > 1) refused(`${label} holds ${inline.length} Follow-up issue lines`);
+  if (urls.size > 1) refused(`${label} has receipts for ${urls.size} follow-up issues`);
+  const [url] = urls;
+  return url;
+}
+
+/** The line that binds a receipt to the pass response `id` (contract, Follow-up issues). */
+export const receiptBinding = (id: string): string => `For: ${id}`;
+
+/**
+ * The receipt check of the replay: a receipt candidate, found by the start of its raw body alone, must be exactly the
+ * `Follow-up issue:` line with an issue URL and the line `For: <id>` of the response `id`, with LF or CRLF line breaks
+ * only; a malformed one refuses (`where` in the reason), never dropped. `land-check` checks the receipts of pending
+ * responses with it too.
+ */
+export function checkReceipt(receipt: ReceiptCandidate, id: string, where: string): void {
+  const bound = receiptBinding(id);
+  checkBreaks(receipt.comment.body, where);
+  if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
+    refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
+  issueUrl(receipt.lines[0], where);
+}
+
+/**
+ * The plan receipt (contract, Disposition gate): the deciding trusted plan review passed, and its one `Reviewed export:`
+ * line, at the position of the review loop, names its round and the export `blob`. Returns that deciding record and
+ * its round.
+ */
+export function checkPlanReceipt(
+  issue: PlanIssue,
+  blob: string,
+): { readonly deciding: DecidingRecord; readonly round: number } {
   const deciding = decidingRecord(issue, "plan");
   if (deciding?.verdict !== "pass")
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
@@ -607,6 +640,11 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
     refused(`plan review round ${round} holds ${receipts.length} Reviewed export lines`);
   if (receiptIndex(body, round) !== receipts[0].index)
     refused(`plan review round ${round} holds its Reviewed export line at another position`);
+  // The publisher puts a blank line before the receipt; an evidence line can also directly follow a heading.
+  if (!isBlank(body.split(/\r\n|\r|\n/)[receipts[0].index - 1] ?? "x"))
+    refused(
+      `plan review round ${round} holds its Reviewed export line without a blank line before it`,
+    );
   const receipt = RECEIPT_FIELD.exec(receipts[0].line);
   if (receipt === null)
     return refused(
@@ -617,6 +655,12 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
     refused(
       `plan review round ${round} reviewed round ${reviewed} blob ${oid}, not round ${round} blob ${blob}`,
     );
+  return { deciding, round };
+}
+
+/** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
+function checkPlanRecord(issue: PlanIssue, blob: string): void {
+  const { deciding, round } = checkPlanReceipt(issue, blob);
   const record = singleRecord(
     deciding,
     `plan review round ${round} has no single record comment with a Plan pass line`,
@@ -877,7 +921,7 @@ function readResults(
  * the host supports it, so a named pipe without a writer refuses as no regular file and does not wait. A size above
  * the limit refuses before any read, and the read stops one byte after the limit, whatever size the file reported.
  */
-function readFile(file: string, bytes: string, limit: number): Buffer {
+export function readBoundedFile(file: string, bytes: string, limit: number): Buffer {
   let fd: number | undefined;
   try {
     const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
@@ -934,12 +978,45 @@ const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () 
   });
 });
 
-export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {
-  const gate = yield* attempt(() => parseArguments(args));
-  // The file options as bytes, so that a path that is not UTF-8 opens.
-  const recovered = yield* argumentBytes(args);
-  if (!recovered.ok) return yield* refusal(recovered.cause);
-  const paths = yield* attempt(() => parseArguments(recovered.value));
+/**
+ * The reviewed export `file` (its path as one character per byte in `bytes`), which must have the Git blob ID `blob`
+ * in the object format whose ID length `blob` has, checked before any parsing and read as written.
+ */
+export function reviewedExport(file: string, bytes: string, blob: string): ParsedPlan {
+  const exportBytes = readBoundedFile(file, bytes, EXPORT_LIMIT);
+  // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it.
+  const exportBlob = createHash(blob.length === 40 ? "sha1" : "sha256")
+    .update(`blob ${exportBytes.length}\0`)
+    .update(exportBytes)
+    .digest("hex");
+  if (exportBlob !== blob) refused(`${file} has blob ${exportBlob}, not ${blob}`);
+  return strictPlan(exportBytes.toString("utf8"), "the reviewed export");
+}
+
+/**
+ * A plan text as written, after the checks before any parsing: no line break that the line reader and GitHub can read
+ * in different places and no HTML, so that no markup can hide its sections.
+ */
+export function strictPlan(text: string, label: string): ParsedPlan {
+  checkPlanText(text, label);
+  return rawPlan(text, label);
+}
+
+/** The outcome of one ID or rejected part of the Dispositions list, from the statuses of its mapped rows. */
+export type DispositionOutcome =
+  | { readonly id: string; readonly kind: "rejected"; readonly evidence: string }
+  | { readonly id: string; readonly kind: "fixed" | "open"; readonly rows: ReadonlyArray<string> };
+
+/**
+ * The checks of `plan dispositions` (contract, Disposition gate), without output: the reviewed export, the plan and its
+ * reviewed work, the plan and code records, the checkout, and the map. `paths` holds the file options as bytes, one
+ * character per byte. Without a results file it returns the mapped rows; with one, also the status of each row and the
+ * outcome of each ID and part, the open ones with their failed rows. Each failure is a refusal that `refusal` makes.
+ */
+export const replayDispositions = Effect.fn("plan.replayDispositions")(function* (
+  gate: GateArguments,
+  paths: GateArguments,
+) {
   // Every git call reads the repository, work tree, and index of the working folder, so no variable may move them.
   const override = GIT_OVERRIDES.find((name) => process.env[name] !== undefined);
   if (override !== undefined)
@@ -954,23 +1031,10 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     return yield* refusal(
       `the disposition gate needs Git 2.45 or later, and git reports ${version === "" ? "no version" : version}`,
     );
-  // a. The reviewed export.
-  const exportBytes = yield* attempt(() =>
-    readFile(gate.exportFile, paths.exportFile, EXPORT_LIMIT),
+  // a. The reviewed export: its commands and reviewed work are the bytes that the blob ID names.
+  const exported = yield* attempt(() =>
+    reviewedExport(gate.exportFile, paths.exportFile, gate.blob),
   );
-  // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it: the object format of the repository
-  // is the one whose ID length `--export-blob` has.
-  const exportBlob = createHash(gate.blob.length === 40 ? "sha1" : "sha256")
-    .update(`blob ${exportBytes.length}\0`)
-    .update(exportBytes)
-    .digest("hex");
-  if (exportBlob !== gate.blob)
-    return yield* refusal(`${gate.exportFile} has blob ${exportBlob}, not ${gate.blob}`);
-  // The export as written: its commands and reviewed work are the bytes that the blob ID names. Before any parsing, it
-  // holds no line break that the line reader and GitHub can read in different places and no HTML.
-  const exportText = exportBytes.toString("utf8");
-  yield* attempt(() => checkPlanText(exportText, "the reviewed export"));
-  const exported = yield* attempt(() => rawPlan(exportText, "the reviewed export"));
   // b. The plan and its repository, read without the plan normalization: the live body is parsed as the export is.
   // An issue read that fails refuses as each check of the helper does.
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
@@ -985,9 +1049,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   if (!contractVersion(issue.body))
     return yield* refusal(`unreadable plan contract: #${issue.number}`);
   const { nameWithOwner } = yield* currentRepository();
-  // The live body gets the same checks before any parsing, so no HTML can hide its sections either.
-  yield* attempt(() => checkPlanText(issue.body, `plan #${issue.number}`));
-  const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
+  const live = yield* attempt(() => strictPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
   const acceptance = acceptanceRows(exported, issue.number);
   const { closures, launcher } = yield* attempt(() =>
@@ -1025,42 +1087,53 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   });
   const values = `plan #${issue.number} head ${gate.head} export ${gate.blob} code round ${gate.round}`;
   const header = `results for ${values}`;
-  if (gate.resultsFile === undefined || paths.resultsFile === undefined) {
-    yield* printLine(`dispositions: ${values}`);
-    yield* printLine(`closes: ${closures.join(", ")}`);
+  if (gate.resultsFile === undefined || paths.resultsFile === undefined)
+    return { values, header, closures, rows, results: undefined };
+  const { resultsFile } = gate;
+  const resultsBytes = paths.resultsFile;
+  const resultsText = (yield* attempt(() =>
+    readBoundedFile(resultsFile, resultsBytes, RESULTS_LIMIT),
+  )).toString("utf8");
+  const statuses = yield* attempt(() => readResults(resultsText, header, rows));
+  const statusOf = new Map(statuses.map(({ id, status }) => [id, status]));
+  const outcomes: ReadonlyArray<DispositionOutcome> = entries.map((entry) => {
+    if (entry.kind === "rejected") return entry;
+    const failed = entry.rows.filter((row) => statusOf.get(row) !== 0);
+    return failed.length > 0
+      ? { id: entry.id, kind: "open", rows: failed }
+      : { id: entry.id, kind: "fixed", rows: entry.rows };
+  });
+  return { values, header, closures, rows, results: { statuses, outcomes } };
+});
+
+export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {
+  const gate = yield* attempt(() => parseArguments(args));
+  // The file options as bytes, so that a path that is not UTF-8 opens.
+  const recovered = yield* argumentBytes(args);
+  if (!recovered.ok) return yield* refusal(recovered.cause);
+  const paths = yield* attempt(() => parseArguments(recovered.value));
+  const { values, header, closures, rows, results } = yield* replayDispositions(gate, paths);
+  yield* printLine(`dispositions: ${values}`);
+  yield* printLine(`closes: ${closures.join(", ")}`);
+  if (results === undefined) {
     for (const row of rows) yield* printLine(`row ${row.id}: ${row.command}`);
     yield* printLine(RUN_INSTRUCTION);
     yield* printLine(header);
     return;
   }
-  const { resultsFile } = gate;
-  const resultsBytes = paths.resultsFile;
-  const resultsText = (yield* attempt(() =>
-    readFile(resultsFile, resultsBytes, RESULTS_LIMIT),
-  )).toString("utf8");
-  const statuses = yield* attempt(() => readResults(resultsText, header, rows));
-  yield* printLine(`dispositions: ${values}`);
-  yield* printLine(`closes: ${closures.join(", ")}`);
-  for (const { id, status } of statuses)
+  for (const { id, status } of results.statuses)
     yield* printLine(`row ${id}: ${status === 0 ? "pass" : `fail (status ${status})`}`);
-  const statusOf = new Map(statuses.map(({ id, status }) => [id, status]));
-  let open = 0;
-  for (const entry of entries) {
-    if (entry.kind === "rejected") {
-      yield* printLine(`${entry.id} rejected: ${escapeControls(entry.evidence)}`);
-      continue;
-    }
-    const failed = entry.rows.filter((row) => statusOf.get(row) !== 0);
-    if (failed.length > 0) open += 1;
+  for (const outcome of results.outcomes)
     yield* printLine(
-      failed.length > 0
-        ? `${entry.id} open: ${failed.join(", ")}`
-        : `${entry.id} fixed: ${entry.rows.join(", ")}`,
+      outcome.kind === "rejected"
+        ? `${outcome.id} rejected: ${escapeControls(outcome.evidence)}`
+        : `${outcome.id} ${outcome.kind}: ${outcome.rows.join(", ")}`,
     );
-  }
+  const { outcomes } = results;
+  const open = outcomes.filter((outcome) => outcome.kind === "open").length;
   if (open > 0)
-    return yield* refuse(`dispositions: ${open} of ${entries.length} IDs and parts open`);
+    return yield* refuse(`dispositions: ${open} of ${outcomes.length} IDs and parts open`);
   yield* printLine(
-    `dispositions: ${entries.length} of ${entries.length} IDs and parts fixed or rejected`,
+    `dispositions: ${outcomes.length} of ${outcomes.length} IDs and parts fixed or rejected`,
   );
 });

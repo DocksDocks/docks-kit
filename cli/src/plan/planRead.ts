@@ -21,12 +21,8 @@ export interface PlanRead {
   readonly status: string;
 }
 
-export const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
-  value: string | undefined,
-  connections: SnapshotConnections = {},
-) {
-  const number = yield* attempt(() => parseIssueNumber(value));
-  const { issue } = yield* readSnapshot(number, connections);
+/** The plan read of a snapshot `issue`: its contract marker, its parsed body, and its derived status. */
+export const planReadOf = Effect.fn("plan.planReadOf")(function* (issue: PlanIssue) {
   if (!contractVersion(issue.body))
     return yield* refuse(`unreadable plan contract: #${issue.number}`);
   const read: PlanRead = {
@@ -35,4 +31,13 @@ export const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
     status: statusFromIssueOf(issue),
   };
   return read;
+});
+
+export const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
+  value: string | undefined,
+  connections: SnapshotConnections = {},
+) {
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const { issue } = yield* readSnapshot(number, connections);
+  return yield* planReadOf(issue);
 });

@@ -243,8 +243,10 @@ Run this review loop for plan review and for code review:
    For plan review, first check that `git hash-object --no-filters <kept file>`
    still prints `<oid>`. When it does not, post nothing and run the round
    again. Then put the line `Reviewed export: plan-review round <k> blob <oid>`
-   after the blocks; for a gated plan (Disposition gate), put a blank line
-   before it.
+   after the blocks, with a blank line before it. A receipt that directly
+   follows a block is no receipt: `land-check` stops at gate 6 with
+   `merge on neither path`, and a fresh plan-review round runs on the
+   current export.
    From round 2, put the manager response to the previous round after the
    blocks and that line. Never store a review in the body. Run the comment
    check below right before the post.
@@ -918,14 +920,16 @@ Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
 The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
-checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
-checks `docks-kit --version` before its first write and stops when it is older.
-The dispositions command needs docks-kit 0.33.17 or later. It also needs Git
-2.45 or later, the first Git that can turn off lazy fetches. A run on a gated
-plan (Disposition gate) checks both minimums before its first write: it runs
-`docks-kit --version` and `git --version`, and when either is older, it stops
-and names the tool to upgrade, docks-kit (`docks-kit update`) or Git. An
-ungated run keeps the 0.33.16 minimum and needs no Git check. A plan already
+checks need docks-kit 0.33.16 or later. The dispositions command needs docks-kit
+0.33.17 or later and Git 2.45 or later, the first Git that can turn off lazy
+fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
+later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
+By run type: a plan-manager or yolo run on an ungated plan needs docks-kit
+0.33.16 and no Git check; one on a gated plan (Disposition gate) needs 0.33.17
+and Git 2.45; an ultra-yolo run needs 0.33.18, and on a gated plan also Git 2.45.
+A run checks its minimums before its first write: it runs `docks-kit --version`
+and, for a gated plan, `git --version`, and when either is older, it stops and
+names the tool to upgrade, docks-kit (`docks-kit update`) or Git. A plan already
 known to be gated checks both before Draft creates or writes it. When Research
 first finds that a plan is gated, the run checks both before the write that
 publishes the gated Goal. A yolo or ultra-yolo startup or adoption runs this
@@ -948,6 +952,8 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
 | `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for every call, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, a final authorization read of those facts and comment `<c>`, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
+| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. Then `land-check: all gates hold; ...` (exit 0) after it records the host, repository, default branch, head, and base for `land-confirm`. On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
+| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a 200 merge, against the record that `land-check` wrote for that pull request, head, and base, then `land-confirm: the landing holds` (exit 0). On stderr, a failure or a missing record ends with `report a landing deviation and run no later step` (exit 1) |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
@@ -1485,10 +1491,13 @@ merge paths, also when no push is needed, as on a resume of an open pull
 request, run the filing check of Follow-up issues and then
 rerun the gate row with `--results` and the row statuses that
 Verification Results recorded, for the current head, export blob, and code
-round: right before the merge question and again right before the merge, and,
-on Merge without the question, as its gate 6, with the linked-issue read of
-this section, before the fresh pull request target read (gate 7) and the
-final authority read (gate 8). A successful `--results` is no evidence that
+round: right before the merge question and again right before the merge. On
+Merge without the question, gate 6 is that last run, in this order: the
+partial filing check, the replay of the gate row with `--results`, and the
+linked-issue read of this section, before the fresh pull request target read
+(gate 7) and the final authority read (gate 8). Before `land-check`, run the
+full filing check of Follow-up issues, its historical condition included. A
+successful `--results` is no evidence that
 the filing check passed. A stored result is never reused; a refusal blocks the merge, and the run
 reports it. Without recorded row statuses, run the gate as this section says
 first.
@@ -2713,35 +2722,82 @@ question.
 
 ### Merge without the question
 
-Right before the merge, check each gate below. Try the merge without the
-merge question only when all of them hold:
+Before `land-check`, run the full filing check of Follow-up issues, its
+historical condition included. Right before the merge, run `land-check` (Helper
+commands and output) with the reviewed head and the reviewed base, the base of
+the code-review round that passed, the binding of the run, and the export and
+blob of the deciding plan-review round, and, for a gated plan, the code round
+and the results file of its gate row (Disposition gate). It checks the gates
+below in this order in one call; at gate 6 only a gated plan runs the partial
+filing check (a complete read, the one owner and the assignment cutoff, no
+edited or deleted comment, and a bound receipt for each pending line) and the
+replay, and both shapes run the linked-issue read. It stops at the
+first gate that fails and prints the action that Gates that differ gives. A
+refused call waives no gate: for a gated plan, the fallback question and the
+merge still need gate 6 as the Disposition gate says. Try the merge without the
+merge question only when it exits 0 after `land-check: all gates hold`. It sends
+no merge: the REST merge below stays a separate, explicit request. The gates:
 
 1. The Branch check of Linked branch passes, and
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
-   shows the reviewed head, the default branch, and the tested base.
-2. Positive check evidence exists: each required check ran on the reviewed
-   head against the tested base from its configured source, with the run, the
-   attempt, the head SHA, and the base SHA, as Checks and merge records them.
-   Absent evidence counts as a missing check.
+   shows the reviewed head, the default branch, and the reviewed base, which
+   gate 2 proves to be the tested base.
+2. Positive check evidence exists in the one shape that `land-check`
+   approves: the branch rules require exactly one status check, from one
+   ruleset, with no required workflow and no check of classic branch
+   protection. The test merge commit has no check suite and no commit
+   status, so GitHub evaluates the head. The head has fewer than 1000 check
+   suites, no commit status of the check, and exactly one check run of it:
+   a successful GitHub Actions job of the run that `land-check` gets with
+   `--run`. That run is the only attempt of a `pull_request` run of this
+   pull request, with every job `success`, created no earlier than the latest
+   ready event, by the actor of that event, who has push access. Its path
+   and workflow ID are those of the full workflow that the repository
+   instructions name (`--workflow`). That file, at the test merge commit,
+   runs only on `pull_request` type `ready_for_review` and has the one
+   `Record the candidate` step of the configured `printf` line. That step's
+   `Head`, `Base`, and `Test merge` lines appear once in the job log; they
+   name the reviewed head and base, and the test merge commit exists with
+   exactly those parents. The trust in those lines rests on the code review
+   of the exact head and base, workflows included; `land-check` does not
+   authenticate workflow output further. The pull request reads
+   `mergeStateStatus` `CLEAN`. Any other shape, and evidence that cannot be
+   established exactly, asks the merge question. A missing, pending, or
+   failed check counts as missing.
 3. The landing self-check rebuilds the required Checklist from the
    repository template and the plan (Pull requests, Checklist), compares it
    with the pushed body, and finds every item ticked. A missing or unreadable
-   section or item counts as unticked.
+   section or item counts as unticked. Write the rebuilt items, one per line,
+   to the file of `--checklist`. A new read of the pushed body, equal to the
+   body of gate 1, holds no tab and no bare CR, and each of its lines is
+   empty, a `## ` or `### ` heading without inline markup, a task item, a
+   bullet that starts with a letter, a digit, or one backtick, a `Closes` line
+   of one issue, or a text line that starts with a letter or digit and no list
+   number. Exactly one line is `## Checklist`, the last heading of the body,
+   and no other heading has that text in any case. After the first `Closes`
+   line, only `Closes` lines and empty lines follow. Its section, up to those
+   lines or the end, holds only task items and empty lines, and the items
+   equal the lines of the file, in order.
 4. The rules of the default branch,
    `gh api --hostname <verified host> repos/<owner>/<repo>/rules/branches/<default> --paginate`,
    hold a `required_status_checks` rule with
    `strict_required_status_checks_policy: true` that names the required check.
+   A new read of the rules shows the same single rule of gate 2.
 5. The ruleset of that rule,
    `gh api --hostname <verified host> repos/<owner>/<repo>/rulesets/<ruleset_id>`,
    reports `enforcement` `active` and `current_user_can_bypass` `never`. So
    the rule applies to the merge credential, and the merge write refuses a
    changed head or a base that the head does not contain.
-6. For a gated plan, the filing check of Follow-up issues passes, then the
+6. For a gated plan, the partial filing check passes, then the
    gate row run with `--results` exits 0 and the linked-issue read passes
-   (Disposition gate).
+   (Disposition gate). For an ungated plan, the linked-issue read of the
+   Disposition gate passes with no merge queue and exactly the plan as its
+   nodes.
 7. After every other gate but the last, a new read of the pull request target with
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
-   shows the same head, the default branch, and the tested base.
+   shows the same head, the default branch, and the reviewed base, and
+   `gh repo view` shows that the repository default branch is still that
+   branch.
 8. Last, right before the merge write, the Verified-grant check passes for
    this plan. Its `show <n> --body`, with the re-read of the plan issue that
    the helper makes, is the last authority read before the merge write: its
@@ -2768,7 +2824,9 @@ Read the status line of the response:
 | Any other result | Do not classify it further, and send no other request about the merge. Stop and report the status line and the error body, or the CLI error when no HTTP response came, with the pull request state `unknown`. The user checks the pull request |
 
 Any other result includes a 403, 404, 422, 429, or 5xx response, and a lost
-connection. After a 200, confirm the landing before any later step:
+connection. After a 200, run `land-confirm` (Helper commands and output) with
+the `sha` of the merge response and the reviewed base and head. It confirms
+the landing before any later step:
 
 1. `gh pr view <verified-pr-url> --json state,mergeCommit` shows the state
    `MERGED`, and the pull request's own merge commit equals the `sha` of the
@@ -2806,17 +2864,23 @@ Known limits, accepted under the grant:
 
 ### Gates that differ
 
-| Gate that fails | Action |
+`land-check` prints the action of this table; each result has one action.
+When the run, its attempt, the reviewed base, or the full workflow is missing
+or ambiguous, do not run `land-check`: ask the merge question.
+
+| Gate result | Action |
 |---|---|
-| The last Verified-grant check fails: its `show <n> --body` exits nonzero, its body holds no single `Verified grant:` line that names the comment ID of the run's binding, or its metadata do not hold `in force (ultra-yolo) by comment <that id>` with an `authority:` line that names that ID, the hash of the binding, and for a linked child the parent's binding | Stop as Ended grant says: name the failed check, and an ending event only when one exists |
-| The head, the base, or the target changed, or a check failed, is missing, or has no positive evidence | Go back to landing: update, review again, and request checks, as a yolo run does |
-| An unticked, missing, or unreadable Checklist item, no strict status-check rule, a ruleset that the merge credential can bypass, a failed read of that ruleset or no proof of active enforcement without bypass, or a 405 response of the merge write | Ask the merge question of Yolo runs after the ordinary landing gates pass again |
+| Gate 6: the reviewed export, its blob, its plan-review receipt, or its `--round` and `--results` do not hold, the live plan read fails or its Goal differs, the body of gate 8 differs from gate 6's, or, for a gated plan, the partial filing check, the replay, or the linked-issue read fails | `merge on neither path`: act as Follow-up issues and the Disposition gate say |
+| Gate 8: the Verified-grant check fails for the binding of `--grant` (and `--parent-grant`), or its read fails | `stop: ended grant`: stop as Ended grant says: name the failed check, and an ending event only when one exists |
+| Gate 1: the Branch check fails, also on a failed lookup, except the results that this table lists under `ask the merge question` | `block the plan`: as Linked branch says |
+| The head or the base is not the reviewed one (gates 1, 2, 7), the repository default changed (gate 7), the pull request is a draft, the one required check is missing, pending, or failed, the test merge commit has other parents, or `mergeStateStatus` reads `BEHIND` or `DIRTY` (gate 2) | `back to landing`: update, review again, and request checks, as a yolo run does |
+| Any other result: a read that fails, a shape other than the approved one, evidence that cannot be established exactly, another workflow, a default branch name outside `[A-Za-z0-9._/-]`, another `mergeStateStatus`, more than one linked branch, an unticked, missing, or unreadable Checklist item, a bare CR, a tab, a body line outside the grammar of gate 3, or a second Checklist heading, a body or a rule that changed since its earlier read, a rule that is not strict, a ruleset that is not active or that the merge credential can bypass, a refusal or a record write failure, or a 405 response of the merge write | `ask the merge question`: ask it after the ordinary landing gates pass again |
 
 The fallback merge question is an ordinary question. After a fresh `Merge now`
-answer, merge with the guarded merge of Checks and merge: read the default
-branch again, confirm the head, the default branch, and the tested base
-(`baseRefOid`), and run `gh pr merge` with `--match-head-commit`. The narrower
-Teardown below applies.
+answer and, for a gated plan, its gate 6, merge with the guarded merge of
+Checks and merge: read the default branch again, confirm the head, the default
+branch, and the tested base (`baseRefOid`), and run `gh pr merge` with
+`--match-head-commit`. The narrower Teardown below applies.
 
 ### Teardown
 

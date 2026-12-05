@@ -154,7 +154,26 @@ export type StubState = {
   clock?: number;
   /** The argv of each gh call, in call order. */
   calls: Array<Array<string>>;
+  /**
+   * Recorded GitHub responses. A call whose argv equals the `args` of an entry gets the first such entry's `stdout`,
+   * `stderr`, and `status` (0 when unset) before any other handler runs, and the entry is removed, so identical calls
+   * replay in order. With no entry left, the other handlers serve the call.
+   */
+  recorded?: Array<{ args: Array<string>; stdout?: string; stderr?: string; status?: number }>;
   remoteChange?: { issue: number; viewsBeforeChange: number; body?: string };
+  /**
+   * A call with exactly the argv `args`, or with an argument that contains `contains`, gives issue `issue` this body,
+   * once, before that call is served; with `next`, before the first later call with an argument that contains `next`.
+   * `armed` marks that the first call came.
+   */
+  bodyAfterCall?: {
+    args?: Array<string>;
+    contains?: string;
+    next?: string;
+    armed?: boolean;
+    issue: number;
+    body: string;
+  };
   graphqlError?: StubGraphqlError;
   graphqlMissingData?: { on?: string; data?: unknown };
   graphqlMissingCursor?: { on?: string; field: string };

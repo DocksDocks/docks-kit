@@ -366,6 +366,15 @@ const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|
 const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 /**
+ * Whether a line of `body` (at CRLF, LF, or a bare CR) is a review round heading in the grammar of `parseReviewComment`,
+ * with or without a verdict: the comment that marks the ownership cutoff of the filing check.
+ */
+export const holdsRoundHeading = (body: string): boolean =>
+  textLines(body).some((line) =>
+    /^(?:#+\s*)?(?:plan|code) review round [0-9]/i.test(reviewText(line)),
+  );
+
+/**
  * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
  * body a line start begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any
  * split or trim, so no line break form or field value can hide a candidate; the caller checks its line breaks, that
@@ -561,26 +570,38 @@ export function lineBreakCharacter(text: string): number | undefined {
   return index < 0 ? undefined : text.slice(0, index).split("\n").length;
 }
 
+/** A receipt candidate: a comment whose raw body starts with `Follow-up issue:`, with its lines. */
+export interface ReceiptCandidate {
+  readonly comment: IssueComment;
+  readonly lines: ReadonlyArray<string>;
+}
+
 /**
- * The receipt candidates after a pass response (contract, Follow-up issues): the trusted comments of the window after
- * `response` and before `record` whose raw body starts with `Follow-up issue:`, each with its lines: the raw body
+ * The receipt candidate of `comment` when its raw body starts with `Follow-up issue:`, with its lines: the raw body
  * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
- * candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
+ * candidate whose line breaks, shape, binding, or field is not that of the receipt of its response.
+ */
+export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | undefined =>
+  FOLLOW_UP_FIELD.test(comment.body)
+    ? { comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }
+    : undefined;
+
+/** The receipt candidates of `comments`, in order (`receiptCandidate`). */
+export const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
+  comments.flatMap((comment) => receiptCandidate(comment) ?? []);
+
+/**
+ * The receipt candidates after a pass response (contract, Follow-up issues): those of the trusted comments of the
+ * window after `response` and before `record`.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
   response: IssueComment,
   record: IssueComment,
-): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
+): Array<ReceiptCandidate> {
   const from = deciding.window.indexOf(response);
   const to = deciding.window.indexOf(record);
-  return deciding.window
-    .slice(from + 1, to < 0 ? undefined : to)
-    .flatMap((comment) =>
-      FOLLOW_UP_FIELD.test(comment.body)
-        ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
-        : [],
-    );
+  return receiptCandidates(deciding.window.slice(from + 1, to < 0 ? undefined : to));
 }
 
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
