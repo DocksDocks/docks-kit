@@ -90,6 +90,7 @@ import {
   cycleComments,
   formatGrant,
   landingRecord,
+  ISSUE_URL,
   parentRecord,
   pendingResponseMismatch,
   recorded,
@@ -1166,7 +1167,7 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   if (result.status !== 0)
     return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
   const url = result.stdout.trim();
-  if (!/^https:\/\/\S+\/issues\/[1-9]\d*$/.test(url)) return yield* unknown("printed no issue URL");
+  if (!new RegExp(`^${ISSUE_URL}$`).test(url)) return yield* unknown("printed no issue URL");
   return url;
 });
 

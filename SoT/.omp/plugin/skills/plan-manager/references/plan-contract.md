@@ -677,10 +677,13 @@ an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 current, the trusted pass response to round `<k>` holds its `Plan pass:`
 line, for `Plan pass: item 3`, its filing is resolved (Follow-up issues), and,
 for a gated plan (Disposition gate), its record comment follows that response
-and, for item 3, the receipt of its filing. On an adoption or a recovery, run
+and, for item 3 filed through a pending response, the receipt of its filing;
+a legacy pass response that holds its `Follow-up issue: <url>` line needs only
+the record comment after it. On an adoption or a recovery, run
 the filing check of Follow-up issues before any write; when it stops, stop.
-When that check passes and a gated plan holds the pass response, and for item 3
-its receipt, but not its record comment, post the record comment; post no new
+When that check passes and a gated plan holds the pass response, and for a
+pending-response filing its receipt, but not its record comment, post the
+record comment; post no new
 response and file nothing again. A current `plan=pass` whose evidence is
 verified and current but whose pass response is missing resumes round `<k>`
 only when that check passes: apply Plan pass to it. A `repair` or `blocked`
@@ -739,10 +742,13 @@ of that round holds the `Reviewed head:` line with that head and the current
 base tip, the default-branch tip of a new fetch, for
 `Landing: Code pass item 4`, its filing is resolved (Follow-up issues), and,
 for a gated plan (Disposition gate), its record comment follows that response
-and, for item 4, the receipt of its filing. On an adoption or a recovery, run
+and, for item 4 filed through a pending response, the receipt of its filing;
+a legacy pass response that holds its `Follow-up issue: <url>` line needs only
+the record comment after it. On an adoption or a recovery, run
 the filing check of Follow-up issues before any write; when it stops, stop.
-When that check passes and a gated plan holds the pass response, and for item 4
-its receipt, but not its record comment, post the record comment before the
+When that check passes and a gated plan holds the pass response, and for a
+pending-response filing its receipt, but not its record comment, post the
+record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
 round reviewed the current head on the current base tip. The
@@ -898,7 +904,8 @@ and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
 The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
 checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
 checks `docks-kit --version` before its first write and stops when it is older.
-The dispositions command needs docks-kit 0.33.17 or later. A run on a gated
+The dispositions command needs docks-kit 0.33.17 or later. It also needs Git
+2.45 or later, the first Git that can turn off lazy fetches. A run on a gated
 plan (Disposition gate) checks that minimum with `docks-kit --version` before
 its first write and stops when it is older; an ungated run keeps the 0.33.16
 minimum.
@@ -1415,7 +1422,8 @@ only; each name of each reviewed path is an entry of its folder with the same
 bytes, and each reviewed path holds its reviewed bytes, read and hashed by the
 helper itself, with the reviewed type and, on hosts other than Windows, the
 executable bit; and every file that is not ignored is a reviewed path. No Git
-call of the gate fetches a missing object, writes an index or an object, or
+call of the gate fetches a missing object (the helper refuses Git older than
+2.45 before its first other Git call), writes an index or an object, or
 runs a filter, a hook, or a monitor; a difference, a failed call, or any byte
 on the stderr of a Git call refuses, and HEAD is read after the proof. The
 proof covers the states that these refusals name; a checkout prepared on

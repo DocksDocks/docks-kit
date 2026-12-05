@@ -294,7 +294,10 @@ export const LANDING_FIELD =
   /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
-export const FOLLOW_UP_FIELD = /^Follow-up issue: https:\/\/[A-Za-z0-9./_-]+$/;
+// The URL of an issue, `https://<host>/<owner>/<repo>/issues/<n>`, as `plan follow-up` prints it: the one grammar of a
+// filing URL for `plan follow-up`, the receipt, the inline evidence of a legacy response, and the record.
+export const ISSUE_URL = String.raw`https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*`;
+export const FOLLOW_UP_FIELD = new RegExp(`^Follow-up issue: ${ISSUE_URL}$`);
 const FIELDS = [
   RECEIPT_FIELD,
   PLAN_PASS_FIELD,

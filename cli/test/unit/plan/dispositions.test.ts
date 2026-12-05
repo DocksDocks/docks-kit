@@ -6,13 +6,15 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter as PATH_DELIMITER, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
@@ -747,6 +749,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
+      // Git older than 2.45 refuses before any other git call, because it cannot turn off lazy fetches.
+      const bin = join(context.scratch, ".git", "old-git");
+      mkdirSync(bin);
+      const calls = join(bin, "calls.log");
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh\necho "$@" >> '${calls}'\necho 'git version 2.44.0'\n`,
+        { mode: 0o755 },
+      );
+      refused(
+        list(g, { env: { PATH: `${bin}${PATH_DELIMITER}${process.env["PATH"] ?? ""}` } }),
+        "the disposition gate needs Git 2.45 or later, and git reports git version 2.44.0",
+      );
+      expect(readFileSync(calls, "utf8")).toBe(
+        "-c core.fsmonitor=false -c core.hooksPath=/dev/null --version\n",
+      );
       // A switch to a commit with other content refuses: its index differs from the reviewed tree, and HEAD is read
       // again after the proof.
       writeFileSync(join(context.scratch, "switched.txt"), "switched\n");
@@ -965,7 +983,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const indexed = planCliContext();
       const withIndex = gate(indexed);
       indexed.git("update-index", "--split-index");
+      // The refusal leaves the shared index file as it was: the gate refuses before git reads the index.
+      const shared = readdirSync(join(indexed.scratch, ".git")).filter((name) =>
+        name.startsWith("sharedindex."),
+      );
+      expect(shared).toHaveLength(1);
+      const sharedFile = join(indexed.scratch, ".git", shared[0]);
+      const known = new Date("2001-01-01T00:00:00Z");
+      utimesSync(sharedFile, known, known);
       refused(list(withIndex), "the index is a split index; run the gate without it");
+      expect(statSync(sharedFile).mtimeMs).toBe(known.getTime());
       indexed.git("update-index", "--no-split-index");
       indexed.git("update-index", "--index-version", "4");
       listed(list(withIndex));
@@ -1929,6 +1956,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         list(extraResponse),
         "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
+      );
+      // A filing URL must be an issue URL, as `plan follow-up` prints it: a repository page in the legacy inline
+      // evidence and the record makes no record.
+      const page = "Follow-up issue: https://github.com/DocksDocks/fixture";
+      const notIssue = gate(planCliContext(), {
+        thread: (values) =>
+          codeRound3(
+            values,
+            `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${page}`,
+            `${codeRecord(values.R, values.S, REOPENED, 4)}\n${page}`,
+          ),
+      });
+      refused(
+        list(notIssue, ROUND_3),
+        "code review round 3 has no single record comment with a Landing line",
       );
       // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
       const glued = gate(planCliContext(), {

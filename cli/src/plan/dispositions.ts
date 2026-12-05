@@ -1205,6 +1205,14 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     return yield* refusal(
       `the environment sets ${override}; run the gate without it, in the reviewed checkout`,
     );
+  // Git 2.45 is the first that honors `GIT_NO_LAZY_FETCH`; an older Git could fetch a missing object of a partial clone
+  // during a read, so it refuses before any other git call.
+  const version = (yield* runGit(["--version"])).trim();
+  const found = /^git version (\d+)\.(\d+)/.exec(version);
+  if (found === null || Number(found[1]) * 1000 + Number(found[2]) < 2045)
+    return yield* refusal(
+      `the disposition gate needs Git 2.45 or later, and git reports ${version === "" ? "no version" : version}`,
+    );
   // a. The reviewed export.
   const exportBytes = yield* attempt(() => readFile(gate.exportFile, paths.exportFile));
   // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it: the object format of the repository

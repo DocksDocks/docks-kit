@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "aeba59c07804c452d352c58e24a43af8c706b12db09885d951c591981363c0f3"
+  content_hash: "18d545ed17b616e436aa33f7d57723373309f2f2c958249c373c6152c2887d6a"
 ---
 
 # Plan Manager
@@ -49,7 +49,7 @@ The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
 0.33.16 or later, which reads the plan-review verdict and the records that the
 contract's Follow-up issues check, and a gated plan (the contract's Disposition
-gate) needs 0.33.17 or later: before the first write of a run, run
+gate) needs 0.33.17 or later and Git 2.45 or later: before the first write of a run, run
 `docks-kit --version`, and when it is older than the minimum of the plan, stop
 and tell the user to run `docks-kit update`. Never copy a helper into the
 project or recreate it when the command is unavailable.
@@ -128,9 +128,11 @@ plan review done for verified and current review evidence. On a resume, the
 filing check of the contract's Follow-up issues runs before any write; when it
 stops, the run stops. For a gated plan (the contract's Disposition gate), plan
 review is done, also on a resume, only once the record comment of that round
-follows its pass response and, for Plan pass item 3, the receipt of its
-follow-up issue; when plan review is otherwise done, post the missing record
-comment of that round, with no new response and no new filing.
+follows its pass response and, for Plan pass item 3 filed through a pending
+response, the receipt of its follow-up issue; a legacy response that holds its
+follow-up URL needs only the record. When plan review is otherwise done, post
+the missing record comment of that round, with no new response and no new
+filing.
 
 ### 5. Implement
 
@@ -328,9 +330,11 @@ fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
 that names another head or another base tip, needs a fresh round on the
 current head, also when an update from the default branch left the head
 unchanged. For a gated plan, code review is done only once the record comment
-of the landing round follows its pass response and, for Code pass item 4, the
-receipt of its follow-up issue; before the gate, post a missing record comment
-of that round, with no new response and no new filing.
+of the landing round follows its pass response and, for Code pass item 4 filed
+through a pending response, the receipt of its follow-up issue; a legacy
+response that holds its follow-up URL needs only the record. Before the gate,
+post a missing record comment of that round, with no new response and no new
+filing.
 
 ## Landing and reporting
 
