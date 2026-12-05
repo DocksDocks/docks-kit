@@ -1406,8 +1406,9 @@ code round ran), and `Reopened: none (<id>)` for exactly the rejected IDs and
 parts that no finding reopened; and `Follow-up issue: <url>` when the pass
 made one. The helper reads completion fields only from the one record comment
 of the deciding round, before the next review. A comment of that window whose
-first line is not exactly `#### Manager response to round <n>`, with no other
-text, is a record candidate when a line in it starts with
+body does not start with exactly `#### Manager response to round <n>`, `<n>` a
+positive decimal with no leading zero, then LF, CRLF, or the body end, is a
+record candidate when a line in it starts with
 `Plan pass:` or `Landing:`, of either phase; a line starts at the body start or
 after LF, CR, U+2028, U+2029, or U+0085. Two candidates refuse; the one record
 refuses a line break other than LF or CRLF, a non-blank line that is not a field
@@ -1479,11 +1480,13 @@ links; an ungated landing skips this read:
 
 `gh api graphql --hostname <verified host> -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}' -f owner=<owner> -f name=<repo> -F pr=<pr>`
 
-Merge only when the read succeeds, `isMergeQueueEnabled` is `false`, and the
-nodes are exactly the plan and the identities of the `closes:` line, with
-`totalCount` below 100. The identity of a node and of the plan is the
+Merge only when the read succeeds, `isMergeQueueEnabled` is `false`,
+`totalCount` is a readable number below 100 and equal to the number of
+returned nodes, and then the nodes are exactly the plan and the identities of
+the `closes:` line. The identity of a node and of the plan is the
 lowercase `owner/repo` of its repository and its issue number, as the
-`closes:` line writes it. A failed read or a merge queue leaves the pull request
+`closes:` line writes it. A failed read, a merge queue, or a `totalCount`
+that is missing or differs from the node count leaves the pull request
 open, and the run reports it; other nodes need a corrected description or
 linked issues and a new read. The gate proves only these linked issues: a
 commit message can close an issue that the pull request does not link, and

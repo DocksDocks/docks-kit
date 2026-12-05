@@ -363,11 +363,11 @@ const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 // A line start of a raw body is its start or the position after LF, CR, U+2028, U+2029, or U+0085, so that no line break
 // form can hide a field from discovery; the caller refuses every break other than LF or CRLF.
 const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
-// A manager response: its first line is exactly `#### Manager response to round <n>`, with no other text. Its round, or
-// undefined for another comment; `completionResponse` and record discovery use this one matcher.
-const RESPONSE_HEADING = /^#### Manager response to round ([0-9]+)$/;
-const responseRound = (body: string): string | undefined =>
-  RESPONSE_HEADING.exec(textLines(body)[0])?.[1];
+// A manager response: its raw body starts with exactly `#### Manager response to round <n>`, `<n>` a positive decimal
+// with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
+// `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
+const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
+const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 /**
  * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
@@ -471,7 +471,9 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
   const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
   const window = trusted.slice(at + 1, next < 0 ? undefined : next);
   const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
-  const round = /round ([0-9]+)/i.exec(firstLine)?.[1];
+  // The whole round number of the heading, a positive decimal with no leading zero, then the line end or a documented
+  // suffix such as `, delta`, `, full`, or `, lens <name>`; `round 3.5` names no round.
+  const round = /round ([1-9][0-9]*)(?:,|[ \t]*$)/i.exec(firstLine)?.[1];
   const records = window.flatMap((comment) => {
     const lines = recordCandidate(comment.body);
     return lines === undefined ? [] : [{ comment, lines }];
@@ -580,7 +582,7 @@ export function filingReceipts(
 }
 
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
-export const PENDING_LINE = "Follow-up issue: pending";
+const PENDING_LINE = "Follow-up issue: pending";
 // The pass line of a code pass that files (Code pass item 4).
 const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed

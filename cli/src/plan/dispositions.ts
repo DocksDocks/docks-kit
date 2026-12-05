@@ -267,11 +267,30 @@ function cellCommand(cell: string): string | undefined {
     : undefined;
 }
 
-/** The launcher of an Acceptance row that is the gate row, or undefined for another row. */
-const gateLauncher = (row: ReadonlyArray<string>, number: number): string | undefined => {
-  const command = cellCommand(row[1] ?? "");
-  return GATE_LAUNCHERS.find((launcher) => command === gateCommand(number, launcher));
-};
+/** An Acceptance row: its ID, the cell text and the command of its Command cell, and its launcher when it is the gate row. */
+interface AcceptanceRow {
+  readonly id: string;
+  readonly cell: string;
+  readonly command: string | undefined;
+  readonly launcher: string | undefined;
+}
+
+/** Each Acceptance row of the export, classified once, with the gate commands of plan `number` built once. */
+function acceptanceRows(exported: ParsedPlan, number: number): Array<AcceptanceRow> {
+  const launchers = new Map(
+    GATE_LAUNCHERS.map((launcher) => [gateCommand(number, launcher), launcher] as const),
+  );
+  return exported.acceptance.map((row) => {
+    const cell = row[1] ?? "";
+    const command = cellCommand(cell);
+    return {
+      id: rowId(row),
+      cell,
+      command,
+      launcher: command === undefined ? undefined : launchers.get(command),
+    };
+  });
+}
 
 // An Acceptance ID cell is a plain ID (`rawPlan`), so the ID is the cell.
 const rowId = (row: ReadonlyArray<string>): string => row[0] ?? "";
@@ -381,6 +400,7 @@ function rawPlan(text: string, label: string): ParsedPlan {
  */
 function gateClosures(
   exported: ParsedPlan,
+  rows: ReadonlyArray<AcceptanceRow>,
   number: number,
   nameWithOwner: string,
 ): { readonly closures: Array<string>; readonly launcher: string } {
@@ -391,10 +411,10 @@ function gateClosures(
   );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
-  for (const row of exported.acceptance)
-    if (gateLauncher(row, number) === undefined && HELPER_NAME.test(row[1] ?? ""))
-      refused(`row ${rowId(row)} names plan dispositions outside the gate-row form`);
-  const launchers = exported.acceptance.flatMap((row) => gateLauncher(row, number) ?? []);
+  for (const row of rows)
+    if (row.launcher === undefined && HELPER_NAME.test(row.cell))
+      refused(`row ${row.id} names plan dispositions outside the gate-row form`);
+  const launchers = rows.flatMap((row) => row.launcher ?? []);
   if (launchers.length !== 1) refused(`the reviewed export has ${launchers.length} gate rows`);
   return { closures, launcher: launchers[0] };
 }
@@ -789,18 +809,13 @@ function dispositionList(
 /** The mapped rows in Acceptance order, each with its command as the reviewed export holds it. */
 function mappedRows(
   exported: ParsedPlan,
+  rows: ReadonlyArray<AcceptanceRow>,
   entries: ReadonlyArray<Disposition>,
-  number: number,
 ): Array<{ readonly id: string; readonly command: string }> {
   const named = new Set(entries.flatMap((entry) => (entry.kind === "fixed" ? entry.rows : [])));
-  // One pass over each table: the Acceptance rows in order with their IDs and commands, the rows of each ID, and the
-  // steps that each row ID names in their Done when.
-  const rows = exported.acceptance.map((row) => {
-    const command = cellCommand(row[1] ?? "");
-    const gate = GATE_LAUNCHERS.some((launcher) => command === gateCommand(number, launcher));
-    return { id: rowId(row), command, gate };
-  });
-  const byId = new Map<string, Array<(typeof rows)[number]>>();
+  // One pass over each table: the classified Acceptance rows of each ID, and the steps that each row ID names in their
+  // Done when.
+  const byId = new Map<string, Array<AcceptanceRow>>();
   for (const row of rows) {
     const same = byId.get(row.id);
     if (same === undefined) byId.set(row.id, [row]);
@@ -816,8 +831,9 @@ function mappedRows(
   for (const id of named) {
     const matches = byId.get(id) ?? [];
     if (matches.length !== 1) refused(`row ${id} appears ${matches.length} times in Acceptance`);
-    const { command, gate } = matches[0];
-    if (gate || command === undefined) return refused(`row ${id} holds no single code span`);
+    const { command, launcher } = matches[0];
+    if (launcher !== undefined || command === undefined)
+      return refused(`row ${id} holds no single code span`);
     // The manager runs the command as the export holds it, so the helper never prints a changed command: a command
     // with a control character, which `escapeControls` would change, refuses.
     if (escapeControls(command) !== command)
@@ -1283,8 +1299,9 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   yield* attempt(() => checkPlanText(issue.body, `plan #${issue.number}`));
   const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
+  const acceptance = acceptanceRows(exported, issue.number);
   const { closures, launcher } = yield* attempt(() =>
-    gateClosures(exported, issue.number, nameWithOwner),
+    gateClosures(exported, acceptance, issue.number, nameWithOwner),
   );
   if (launcher === CHECKOUT_LAUNCHER && !(yield* isKitCheckout()))
     return yield* refusal(
@@ -1312,7 +1329,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     const research = exported.sections.get("Research") ?? "";
     const inventory = findingInventory(research, closures, nameWithOwner);
     const list = dispositionList(research, inventory, closures, nameWithOwner);
-    const mapped = mappedRows(exported, list, issue.number);
+    const mapped = mappedRows(exported, acceptance, list);
     checkReopened(codeRecord, list);
     return { entries: list, rows: mapped };
   });

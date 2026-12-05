@@ -554,6 +554,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           ),
       });
       listed(list(crlf, ROUND_3));
+      // A pass response with CRLF line endings, and its separate record, complete the pass.
+      const crlfResponse = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          codeResponse(R).replaceAll("\n", "\r\n"),
+          codeRecord(R, S),
+        ]),
+      });
+      listed(list(crlfResponse));
       // A response that holds the URL itself, as earlier docks-kit versions wrote it, needs no receipt.
       const inline = gate(planCliContext(), {
         thread: (values) =>
@@ -1133,6 +1141,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: (values) => [...passedThread(values), codeReview(values.R, 2)],
       });
       refused(list(g), "the latest code review is round 2, not 1");
+      // The heading names a whole round number, alone or before a documented suffix; `round 1.5` names no round.
+      const heading = (from: string, to: string): Gate =>
+        gate(planCliContext(), {
+          thread: (values) =>
+            passedThread(values).map((entry) =>
+              typeof entry === "string" && entry.startsWith(from) ? entry.replace(from, to) : entry,
+            ),
+        });
+      refused(
+        list(heading("### Code review round 1\n", "### Code review round 1.5\n")),
+        "the latest code review names no round",
+      );
+      refused(
+        list(heading("### Plan review round 1\n", "### Plan review round 01\n")),
+        "the latest plan review names no round",
+      );
+      listed(
+        list(heading("### Code review round 1\n", "### Code review round 1, lens security\n")),
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2135,15 +2162,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(strayPass),
         "code review round 1 has no single record comment with a Landing line",
       );
-      // Only an exact response heading exempts a comment: a heading with more words is a record candidate.
-      const notes = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          codeResponse(R),
-          codeRecord(R, S),
-          `#### Manager response to round 1 notes\n\n${landingLine(R)}`,
-        ]),
-      });
-      refused(list(notes), "code review round 1 has no single record comment with a Landing line");
+      // A heading that is not exactly a manager-response heading with a canonical round, followed by LF, CRLF, or the end
+      // of the body, exempts nothing; a bare CR after the heading is no line ending of the heading.
+      for (const first of [
+        "#### Manager response to round 1 notes\n\n",
+        "#### Manager response to round 0\n\n",
+        "#### Manager response to round 01\n\n",
+        "#### Manager response to round 1\r",
+      ]) {
+        const notes = gate(planCliContext(), {
+          thread: codePass(({ S, R }) => [
+            codeResponse(R),
+            codeRecord(R, S),
+            `${first}${landingLine(R)}`,
+          ]),
+        });
+        refused(
+          list(notes),
+          "code review round 1 has no single record comment with a Landing line",
+        );
+      }
       // A receipt ends in at most one line ending: two refuse.
       const twoEndings = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`);
       refused(
