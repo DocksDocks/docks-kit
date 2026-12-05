@@ -1344,9 +1344,9 @@ It trims only blank lines at the end of a section. It also refuses those line br
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: optional prose, whose
 lines are blank or start at column 0 with a letter, a backtick, or `(`, then
-one unindented `- ` item per requirement that starts with its ID in
-backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no line other than blank
-lines and those items; each
+one unindented `` - `<id>` <text> `` item per requirement: its ID in
+backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, then a space and the finding
+text. No line other than blank lines and those items follows; each
 closed issue has an ID. Then a `### Dispositions` list, with no line other
 than blank lines and its items, holds exactly one line
 per inventory ID: `` - `<id>` fixed: <row>, <row> `` names Acceptance rows,

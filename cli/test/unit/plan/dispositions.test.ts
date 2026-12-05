@@ -1496,123 +1496,150 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(g),
         "inventory line 6 is not a finding item: * `#41-3` The parser keeps the comments.",
       );
-      // A fence in a Research list refuses, also after `>`.
-      const quoted = gate(planCliContext(), {
-        text: (number) =>
-          planText(number, {
-            research: RESEARCH.replace(
-              "- `#41-3` The parser keeps the comments.",
-              "- `#41-3` The parser keeps the comments.\n\n> ```text\n> - `#41-9` A quoted example.\n> ```",
-            ),
-          }),
-      });
-      refused(list(quoted), "the reviewed export holds an unsupported fence on line 21");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The other inventory and plan-text fixtures, one case each, so that each fixture has its own deadline.
+  const withProse = (lines: string) => (number: number) =>
+    planText(number, {
+      research: RESEARCH.replace("Run `git status` to see the findings of #41.", lines),
+    });
+  // The refusal of `line`, one of the `lines` that replace the prose line; a tab prints as `\x09`.
+  const notFinding = (lines: string, line: string): string =>
+    `inventory line ${lines.split("\n").indexOf(line) + 2} is not a finding item: ${line.replaceAll("\t", String.raw`\x09`)}`;
+  // Before the first item, a line is prose only when it starts at column 0 with a letter, a backtick, or `(`; every
+  // other non-blank line must be a finding item, whatever its Markdown context.
+  const nonProse: ReadonlyArray<readonly [string, string]> = [
+    ["1234567890. Export batch of #41.", "1234567890. Export batch of #41."],
+    ["-\u00a0Export batch of #41.", "-\u00a0Export batch of #41."],
+    ["The oldest export is from\n2026. It is the first batch.", "2026. It is the first batch."],
+    [
+      "The oldest export is from\n2026. `plan export` wrote it first.",
+      "2026. `plan export` wrote it first.",
+    ],
+    ["The first note.\n\n- - -\n\nThe second note.", "- - -"],
+    ["- #41-1 The parser keeps the case.", "- #41-1 The parser keeps the case."],
+    ["Export notes.\n\n1. Export batch of #41.", "1. Export batch of #41."],
+    ["Export notes.\n1. Export batch of #41.", "1. Export batch of #41."],
+    [">\t- #41-1 The parser keeps the case.", ">\t- #41-1 The parser keeps the case."],
+    ["Export notes.\n\n    git status\n2. Export batch of #41.", "    git status"],
+  ];
+  const planTextFixtures: ReadonlyArray<{
+    readonly name: string;
+    readonly text: (number: number) => string;
+    /** The refusal reason, or `null` when the gate lists the rows. */
+    readonly reason: string | null;
+  }> = [
+    {
+      name: "a fence in a Research list after `>`",
+      text: (number) =>
+        planText(number, {
+          research: RESEARCH.replace(
+            "- `#41-3` The parser keeps the comments.",
+            "- `#41-3` The parser keeps the comments.\n\n> ```text\n> - `#41-9` A quoted example.\n> ```",
+          ),
+        }),
+      reason: "the reviewed export holds an unsupported fence on line 21",
+    },
+    {
       // A no-break space line after the first item is text, not a blank line.
-      const space = gate(planCliContext(), {
-        text: (number) =>
-          planText(number, {
-            research: RESEARCH.replace("- `#41-2`", "\u00a0\n- `#41-2`"),
-          }),
-      });
-      refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // Before the first item, a line is prose only when it starts at column 0 with a letter, a backtick, or `(`.
-      const prose = gate(planCliContext(), {
-        text: (number) =>
-          planText(number, {
-            research: RESEARCH.replace(
-              "Run `git status` to see the findings of #41.",
-              "Export notes.\n`git status` lists them\n(as of #41).\n\nÉtat des lieux.",
-            ),
-          }),
-      });
-      listed(list(prose));
-      // Every other non-blank line before the first item must be a finding item, whatever its Markdown context.
-      for (const [lines, line] of [
-        ["1234567890. Export batch of #41.", "1234567890. Export batch of #41."],
-        ["-\u00a0Export batch of #41.", "-\u00a0Export batch of #41."],
-        ["The oldest export is from\n2026. It is the first batch.", "2026. It is the first batch."],
-        [
-          "The oldest export is from\n2026. `plan export` wrote it first.",
-          "2026. `plan export` wrote it first.",
-        ],
-        ["The first note.\n\n- - -\n\nThe second note.", "- - -"],
-        ["- #41-1 The parser keeps the case.", "- #41-1 The parser keeps the case."],
-        ["Export notes.\n\n1. Export batch of #41.", "1. Export batch of #41."],
-        ["Export notes.\n1. Export batch of #41.", "1. Export batch of #41."],
-        [">\t- #41-1 The parser keeps the case.", ">\t- #41-1 The parser keeps the case."],
-        ["Export notes.\n\n    git status\n2. Export batch of #41.", "    git status"],
-      ] as const) {
-        const text = gate(planCliContext(), {
-          text: (number) =>
-            planText(number, {
-              research: RESEARCH.replace("Run `git status` to see the findings of #41.", lines),
-            }),
-        });
-        const at = lines.split("\n").indexOf(line) + 2;
-        // The refusal prints a tab as `\x09`.
-        const printed = line.replaceAll("\t", String.raw`\x09`);
-        refused(list(text), `inventory line ${at} is not a finding item: ${printed}`);
-      }
-      // HTML anywhere in the export refuses before any section is read, also after container prefixes: a block in
-      // Research, a comment around the Goal and Research headings, a `<pre>` block around the Acceptance heading and
-      // table, and a `<pre>` block opened after `- `, `1. `, or `> ` around an indented Goal heading.
-      for (const [edit, line] of [
-        [(text: string) => text.replace("The parser loses", "<pre>\nThe parser loses"), 11],
-        [
-          (text: string) =>
-            text.replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
-          3,
-        ],
-        [
-          (text: string) =>
-            text
-              .replace("## Acceptance", "<pre>\n## Acceptance")
-              .replace("## Do not touch", "</pre>\n\n## Do not touch"),
-          35,
-        ],
-        [(text: string) => text.replace("## Goal", "- <pre>\n  ## Goal"), 3],
-        [(text: string) => text.replace("## Goal", "1. <pre>\n   ## Goal"), 3],
-        [(text: string) => text.replace("## Goal", "> <pre>\n> ## Goal"), 3],
-      ] as const) {
-        const html = gate(planCliContext(), { text: (number) => edit(planText(number)) });
-        refused(list(html), `the reviewed export holds HTML on line ${line}`);
-      }
-      // A heading that is not at column 0, here nested under a finding, and a setext heading refuse before any
-      // section is read, so only column-0 headings end a section or a Research list.
-      for (const [edit, reason] of [
-        [
-          (text: string) => text.replace("record.\n- `#41-2`", "record.\n  ### Notes\n- `#41-2`"),
-          "the reviewed export holds a heading that is not at column 0 on line 18",
-        ],
-        [
-          (text: string) => text.replace("## Acceptance", "Acceptance\n=========="),
-          "the reviewed export holds a setext heading on line 36",
-        ],
-        [
-          (text: string) => text.replace("## Acceptance", "> Acceptance\n> =========="),
-          "the reviewed export holds a setext heading on line 36",
-        ],
-        [
-          (text: string) => text.replace("Release tooling.", "| a note on the tooling\n---"),
-          "the reviewed export holds a setext heading on line 47",
-        ],
-      ] as const) {
-        const heading = gate(planCliContext(), { text: (number) => edit(planText(number)) });
-        refused(list(heading), reason);
-      }
-      // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
-      for (const [research, line] of [
-        [RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"), 19],
-        [`${RESEARCH}\u2029`, 26],
-      ] as const) {
-        const separator = gate(planCliContext(), {
-          text: (number) => planText(number, { research }),
-        });
-        refused(
-          list(separator),
-          `the reviewed export holds a line break other than LF or CRLF: line ${line}`,
-        );
-      }
+      name: "a no-break space line after the first inventory item",
+      text: (number) =>
+        planText(number, { research: RESEARCH.replace("- `#41-2`", "\u00a0\n- `#41-2`") }),
+      reason: "inventory line 5 is not a finding item: \u00a0",
+    },
+    {
+      name: "inventory prose lines that start with a letter, a backtick, or (",
+      text: withProse("Export notes.\n`git status` lists them\n(as of #41).\n\nÉtat des lieux."),
+      reason: null,
+    },
+    ...nonProse.map(([lines, line]) => ({
+      name: `the inventory line ${JSON.stringify(line)} before the first item`,
+      text: withProse(lines),
+      reason: notFinding(lines, line),
+    })),
+    // HTML anywhere in the export refuses before any section is read, also after container prefixes.
+    {
+      name: "an HTML block in Research",
+      text: (number) => planText(number).replace("The parser loses", "<pre>\nThe parser loses"),
+      reason: "the reviewed export holds HTML on line 11",
+    },
+    {
+      name: "an HTML comment around the Goal and Research headings",
+      text: (number) =>
+        planText(number).replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
+      reason: "the reviewed export holds HTML on line 3",
+    },
+    {
+      name: "a <pre> block around the Acceptance heading and table",
+      text: (number) =>
+        planText(number)
+          .replace("## Acceptance", "<pre>\n## Acceptance")
+          .replace("## Do not touch", "</pre>\n\n## Do not touch"),
+      reason: "the reviewed export holds HTML on line 35",
+    },
+    {
+      name: "a <pre> block opened after `- ` around an indented Goal heading",
+      text: (number) => planText(number).replace("## Goal", "- <pre>\n  ## Goal"),
+      reason: "the reviewed export holds HTML on line 3",
+    },
+    {
+      name: "a <pre> block opened after `1. ` around an indented Goal heading",
+      text: (number) => planText(number).replace("## Goal", "1. <pre>\n   ## Goal"),
+      reason: "the reviewed export holds HTML on line 3",
+    },
+    {
+      name: "a <pre> block opened after `> ` around a quoted Goal heading",
+      text: (number) => planText(number).replace("## Goal", "> <pre>\n> ## Goal"),
+      reason: "the reviewed export holds HTML on line 3",
+    },
+    // A heading that is not at column 0, here nested under a finding, and a setext heading refuse before any section
+    // is read, so only column-0 headings end a section or a Research list.
+    {
+      name: "a heading nested under a finding",
+      text: (number) =>
+        planText(number).replace("record.\n- `#41-2`", "record.\n  ### Notes\n- `#41-2`"),
+      reason: "the reviewed export holds a heading that is not at column 0 on line 18",
+    },
+    {
+      name: "a setext heading",
+      text: (number) => planText(number).replace("## Acceptance", "Acceptance\n=========="),
+      reason: "the reviewed export holds a setext heading on line 36",
+    },
+    {
+      name: "a setext heading in a block quote",
+      text: (number) => planText(number).replace("## Acceptance", "> Acceptance\n> =========="),
+      reason: "the reviewed export holds a setext heading on line 36",
+    },
+    {
+      name: "a setext heading under a line that starts with a pipe",
+      text: (number) =>
+        planText(number).replace("Release tooling.", "| a note on the tooling\n---"),
+      reason: "the reviewed export holds a setext heading on line 47",
+    },
+    // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
+    {
+      name: "a U+0085 line break in a Research list",
+      text: (number) =>
+        planText(number, {
+          research: RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"),
+        }),
+      reason: "the reviewed export holds a line break other than LF or CRLF: line 19",
+    },
+    {
+      name: "a U+2029 line break at the end of the last Research list",
+      text: (number) => planText(number, { research: `${RESEARCH}\u2029` }),
+      reason: "the reviewed export holds a line break other than LF or CRLF: line 26",
+    },
+  ];
+
+  it.each(planTextFixtures)(
+    "checks the plan text with $name",
+    ({ text, reason }) => {
+      const g = gate(planCliContext(), { text });
+      if (reason === null) listed(list(g));
+      else refused(list(g), reason);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1900,13 +1927,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
           "/proc/self/environ holds more than the 65536 bytes that the gate reads",
         );
-      // A named pipe without a writer refuses at once as no regular file. A run that blocks in `open` gets SIGKILL at
-      // its deadline, so the case fails instead of waiting.
-      unlinkSync(g.resultsFile);
-      expect(spawnSync("mkfifo", [g.resultsFile]).status).toBe(0);
-      const pipe = dispositions(g, ["--results", g.resultsFile], { deadlineMs: 20_000 });
-      expect(pipe.signal, "the run blocked on the named pipe").toBeNull();
-      refused(pipe, `${g.resultsFile} is not a regular file`);
       writeFileSync(g.exportFile, " ".repeat(262_145));
       refused(
         list(g),
@@ -1914,6 +1934,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       );
     },
     SPAWN_TIMEOUT_MS,
+  );
+
+  // A named pipe without a writer refuses at once as no regular file. The run alone has the spawn budget as its child
+  // deadline: a run that blocks in `open` gets SIGKILL there, so the case fails instead of waiting, and the case
+  // ceiling covers the fixture setup and that run.
+  it(
+    "refuses a named pipe as the results file",
+    () => {
+      const g = gate(planCliContext());
+      expect(spawnSync("mkfifo", [g.resultsFile]).status).toBe(0);
+      const pipe = dispositions(g, ["--results", g.resultsFile], { deadlineMs: SPAWN_TIMEOUT_MS });
+      expect(pipe.signal, "the run blocked on the named pipe").toBeNull();
+      refused(pipe, `${g.resultsFile} is not a regular file`);
+    },
+    2 * SPAWN_TIMEOUT_MS,
   );
 
   it(
