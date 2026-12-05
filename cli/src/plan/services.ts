@@ -149,7 +149,7 @@ export class PlanFiles extends Context.Service<
      */
     readonly entry: (path: Buffer) => Effect.Effect<CheckoutEntry, FileError>;
     /** The bytes of a file, or undefined when it does not exist. */
-    readonly readBytes: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
+    readonly readBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
     /** The target bytes of a symbolic link, or undefined when the link does not exist. */
     readonly linkTarget: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
     /** Create the symbolic link `path` to `target`. */
@@ -175,7 +175,7 @@ export class PlanFiles extends Context.Service<
       mode: number,
     ) => Effect.Effect<void, FileError>;
     /** Remove a file; a missing file is no failure. */
-    readonly remove: (path: string) => Effect.Effect<void, FileError>;
+    readonly remove: (path: FilePath) => Effect.Effect<void, FileError>;
   }
 >()("docks-kit/plan/PlanFiles") {
   static readonly layer = Layer.effect(
@@ -251,11 +251,18 @@ export class PlanWaits extends Context.Service<
 /** The repository that the latest snapshot read named; one per command run. */
 export class PlanRepository extends Context.Service<
   PlanRepository,
-  { current: RepositoryInfo | undefined }
+  {
+    current: RepositoryInfo | undefined;
+    /**
+     * The host and repository that origin's push URLs name, set by `land-check`: every GraphQL read then names them in
+     * full, and a snapshot of another repository refuses.
+     */
+    target: { readonly host: string; readonly nameWithOwner: string } | undefined;
+  }
 >()("docks-kit/plan/PlanRepository") {
   static readonly layer = Layer.effect(
     PlanRepository,
-    Effect.sync(() => PlanRepository.of({ current: undefined })),
+    Effect.sync(() => PlanRepository.of({ current: undefined, target: undefined })),
   );
 }
 

@@ -1,16 +1,23 @@
 /**
- * The `grant:` state of a plan (contract, Delegated decisions), with the parent read when the grant rule needs it.
+ * The `grant:` state of a plan (contract, Delegated decisions), with the parent read when the grant rule needs it, and
+ * the reads and rechecks of `show <n> --body`, which `land-check` repeats at its grant gate.
  */
+import { createHash } from "node:crypto";
+
 import { Effect } from "effect";
 
-import { currentRepository, readSnapshot } from "./github";
+import { currentRepository, readSnapshot, type SnapshotConnections } from "./github";
+import { refuse } from "./output";
+import { readPlanIssue } from "./planRead";
 import { liveDelegationLines } from "./records";
 import {
   authorityEvents,
   formatGrant,
   parentAuthority,
   resolveAuthority,
+  type Authority,
   type AuthorityEvent,
+  type GrantState,
 } from "./reviews";
 import type { PlanIssue } from "./types";
 
@@ -25,10 +32,15 @@ export const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
   const parentRead = yield* Effect.result(
     readSnapshot(first.readParent, { comments: true, parent: true }),
   );
+  // A parent snapshot of another issue or another repository than the parent link names is no parent read.
+  const parentRepository =
+    parentRead._tag === "Failure" ? undefined : (yield* currentRepository()).nameWithOwner;
   return parentAuthority(
     first.event,
     first.readParent,
-    parentRead._tag === "Failure"
+    parentRead._tag === "Failure" ||
+      parentRead.success.issue.number !== first.readParent ||
+      parentRepository !== issue.parent?.repository.nameWithOwner
       ? { kind: "unreadable" }
       : {
           kind: "read",
@@ -63,4 +75,95 @@ export const readGrantState = Effect.fn("plan.readGrantState")(function* (
   goal: string,
 ) {
   return (yield* readGrantDecision(issue, goal)).state;
+});
+
+/**
+ * The plan `value` with its comments and parent link besides the `connections`, the repository of that read, from
+ * before the parent read of the grant rule, and its grant decision.
+ */
+export const readPlanGrant = Effect.fn("plan.readPlanGrant")(function* (
+  value: string | undefined,
+  connections: SnapshotConnections = {},
+) {
+  const plan = yield* readPlanIssue(value, { ...connections, comments: true, parent: true });
+  const repository = yield* currentRepository();
+  const grant = yield* readGrantDecision(plan.issue, plan.parsed.sections.get("Goal") ?? "");
+  return { plan, repository, grant };
+});
+
+export const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
+
+const bodyHash = (event: AuthorityEvent): string =>
+  createHash("sha256").update(event.body, "utf8").digest("hex");
+
+// The `authority:` line of `show`, from one decision: the latest trusted authority event on the plan issue itself,
+// with the SHA-256 of its body, and, when that decision puts a linked child grant in force, the parent comment that it
+// names and the SHA-256 of that body. The bytes that decide the grant are the bytes that the hashes cover, so a run
+// compares them with the bodies it posted. Only the printed bodies are hashed.
+export function authorityLine(
+  latest: AuthorityEvent | undefined,
+  authority: Authority,
+  state: GrantState,
+): string {
+  if (!latest) return "authority: none";
+  const parent =
+    authority.kind === "event" && authority.parent && inForce(state)
+      ? ` parent comment ${authority.parent.id} sha256 ${bodyHash(authority.parent)}`
+      : "";
+  return `authority: latest comment ${latest.id} sha256 ${bodyHash(latest)}${parent}`;
+}
+
+// What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
+// body, the owners, the parent link, and the trusted authority events, IDs and bodies, from a read with every comment
+// page, then the body, the owners, and the parent link from a last read after those pages. `events` are the deciding
+// events.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
+  issue: PlanIssue,
+  events: ReadonlyArray<AuthorityEvent>,
+) {
+  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true, parent: true });
+  const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
+  const owners = (source: PlanIssue): string =>
+    source.assignees
+      .map((owner) => owner.login)
+      .sort()
+      .join(" ");
+  const parent = (source: PlanIssue): string =>
+    source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
+  const pagedEvents = authorityEvents(paged);
+  const sameEvents =
+    pagedEvents.length === events.length &&
+    pagedEvents.every(
+      (event, index) => event.id === events[index].id && event.body === events[index].body,
+    );
+  const changes: Array<string> = [];
+  if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
+  if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
+  if (parent(paged) !== parent(issue) || parent(last) !== parent(issue))
+    changes.push("the parent link");
+  if (!sameEvents) changes.push("the trusted authority events");
+  return changes;
+});
+
+/** The connections of a `show` read. */
+export const SHOW_CONNECTIONS: SnapshotConnections = { closure: true, children: true };
+
+/**
+ * The reads and rechecks of `show <n> --body`: the plan and its grant decision, then, because the grant decision read
+ * the parent and the comment pages after the plan issue, two more reads of the plan issue. It refuses when its body,
+ * owners, parent link, or trusted authority events changed in between, and returns the `authority:` line beside the
+ * read.
+ */
+export const readShownPlan = Effect.fn("plan.readShownPlan")(function* (value: string | undefined) {
+  const read = yield* readPlanGrant(value, SHOW_CONNECTIONS);
+  const { issue } = read.plan;
+  const changes = yield* changesSinceRead(issue, read.grant.events);
+  if (changes.length)
+    return yield* refuse(
+      `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
+    );
+  return {
+    ...read,
+    authority: authorityLine(read.grant.latest, read.grant.authority, read.grant.state),
+  };
 });
