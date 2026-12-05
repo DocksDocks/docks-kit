@@ -10,7 +10,9 @@
   the head, and a clean checkout, then lists the Acceptance rows that the
   `### Dispositions` list names. After the rows run, `--results` maps their
   exit statuses to the findings of each issue that the Goal closes and exits
-  0 only when each is fixed or rejected.
+  0 only when each is fixed or rejected. Its proof covers the checkout states
+  and plan text forms that its refusals name, not a checkout or plan text
+  prepared on purpose to make Git or GitHub show other content.
 
 ## 2026-12-04 - docks-kit 0.33.16: plan review passes from round 3 with only LOW findings open
 

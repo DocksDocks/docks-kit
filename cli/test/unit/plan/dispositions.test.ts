@@ -5,6 +5,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -900,9 +901,32 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       unlinkSync(join(linked.scratch, "link"));
       symlinkSync("Readme.txt", join(linked.scratch, "link"));
       listed(list(withLink));
+      // A case-only rename refuses on a case-sensitive and on a case-insensitive file system: the rename goes through
+      // an intermediate name, so the case changes on both, and either spelling may be the one that the gate names.
+      const caseRename = (to: string): void => {
+        const from = ["Readme.txt", "README.txt"].find((name) =>
+          readdirSync(linked.scratch).includes(name),
+        );
+        renameSync(join(linked.scratch, from ?? ""), join(linked.scratch, "renaming.txt"));
+        renameSync(join(linked.scratch, "renaming.txt"), join(linked.scratch, to));
+      };
+      const renamed = (): void => {
+        const result = list(withLink);
+        expect(result.status, result.stderr).toBe(1);
+        expect([
+          `dispositions: refused: the checkout differs from ${withLink.R}: Readme.txt\n`,
+          `dispositions: refused: the checkout differs from ${withLink.R}: README.txt\n`,
+        ]).toContain(result.stderr);
+      };
       linked.git("config", "core.ignoreCase", "true");
-      renameSync(join(linked.scratch, "Readme.txt"), join(linked.scratch, "README.txt"));
-      refused(list(withLink), `the checkout differs from ${withLink.R}: Readme.txt`);
+      caseRename("README.txt");
+      renamed();
+      // The names come from the folder itself, so an ignore rule that hides the new spelling hides no rename.
+      caseRename("Readme.txt");
+      listed(list(withLink));
+      writeFileSync(join(linked.scratch, ".git", "info", "exclude"), "README.txt\n", { flag: "a" });
+      caseRename("README.txt");
+      renamed();
       // A clean filter that would give the reviewed blob for other bytes does not run: the bytes refuse, and the
       // marker that the filter would create stays absent.
       const filtered = planCliContext();
@@ -916,6 +940,38 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(filtered.scratch, "tracked.txt"), "ONE\n");
       refused(list(withFilter), `the checkout differs from ${withFilter.R}: tracked.txt`);
       expect(existsSync(marker), "the gate runs no filter").toBe(false);
+      // A partial clone fetches no missing object: the missing tree of the reviewed head fails the tree read, and the
+      // `ext::` transport that a fetch would start never runs.
+      const partial = planCliContext();
+      mkdirSync(join(partial.scratch, "sub"));
+      writeFileSync(join(partial.scratch, "sub", "tracked.txt"), "one\n");
+      partial.git("add", "sub/tracked.txt");
+      partial.git("commit", "--quiet", "-m", "tracked");
+      const withPartial = gate(partial);
+      const missing = partial.git("rev-parse", "HEAD:sub");
+      unlinkSync(join(partial.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
+      const fetched = join(partial.scratch, ".git", "fetched");
+      partial.git("config", "remote.origin.url", `ext::sh -c touch% ${fetched}`);
+      partial.git("config", "remote.origin.promisor", "true");
+      partial.git("config", "extensions.partialClone", "origin");
+      partial.git("config", "protocol.ext.allow", "always");
+      refused(
+        list(withPartial),
+        `git ls-tree -r -z --full-tree ${withPartial.R} failed: error: Could not read ${missing}`,
+      );
+      expect(existsSync(fetched), "the gate fetches no object").toBe(false);
+      // The index file is read before git opens it: a split index and an intent-to-add entry refuse, and an index of
+      // version 4 is read.
+      const indexed = planCliContext();
+      const withIndex = gate(indexed);
+      indexed.git("update-index", "--split-index");
+      refused(list(withIndex), "the index is a split index; run the gate without it");
+      indexed.git("update-index", "--no-split-index");
+      indexed.git("update-index", "--index-version", "4");
+      listed(list(withIndex));
+      writeFileSync(join(indexed.scratch, "added.txt"), "");
+      indexed.git("add", "-N", "added.txt");
+      refused(list(withIndex), "the index holds an intent-to-add entry: added.txt");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -923,13 +979,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   it(
     "refuses when a git call of the checkout proof fails",
     () => {
-      // A damaged index makes the index listing fail.
+      // A missing tree object of the reviewed head makes the tree read fail; an index file without its header refuses
+      // before git opens it.
       const context = planCliContext();
+      mkdirSync(join(context.scratch, "sub"));
+      writeFileSync(join(context.scratch, "sub", "tracked.txt"), "one\n");
+      context.git("add", "sub/tracked.txt");
+      context.git("commit", "--quiet", "-m", "tracked");
       const g = gate(context);
       writeFileSync(join(context.scratch, ".git", "index"), "damaged");
+      refused(list(g), "the index file has no index header");
+      const missing = context.git("rev-parse", "HEAD:sub");
+      unlinkSync(join(context.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
       refused(
         list(g),
-        "git -C . ls-files -s -z failed: fatal: .git/index: index file smaller than expected",
+        `git ls-tree -r -z --full-tree ${g.R} failed: error: Could not read ${missing}`,
       );
       // A folder that git cannot open leaves the listing incomplete though git exits 0, so its warning refuses. A
       // privileged runner can still read a mode-000 folder, so this subcase runs only where the folder is unreadable.
@@ -1435,6 +1499,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(quoted),
         "the reviewed export holds Acceptance row 2, whose ID is not a plain ID: `pass_b`",
       );
+      // An ID that starts or ends with `_` can render as emphasis, so it is no plain ID.
+      const emphasis = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [ROWS[0], "| _pass_b_ | `echo b` | Exit 0 |", ROWS[2], gateRow(number)],
+          }),
+      });
+      refused(
+        list(emphasis),
+        "the reviewed export holds Acceptance row 2, whose ID is not a plain ID: _pass_b_",
+      );
       for (const span of ["``pass_b``", "` pass_b `"]) {
         const spelled = gate(planCliContext(), {
           text: (number) =>
@@ -1568,9 +1643,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(markup), "the reviewed export holds inline markup in Steps row 2");
-      // A link title or destination and image text can show backticks as text, so `[`, `]`, `!`, and `\` outside a
-      // code span refuse too.
-      for (const doneWhen of ['[x](y "`fail_c`")', "![`fail_c`](y)", "\\`fail_c` passes"]) {
+      // A link title or destination, an image text, and an autolink can show backticks as text, so `[`, `]`, `!`, `\`,
+      // a scheme separator, and a `www.` word outside a code span refuse too.
+      for (const doneWhen of [
+        '[x](y "`fail_c`")',
+        "![`fail_c`](y)",
+        "\\`fail_c` passes",
+        "https://example.com/`fail_c`/x",
+        "see www.example.com/`fail_c`",
+      ]) {
         const link = gate(planCliContext(), {
           text: (number) =>
             planText(number, {

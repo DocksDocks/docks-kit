@@ -1297,11 +1297,15 @@ of three cells, then rows, each a line that starts with `|` and ends with `|`
 and only spaces or tabs, with three cells, and no other line. The Steps
 section is one such table too, with the canonical Steps header, a delimiter
 row of eight cells, and rows of eight cells. Neither table holds a backslash
-right before a pipe, so no row command holds a pipe, or `<`, `[`, `]`, `!`, or
-`\` outside a code span, so no inline markup hides or fakes a code span; a cell
-is trimmed only of spaces and tabs, as GitHub trims it. An Acceptance ID is a
-plain ID of letters, digits, `_`, and `-`, with no backticks, and each code
-span of a Done when holds exactly one such ID between single backticks.
+right before a pipe, so no row command holds a pipe, or `<`, `[`, `]`, `!`, `\`,
+`://`, or a word that starts with `www.` outside a code span, so no inline
+markup or autolink hides or fakes a code span; a cell is trimmed only of spaces
+and tabs, as GitHub trims it. An Acceptance ID is a plain ID of letters,
+digits, `_`, and `-` that starts and ends with a letter or a digit, with no
+backticks, and each code span of a Done when holds exactly one such ID between
+single backticks. The gate reads plan text by this closed grammar only; it does
+not model every GitHub rendering rule, so plan text written to render otherwise
+in a form that these refusals do not name is outside its proof.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
@@ -1402,16 +1406,21 @@ checkout (the gate supports no submodule, so a checkout whose reviewed commit
 tree holds a gitlink refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`,
 `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and
-while the Git configuration holds the `core.worktree` or the
-`core.sparseCheckout` key, a blank value included). The clean checkout is a
-read-only proof: the index holds exactly the entries of the tree of the
-reviewed head, stage 0 only; each reviewed path holds its reviewed bytes, read
-and hashed by the helper itself, with the reviewed type and, on hosts other
-than Windows, the executable bit; and every file that is not ignored is a
-reviewed path, with the exact spelling. No Git call of the gate writes an index
-or an object or runs a filter, a hook, or a monitor; a difference, a failed
-call, or any byte on the stderr of a Git call refuses, and HEAD is read after
-the proof. It then prints the closure set, each mapped row with its command, and
+while the Git configuration holds the `core.worktree`, the
+`core.sparseCheckout`, or the `core.splitIndex` key, a blank value included).
+The clean checkout is a read-only proof: the index file, read by the helper
+before Git opens it, holds no split-index link and no intent-to-add entry; the
+index holds exactly the entries of the tree of the reviewed head, stage 0
+only; each name of each reviewed path is an entry of its folder with the same
+bytes, and each reviewed path holds its reviewed bytes, read and hashed by the
+helper itself, with the reviewed type and, on hosts other than Windows, the
+executable bit; and every file that is not ignored is a reviewed path. No Git
+call of the gate fetches a missing object, writes an index or an object, or
+runs a filter, a hook, or a monitor; a difference, a failed call, or any byte
+on the stderr of a Git call refuses, and HEAD is read after the proof. The
+proof covers the states that these refusals name; a checkout prepared on
+purpose to make Git report other bytes than the work tree holds is outside it.
+It then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`

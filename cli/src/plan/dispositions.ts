@@ -93,8 +93,9 @@ const INVENTORY_ITEM = /^- `([^`]+)` \S/;
 const ISSUE = String.raw`(?:(${REPOSITORY_NAME}))?#(\d+)`;
 const FINDING_ID = new RegExp(String.raw`^${ISSUE}-[A-Za-z0-9._/-]+$`);
 const REJECTED_PART = new RegExp(String.raw`^${ISSUE}/[A-Za-z0-9._-]+$`);
-// A row ID: an Acceptance ID cell holds exactly one, and a Done when reference is one in a single-backtick code span.
-const ROW = "[A-Za-z0-9_-]+";
+// A row ID: an Acceptance ID cell holds exactly one, and a Done when reference is one in a single-backtick code span. It
+// starts and ends with a letter or a digit, so no spelling of it renders as emphasis.
+const ROW = "[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";
 const PLAIN_ID = new RegExp(`^${ROW}$`);
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
@@ -135,11 +136,15 @@ const PATHSPEC_ENV = [
   "GIT_NOGLOB_PATHSPECS",
   "GIT_ICASE_PATHSPECS",
 ];
-// Git takes no optional lock and so writes no index refresh or cache update for a read of the gate.
+// Git takes no optional lock and so writes no index refresh or cache update for a read of the gate, and it fetches no
+// missing object of a partial clone: a missing object fails the call.
 const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
-  Object.entries({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" }).filter(
-    ([name]) => !PATHSPEC_ENV.includes(name),
-  ),
+  Object.entries({
+    ...process.env,
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+  }).filter(([name]) => !PATHSPEC_ENV.includes(name)),
 );
 // A leading run of Markdown container prefixes: spaces and tabs, `>`, and list markers (`-`, `*`, `+`, or one to nine
 // digits with `.` or `)`), a list marker only when a space, a tab, or the line end follows it, so `-## note` is text.
@@ -272,9 +277,10 @@ const rowId = (row: ReadonlyArray<string>): string => row[0] ?? "";
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
 
-// The characters that can open inline markup outside a code span: an HTML tag, a link, an image, or an escape. In a
-// strict table cell, each is outside the closed grammar, so only code spans can carry a reference.
-const MARKUP_OPENERS = /[<[\]!\\]/;
+// The text that can open inline markup outside a code span: an HTML tag, a link, an image, an escape, or an autolink
+// (a scheme separator or a word that starts with `www.`). In a strict table cell, each is outside the closed grammar,
+// so only code spans can carry a reference.
+const MARKUP_OPENERS = /[<[\]!\\]|:\/\/|(?:^|[^A-Za-z0-9])www\./i;
 
 /** Whether `cell` holds a markup opener outside its code spans. */
 function markupOutsideSpans(cell: string): boolean {
@@ -955,9 +961,11 @@ const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 /**
- * Each reviewed path holds its reviewed bytes, read in process (D16): its folders are folders, not links; a regular
- * file holds the blob bytes, with the executable bit of its mode on hosts other than Windows; a symbolic link holds the
- * blob bytes as its target. `format` is the object format of the repository, `top` the work tree as bytes.
+ * Each reviewed path holds its reviewed bytes, read in process (D16): each name of the path is an entry of its parent
+ * folder with the same bytes, read from the folder itself and so free of any ignore rule or case folding; its folders
+ * are folders, not links; a regular file holds the blob bytes, with the executable bit of its mode on hosts other than
+ * Windows; a symbolic link holds the blob bytes as its target. `format` is the object format of the repository, `top`
+ * the work tree as bytes.
  */
 function checkWorkTree(
   top: Buffer,
@@ -970,14 +978,28 @@ function checkWorkTree(
   const differs = (file: string): never =>
     refused(`the checkout differs from ${head}: ${shownPath(file)}`);
   const folders = new Set<string>();
+  const listings = new Map<string, Set<string>>();
+  const holds = (parent: string, name: string): boolean => {
+    let names = listings.get(parent);
+    if (names === undefined) {
+      const entries = fs.readdirSync(parent === "" ? top : at(parent), { encoding: "buffer" });
+      names = new Set(entries.map((entry) => entry.toString("latin1")));
+      listings.set(parent, names);
+    }
+    return names.has(name);
+  };
   for (const [file, entry] of reviewed) {
     try {
-      for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) {
-        const folder = file.slice(0, slash);
-        if (folders.has(folder)) continue;
-        if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory() !== true)
-          differs(folder);
-        folders.add(folder);
+      let parent = "";
+      for (const name of file.split("/")) {
+        const current = parent === "" ? name : `${parent}/${name}`;
+        if (!holds(parent, name)) differs(current);
+        if (current !== file && !folders.has(current)) {
+          if (fs.lstatSync(at(current), { throwIfNoEntry: false })?.isDirectory() !== true)
+            differs(current);
+          folders.add(current);
+        }
+        parent = current;
       }
       const stat = fs.lstatSync(at(file), { throwIfNoEntry: false });
       if (stat === undefined) return differs(file);
@@ -1004,6 +1026,68 @@ function checkWorkTree(
 }
 
 /**
+ * The flags of the index file `file` from its bytes (index format versions 2 to 4): whether it holds the `link`
+ * extension of a split index, and the first entry with the intent-to-add flag. Reading the bytes in process keeps git
+ * from refreshing a shared index file before the gate refuses it.
+ */
+function indexFlags(
+  file: Buffer,
+  format: "sha1" | "sha256",
+): { readonly split: boolean; readonly intentToAdd: string | undefined } {
+  const oidLength = format === "sha1" ? 20 : 32;
+  try {
+    const bytes = fs.readFileSync(file);
+    if (bytes.toString("latin1", 0, 4) !== "DIRC")
+      return refused("the index file has no index header");
+    const version = bytes.readUInt32BE(4);
+    if (version < 2 || version > 4)
+      return refused(`the index file has version ${version}, which the gate does not read`);
+    // Each entry: 40 bytes of stat data, the object ID, 2 bytes of flags, 2 bytes of extended flags when the flags say
+    // so, then the path: NUL-terminated and padded to 8 bytes (versions 2 and 3), or prefix-compressed (version 4).
+    const fixed = 40 + oidLength;
+    let offset = 12;
+    let previous = "";
+    let intentToAdd: string | undefined;
+    for (let count = bytes.readUInt32BE(8); count > 0; count -= 1) {
+      const flags = bytes.readUInt16BE(offset + fixed);
+      let at = offset + fixed + 2;
+      const extended = (flags & 0x4000) === 0 ? 0 : bytes.readUInt16BE(at);
+      if ((flags & 0x4000) !== 0) at += 2;
+      let name: string;
+      if (version === 4) {
+        let byte = bytes[at];
+        let drop = byte & 0x7f;
+        at += 1;
+        while ((byte & 0x80) !== 0) {
+          byte = bytes[at];
+          drop = ((drop + 1) << 7) + (byte & 0x7f);
+          at += 1;
+        }
+        const end = bytes.indexOf(0, at);
+        name = previous.slice(0, previous.length - drop) + bytes.toString("latin1", at, end);
+        offset = end + 1;
+      } else {
+        const end = bytes.indexOf(0, at);
+        name = bytes.toString("latin1", at, end);
+        offset += (end - offset + 8) & ~7;
+      }
+      // The intent-to-add bit of the extended flags.
+      if ((extended & 0x2000) !== 0 && intentToAdd === undefined) intentToAdd = name;
+      previous = name;
+    }
+    // The extensions: a 4-byte signature and a 4-byte size each, up to the trailing checksum.
+    let split = false;
+    while (offset + 8 <= bytes.length - oidLength) {
+      if (bytes.toString("latin1", offset, offset + 4) === "link") split = true;
+      offset += 8 + bytes.readUInt32BE(offset + 4);
+    }
+    return { split, intentToAdd };
+  } catch (error) {
+    if (error instanceof PlanRefusal) throw error;
+    return refused(`cannot read the index file: ${errorText(error)}`);
+  }
+}
+/**
  * The checkout is the reviewed commit `head`, proven read-only (contract, Disposition gate; D16). It refuses a
  * `core.worktree` key and a sparse checkout (`core.sparseCheckout`, any value). The index (`ls-files -s`, stage 0 only)
  * lists exactly the entries of the tree of `head` (`ls-tree -r`), so a staged change or an unmerged entry refuses; each
@@ -1018,6 +1102,7 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
   for (const [key, advice] of [
     ["core.worktree", "run the gate in a checkout without it"],
     ["core.sparseCheckout", "run the gate in a full checkout"],
+    ["core.splitIndex", "run the gate without a split index"],
   ] as const) {
     const lookup = yield* gitResult(["config", "--get-all", key], "utf8", [0, 1]);
     if (lookup.status === 0) return yield* refusal(`the repository sets ${key}; ${advice}`);
@@ -1041,6 +1126,16 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     );
   const cdup = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
   const atTop = ["-C", cdup === "" ? "." : cdup];
+  // The index file, read in process before git opens it: git would refresh a shared index file of a split index, and
+  // `ls-files -s` shows no intent-to-add flag.
+  const indexFile = Buffer.from(
+    (yield* runGit(["rev-parse", "--git-path", "index"], "latin1")).replace(/\n$/, ""),
+    "latin1",
+  );
+  const { split, intentToAdd } = yield* attempt(() => indexFlags(indexFile, format));
+  if (split) return yield* refusal("the index is a split index; run the gate without it");
+  if (intentToAdd !== undefined)
+    return yield* refusal(`the index holds an intent-to-add entry: ${shownPath(intentToAdd)}`);
   // The real index: stage 0 only, and exactly the reviewed entries.
   const indexed = new Map<string, Entry>();
   for (const { fields, file } of listingEntries(
