@@ -161,8 +161,19 @@ export type StubState = {
    */
   recorded?: Array<{ args: Array<string>; stdout?: string; stderr?: string; status?: number }>;
   remoteChange?: { issue: number; viewsBeforeChange: number; body?: string };
-  /** A call with exactly these argv gives issue `issue` this body before it is served, once. */
-  bodyAfterCall?: { args: Array<string>; issue: number; body: string };
+  /**
+   * A call with exactly the argv `args`, or with an argument that contains `contains`, gives issue `issue` this body,
+   * once, before that call is served; with `next`, before the first later call with an argument that contains `next`.
+   * `armed` marks that the first call came.
+   */
+  bodyAfterCall?: {
+    args?: Array<string>;
+    contains?: string;
+    next?: string;
+    armed?: boolean;
+    issue: number;
+    body: string;
+  };
   graphqlError?: StubGraphqlError;
   graphqlMissingData?: { on?: string; data?: unknown };
   graphqlMissingCursor?: { on?: string; field: string };

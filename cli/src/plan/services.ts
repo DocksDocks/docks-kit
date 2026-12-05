@@ -14,6 +14,8 @@ import { FileError, SpawnError, type RepositoryInfo } from "./types";
 
 // plan.mjs reads gh output up to this size; a larger output is a refusal, not a cut.
 export const MAX_OUTPUT_MIB = 256;
+// The deadline of each read of `land-check` and `land-confirm`: a read that GitHub does not finish in this time fails.
+export const LANDING_READ_DEADLINE_MS = 120_000;
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -23,6 +25,8 @@ export interface ProcessOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Pass the child's stderr through to this process, as a shell script does. */
   readonly inheritStderr?: boolean;
+  /** End the child after this many milliseconds; the result then carries the error code `ETIMEDOUT`. */
+  readonly timeoutMs?: number;
 }
 
 export interface ProcessResult {
@@ -71,6 +75,7 @@ export class PlanProcess extends Context.Service<
               cwd: options.cwd,
               input: options.input,
               env: options.env,
+              timeout: options.timeoutMs,
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
             }),
           catch: (error) => new SpawnError({ message: errorMessage(error) }),

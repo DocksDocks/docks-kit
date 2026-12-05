@@ -14,27 +14,32 @@ import { parse as parseYaml } from "yaml";
 import { argumentBytes } from "./bytes";
 import {
   checkPlanReceipt,
+  filingEvidence,
   goalClosures,
   isBoundReceipt,
+  readBoundedFile,
   replayDispositions,
   reviewedExport,
   strictPlan,
   type GateArguments,
 } from "./dispositions";
-import { DISPOSITIONS_REFUSED } from "./gateGit";
+import { DISPOSITIONS_REFUSED, escapeControls } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
-import { readPlanGrant, readShownPlan } from "./grant";
+import { changedWhileShown, readPlanGrant, readShownChanges } from "./grant";
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
 import {
-  followUpUrl,
+  decisionLines,
   LANDING_FIELD,
   parseReviewComment,
   PLAN_PASS_FIELD,
   ratedPlanFinding,
+  receiptCandidates,
+  responseHeadingRounds,
+  responseRound,
 } from "./reviews";
-import { PlanFiles, PlanProcess, PlanRepository } from "./services";
+import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { attempt, field, type IssueComment, type PlanFailure } from "./types";
 
 const BLOCK = "block the plan";
@@ -122,6 +127,8 @@ const ROUND_HEADING = /^#{1,6}[ \t]+(plan|code) review round ([1-9][0-9]*)/im;
 // A finding line of a review round: a rated line, after list or quote markers.
 const FINDING_LINE = /^[ \t>]*(?:[-*+]\s+)?\[(?:critical|high|medium|low)\]/im;
 const PENDING_LINE = "Follow-up issue: pending";
+// The most bytes of the `--checklist` file that gate 3 reads.
+const CHECKLIST_LIMIT = 65_536;
 
 /** A gate check that failed: its reason and, when it differs from the gate's own, its action. */
 class GateStop extends Schema.TaggedError<GateStop, { readonly brand: unique symbol }>()(
@@ -156,7 +163,7 @@ const runGate = <A, R>(
   body.pipe(
     Effect.mapError((error: GateStop | PlanFailure) =>
       refuse(
-        `land-check: gate ${number} ${GATE_NAMES[number - 1]} failed: ${reasonOf(error)}; ${
+        `land-check: gate ${number} ${GATE_NAMES[number - 1]} failed: ${escapeControls(reasonOf(error))}; ${
           error._tag === "GateStop" && error.action !== undefined ? error.action : fallback
         }`,
       ),
@@ -257,7 +264,7 @@ const ghRead = Effect.fn("plan.landing.ghRead")(function* (
   argv: ReadonlyArray<string>,
   what: string,
 ) {
-  const result = yield* ghResult(argv);
+  const result = yield* ghResult(argv, { timeoutMs: LANDING_READ_DEADLINE_MS });
   if (result.status !== 0)
     return yield* stop(`cannot read ${what}: ${result.stderr.trim() || `exit ${result.status}`}`);
   return result.stdout;
@@ -304,7 +311,7 @@ const gitCall = Effect.fn("plan.landing.gitCall")(function* (
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, { env });
+  const result = yield* processes.run("git", args, { env, timeoutMs: LANDING_READ_DEADLINE_MS });
   if (result.error !== undefined)
     return yield* stop(`git ${args.join(" ")} failed: ${result.error.message}`);
   return result;
@@ -367,8 +374,10 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (options: Land
   const defaultBranch = read.defaultBranch ?? "";
   if (!BRANCH_NAME.test(defaultBranch))
     return yield* stop(`the default branch ${defaultBranch} is outside [A-Za-z0-9._/-]`, ASK);
-  const head = yield* gitCall(["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  const branch = head.stdout.replace(/\n$/, "");
+  // The full symbolic ref: `--short` can print `heads/<b>` when a tag has the branch's name.
+  const head = yield* gitCall(["symbolic-ref", "--quiet", "HEAD"]);
+  const ref = head.stdout.replace(/\n$/, "");
+  const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
   if (head.status !== 0 || branch === "") return yield* stop("the checkout is on no branch");
   if (branch === defaultBranch)
     return yield* stop(`the checkout is on the default branch ${defaultBranch}`);
@@ -494,8 +503,36 @@ function recordSteps(workflow: unknown): Array<{ readonly job: string; readonly 
   );
 }
 
+/** Whether the YAML mapping `value` has exactly the keys of `expected`, each with its value, in any order. */
+const sameMapping = (value: unknown, expected: Readonly<Record<string, string>>): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === Object.keys(expected).length &&
+  Object.entries(expected).every(([key, entry]) => field(value, key) === entry);
+
 const sameJson = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
+
+// A job link of a check run: host, owner, repository, run, and job.
+const JOB_URL = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/actions\/runs\/([0-9]+)\/job\/([0-9]+)$/;
+
+/** Whether `value` links job `job` of run `run` of `target`; the host and repository compare without case. */
+function linksJob(value: unknown, target: Target, run: string, job: string): boolean {
+  const match = typeof value === "string" ? JOB_URL.exec(value) : null;
+  return (
+    match !== null &&
+    sameName(`${match[1]}/${match[2]}/${match[3]}`, `${target.host}/${target.nameWithOwner}`) &&
+    match[4] === run &&
+    match[5] === job
+  );
+}
+
+/** The time of a GitHub date field, or `undefined` when it does not parse. */
+function timeOf(value: unknown): number | undefined {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(time) ? time : undefined;
+}
 
 /** Gate 2, `checks`: the one approved shape of check evidence (gate 2 a to j). */
 const checksGate = Effect.fn("plan.landing.checksGate")(function* (
@@ -541,8 +578,13 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(pull, "isDraft") !== false)
     return yield* stop(`pull request ${options.pr} is a draft`, BACK);
   const merge = text(at(pull, "potentialMergeCommit", "oid"));
-  if (merge === undefined)
-    return yield* stop(`pull request ${options.pr} has no test merge commit`);
+  if (merge === undefined) {
+    // GitHub keeps no test merge commit for a branch that conflicts or is behind: that state names the action.
+    const state = String(at(pull, "mergeStateStatus"));
+    return yield* state === "BEHIND" || state === "DIRTY"
+      ? stop(`mergeStateStatus is ${state}`, BACK)
+      : stop(`pull request ${options.pr} has no test merge commit`);
+  }
   const mergeSuites = at(
     yield* restRead(target, `commits/${merge}/check-suites?per_page=1`),
     "total_count",
@@ -557,9 +599,15 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   );
   if (typeof headSuites !== "number" || headSuites >= 1000)
     return yield* stop(`the head has ${String(headSuites)} check suites`);
-  const statuses = list(at(yield* restRead(target, `commits/${options.head}/status`), "statuses"));
-  if (statuses.some((status) => at(status, "context") === required.context))
-    return yield* stop(`the head has a commit status ${required.context}`);
+  // Every page of the combined status: its `total_count` counts the statuses of all pages.
+  const statusPages = list(yield* restPages(target, `commits/${options.head}/status?per_page=100`));
+  const statuses = statusPages.flatMap((page) => list(at(page, "statuses")));
+  if (statusPages.length === 0 || at(statusPages[0], "total_count") !== statuses.length)
+    return yield* stop("the commit statuses of the head are incomplete");
+  // GitHub compares the contexts of commit statuses without case.
+  const status = statuses.find((entry) => sameName(at(entry, "context"), required.context));
+  if (status !== undefined)
+    return yield* stop(`the head has a commit status ${String(at(status, "context"))}`);
   // d. The one check run of the check on the head.
   const pages = list(
     yield* restPages(
@@ -583,9 +631,10 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     at(checkRun, "app", "slug") !== "github-actions"
   )
     return yield* stop(`check run ${checkId} comes from another app than the required one`);
-  const detailsUrl = `https://${target.host}/${target.nameWithOwner}/actions/runs/${options.run}/job/${checkId}`;
-  if (at(checkRun, "details_url") !== detailsUrl)
-    return yield* stop(`check run ${checkId} links another job than ${detailsUrl}`);
+  if (!linksJob(at(checkRun, "details_url"), target, options.run, checkId))
+    return yield* stop(
+      `check run ${checkId} links another job than https://${target.host}/${target.nameWithOwner}/actions/runs/${options.run}/job/${checkId}`,
+    );
   // e. The run and its workflow.
   const run = yield* restRead(target, `actions/runs/${options.run}`);
   if (at(run, "head_sha") !== options.head)
@@ -699,7 +748,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     steps.length !== 1 ||
     steps[0].job !== at(recordJob, "name") ||
     field(steps[0].step, "run") !== RECORD_PRINTF ||
-    !sameJson(field(steps[0].step, "env"), RECORD_ENV)
+    !sameMapping(field(steps[0].step, "env"), RECORD_ENV)
   )
     return yield* stop(`${where} has another ${RECORD_STEP} step`);
   // i. The latest ready event, by an actor with push access, before the run.
@@ -713,7 +762,11 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     ),
   ).at(-1);
   if (ready === undefined) return yield* stop(`pull request ${options.pr} has no ready event`);
-  if (Date.parse(String(at(ready, "createdAt"))) > Date.parse(String(at(run, "created_at"))))
+  const readyTime = timeOf(at(ready, "createdAt"));
+  const runTime = timeOf(at(run, "created_at"));
+  if (readyTime === undefined || runTime === undefined)
+    return yield* stop(`the time of the ready event or of run ${options.run} does not parse`);
+  if (readyTime > runTime)
     return yield* stop(`run ${options.run} was created before the latest ready event`);
   const actor = String(at(ready, "actor", "login"));
   if (at(run, "actor", "login") !== actor || at(run, "triggering_actor", "login") !== actor)
@@ -756,13 +809,11 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   url: string,
   gateOneBody: string,
 ) {
-  const files = yield* PlanFiles;
-  const read = yield* Effect.result(files.readBytes(Buffer.from(checklistBytes, "latin1")));
-  if (read._tag === "Failure" || read.success === undefined)
-    return yield* stop(
-      `cannot read the --checklist file${read._tag === "Failure" ? `: ${read.failure.message}` : ""}`,
-    );
-  const expected = read.success
+  // A bounded read of a regular file: a named pipe or a larger file refuses and does not wait.
+  const read = yield* attempt(() =>
+    readBoundedFile("the --checklist file", checklistBytes, CHECKLIST_LIMIT),
+  );
+  const expected = read
     .toString("utf8")
     .replaceAll("\r\n", "\n")
     .split("\n")
@@ -870,6 +921,10 @@ interface FilingComment extends IssueComment {
 /** The lines of `body` at LF or CRLF. */
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
 
+/** Whether `node` is a timeline entry: an object with a `__typename`. */
+const isTimelineNode = (node: unknown): boolean =>
+  typeof node === "object" && node !== null && typeof field(node, "__typename") === "string";
+
 /**
  * The filing check of Follow-up issues on its one paginated read: the stops of the contract, in its words, from the
  * plan URL, the assigned actors, and the timeline. Trusted comments are those of the sole assigned actor.
@@ -916,7 +971,11 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     if (owner !== undefined && owner !== login)
       return yield* stop("the pages of the filing read name different assigned actors");
     owner = login;
-    nodes.push(...list(at(issue, "timelineItems", "nodes")));
+    const timeline = at(issue, "timelineItems", "nodes");
+    // A null list or entry is history that the read cannot see, not an empty one.
+    if (!Array.isArray(timeline) || !timeline.every(isTimelineNode))
+      return yield* stop("the filing read holds a missing or null timeline entry");
+    nodes.push(...timeline);
   }
   if (
     at(pages.at(-1), "data", "repository", "issue", "timelineItems", "pageInfo", "hasNextPage") !==
@@ -954,38 +1013,61 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       );
   }
   const trusted = comments.filter((comment) => comment.author?.login === owner);
-  const later = (comment: FilingComment): Array<FilingComment> =>
-    trusted.slice(trusted.indexOf(comment) + 1);
-  const hasReceipt = (comment: FilingComment): boolean =>
-    later(comment).some((receipt) => isBoundReceipt(receipt, comment.fullDatabaseId));
-  for (const comment of trusted) {
+  const reviews = trusted.map((comment) => parseReviewComment(comment.body));
+  // The window of a trusted comment: the trusted comments after it, up to the next trusted review comment.
+  const windowOf = (index: number): Array<FilingComment> => {
+    const next = reviews.findIndex((review, position) => position > index && review !== undefined);
+    return trusted.slice(index + 1, next < 0 ? undefined : next);
+  };
+  for (const [index, comment] of trusted.entries()) {
+    const window = windowOf(index);
+    // A pending marker, found at every line break form that `plan follow-up` accepts, needs its strict receipt.
+    if (
+      comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE) &&
+      !window.some((receipt) => isBoundReceipt(receipt, comment.fullDatabaseId))
+    )
+      return yield* stop(`the pending response ${comment.fullDatabaseId} has no receipt`);
+    const review = reviews[index];
     const heading = ROUND_HEADING.exec(bodyLines(comment.body).find((line) => line.trim()) ?? "");
-    const review = parseReviewComment(comment.body);
-    if (heading !== null && review?.verdict === "pass" && Number(heading[2]) >= 3) {
+    if (review?.verdict === "pass" && heading !== null && Number(heading[2]) >= 3) {
       const findings =
         FINDING_LINE.test(comment.body) ||
         bodyLines(comment.body).some((line) => ratedPlanFinding(line) !== undefined);
-      const response = `#### Manager response to round ${heading[2]}`;
-      if (findings && !later(comment).some((entry) => bodyLines(entry.body).includes(response)))
+      // Its response: a standalone one in this round's window, or one attached, outside every fence, to the next
+      // review comment of the same phase.
+      const nextRound = reviews.findIndex(
+        (entry, position) => position > index && entry?.kind === review.kind,
+      );
+      const answered =
+        window.some((entry) => responseRound(entry.body) === heading[2]) ||
+        (nextRound >= 0 && responseHeadingRounds(trusted[nextRound].body).includes(heading[2]));
+      if (findings && !answered)
         return yield* stop(
-          `${heading[1].toLowerCase()} review round ${heading[2]} passes with findings and has no manager response`,
+          `${review.kind} review round ${heading[2]} passes with findings and has no manager response`,
         );
     }
-    const lines = bodyLines(comment.body);
-    const files = lines.some(
+    // A filing response: a standalone response, or one attached to a review comment, whose decision evidence, outside
+    // every fence, files a follow-up issue.
+    const round =
+      responseRound(comment.body) ??
+      (review === undefined ? undefined : responseHeadingRounds(comment.body)[0]);
+    const filing = decisionLines(comment.body).find(
       (line) => PLAN_PASS_FIELD.exec(line)?.[1] === "3" || LANDING_FIELD.exec(line)?.[1] === "4",
     );
-    if (
-      files &&
-      /^#### Manager response to round [1-9][0-9]*$/m.test(comment.body) &&
-      !hasReceipt(comment) &&
-      !lines.some((line) => followUpUrl(line) !== undefined)
-    )
-      return yield* stop(
-        `the filing response ${comment.fullDatabaseId} has no receipt and no Follow-up issue line`,
+    if (round !== undefined && filing !== undefined) {
+      const label = `the filing response ${comment.fullDatabaseId}`;
+      const url = yield* attempt(() =>
+        filingEvidence(
+          comment,
+          receiptCandidates(window),
+          PLAN_PASS_FIELD.test(filing) ? "plan" : "code",
+          round,
+          label,
+        ),
       );
-    if (lines.some((line) => line.trim() === PENDING_LINE) && !hasReceipt(comment))
-      return yield* stop(`the pending response ${comment.fullDatabaseId} has no receipt`);
+      if (url === undefined)
+        return yield* stop(`${label} has no receipt and no Follow-up issue line`);
+    }
   }
 });
 
@@ -1047,7 +1129,8 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
       exportFile: bytes.exportFile,
       resultsFile: bytes.results,
     });
-    const outcomes = results?.outcomes ?? [];
+    if (results === undefined) return yield* stop("the replay returned no results");
+    const { outcomes } = results;
     const open = outcomes.filter((outcome) => outcome.kind === "open");
     if (open.length > 0)
       return yield* stop(
@@ -1129,10 +1212,15 @@ const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   options: LandCheckArguments,
   digest: string,
 ) {
-  const shown = yield* readShownPlan(String(options.number));
-  const { body } = shown.plan.issue;
-  if (createHash("sha256").update(body, "utf8").digest("hex") !== digest)
+  const shown = yield* readShownChanges(String(options.number));
+  const { body, number } = shown.plan.issue;
+  // A body change, before or during the rechecks of `show`, merges on neither path; another change ends the grant.
+  if (
+    shown.changes.includes("the body") ||
+    createHash("sha256").update(body, "utf8").digest("hex") !== digest
+  )
     return yield* stop("the plan body changed after gate 6", NEITHER);
+  if (shown.changes.length > 0) return yield* stop(changedWhileShown(number, shown.changes));
   const verified = bodyLines(body).filter((line) => line.startsWith("Verified grant:"));
   if (verified.length !== 1)
     return yield* stop(`the body holds ${verified.length} Verified grant lines`);
@@ -1158,7 +1246,8 @@ const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   return grantLine.slice("grant: ".length);
 });
 
-const refusedArguments = (reason: string) => refuse(`land-check: refused: ${reason}; ${ASK}`);
+const refusedArguments = (reason: string) =>
+  refuse(`land-check: refused: ${escapeControls(reason)}; ${ASK}`);
 
 export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyArray<string>) {
   const options = landCheckArguments(args);
@@ -1207,7 +1296,8 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
       if (
         again.context !== required.context ||
         again.app !== required.app ||
-        again.ruleset !== required.ruleset
+        again.ruleset !== required.ruleset ||
+        again.strict !== required.strict
       )
         return yield* stop(`the rules of ${defaultBranch} changed since gate 2`);
       if (again.strict !== true)
@@ -1261,7 +1351,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     yield* files.chmod(record, 0o600);
   }).pipe(
     Effect.mapError((error) =>
-      refuse(`land-check: cannot write the record: ${error.message}; ${ASK}`),
+      refuse(`land-check: cannot write the record: ${escapeControls(error.message)}; ${ASK}`),
     ),
   );
   yield* printLine(
@@ -1301,7 +1391,7 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
   body.pipe(
     Effect.mapError((error: GateStop | PlanFailure) =>
       refuse(
-        `land-confirm: check ${number} ${CONFIRM_NAMES[number - 1]} failed: ${reasonOf(error)}; ${DEVIATION}`,
+        `land-confirm: check ${number} ${CONFIRM_NAMES[number - 1]} failed: ${escapeControls(reasonOf(error))}; ${DEVIATION}`,
       ),
     ),
     Effect.tap(() => printLine(`check ${number} ${CONFIRM_NAMES[number - 1]}: ok`)),
@@ -1310,7 +1400,7 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
 export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: ReadonlyArray<string>) {
   const flags = readFlags(args, LAND_CONFIRM_FLAGS);
   if (typeof flags === "string")
-    return yield* refuse(`land-confirm: refused: ${flags}; ${DEVIATION}`);
+    return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${DEVIATION}`);
   const pr = flags.get("--pr") ?? "";
   const merge = flags.get("--merge") ?? "";
   const base = flags.get("--base") ?? "";

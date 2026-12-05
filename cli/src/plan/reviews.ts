@@ -363,7 +363,22 @@ const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/
 // with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
 // `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
 const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
-const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+export const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+
+/**
+ * The rounds of the heading lines `#### Manager response to round <n>` of `body` outside every top-level fence, in
+ * order, with lines split at CRLF, LF, or a bare CR: the responses attached to a later review comment.
+ */
+export function responseHeadingRounds(body: string): Array<string> {
+  const lines = textLines(body);
+  const fenced = fencedLines(lines);
+  return lines.flatMap((line, index) => {
+    const round = fenced[index]
+      ? undefined
+      : /^#### Manager response to round ([1-9][0-9]*)$/.exec(line)?.[1];
+    return round === undefined ? [] : [round];
+  });
+}
 
 /**
  * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
@@ -561,26 +576,36 @@ export function lineBreakCharacter(text: string): number | undefined {
   return index < 0 ? undefined : text.slice(0, index).split("\n").length;
 }
 
+/** A receipt candidate: a comment whose raw body starts with `Follow-up issue:`, with its lines. */
+export interface ReceiptCandidate {
+  readonly comment: IssueComment;
+  readonly lines: ReadonlyArray<string>;
+}
+
 /**
- * The receipt candidates after a pass response (contract, Follow-up issues): the trusted comments of the window after
- * `response` and before `record` whose raw body starts with `Follow-up issue:`, each with its lines: the raw body
- * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
- * candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
+ * The receipt candidates of `comments`: those whose raw body starts with `Follow-up issue:`, each with its lines: the
+ * raw body without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller
+ * refuses a candidate whose line breaks, shape, binding, or field is not that of the receipt of its response.
+ */
+export const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
+  comments.flatMap((comment) =>
+    FOLLOW_UP_FIELD.test(comment.body)
+      ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
+      : [],
+  );
+
+/**
+ * The receipt candidates after a pass response (contract, Follow-up issues): those of the trusted comments of the
+ * window after `response` and before `record`.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
   response: IssueComment,
   record: IssueComment,
-): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
+): Array<ReceiptCandidate> {
   const from = deciding.window.indexOf(response);
   const to = deciding.window.indexOf(record);
-  return deciding.window
-    .slice(from + 1, to < 0 ? undefined : to)
-    .flatMap((comment) =>
-      FOLLOW_UP_FIELD.test(comment.body)
-        ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
-        : [],
-    );
+  return receiptCandidates(deciding.window.slice(from + 1, to < 0 ? undefined : to));
 }
 
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.

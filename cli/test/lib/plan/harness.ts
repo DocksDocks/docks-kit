@@ -262,6 +262,8 @@ export type PlanCliContext = {
   ) => PlanResult;
   /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
   readonly git: (...args: ReadonlyArray<string>) => string;
+  /** `git` with `date` as the author and committer date of the commits that it writes, such as `@<seconds>`. */
+  readonly gitAt: (date: string, ...args: ReadonlyArray<string>) => string;
   readonly runSkippingWaits: (...args: ReadonlyArray<string>) => PlanResult;
   readonly waits: () => Array<number>;
   readonly writes: () => Array<Array<string>>;
@@ -360,6 +362,10 @@ export function planCliContext(): PlanCliContext {
 
   function scratchGit(...args: ReadonlyArray<string>): string {
     return git(scratch, args, gitEnv);
+  }
+
+  function scratchGitAt(date: string, ...args: ReadonlyArray<string>): string {
+    return git(scratch, args, { ...gitEnv, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
   }
 
   // The waits of `reopen` and `archive` return at once, and `waits()` lists their timeouts.
@@ -536,6 +542,7 @@ export function planCliContext(): PlanCliContext {
     run,
     runWithEnv,
     git: scratchGit,
+    gitAt: scratchGitAt,
     runSkippingWaits,
     waits,
     writes,

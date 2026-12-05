@@ -83,7 +83,7 @@ function landedResponses(): Responses {
   };
 }
 
-// The record that land-check writes after gate 7.
+// The record that land-check writes after gate 8.
 function recordText(base = BASE): string {
   return [
     `host ${HOST}`,
@@ -192,6 +192,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
           },
         };
         return `the MergedEvent names release, not ${DEFAULT}`;
+      },
+    ],
+    [
+      2,
+      "the event names another commit",
+      "merged-event",
+      (responses) => {
+        responses.mergedEvent = {
+          data: {
+            repository: {
+              pullRequest: {
+                timelineItems: { nodes: [{ mergeRefName: DEFAULT, commit: { oid: OTHER } }] },
+              },
+            },
+          },
+        };
+        return `the MergedEvent names commit ${OTHER}, not ${MERGE}`;
       },
     ],
     [

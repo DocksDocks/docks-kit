@@ -150,20 +150,29 @@ export const SHOW_CONNECTIONS: SnapshotConnections = { closure: true, children: 
 
 /**
  * The reads and rechecks of `show <n> --body`: the plan and its grant decision, then, because the grant decision read
- * the parent and the comment pages after the plan issue, two more reads of the plan issue. It refuses when its body,
- * owners, parent link, or trusted authority events changed in between, and returns the `authority:` line beside the
- * read.
+ * the parent and the comment pages after the plan issue, two more reads of the plan issue. Returns the read, the
+ * `authority:` line, and what changed in between: its body, owners, parent link, or trusted authority events.
  */
-export const readShownPlan = Effect.fn("plan.readShownPlan")(function* (value: string | undefined) {
+export const readShownChanges = Effect.fn("plan.readShownChanges")(function* (
+  value: string | undefined,
+) {
   const read = yield* readPlanGrant(value, SHOW_CONNECTIONS);
-  const { issue } = read.plan;
-  const changes = yield* changesSinceRead(issue, read.grant.events);
-  if (changes.length)
-    return yield* refuse(
-      `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
-    );
+  const changes = yield* changesSinceRead(read.plan.issue, read.grant.events);
   return {
     ...read,
+    changes,
     authority: authorityLine(read.grant.latest, read.grant.authority, read.grant.state),
   };
+});
+
+/** The message of `show` when the plan changed while it read it. */
+export const changedWhileShown = (number: number, changes: ReadonlyArray<string>): string =>
+  `plan #${number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`;
+
+/** `readShownChanges`, which refuses when anything changed. */
+export const readShownPlan = Effect.fn("plan.readShownPlan")(function* (value: string | undefined) {
+  const read = yield* readShownChanges(value);
+  if (read.changes.length)
+    return yield* refuse(changedWhileShown(read.plan.issue.number, read.changes));
+  return read;
 });

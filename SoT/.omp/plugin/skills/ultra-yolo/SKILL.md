@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-05"
-  content_hash: "72af314d4e4bf18bdc0a756ae62feb0956a61c00309a6733a45b76af161ee79c"
+  content_hash: "ce513e49caa65f057086880756a346a536e82d3813134ea0544b61bc90febbe5"
 ---
 
 # Ultra-yolo
@@ -223,9 +223,10 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    of the contract's Merge without the question with `sha=<reviewed-head>`
    and `--include`. Read the status line, and act as its status table says.
 3. After a 200, run `docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>`
-   before any later step, with the `sha` of the merge response. When it exits
-   1, report the landing deviation in the run summary and the final report,
-   and run no later step.
+   before any later step, with the `sha` of the merge response. Continue only
+   on exit 0 after `land-confirm: the landing holds`; any other result is a
+   landing deviation: report it in the run summary and the final report, and
+   run no later step.
 4. When `land-check` exits 1, act on the action that its last line names, as
    the contract's Gates that differ says. For the fallback, ask the yolo merge
    question after the ordinary landing gates pass again. Its `Merge now`

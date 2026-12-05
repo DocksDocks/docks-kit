@@ -11,6 +11,7 @@ import { Effect, Predicate, Schema } from "effect";
 import { PLAN_LABELS, isPhaseLabel, token } from "./records";
 import { stateDirectory } from "./repository";
 import {
+  LANDING_READ_DEADLINE_MS,
   MAX_OUTPUT_MIB,
   PlanFiles,
   PlanProcess,
@@ -190,6 +191,10 @@ export const ghResult = Effect.fn("plan.ghResult")(function* (
   const result = yield* processes.run("gh", argv, options);
   if (result.error?.code === "ENOENT")
     return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error?.code === "ETIMEDOUT")
+    return yield* new GhError({
+      message: `gh ${ghCommand(argv)} did not finish within ${(options.timeoutMs ?? 0) / 1000} s`,
+    });
   if (result.error?.code === "ENOBUFS")
     return yield* new GhError({
       message: `gh ${ghCommand(argv)} output exceeded ${MAX_OUTPUT_MIB} MiB`,
@@ -261,19 +266,23 @@ export const graphql = Effect.fn("plan.graphql")(function* (
     return yield* graphqlData(fields);
   }
   const [owner, name] = target.nameWithOwner.split("/");
-  return yield* graphqlData([
-    "--hostname",
-    target.host,
-    "-f",
-    `query=${query}`,
-    "-f",
-    `owner=${owner}`,
-    "-f",
-    `name=${name}`,
-    ...Object.entries(variables).flatMap(([key, value]) =>
-      typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
-    ),
-  ]);
+  return yield* graphqlData(
+    [
+      "--hostname",
+      target.host,
+      "-f",
+      `query=${query}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      ...Object.entries(variables).flatMap(([key, value]) =>
+        typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+      ),
+    ],
+    // The target pins the reads of `land-check`, each with the deadline of a landing read.
+    { timeoutMs: LANDING_READ_DEADLINE_MS },
+  );
 });
 
 export function issueConnectionSelection(

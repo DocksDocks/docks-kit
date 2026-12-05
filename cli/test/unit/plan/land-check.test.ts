@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -167,7 +166,7 @@ function summaryBody(
     "",
     "### What changed",
     "- The parser keeps mixed-case records (`src/parser.mjs`)",
-    "- `land-check` checks the seven gates",
+    "- `land-check` checks the gates",
     "",
     "### Reviews",
     "Plan review passed in round 1. Code review passed in round 2.",
@@ -537,7 +536,7 @@ function passingEvidence(): Evidence {
     testMergeSuites: json(suites(0)),
     testMergeStatus: json(commitStatus(TEST_MERGE)),
     headSuites: json(suites(7)),
-    headStatus: json(commitStatus(HEAD)),
+    headStatus: json([commitStatus(HEAD)]),
     checkRuns: json(checkRuns(checkRun())),
     run: json(workflowRun()),
     workflow: json({ id: WORKFLOW_ID, name: "CI", path: WORKFLOW, state: "active" }),
@@ -576,7 +575,7 @@ function recordedReplies(evidence: Evidence, filing: Reply): NonNullable<StubSta
     [rest(`commits/${TEST_MERGE}/check-suites?per_page=1`), evidence.testMergeSuites],
     [rest(`commits/${TEST_MERGE}/status`), evidence.testMergeStatus],
     [rest(`commits/${HEAD}/check-suites?per_page=1`), evidence.headSuites],
-    [rest(`commits/${HEAD}/status`), evidence.headStatus],
+    [restList(`commits/${HEAD}/status?per_page=100`), evidence.headStatus],
     [restList(`commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all`), evidence.checkRuns],
     [rest(`actions/runs/${RUN}`), evidence.run],
     [rest("actions/workflows/parity.yml"), evidence.workflow],
@@ -676,7 +675,8 @@ function blobOf(text: string): string {
 /**
  * One case: the scratch repository, the grant comment, its binding (`<id>:<sha256 of the posted body>`), and its
  * verified record line; the reviewed export, its blob, and the results file of the disposition replay; the comment
- * that the filing read shows as edited, if any; and the evidence and Checklist file that a case changes.
+ * that the filing read shows as edited, if any, and the older timeline nodes that only the filing read shows; and the
+ * evidence and Checklist file that a case changes.
  */
 type Landing = {
   readonly context: PlanCliContext;
@@ -690,18 +690,24 @@ type Landing = {
   readonly record: string;
   readonly checklistFile: string;
   edited: string | undefined;
+  history: Array<unknown>;
   evidence: Evidence;
   checklist: string;
 };
 
-function git(
-  context: PlanCliContext,
-  args: ReadonlyArray<string>,
-  env: NodeJS.ProcessEnv = process.env,
-): void {
-  const result = spawnSync("git", args, { cwd: context.scratch, encoding: "utf8", env });
-  expect(result.status, result.stderr).toBe(0);
-}
+// A trusted comment of the plan's history before the fixture's thread, which only the filing read shows.
+const historyComment = (id: number, body: string): unknown => ({
+  __typename: "IssueComment",
+  fullDatabaseId: String(id),
+  author: { login: ACTOR },
+  createdAt: "2026-01-01T00:00:00Z",
+  lastEditedAt: null,
+  body,
+});
+
+const PLAN_ROUND_3 =
+  "### Plan review round 3\n\nPlan-review: pass\n\n- [LOW] goal_fit - The Goal names no owner.";
+const FILING_RESPONSE = "#### Manager response to round 3\n\nPlan pass: item 3, round 3";
 
 // Plan #1 whose Goal is `goal`, gated by default, with a grant and the verified record of that grant in Verification
 // Results, on branch 369-land at the root commit HEAD of a checkout whose origin is the fixture repository. The passing
@@ -713,16 +719,10 @@ function git(
 function landing(goal: string = GOAL, before = "\n\n"): Landing {
   const gated = goal === GOAL;
   const context = planCliContext();
-  git(context, ["checkout", "--quiet", "--orphan", BRANCH]);
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-  const identity = ["-c", "user.name=Plan CLI test", "-c", "user.email=plan-cli@example.invalid"];
-  const time = { GIT_AUTHOR_DATE: `@${COMMIT_TIME}`, GIT_COMMITTER_DATE: `@${COMMIT_TIME}` };
-  git(context, [...identity, "commit", "--quiet", "--allow-empty", "-m", "land"], {
-    ...env,
-    ...time,
-  });
+  context.git("checkout", "--quiet", "--orphan", BRANCH);
+  context.gitAt(`@${COMMIT_TIME}`, "commit", "--quiet", "--allow-empty", "-m", "land");
   expect(context.git("rev-parse", "HEAD"), "the fixed root commit").toBe(HEAD);
-  git(context, ["remote", "add", "origin", `https://${HOST}/${NWO}.git`]);
+  context.git("remote", "add", "origin", `https://${HOST}/${NWO}.git`);
   const plan = context.createPlan("Land the helpers", planBody(goal, "Not run."));
   expect(plan).toBe(PLAN);
   const grant = postUltra(context, plan, "none");
@@ -779,6 +779,7 @@ function landing(goal: string = GOAL, before = "\n\n"): Landing {
     // Inside `.git`, so the checkout stays clean for the disposition replay.
     checklistFile: join(context.scratch, ".git", "checklist.md"),
     edited: undefined,
+    history: [],
     evidence,
     checklist: `${CHECKLIST_ITEMS.join("\n")}\n`,
   };
@@ -801,7 +802,10 @@ function filingReply(land: Landing): Reply {
         issue: {
           url: `https://${HOST}/${NWO}/issues/${PLAN}`,
           assignedActors: { totalCount: 1, nodes: [{ login: ACTOR }] },
-          timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
+          timelineItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [...land.history, ...nodes],
+          },
         },
       },
     },
@@ -1023,22 +1027,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       "a push URL of another repository",
       BLOCK,
       (land) => {
-        git(land.context, [
+        land.context.git(
           "remote",
           "set-url",
           "--add",
           "--push",
           "origin",
           `https://${HOST}/${NWO}.git`,
-        ]);
-        git(land.context, [
+        );
+        land.context.git(
           "remote",
           "set-url",
           "--add",
           "--push",
           "origin",
           `https://${HOST}/${OWNER}/other.git`,
-        ]);
+        );
         return "the push URLs of origin do not name one repository";
       },
     ],
@@ -1122,7 +1126,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   );
 
   stopCase("blocks the plan on a remote group named origin", 1, BLOCK, (land) => {
-    git(land.context, ["config", "remotes.origin", "origin"]);
+    land.context.git("config", "remotes.origin", "origin");
     return "origin is also a remote group";
   });
 
@@ -1182,9 +1186,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   });
 
   stopCase("asks for a required commit status", 2, ASK, (land) => {
-    land.evidence.headStatus = json(
+    land.evidence.headStatus = json([
       commitStatus(HEAD, [{ context: CHECK, state: "success", target_url: null }]),
-    );
+    ]);
     return `the head has a commit status ${CHECK}`;
   });
 
@@ -1282,8 +1286,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     (body) =>
       replaceLine(
         body,
-        "- `land-check` checks the seven gates",
-        "- `land-check` checks the seven gates",
+        "- `land-check` checks the gates",
+        "- `land-check` checks the gates",
         "```text",
         "land-check 1",
         "```",
@@ -1580,4 +1584,111 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // GitHub pages the combined status at most 100 statuses at a time; `total_count` counts them all.
+  stopCase("asks for a Full CI status on page 2", 2, ASK, (land) => {
+    const others = Array.from({ length: 100 }, (_, index) => ({
+      context: `lint ${index}`,
+      state: "success",
+    }));
+    const mine = { context: CHECK, state: "success", target_url: null };
+    land.evidence.headStatus = json([
+      { ...(commitStatus(HEAD, others) as object), total_count: 101 },
+      { ...(commitStatus(HEAD, [mine]) as object), total_count: 101 },
+    ]);
+    return `the head has a commit status ${CHECK}`;
+  });
+
+  // GitHub compares the contexts of commit statuses without case.
+  stopCase("asks for a full ci status", 2, ASK, (land) => {
+    land.evidence.headStatus = json([
+      commitStatus(HEAD, [{ context: CHECK.toLowerCase(), state: "success", target_url: null }]),
+    ]);
+    return `the head has a commit status ${CHECK.toLowerCase()}`;
+  });
+
+  it(
+    "passes a lowercase job link",
+    () => {
+      const land = landing();
+      land.evidence.checkRuns = json(
+        checkRuns({
+          ...(checkRun() as object),
+          details_url: `https://${HOST}/${NWO.toLowerCase()}/actions/runs/${RUN}/job/${CHECK_JOB}`,
+        }),
+      );
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(gateLines(land)[1][1]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A plan round 3 that passed with a finding; the response to round 3 follows a code round 3 instead.
+  stopCase("stops at gate 6 on a cross-phase response", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(9102, "### Code review round 3\n\nCode-review: pass\n\nNone."),
+      historyComment(9103, "#### Manager response to round 3\n\nAccepted."),
+    ];
+    return "plan review round 3 passes with findings and has no manager response";
+  });
+
+  stopCase("stops at gate 6 on a fenced response", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(
+        9102,
+        "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n```text\n#### Manager response to round 3\n```",
+      ),
+    ];
+    return "plan review round 3 passes with findings and has no manager response";
+  });
+
+  stopCase("stops at gate 6 on a fenced URL", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(
+        9101,
+        `${FILING_RESPONSE}\n\n\`\`\`text\nFollow-up issue: https://${HOST}/${NWO}/issues/9\n\`\`\``,
+      ),
+    ];
+    return "the filing response 9101 has no receipt and no Follow-up issue line";
+  });
+
+  stopCase("stops at gate 6 on two receipts", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`),
+      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
+      historyComment(9103, `Follow-up issue: https://${HOST}/${NWO}/issues/10\nFor: 9101`),
+    ];
+    return "the filing response 9101 has receipts for 2 follow-up issues";
+  });
+
+  // `plan follow-up` accepts a pending header whose lines end at a bare CR.
+  stopCase("stops at gate 6 on a bare-CR pending response", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`.replaceAll("\n", "\r")),
+    ];
+    return "the pending response 9101 has no receipt";
+  });
+
+  stopCase("stops at gate 6 on a null node", 6, NEITHER, (land) => {
+    land.history = [null];
+    return "the filing read holds a missing or null timeline entry";
+  });
+
+  // The first read of gate 8 sees the body that gate 6 checked; its next read, a recheck of `show`, sees a new body
+  // that keeps the grant.
+  stopCase("stops at gate 8 on a body change in rechecks", 8, NEITHER, (land) => {
+    const body = land.context.issue(PLAN).body;
+    land.context.updateState((state) => {
+      state.bodyAfterCall = {
+        contains: "latestClosure:timelineItems",
+        next: "parent{number",
+        issue: PLAN,
+        body: body.replace("## Open questions\n\nNone.\n", "## Open questions\n\nOne more.\n"),
+      };
+    });
+    return "the plan body changed after gate 6";
+  });
 });

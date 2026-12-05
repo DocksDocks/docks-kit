@@ -920,15 +920,16 @@ Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
 `docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
 and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
 The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
-checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
-checks `docks-kit --version` before its first write and stops when it is older.
-The dispositions command needs docks-kit 0.33.17 or later. The `land-check`
-and `land-confirm` commands need docks-kit 0.33.18 or later. It also needs Git
-2.45 or later, the first Git that can turn off lazy fetches. A run on a gated
-plan (Disposition gate) checks both minimums before its first write: it runs
-`docks-kit --version` and `git --version`, and when either is older, it stops
-and names the tool to upgrade, docks-kit (`docks-kit update`) or Git. An
-ungated run keeps the 0.33.16 minimum and needs no Git check. A plan already
+checks need docks-kit 0.33.16 or later. The dispositions command needs docks-kit
+0.33.17 or later and Git 2.45 or later, the first Git that can turn off lazy
+fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
+later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
+By run type: a plan-manager or yolo run on an ungated plan needs docks-kit
+0.33.16 and no Git check; one on a gated plan (Disposition gate) needs 0.33.17
+and Git 2.45; an ultra-yolo run needs 0.33.18, and on a gated plan also Git 2.45.
+A run checks its minimums before its first write: it runs `docks-kit --version`
+and, for a gated plan, `git --version`, and when either is older, it stops and
+names the tool to upgrade, docks-kit (`docks-kit update`) or Git. A plan already
 known to be gated checks both before Draft creates or writes it. When Research
 first finds that a plan is gated, the run checks both before the write that
 publishes the gated Goal. A yolo or ultra-yolo startup or adoption runs this

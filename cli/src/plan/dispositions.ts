@@ -55,6 +55,7 @@ import {
   unsafeMarkup,
   type Decision,
   type DecidingRecord,
+  type ReceiptCandidate,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
 import { escapeControls, refusal, refused, runGit } from "./gateGit";
@@ -538,13 +539,47 @@ function checkResponse(
       );
     return;
   }
-  // Each `Follow-up issue:` candidate, found by its field name alone and its position, must hold one space and an issue
-  // URL; a malformed one refuses, so that it is never dropped before the count.
-  const issueUrl = (candidate: string, where: string): string => {
-    if (followUpUrl(candidate) === undefined)
-      refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
-    return candidate;
-  };
+  const url = filingEvidence(
+    response,
+    receipts,
+    decision === "Plan pass" ? "plan" : "code",
+    String(round),
+    `the pass response to ${phase} round ${round}`,
+  );
+  if (url === undefined)
+    refused(
+      `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
+    );
+  const named = record.lines.find((entry) => FOLLOW_UP_FIELD.test(entry));
+  if (named !== undefined) issueUrl(named, `the record of ${phase} round ${round}`);
+  if (named !== url)
+    refused(
+      `the record of ${phase} round ${round} names ${named ?? "no Follow-up issue line"}, not ${url}`,
+    );
+}
+
+// Each `Follow-up issue:` candidate, found by its field name alone and its position, must hold one space and an issue
+// URL; a malformed one refuses, so that it is never dropped before the count.
+const issueUrl = (candidate: string, where: string): string => {
+  if (followUpUrl(candidate) === undefined)
+    refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
+  return candidate;
+};
+
+/**
+ * The one follow-up issue URL of the filing pass response `response` (`label` in reasons) of `phase` round `round`,
+ * or undefined when it names none: its receipt candidates `receipts` and its inline evidence, the URL line of an
+ * earlier docks-kit response outside every fence. The disposition replay and the filing check of `land-check` share it.
+ */
+export function filingEvidence(
+  response: IssueComment,
+  receipts: ReadonlyArray<ReceiptCandidate>,
+  phase: "plan" | "code",
+  round: string,
+  label: string,
+): string | undefined {
+  const receiptLabel = (receipt: ReceiptCandidate): string =>
+    `the receipt ${receipt.comment.fullDatabaseId} after ${label}`;
   // Each receipt candidate, found by the start of its raw body alone, must be exactly the `Follow-up issue:` line and
   // the line `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses, never dropped.
   const bound = receiptBinding(response.fullDatabaseId);
@@ -558,43 +593,19 @@ function checkResponse(
   // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
   // earlier docks-kit response is the only other route.
   if (receipts.length > 0) {
-    const mismatch = pendingResponseMismatch(
-      response.body,
-      decision === "Plan pass" ? "plan" : "code",
-      String(round),
-    );
+    const mismatch = pendingResponseMismatch(response.body, phase, round);
     if (mismatch?.kind === "header")
-      refused(
-        `the pass response to ${phase} round ${round} does not start with the pending header (line ${mismatch.line})`,
-      );
+      refused(`${label} does not start with the pending header (line ${mismatch.line})`);
     if (mismatch?.kind === "extra")
-      refused(
-        `the pass response to ${phase} round ${round} holds another pass or pending line (line ${mismatch.line})`,
-      );
+      refused(`${label} holds another pass or pending line (line ${mismatch.line})`);
   }
   const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
   const inline = inlineFollowUps(response);
-  for (const candidate of inline)
-    urls.add(issueUrl(candidate, `the pass response to ${phase} round ${round}`));
-  if (inline.length > 1)
-    refused(
-      `the pass response to ${phase} round ${round} holds ${inline.length} Follow-up issue lines`,
-    );
-  if (urls.size === 0)
-    refused(
-      `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
-    );
-  if (urls.size > 1)
-    refused(
-      `the pass response to ${phase} round ${round} has receipts for ${urls.size} follow-up issues`,
-    );
+  for (const candidate of inline) urls.add(issueUrl(candidate, label));
+  if (inline.length > 1) refused(`${label} holds ${inline.length} Follow-up issue lines`);
+  if (urls.size > 1) refused(`${label} has receipts for ${urls.size} follow-up issues`);
   const [url] = urls;
-  const named = record.lines.find((entry) => FOLLOW_UP_FIELD.test(entry));
-  if (named !== undefined) issueUrl(named, `the record of ${phase} round ${round}`);
-  if (named !== url)
-    refused(
-      `the record of ${phase} round ${round} names ${named ?? "no Follow-up issue line"}, not ${url}`,
-    );
+  return url;
 }
 
 /** The line that binds a receipt to the pass response `id` (contract, Follow-up issues). */
@@ -632,6 +643,11 @@ export function checkPlanReceipt(
     refused(`plan review round ${round} holds ${receipts.length} Reviewed export lines`);
   if (receiptIndex(body, round) !== receipts[0].index)
     refused(`plan review round ${round} holds its Reviewed export line at another position`);
+  // The publisher puts a blank line before the receipt; an evidence line can also directly follow a heading.
+  if (!isBlank(body.split(/\r\n|\r|\n/)[receipts[0].index - 1] ?? "x"))
+    refused(
+      `plan review round ${round} holds its Reviewed export line without a blank line before it`,
+    );
   const receipt = RECEIPT_FIELD.exec(receipts[0].line);
   if (receipt === null)
     return refused(
@@ -908,7 +924,7 @@ function readResults(
  * the host supports it, so a named pipe without a writer refuses as no regular file and does not wait. A size above
  * the limit refuses before any read, and the read stops one byte after the limit, whatever size the file reported.
  */
-function readFile(file: string, bytes: string, limit: number): Buffer {
+export function readBoundedFile(file: string, bytes: string, limit: number): Buffer {
   let fd: number | undefined;
   try {
     const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
@@ -970,7 +986,7 @@ const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () 
  * in the object format whose ID length `blob` has, checked before any parsing and read as written.
  */
 export function reviewedExport(file: string, bytes: string, blob: string): ParsedPlan {
-  const exportBytes = readFile(file, bytes, EXPORT_LIMIT);
+  const exportBytes = readBoundedFile(file, bytes, EXPORT_LIMIT);
   // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it.
   const exportBlob = createHash(blob.length === 40 ? "sha1" : "sha256")
     .update(`blob ${exportBytes.length}\0`)
@@ -1079,7 +1095,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   const { resultsFile } = gate;
   const resultsBytes = paths.resultsFile;
   const resultsText = (yield* attempt(() =>
-    readFile(resultsFile, resultsBytes, RESULTS_LIMIT),
+    readBoundedFile(resultsFile, resultsBytes, RESULTS_LIMIT),
   )).toString("utf8");
   const statuses = yield* attempt(() => readResults(resultsText, header, rows));
   const statusOf = new Map(statuses.map(({ id, status }) => [id, status]));

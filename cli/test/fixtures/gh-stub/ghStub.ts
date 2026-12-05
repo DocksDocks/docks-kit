@@ -60,12 +60,27 @@ if (state.recordTokens)
   ]);
 const args = process.argv.slice(2);
 const swap = state.bodyAfterCall;
-if (swap?.args.length === args.length && swap.args.every((argument, index) => argument === args[index])) {
-  const issue = state.issues.find((entry) => entry.number === swap.issue);
-  if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
-  issue.body = swap.body;
-  touch(issue);
-  delete state.bodyAfterCall;
+if (swap !== undefined) {
+  const holds = (text: string | undefined) =>
+    text !== undefined && args.some((argument) => argument.includes(text));
+  const matches =
+    (swap.args !== undefined &&
+      swap.args.length === args.length &&
+      swap.args.every((argument, index) => argument === args[index])) ||
+    holds(swap.contains);
+  let due = false;
+  if (swap.armed === true) due = holds(swap.next);
+  else if (matches) {
+    if (swap.next === undefined) due = true;
+    else swap.armed = true;
+  }
+  if (due) {
+    const issue = state.issues.find((entry) => entry.number === swap.issue);
+    if (issue === undefined) throw new Error(`bodyAfterCall names no issue ${swap.issue}`);
+    issue.body = swap.body;
+    touch(issue);
+    delete state.bodyAfterCall;
+  }
 }
 
 function save(): void {
