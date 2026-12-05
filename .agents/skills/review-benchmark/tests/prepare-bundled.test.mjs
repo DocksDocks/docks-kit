@@ -16,7 +16,6 @@ import {
   filePatch,
   frontmatter,
   gitIn,
-  isolateGit,
   MODEL,
   neutralScratch,
   projectConfig,
@@ -238,7 +237,6 @@ const SEEDED = HANDLER.replace("  return ['git', 'switch', name];", '  return `g
 const QUOTED = 'docs/naïve.md';
 const NEWLINE = 'docs/two\nlines.md';
 function bundledRepo() {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
@@ -441,7 +439,6 @@ test('case refuses a bundled arm without the configurations of agents --bundled,
 });
 
 test('case refuses a bundled case whose seed edits a file that the snapshot and the diffs leave out', () => {
-  isolateGit();
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);

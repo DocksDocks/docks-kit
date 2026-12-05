@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "f4c89975c9b31d9d3f5792e94298b28ea000bb71b443ec23ff74ce776bb7f68c"
+  updated: "2026-12-05"
+  content_hash: "40228edd02a18852d69d64dc4b8a7bf0c782a35591a6ef587444e8844eaaed06"
 ---
 
 # Plan Manager
@@ -47,7 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.26.0 or later; `docks-kit update` installs it. Never copy a helper into the
+0.33.16 or later, which reads the plan-review verdict and the records that the
+contract's Follow-up issues check: before the first write of a run, run
+`docks-kit --version`, and when it is older, stop and tell the user to run
+`docks-kit update`. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -110,15 +113,22 @@ questions and `ask`, unless a grant answers it (the contract's Delegated
 decisions; its Grant check reads the `grant:` line of `show <n>`).
 Never implement a repaired plan that has not passed review.
 
-A plan-only run stops after the pass, at planned. Report the issue and verdict.
-Do not create a branch or implement without a new instruction.
+After each plan pass, apply the contract's Plan pass: it checks the rating of
+each open finding and completes the pass only when all stay `LOW`.
 
-Done when: `show <n>` reports `plan=pass`. For a gated plan (the contract's
-Disposition gate), plan review is done, also on a resume, only once the round
-comment holds its `Reviewed export:` receipt, the pass response holds its
-`Plan pass:` line, and the record comment follows that response. On a resume
-with `plan=pass`, post a missing pass response line or record comment of that
-round; a round comment without its receipt needs a new plan-review round.
+A plan-only run stops after the pass, at planned. Report the issue and verdict.
+When the pass completed with open findings, the final report also holds the
+`Open findings` entry of `references/run-summary.md`: each finding with its
+rating and the follow-up issue URL. Do not create a branch or pull request, or
+implement, without a new instruction.
+
+Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
+plan review done for verified and current review evidence. On a resume, the
+filing check of the contract's Follow-up issues runs before any write; when it
+stops, the run stops. For a gated plan (the contract's Disposition gate), plan
+review is done, also on a resume, only once the record comment of that round
+follows its pass response; when plan review is otherwise done, post the
+missing record comment of that round.
 
 ### 5. Implement
 
@@ -163,21 +173,60 @@ the delta rule compares the delta diff with it:
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
-base=$(git merge-base "origin/<default>" HEAD)
+tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
+base=$(git merge-base "$tip" "$head")
+review_patch() { git --attr-source="$head" -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
 review_diff="$scratch/code-review-<n>-round-<k>.diff"
-git diff --binary "$base" > "$review_diff"
-git ls-files --others --exclude-standard -z |
-  while IFS= read -r -d '' file; do git diff --no-index --binary -- /dev/null "$file"; done >> "$review_diff"
+status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
+  untracked=$(git ls-files --others --exclude-standard) && [ -z "$untracked" ] &&
+  review_patch "$base" "$head" > "$review_diff" ||
+  { echo "review inputs: a read or the patch failed, or the tree holds an uncommitted or untracked file" >&2; false; }
 ```
 
-`git diff --no-index` exits 1 when the files differ, so that exit status is
-expected here. Build the base-instructions folder for every round too. It holds
+A code round reviews only committed bytes, as the contract's Code-review rounds
+says: every input of the round comes from the recorded commits `$base`,
+`$head`, and the previous reviewed head, never from the working tree. The
+status read and the untracked listing are only stop checks: each must exit 0
+and print nothing, and their output feeds no input. The patch must exit 0 too.
+When the block fails, stop: dispatch nothing and post no round comment. Every patch
+of the round comes from `review_patch`, so each build has the same `a/` and
+`b/` prefixes, reads the `.gitattributes` files of `$head`, not of the
+checkout (`--attr-source` needs Git 2.41 or later), and runs no external diff
+driver or text conversion, whatever the Git configuration says.
+Write `$tip` as the base tip and `$head` as the reviewed head of
+the round's `Reviewed head:` line; `$base` comes from those two commits only,
+and the patches and the base-instructions folder use it.
+Right before the post, run both stop checks again, build the full, focus, and
+delta patches again with the same commands, and build the base-instructions
+folder again in a new folder; each command must exit 0 and each check must
+print nothing, or the round stops. Compare each patch with the file that the
+reviewers got by `cmp`, and the new folder with the dispatched one by
+`diff -r`; any difference stops the round: post no round comment. They
+also hold only when `git rev-parse HEAD` still prints `$head` and
+`git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
+from the default branch, commit, and build them again. Right before the
+dispatch, after the default branch name passes the name rule of the
+contract's Branch check (only `[A-Za-z0-9._/-]`; otherwise stop), read
+`gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`,
+with the host of the plan target; when it differs from `$tip`, fetch and build
+the inputs again.
+
+Build the base-instructions folder for every round too. It holds
 the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
 root and in each parent folder of a changed path. The changed paths are the
 paths of the full diff and, in a later round, also the paths of the delta diff.
 A file that the branch added and a repair then deleted is in the delta diff
-only. Set `prev` to the previous round's reviewed head, or leave it empty in
-round 1. The `docks-kit plan base-blob` command reads each file. A symlink,
+only. Set `prev` to the head of the record of the previous round's trusted
+round comment, read by the one rule of the contract's Code-review rounds:
+count the standalone `Reviewed head:` candidates outside Markdown containers
+(no fence, no `>` line, no lazy continuation of a quote) in the whole comment
+first; exactly one candidate is a record, and only when it is the footer at
+the end of the review text, with the manager response heading as the boundary
+when the comment has one. Leave it empty in round 1, and also when no trusted
+round comment establishes the previous reviewed head, as when that comment has
+no candidate or two; then the round builds no delta diff, runs as a `full` or
+`panel` round, and keeps its round number. The
+`docks-kit plan base-blob` command reads each file. A symlink,
 also a folder link on the path, gives the text of its target in the merge-base
 tree, under the path of the link. A path is absent when it is missing or names a
 folder, or when a link on it has a target outside the tree or more than 40
@@ -193,9 +242,8 @@ the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 prev="<previous-reviewed-head or empty>"
 inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") && (
   set -o pipefail
-  { git diff --name-only --no-renames -z "$base" &&
-      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev"; } &&
-      git ls-files --others --exclude-standard -z; } |
+  { git diff --name-only --no-renames -z "$base" "$head" &&
+      { [ -z "$prev" ] || git diff --name-only --no-renames -z "$prev" "$head"; }; } |
   while IFS= read -r -d '' path; do
     dir=$path
     while [ "$dir" != . ]; do
@@ -224,19 +272,22 @@ only from it. A `panel` round also needs one focus diff per lens. A `delta`
 round gives its reviewer the delta diff instead of the full diff:
 
 ```bash
-git diff --binary "$base" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff"
-git diff --binary <previous-reviewed-head> HEAD > "$scratch/code-review-<n>-round-<k>-delta.diff"
+review_patch "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff" ||
+  { echo "review inputs: the <lens> patch failed" >&2; false; }
+review_patch <previous-reviewed-head> "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff" ||
+  { echo "review inputs: the delta patch failed" >&2; false; }
 ```
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Post one comment per round: the blocks of the
-round, then the manager response to the previous round, as the contract's
-review loop says. Write the reviewer's repair record and rejection files from
-that response. Record the models of each round in the `Models` list of its
-manager response, from the runtime records that the contract names. While any
-round runs, do the practices Work during a round. Follow the practices
-Delegated work for each dispatch of a round and of its repairs.
+round, the `Reviewed head:` line of the contract's Code-review rounds, then the
+manager response to the previous round, as the contract's review loop says.
+Write the reviewer's repair record and rejection files from that response.
+Record the models of each round in the `Models` list of its manager response,
+from the runtime records that the contract names. While any round runs, do the
+practices Work during a round. Follow the practices Delegated work for each
+dispatch of a round and of its repairs.
 
 After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response
@@ -266,9 +317,15 @@ Work preservation before you record the blocker, so repairs are not stranded.
 Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
-Done when: `show <n>` reports `code=pass`, and the trusted pass response of
-that round holds the `Landing:` line of the contract's Code pass for the
-current reviewed head.
+Done when: the contract's Code pass finds code review done for the current
+reviewed head. On a resume, the filing check of the contract's Follow-up
+issues runs before any write; when it stops, the run stops. Code pass reads
+the `Reviewed head:` line of the trusted round comment: a passing round with
+the current head and the current base tip, the default-branch tip of a new
+fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
+that names another head or another base tip, needs a fresh round on the
+current head, also when an update from the default branch left the head
+unchanged.
 
 ## Landing and reporting
 
@@ -286,7 +343,9 @@ lists. A v5 plan has no partial merge; each part lands as a child
 plan. Only a v4 plan whose work started runs `reopen <n> --pr <pr>` after a
 partial merge, as the contract states. After the landing merge, run each step that
 runs after the merge. Once every step is terminal, run `archive <n> --pr <pr>`
-with the landing pull request. For a child, then set its parent row done; when
+with the landing pull request. For a child, run the filing check of the
+contract's Follow-up issues on its parent before the first write on the parent,
+and stop when it stops; then set its parent row done; when
 `show <parent>` lists no open child, run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
 Teardown's exit without a merge. Report Kept resources in both cases.

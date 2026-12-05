@@ -44,7 +44,18 @@ Check all before dispatching:
 - The main working tree is clean (`git status --porcelain` prints nothing).
   omp captures the run against the main tree as it is at dispatch, so a clean
   tree makes the dispatch commit the exact base of the patch.
-- The canonical plan is ongoing and its latest trusted plan review passed.
+- The canonical plan is ongoing, and its plan review is done as the Plan pass
+  section of the plan contract says, for a fresh export of the plan made right
+  before the dispatch. Otherwise follow Plan pass: resume that round or run a
+  fresh plan-review round, as it says, and dispatch only after plan review is
+  done. Record `<digest>`, the Git blob ID of that export file: the output of
+  `git --no-replace-objects hash-object --no-filters <file>`, where `<file>`
+  is the path that `docks-kit plan export <n>` prints. The command hashes the
+  raw bytes of the file and reads no stored object, so no replacement, filter,
+  external diff, or text conversion takes part. Git runs on every supported
+  host, and the blob ID is the only identity of the bytes, so no SHA-256 tool
+  is needed.
+  Repeat this precondition before each fresh executor attempt (REVISE).
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
   of the Steps `Files` cells.
@@ -63,12 +74,16 @@ executor (for example, a cheaper one), they set that key before the dispatch.
 The subagent gets no conversation history and no `AGENTS.md`, so the item must
 contain:
 
-1. The canonical plan issue reference (`<owner>/<repo>#<n>`), the union of its Steps
-   `Files` cells, and the Steps `Id` values the executor must complete. The
-   executor first runs `docks-kit plan show <n>` and checks that the issue URL
-   at the end of its first output line names `<owner>/<repo>`, and stops
-   otherwise. Then it reads the record with `docks-kit plan show <n> --body`;
-   do not inline a second copy.
+1. The canonical plan issue reference (`<owner>/<repo>#<n>`), `<digest>`, the
+   union of its Steps `Files` cells, and the Steps `Id` values the executor
+   must complete. The executor first runs `docks-kit plan show <n>` and checks
+   that the issue URL at the end of its first output line names
+   `<owner>/<repo>`, and stops otherwise. Then it runs
+   `docks-kit plan export <n>` and
+   `git --no-replace-objects hash-object --no-filters` on the file whose path
+   the export prints, checks that the blob ID equals `<digest>`, and
+   stops otherwise, because a changed body did not pass review. It reads the
+   plan only from that file; do not inline a second copy.
 2. An executor preamble: *before the first edit, read the root `AGENTS.md` and
    every `AGENTS.md` in a directory on the path to each file in the Steps
    `Files` union; follow the plan step by step; run every verification command
@@ -117,7 +132,7 @@ A *documented* deviation is judged on merit, not reflex-blocked; an
 | Verdict | When | Action |
 |---|---|---|
 | **APPROVE** | plan identity matches, criteria pass, scope is clean, and quality holds | Return the reviewed patch and executor result to main-context `plan-manager`. It applies the reviewed patch, reruns verification, records `## Verification Results`, runs its bounded code-review loop (phase 6) until a pass, and follows the manager's full Landing flow. It archives only after an approved merge lands the closing pull request. |
-| **REVISE** | fixable gaps | Dispatch a fresh isolated `task` item with the original item content plus specific, actionable feedback and the previous report; do not rely on resuming an isolated run. The fresh run starts again from the unchanged main tree, so its result has its own `<patch>` (or branch and `branchBaseSha`); review it in full. Allow at most two revision rounds, then return a failure result to `plan-manager`. |
+| **REVISE** | fixable gaps | Repeat the plan-review precondition and the other Preconditions, and build a fresh isolated `task` item from that verified export as Dispatch says: the new `<digest>`, and the Steps `Id` values and `Files` union read from the same export, so the assignment and its scope match the reviewed plan. Add specific, actionable feedback; the previous report is feedback only, never a source of IDs, files, or scope. Do not rely on resuming an isolated run. The fresh run starts again from the unchanged main tree, so its result has its own `<patch>` (or branch and `branchBaseSha`); review it in full. Allow at most two revision rounds, then return a failure result to `plan-manager`. |
 | **BLOCK** | STOP hit, scope violated unrecoverably, or revisions exhausted | Return the evidence to `plan-manager`; it sets the plan `blocked` with a reason and does not re-run the plan review. |
 
 Verification in the review checkout is evidence for review, not final

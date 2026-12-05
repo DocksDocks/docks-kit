@@ -47,17 +47,17 @@ import { PlanProcess } from "./services";
 import { attempt, fail, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
 
 const USAGE =
-  "dispositions requires an issue, --export, --head, --export-sha256, --round, and --list or --results";
+  "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
 const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--export",
   "--head",
-  "--export-sha256",
+  "--export-blob",
   "--round",
   "--results",
 ]);
 const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
   "--head": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
-  "--export-sha256": /^[0-9a-f]{64}$/,
+  "--export-blob": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
   "--round": /^[1-9][0-9]{0,5}$/,
 };
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
@@ -95,12 +95,12 @@ const DISPOSITION = new RegExp(
 const SUBSECTION_END = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
-// wrapper checks that the reviewed head, the export digest, and the code round are set. The call reads the export in
+// wrapper checks that the reviewed head, the blob ID of the export, and the code round are set. The call reads the export in
 // the review folder of the checkout and, with `--results`, the results file there, which the manager writes after
 // running the rows that `--list` printed. `launcher` is the installed `docks-kit`, the standard form, or
 // `CHECKOUT_LAUNCHER`, which only the checkout of docks-kit itself holds.
 const gateCommand = (number: number, launcher: string): string =>
-  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+  `(: "\${R:?reviewed head}" "\${S:?export blob}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-blob "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
 const CHECKOUT_LAUNCHER = "./docks-kit";
 const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
@@ -159,7 +159,8 @@ interface GateArguments {
   readonly issue: string;
   readonly exportFile: string;
   readonly head: string;
-  readonly digest: string;
+  /** The Git blob ID of the reviewed export, the `<oid>` of its `Reviewed export:` line. */
+  readonly blob: string;
   readonly round: number;
   /** The results file, or undefined for `--list`. */
   readonly resultsFile: string | undefined;
@@ -179,7 +180,7 @@ function parseArguments(args: ReadonlyArray<string>): GateArguments {
   }
   const exportFile = values.get("--export");
   const head = values.get("--head");
-  const digest = values.get("--export-sha256");
+  const blob = values.get("--export-blob");
   const round = values.get("--round");
   const resultsFile = values.get("--results");
   if (
@@ -187,14 +188,14 @@ function parseArguments(args: ReadonlyArray<string>): GateArguments {
     issue.startsWith("--") ||
     exportFile === undefined ||
     head === undefined ||
-    digest === undefined ||
+    blob === undefined ||
     round === undefined ||
     list === (resultsFile !== undefined)
   )
     return fail(USAGE);
   for (const [flag, format] of Object.entries(FLAG_FORMATS))
     if (!format.test(values.get(flag) ?? "")) fail(`dispositions: ${flag} is malformed`);
-  return { issue, exportFile, head, digest, round: Number(round), resultsFile };
+  return { issue, exportFile, head, blob, round: Number(round), resultsFile };
 }
 
 /** The text of a code span, without the one space at each end that GFM strips when both are there. */
@@ -309,8 +310,8 @@ function checkResponse(
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
 }
 
-/** The plan record (contract, Disposition gate): the passing plan review of round k reviewed export `digest`. */
-function checkPlanRecord(issue: PlanIssue, digest: string): void {
+/** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
+function checkPlanRecord(issue: PlanIssue, blob: string): void {
   const deciding = decidingRecord(issue, "plan", "Plan pass");
   if (deciding?.verdict !== "pass")
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
@@ -328,10 +329,10 @@ function checkPlanRecord(issue: PlanIssue, digest: string): void {
     return refused(
       `plan review round ${round} holds a malformed Reviewed export line: ${receipts[0].line}`,
     );
-  const [, reviewed, sha] = receipt;
-  if (Number(reviewed) !== round || sha !== digest)
+  const [, reviewed, oid] = receipt;
+  if (Number(reviewed) !== round || oid !== blob)
     refused(
-      `plan review round ${round} reviewed round ${reviewed} sha256 ${sha}, not round ${round} sha256 ${digest}`,
+      `plan review round ${round} reviewed round ${reviewed} blob ${oid}, not round ${round} blob ${blob}`,
     );
   const record = singleRecord(
     deciding,
@@ -343,12 +344,12 @@ function checkPlanRecord(issue: PlanIssue, digest: string): void {
   checkResponse(deciding, record.comment, round, "Plan pass", pass[0], "plan review");
 }
 
-/** The code record: the passing code review of round `round` landed `head` on the reviewed plan `digest`. */
+/** The code record: the passing code review of round `round` landed `head` on the reviewed plan `blob`. */
 function checkCodeRecord(
   issue: PlanIssue,
   round: number,
   head: string,
-  digest: string,
+  blob: string,
 ): ReadonlyArray<string> {
   const deciding = decidingRecord(issue, "code", "Landing");
   if (deciding?.verdict !== "pass")
@@ -365,8 +366,8 @@ function checkCodeRecord(
   if (!LANDING_CODE_ITEMS.has(Number(landing[1])))
     refused(`the Landing line reads item ${landing[1]}, which does not land`);
   if (landing[2] !== head) refused(`the Landing line names ${landing[2]}, not ${head}`);
-  if (reviewedPlan[1] !== digest)
-    refused(`code round ${round} evaluated reviewed plan ${reviewedPlan[1]}, not ${digest}`);
+  if (reviewedPlan[1] !== blob)
+    refused(`code round ${round} evaluated reviewed plan ${reviewedPlan[1]}, not ${blob}`);
   checkResponse(deciding, record.comment, round, "Landing", landing[0], "code review");
   return record.lines;
 }
@@ -626,10 +627,15 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   const paths = yield* attempt(() => parseArguments(recovered.value));
   // a. The reviewed export.
   const exportBytes = yield* attempt(() => readFile(gate.exportFile, paths.exportFile));
-  const exportDigest = createHash("sha256").update(exportBytes).digest("hex");
-  if (exportDigest !== gate.digest)
-    return yield* refusal(`${gate.exportFile} has sha256 ${exportDigest}, not ${gate.digest}`);
-  // The export as written: its commands and reviewed work are the bytes that the digest covers.
+  // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it: the object format of the repository
+  // is the one whose ID length `--export-blob` has.
+  const exportBlob = createHash(gate.blob.length === 40 ? "sha1" : "sha256")
+    .update(`blob ${exportBytes.length}\0`)
+    .update(exportBytes)
+    .digest("hex");
+  if (exportBlob !== gate.blob)
+    return yield* refusal(`${gate.exportFile} has blob ${exportBlob}, not ${gate.blob}`);
+  // The export as written: its commands and reviewed work are the bytes that the blob ID names.
   const exported = yield* attempt(() =>
     rawPlan(exportBytes.toString("utf8"), "the reviewed export"),
   );
@@ -669,10 +675,8 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
       `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,
     );
   // e, f. The plan record and the code record.
-  yield* attempt(() => checkPlanRecord(issue, gate.digest));
-  const codeRecord = yield* attempt(() =>
-    checkCodeRecord(issue, gate.round, gate.head, gate.digest),
-  );
+  yield* attempt(() => checkPlanRecord(issue, gate.blob));
+  const codeRecord = yield* attempt(() => checkCodeRecord(issue, gate.round, gate.head, gate.blob));
   // g. The checkout.
   yield* checkCheckout(gate.head);
   // h, i, j. The finding inventory, the Dispositions list, the mapped rows, and the reopened rejections.
@@ -684,7 +688,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     checkReopened(codeRecord, list);
     return { entries: list, rows: mapped };
   });
-  const values = `plan #${issue.number} head ${gate.head} export ${gate.digest} code round ${gate.round}`;
+  const values = `plan #${issue.number} head ${gate.head} export ${gate.blob} code round ${gate.round}`;
   const header = `results for ${values}`;
   if (gate.resultsFile === undefined || paths.resultsFile === undefined) {
     yield* printLine(`dispositions: ${values}`);

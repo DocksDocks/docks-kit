@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
+import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { focusesForPath } from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
 import {
@@ -50,6 +52,7 @@ import {
   scoringFixture,
   sessionRecord,
   scratch,
+  SCRIPTS_DIR,
   SPEC_BLOCK,
   tableAfter,
   taskMessage,
@@ -148,6 +151,171 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
   assert.deepEqual(parseLocator('./src/y.mjs:8:4.'), [{ file: 'src/y.mjs', start: 8, end: 8 }]);
   assert.deepEqual(parseLocator('Research, Decision 1; Steps 2'), []);
   assert.deepEqual(parseLocator('https://example.com/guide.md'), []);
+  // A quoted whole item of a locator field is one path, also through bold, a root file with spaces or several dots, a
+  // dot-prefixed folder, or a `#L` range.
+  assert.deepEqual(parseLocator('`A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`./A - B.ts:9`'), [{ file: 'A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`A - B.test.ts:9`'), [{ file: 'A - B.test.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('**`src/A - B.ts:9`**'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`.agents/skills/AGENTS.md:9`'), [{ file: '.agents/skills/AGENTS.md', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('`src/cache.mjs#L7`'), [{ file: 'src/cache.mjs', start: 7, end: 7 }]);
+  // Scoring reads a padded quoted path without its padding.
+  assert.deepEqual(parseLocator('` src/A - B.ts:9 `'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  // A matching underscore pair goes around a path; a file name keeps its own underscores.
+  assert.deepEqual(parseLocator('_src/cache_key.ts_'), [{ file: 'src/cache_key.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('__init__.py'), [{ file: '__init__.py', start: null, end: null }]);
+  // A code span keeps its underscores and stars: only prose loses its emphasis.
+  assert.deepEqual(parseLocator('See `_cache.ts_`', false), [{ file: '_cache.ts_', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `src/cache*.ts`', false), [{ file: 'src/cache*.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `cache.ts*`', false), [{ file: 'cache.ts*', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `cache.*ts`', false), [{ file: 'cache.*ts', start: null, end: null }]);
+  // Parentheses or brackets around a whole quoted item keep its path whole.
+  assert.deepEqual(parseLocator('(`src/A - B.ts:9`)'), [{ file: 'src/A - B.ts', start: 9, end: 9 }]);
+  assert.deepEqual(parseLocator('[`src/A - B.ts:9`], x.ts'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'x.ts', start: null, end: null },
+  ]);
+  // Emphasis and a balanced bracket pair that enclose a whole list, in either order, go before the list splits.
+  const items = '`src/A - B.ts:9`, `src/C - D.ts:10`';
+  const list = `(${items})`;
+  for (const locator of [
+    list,
+    `**${list}**`,
+    `__${list}__`,
+    `***${list}***`,
+    `**_${list}_**`,
+    `__${items}__`,
+    `(**${items}**)`,
+  ]) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/C - D.ts', start: 10, end: 10 },
+    ]);
+  }
+  // A literal underscore inside an unquoted path is no emphasis mark, so the list wrapper still goes.
+  assert.deepEqual(parseLocator('__(`src/A - B.ts:9`, src/cache_key.ts:10)__'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache_key.ts', start: 10, end: 10 },
+  ]);
+  // A closing run can close more than one opener, and an opening run can split between pairs, as in CommonMark.
+  assert.deepEqual(parseLocator('**`src/A - B.ts:9`, *src/cache_key.ts:10***'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache_key.ts', start: 10, end: 10 },
+  ]);
+  assert.deepEqual(parseLocator('***`src/A - B.ts:9`**, `src/C - D.ts:10`*'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/C - D.ts', start: 10, end: 10 },
+  ]);
+  // A backslash-escaped mark is literal, so it neither opens nor closes the list wrapper.
+  for (const locator of [
+    '**`src/A - B.ts:9`, `src/C - D.ts:10`, note\\***',
+    '`src/A - B.ts:9`, `src/C - D.ts:10`, note\\*',
+  ]) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/C - D.ts', start: 10, end: 10 },
+    ]);
+  }
+  for (const locator of [
+    '**`src/A - B.ts:9`, \\*note src/cache_key.ts:10**',
+    '`src/A - B.ts:9`, \\*note src/cache_key.ts:10',
+  ]) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/cache_key.ts', start: 10, end: 10 },
+    ]);
+  }
+  // An item that loses its emphasis is read as one unquoted path before it is read word by word.
+  for (const locator of ['`src/A - B.ts:9`, __src/cache.ts:10__', '`src/A - B.ts:9`, src/cache.ts:10']) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/cache.ts', start: 10, end: 10 },
+    ]);
+  }
+  // The prose punctuation after a stripped item goes as after a plain word; a code span keeps it.
+  for (const [plain, wrapped, file, line] of [
+    ['src/cache.ts.', '**src/cache.ts.**', 'src/cache.ts', null],
+    ['src/cache.ts:10!', '__src/cache.ts:10!__', 'src/cache.ts', 10],
+  ]) {
+    for (const locator of [`\`src/A - B.ts:9\`, ${plain}`, `\`src/A - B.ts:9\`, ${wrapped}`]) {
+      assert.deepEqual(parseLocator(locator), [
+        { file: 'src/A - B.ts', start: 9, end: 9 },
+        { file, start: line, end: line },
+      ]);
+    }
+  }
+  assert.deepEqual(parseLocator('`src/A - B.ts:9`, `src/cache.ts.`'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache.ts.', start: null, end: null },
+  ]);
+  // Separately emphasized items enclose no list, and each keeps its quoted path.
+  assert.deepEqual(parseLocator('**`src/x - y.ts`**, **`src/z.ts`**'), [
+    { file: 'src/x - y.ts', start: null, end: null },
+    { file: 'src/z.ts', start: null, end: null },
+  ]);
+  // A quoted item that the path grammar cannot match, here across a line separator, is read word by word.
+  assert.deepEqual(parseLocator('` src/A\u2028B.ts:9 `'), [
+    { file: 'src/A', start: null, end: null },
+    { file: 'B.ts', start: 9, end: 9 },
+  ]);
+  // Continuation text is read word by word, the prose and each code span apart.
+  assert.deepEqual(parseLocator('`cat src/b.ts`', false), [{ file: 'src/b.ts', start: null, end: null }]);
+  assert.deepEqual(parseLocator('See `src/b.ts`!', false), [{ file: 'src/b.ts', start: null, end: null }]);
+});
+test('the findings and pairs commands pair the path of a continuation command span or quoted path, and no other file', () => {
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const cases = path.join(root, 'cases');
+  const id = 'code-9';
+  put(ws, `${id}/case.json`, { id, kind: 'code', split: 'dev' });
+  put(ws, `${id}/C3/run-1/prompts/correctness.txt`, 'agent: review-bench-candidate-code\n\nReview.\n');
+  put(
+    ws,
+    `${id}/C3/run-1/blocks/correctness.md`,
+    [
+      '### Code review round 1, lens correctness',
+      '',
+      'Code-review: fixes-required',
+      '',
+      '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
+      '  `cat src/b.ts`',
+      '- [HIGH] Bug - src/a.ts:2 - The flag stays set - clear it.',
+      '  See `src/b.ts`!',
+      '',
+    ].join('\n'),
+  );
+  const known = (key, locator) => ({
+    id: key,
+    locator,
+    category: 'code',
+    source: 'seeded',
+    summary: `The seed breaks ${locator}.`,
+    fix: `${id}.${key}.fix.patch`,
+  });
+  put(cases, `dev/${id}.json`, {
+    id,
+    kind: 'code',
+    split: 'dev',
+    known: [known('K1', 'src/b.ts:4'), known('K2', 'src/c.ts:4')],
+  });
+  const scoreCli = (...args) =>
+    spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
+  const findings = scoreCli('findings', ws);
+  assert.equal(findings.status, 0, findings.stderr);
+  assert.deepEqual(
+    readJson(path.join(ws, 'findings.json')).findings.map((finding) => finding.files.map((file) => file.file)),
+    [
+      ['src/a.ts', 'src/b.ts'],
+      ['src/a.ts', 'src/b.ts'],
+    ],
+  );
+  const pairs = scoreCli('pairs', ws, '--cases', cases);
+  assert.equal(pairs.status, 0, pairs.stderr);
+  const [run] = readJson(path.join(ws, 'pairs.json')).cases[0].runs;
+  assert.deepEqual(run.pairs, [
+    { finding: blindId(`${id}/C3/run-1/correctness#1`), known: 'K1' },
+    { finding: blindId(`${id}/C3/run-1/correctness#2`), known: 'K1' },
+  ]);
 });
 test('focus diffs classify test, prose, configuration, and production paths', () => {
   assert.deepEqual(focusesForPath('scripts/tests/unit/sync.test.mjs'), ['spec-and-tests']);
@@ -199,6 +367,161 @@ test('findings command writes stable ids, blind ids, and every block including m
   }
   assert.deepEqual(doc.findings[0].files, [{ file: 'src/sync.mjs', start: 41, end: 41 }]);
   assert.deepEqual(findingsCommand(ws), { ...doc, removed: [] });
+});
+test('the findings command keeps the plan type, severity, kind, and locator of a rated plan finding, also through marks', () => {
+  const { ws } = workspace();
+  put(
+    ws,
+    'plan-3/P0/run-1/blocks/plan.md',
+    [
+      '### Plan review round 3',
+      '',
+      'Plan-review: pass',
+      '',
+      '- **[LOW]** `research_gap` - Research (plan.md:10-14) - The cited interface was removed - cite the current interface.',
+      '- [LOW] goal_fit - `_config.ts:9` - The default is wrong - fix it.',
+      '- **[LOW] goal_fit -** Goal - The output is missing: `a*b`, "c" - add it (now).',
+      '- [HIGH] goal_fit – Steps s1 – The step is missing – add it.',
+      '- **[MEDIUM] research_gap** **-** Research - The claim is stale - update it.',
+      '- [LOW] goal_fit `-` Steps s2 - The step order is wrong - swap them.',
+      '- **[LOW] goal_fit - src/a.ts:9** - The default is wrong - fix it.',
+      '- [LOW] goal_fit - `src/stamp_` - The stamp is wrong - fix it.',
+      '- [LOW] goal_fit - Research, `A - B` - The split is wrong - fix it.',
+      '- [LOW] goal_fit - `src/A - B.ts:9` - The path is wrong - fix it.',
+      '',
+    ].join('\n'),
+  );
+  // A code review that holds, quotes, or fences a rated plan line gets no finding from it, and an indented rated plan
+  // line below a code finding is no part of that finding, but keeps it open for the indented line after it.
+  put(
+    ws,
+    'code-7/C3/run-2/blocks/text-and-safety.md',
+    [
+      '### Code review round 1, lens text-and-safety',
+      '',
+      'Code-review: fixes-required',
+      '',
+      '> - [LOW] goal_fit - Goal - quoted - fix it.',
+      '- [LOW] goal_fit - Goal - plain - fix it.',
+      '',
+      '```',
+      '- [LOW] research_gap - Research - fenced - fix it.',
+      '```',
+      '',
+      '- [HIGH] Bug - src/a.ts:1 - The lock stays held - release it.',
+      '  - [LOW] goal_fit - src/b.ts:4 - an example plan finding - fix it.',
+      '  Also at src/c.ts:7.',
+      '',
+    ].join('\n'),
+  );
+  const findings = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'findings', ws], { encoding: 'utf8' });
+  assert.equal(findings.status, 0, findings.stderr);
+  const written = readJson(path.join(ws, 'findings.json')).findings;
+  assert.deepEqual(
+    written
+      .filter((finding) => finding.case === 'plan-3')
+      .map(({ type, severity, category, locator, files, text }) => ({ type, severity, category, locator, files, text })),
+    [
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'research_gap',
+        locator: 'Research (plan.md:10-14)',
+        files: [{ file: 'plan.md', start: 10, end: 14 }],
+        text: 'The cited interface was removed - cite the current interface.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: '`_config.ts:9`',
+        files: [{ file: '_config.ts', start: 9, end: 9 }],
+        text: 'The default is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Goal',
+        files: [],
+        text: 'The output is missing: `a*b`, "c" - add it (now).',
+      },
+      {
+        type: 'plan',
+        severity: 'HIGH',
+        category: 'goal_fit',
+        locator: 'Steps s1',
+        files: [],
+        text: 'The step is missing – add it.',
+      },
+      {
+        type: 'plan',
+        severity: 'MEDIUM',
+        category: 'research_gap',
+        locator: 'Research',
+        files: [],
+        text: 'The claim is stale - update it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Steps s2',
+        files: [],
+        text: 'The step order is wrong - swap them.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'src/a.ts:9**',
+        files: [{ file: 'src/a.ts', start: 9, end: 9 }],
+        text: 'The default is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: '`src/stamp_`',
+        files: [{ file: 'src/stamp_', start: null, end: null }],
+        text: 'The stamp is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: 'Research, `A - B`',
+        files: [],
+        text: 'The split is wrong - fix it.',
+      },
+      {
+        type: 'plan',
+        severity: 'LOW',
+        category: 'goal_fit',
+        locator: '`src/A - B.ts:9`',
+        files: [{ file: 'src/A - B.ts', start: 9, end: 9 }],
+        text: 'The path is wrong - fix it.',
+      },
+    ],
+  );
+  assert.deepEqual(
+    written
+      .filter((finding) => finding.id.startsWith('code-7/C3/run-2/text-and-safety#'))
+      .map(({ type, severity, category, locator, files, text }) => ({ type, severity, category, locator, files, text })),
+    [
+      {
+        type: 'code',
+        severity: 'HIGH',
+        category: 'Bug',
+        locator: 'src/a.ts:1',
+        files: [
+          { file: 'src/a.ts', start: 1, end: 1 },
+          { file: 'src/c.ts', start: 7, end: 7 },
+        ],
+        text: 'The lock stays held - release it. Also at src/c.ts:7.',
+      },
+    ],
+  );
 });
 test('pairs keep code pairs that share a file and always keep plan pairs and pairs without a file', () => {
   const { ws, cases } = workspace();

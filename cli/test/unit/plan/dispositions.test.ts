@@ -57,10 +57,11 @@ const ROWS = [
 // The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the installed
 // `docks-kit` or, only in the checkout of docks-kit itself, `./docks-kit`.
 const gateCommand = (number: number, launcher = "docks-kit"): string =>
-  `(: "\${R:?reviewed head}" "\${S:?export sha256}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-sha256 "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
+  `(: "\${R:?reviewed head}" "\${S:?export blob}" "\${K:?code round}"; D=$(git rev-parse --git-path docks-review) && ${launcher} plan dispositions ${number} --export "$D/plan-${number}-reviewed.md" --head "$R" --export-blob "$S" --round "$K" --results "$D/dispositions-${number}-results.txt")`;
 const gateRow = (number: number, launcher?: string): string =>
   `| gate | \`${gateCommand(number, launcher)}\` | Exit 0 |`;
-const OTHER_DIGEST = "0".repeat(64);
+// A blob ID of the SHA-1 object format of the scratch repositories that names no export.
+const OTHER_DIGEST = "0".repeat(40);
 const OTHER_HEAD = "1".repeat(40);
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
@@ -134,7 +135,7 @@ const planReview = (digest: string, round = 1): string =>
     "",
     "None.",
     "",
-    `Reviewed export: plan-review round ${round} sha256 ${digest}`,
+    `Reviewed export: plan-review round ${round} blob ${digest}`,
   ].join("\n");
 const planPassLine = (round = 1): string => `Plan pass: item 1, round ${round}`;
 const planResponse = (round = 1): string =>
@@ -151,7 +152,7 @@ const codeRecord = (
   digest: string,
   reopened: ReadonlyArray<string> = REOPENED,
   item = 1,
-): string => [landingLine(head, item), `Reviewed plan: sha256 ${digest}`, ...reopened].join("\n");
+): string => [landingLine(head, item), `Reviewed plan: blob ${digest}`, ...reopened].join("\n");
 
 type Entry = string | { readonly text: string; readonly author: string };
 
@@ -205,7 +206,9 @@ function gate(context: PlanCliContext, options: GateOptions = {}): Gate {
   mkdirSync(folder, { recursive: true });
   const exportFile = join(folder, `plan-${number}-reviewed.md`);
   writeFileSync(exportFile, text);
-  const S = createHash("sha256").update(text, "utf8").digest("hex");
+  // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it in a SHA-1 repository.
+  const bytes = Buffer.from(text, "utf8");
+  const S = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
   for (const entry of (options.thread ?? passedThread)({ S, R })) {
     if (typeof entry === "string") post(context, number, entry);
     else post(context, number, entry.text, entry.author);
@@ -236,7 +239,7 @@ function dispositions(g: Gate, mode: ReadonlyArray<string>, overrides: Overrides
     g.exportFile,
     "--head",
     overrides.head ?? g.R,
-    "--export-sha256",
+    "--export-blob",
     overrides.digest ?? g.S,
     "--round",
     overrides.round ?? "1",
@@ -377,12 +380,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
-    "refuses an export with another sha256",
+    "refuses an export with another blob ID",
     () => {
       const g = gate(planCliContext());
       refused(
         list(g, { digest: OTHER_DIGEST }),
-        `${g.exportFile} has sha256 ${g.S}, not ${OTHER_DIGEST}`,
+        `${g.exportFile} has blob ${g.S}, not ${OTHER_DIGEST}`,
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -394,7 +397,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(planCliContext(), { thread: replaced(PLAN_REVIEW, planReview(OTHER_DIGEST)) });
       refused(
         list(g),
-        `plan review round 1 reviewed round 1 sha256 ${OTHER_DIGEST}, not round 1 sha256 ${g.S}`,
+        `plan review round 1 reviewed round 1 blob ${OTHER_DIGEST}, not round 1 blob ${g.S}`,
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -673,7 +676,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(planCliContext(), {
         thread: codePass(({ S, R }) => [
           codeResponse(R),
-          [`Reviewed plan: sha256 ${S}`, ...REOPENED].join("\n"),
+          [`Reviewed plan: blob ${S}`, ...REOPENED].join("\n"),
         ]),
       });
       refused(list(g), "code review round 1 has no single record comment with a Landing line");
@@ -821,9 +824,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "",
               "Plan-review: pass",
               "",
-              `- [low] Step 4 quotes Reviewed export: plan-review round 1 sha256 ${values.S} in prose.`,
+              `- Note: Step 4 quotes Reviewed export: plan-review round 1 blob ${values.S} in prose.`,
               "",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
             ].join("\n"),
           )(values),
       });
@@ -1077,7 +1080,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: (values) =>
           replaced(
             PLAN_REVIEW,
-            `${planReview(values.S)}\n\nReviewed export: plan-review round 1 sha256 ${values.S}`,
+            `${planReview(values.S)}\n\nReviewed export: plan-review round 1 blob ${values.S}`,
           )(values),
       });
       refused(list(g), "plan review round 1 holds 2 Reviewed export lines");
@@ -1091,9 +1094,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "",
               "Plan-review: pass",
               "",
-              "Reviewed export: plan-review round 1 sha256 abc",
+              "Reviewed export: plan-review round 1 blob abc",
               "",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
             ].join("\n"),
           )(values),
       });
@@ -1114,7 +1117,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "",
               "Plan-review: pass",
               "",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
               "",
               "None.",
             ].join("\n"),
@@ -1188,7 +1191,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "Plan-review: pass",
               "",
               "```text",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
             ].join("\n"),
           )(values),
       });
@@ -1210,11 +1213,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             "An example of the layout:",
             "",
             "```text",
-            `Reviewed export: plan-review round 2 sha256 ${OTHER_DIGEST}`,
+            `Reviewed export: plan-review round 2 blob ${OTHER_DIGEST}`,
             "#### Manager response to round 1",
             "```",
             "",
-            `Reviewed export: plan-review round 2 sha256 ${S}`,
+            `Reviewed export: plan-review round 2 blob ${S}`,
             "",
             "#### Manager response to round 1",
             "",
@@ -1248,7 +1251,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "None.",
               "</pre>",
               "",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
             ].join("\n"),
           )(values),
       });
@@ -1294,9 +1297,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "Plan-review: pass",
               "",
               "> Example:",
-              `Reviewed export: plan-review round 1 sha256 ${OTHER_DIGEST}`,
+              `Reviewed export: plan-review round 1 blob ${OTHER_DIGEST}`,
               "",
-              `Reviewed export: plan-review round 1 sha256 ${values.S}`,
+              `Reviewed export: plan-review round 1 blob ${values.S}`,
             ].join("\n"),
           )(values),
       });
@@ -1343,7 +1346,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             "",
             "None.",
             "",
-            `Reviewed export: plan-review round 2 sha256 ${S}`,
+            `Reviewed export: plan-review round 2 blob ${S}`,
             "#### Manager response to round 1",
             "",
             "Step 2 names its file.",

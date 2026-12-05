@@ -51,6 +51,12 @@ if (!statePath) {
 const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as StubState;
 state.calls ??= [];
 state.calls.push(process.argv.slice(2));
+if (state.recordTokens)
+  (state.tokens ??= []).push([
+    process.argv.slice(2, 4).join(" "),
+    process.env["GH_TOKEN"] ?? null,
+    process.env["GH_ENTERPRISE_TOKEN"] ?? null,
+  ]);
 const args = process.argv.slice(2);
 
 function save(): void {
@@ -726,8 +732,11 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
     (nodes: ReadonlyArray<GqlValue>) =>
     (selection: FieldSelection): GqlValue =>
       graphqlPage(nodes, selection, variables, PAGE_ARGUMENTS);
-  const actors = (issue.assignees ?? []).map(
+  const users = (issue.assignees ?? []).map(
     (login): GqlObject => ({ __typename: "User", id: userNodeId(login), login }),
+  );
+  const bots = (issue.botAssignees ?? []).map(
+    (login): GqlObject => ({ __typename: "Bot", id: `BOT_${login}`, login }),
   );
   return {
     __typename: "Issue",
@@ -741,9 +750,15 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
     labels: page(labels(issue.labels)),
-    assignees: page(actors),
-    assignedActors: page(actors),
-    comments: page((issue.comments ?? []).map((comment) => commentJson(comment, issue))),
+    assignees: page(users),
+    // `assignedActorCount` answers a `totalCount` that differs from the listed actors, as an inconsistent response.
+    assignedActors: (selection) => {
+      const connection = graphqlPage([...users, ...bots], selection, variables, PAGE_ARGUMENTS);
+      return issue.assignedActorCount === undefined
+        ? connection
+        : { ...connection, totalCount: issue.assignedActorCount };
+    },
+    comments: page((issue.comments ?? []).map((comment) => commentNode(comment, issue))),
     subIssues: (selection) =>
       page((issue.subIssues ?? []).map((number) => issueObject(issueByNumber(number), variables)))(
         selection,
@@ -941,7 +956,18 @@ function commentJson(comment: StubComment, issue: StubIssue): GqlObject {
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt ?? comment.createdAt,
     url: comment.url ?? `${issue.url}#issuecomment-${comment.id}`,
+    lastEditedAt: comment.lastEditedAt ?? null,
   };
+}
+
+// GitHub's global node ID of an issue comment, which `node(id:)` resolves.
+function commentNodeId(comment: StubComment): string {
+  return `IC_${comment.id}`;
+}
+
+// An issue comment as a GraphQL `IssueComment` object: its `id` is its global node ID.
+function commentNode(comment: StubComment, issue: StubIssue): GqlObject {
+  return { ...commentJson(comment, issue), __typename: "IssueComment", id: commentNodeId(comment) };
 }
 
 function apiCommentJson(comment: StubComment, issue: StubIssue): GqlObject {
@@ -1087,13 +1113,23 @@ function listArgument(argument: Variable, name: string): Array<Variable> {
   return argument;
 }
 
+// `gh auth token --hostname <host>` prints the stored token of the host.
+if (group === "auth" && command === "token") {
+  if (state.authTokenError) die(state.authTokenError);
+  emit(state.authToken ?? "gho_stub_token");
+  save();
+  process.exit(0);
+}
+
 if (group === "api" && command === "graphql") {
   const { query, ...variables } = graphqlFields();
   if (typeof query !== "string" || !query) die("graphql requires -f query=<query>");
   // A mutation addresses nodes by id, so it names no repository.
   if (/^\s*mutation\b/.test(query)) respondMutation(query, variables);
   const requested = `${String(variables["owner"])}/${String(variables["name"])}`;
-  if (requested !== state.repo.nameWithOwner) die(`repository not found: ${requested}`);
+  // GitHub resolves an earlier name of a renamed repository to the repository under its current name.
+  if (requested !== state.repo.nameWithOwner && !state.repo.formerNames?.includes(requested))
+    die(`repository not found: ${requested}`);
   if (state.repoError) die(state.repoError);
   if (query.includes("viewer") && state.viewerError) die(state.viewerError);
   const stage = query.includes("viewer")
@@ -1222,6 +1258,14 @@ if (group === "api" && command === "graphql") {
       id: state.viewerLogin && !state.nodeIdsMissing ? userNodeId(state.viewerLogin) : null,
     },
     repository: () => repository,
+    // A node by its global ID; the fake gh resolves issue comments only, as `IssueComment` nodes.
+    node: (selection) => {
+      const id = graphqlValue(selection.args.get("id"), variables);
+      for (const issue of state.issues)
+        for (const comment of issue.comments ?? [])
+          if (commentNodeId(comment) === id) return commentNode(comment, issue);
+      return null;
+    },
   };
   const data = selectFields(root, operationSelection(query));
   // `afterListOnce` lands a change right after one list request, such as a plan that closes while `list` reads.
@@ -1298,6 +1342,11 @@ if (group === "issue" && command === "create") {
   // `ghLacksParentFlag` models a gh release before `issue create --parent`: flag parsing fails before any request.
   if (args.includes("--parent") && state.ghLacksParentFlag)
     die("unknown flag: --parent\n\nUsage:  gh issue create [flags]");
+  if (state.issueCreateErrorOnce) {
+    const message = state.issueCreateErrorOnce;
+    delete state.issueCreateErrorOnce;
+    die(message);
+  }
   const parentFlag = value("--parent");
   const parent = parentFlag === undefined ? undefined : issueByNumber(Number(parentFlag));
   const number = state.nextIssue++;
@@ -1323,6 +1372,11 @@ if (group === "issue" && command === "create") {
   };
   state.issues.push(issue);
   if (parent) addSubIssue(parent, issue);
+  if (state.issueCreateLostOnce) {
+    const message = state.issueCreateLostOnce;
+    delete state.issueCreateLostOnce;
+    die(message);
+  }
   emit(issue.url);
   save();
   process.exit(0);

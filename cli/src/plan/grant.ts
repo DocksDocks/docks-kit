@@ -4,24 +4,30 @@
 import { Effect } from "effect";
 
 import { currentRepository, readSnapshot } from "./github";
-import { authorityEvents, grantState, type GrantState } from "./reviews";
+import { liveDelegationLines } from "./records";
+import {
+  authorityEvents,
+  formatGrant,
+  parentAuthority,
+  resolveAuthority,
+  type AuthorityEvent,
+} from "./reviews";
 import type { PlanIssue } from "./types";
 
-/** The `grant:` state of a plan, with the parent read when the grant rule needs it. */
-export const readGrantState = Effect.fn("plan.readGrantState")(function* (
+/** The authority of a plan's `events`, with one read of the parent when the grant rule needs it. */
+export const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
   issue: PlanIssue,
-  goal: string,
+  nameWithOwner: string,
+  events: ReadonlyArray<AuthorityEvent> = authorityEvents(issue),
 ) {
-  const { nameWithOwner } = yield* currentRepository();
-  const first = grantState(issue, goal, nameWithOwner);
+  const first = resolveAuthority(issue, nameWithOwner, events);
   if (!("readParent" in first)) return first;
   const parentRead = yield* Effect.result(
     readSnapshot(first.readParent, { comments: true, parent: true }),
   );
-  const second = grantState(
-    issue,
-    goal,
-    nameWithOwner,
+  return parentAuthority(
+    first.event,
+    first.readParent,
     parentRead._tag === "Failure"
       ? { kind: "unreadable" }
       : {
@@ -30,6 +36,31 @@ export const readGrantState = Effect.fn("plan.readGrantState")(function* (
           hasParent: Boolean(parentRead.success.issue.parent),
         },
   );
-  const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
-  return state;
+});
+
+/**
+ * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it, the
+ * authority events of the same pass, and the latest of them.
+ */
+export const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
+  issue: PlanIssue,
+  goal: string,
+) {
+  const { nameWithOwner } = yield* currentRepository();
+  const events = authorityEvents(issue);
+  const authority = yield* resolveGrant(issue, nameWithOwner, events);
+  return {
+    authority,
+    events,
+    latest: events.at(-1),
+    state: formatGrant(authority, liveDelegationLines(goal)),
+  };
+});
+
+/** The `grant:` state of a plan for the live delegation lines of `goal`. */
+export const readGrantState = Effect.fn("plan.readGrantState")(function* (
+  issue: PlanIssue,
+  goal: string,
+) {
+  return (yield* readGrantDecision(issue, goal)).state;
 });

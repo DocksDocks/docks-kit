@@ -2,12 +2,7 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import {
-  DELEGATED_LINE,
-  liveDelegationLines,
-  ULTRA_YOLO_DELEGATION_LINE,
-  YOLO_DELEGATION_LINE,
-} from "./records";
+import { DELEGATED_LINE, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
 export type ReviewKind = "plan" | "code";
@@ -65,6 +60,82 @@ const severeFinding = (text: string): boolean =>
   /\[(?:critical|high)\]/i.test(text) ||
   /^(?:critical|high)\s*:/i.test(text) ||
   /^severity\s*:\s*(?:critical|high)\b/i.test(text);
+// Contract, Plan pass: each finding record (fenced too) needs the prefix `[LOW] <kind>`, kind not security_risk, and a
+// record needs round 3 or later. `reviewText` drops `_`, so the kinds read `goalfit`, `researchgap`, `securityrisk`.
+const PLAN_RECORD =
+  /^(?:\[|(?:goalfit|researchgap|securityrisk)\b|(?:critical|high|medium|low|severity)\s*:)/i;
+// Quote and list markers in any nesting order, such as `- > ` in a list item that holds a quote. `reviewText` strips
+// quote markers and then one list marker, so a record reads through the rest of them here.
+const NESTED_MARKERS = /^(?:>\s*|(?:[-+]|\d+[.)])\s+)+/;
+// A kind is a whole token: white space, `:`, or the line end follows it, so `goal_fit-extra` is no kind.
+const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
+const PLAN_PREFIX = new RegExp(String.raw`^\[(critical|high|medium|low)\]\s*${PLAN_KIND}`, "i");
+// A whole round number: `,`, white space, or the line end follows it, so `round 3.5` names no round.
+const PLAN_ROUND = /^(?:#+\s*)?plan review round (\d+)(?=[,\s]|$)/i;
+function planPassStands(lines: ReadonlyArray<string>): boolean {
+  let records = 0;
+  for (const line of lines) {
+    const text = line.replace(NESTED_MARKERS, "");
+    if (!PLAN_RECORD.test(text)) continue;
+    const prefix = PLAN_PREFIX.exec(text);
+    if (!prefix || prefix[1].toLowerCase() !== "low" || prefix[2].toLowerCase() === "securityrisk")
+      return false;
+    records += 1;
+  }
+  const round = PLAN_ROUND.exec(lines[0] ?? "");
+  return records === 0 || (round !== null && Number(round[1]) >= 3);
+}
+const RATED_PLAN_FINDING = new RegExp(
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  "i",
+);
+// Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.
+const BEFORE_RATING = /^[\s>*_`+\-\d.)]*$/;
+// The prefix ends within the longest kind and the character after it, counted without white space after the `]`.
+const KIND_SPAN = "securityrisk".length + 1;
+// After the kind: its closing marks, the separator (`-`, an en or em dash, or `:`) with the marks around it, and the
+// closing marks right after the separator that end a marked prefix, as in `- **[LOW] goal_fit -** Goal` or
+// `` - [LOW] goal_fit `-` Goal ``. A mark after white space opens the locator and stays, as in
+// `` - [LOW] goal_fit - `_config.ts:9` ``.
+const AFTER_KIND = /^[*_`]*\s*(?:[*_`]*[-–—:](?:[*_`]+(?=\s))?\s*)?/;
+const PLAN_KINDS: Readonly<Record<string, string>> = {
+  goalfit: "goal_fit",
+  researchgap: "research_gap",
+  securityrisk: "security_risk",
+};
+/**
+ * A rated plan finding, `- [SEVERITY] <kind> - <rest>`. The severity and the kind are read as `reviewText` reads a
+ * line: through `*`, `_`, backticks, and quote and list markers in any nesting order. `rest` is the raw text after
+ * the prefix (`AFTER_KIND`), so a locator such as `` `_config.ts:9` `` keeps its marks. The scan reads only the
+ * prefix. The review benchmark's `score.mjs` reads plan findings with it, and `escapes.mjs` holds a copy.
+ */
+export function ratedPlanFinding(
+  rawLine: string,
+): { readonly severity: string; readonly kind: string; readonly rest: string } | undefined {
+  const open = rawLine.indexOf("[");
+  if (open < 0 || !BEFORE_RATING.test(rawLine.slice(0, open))) return undefined;
+  const close = rawLine.indexOf("]", open);
+  if (close < 0) return undefined;
+  const at: Array<number> = [];
+  let plain = "";
+  let kindChars = 0;
+  for (let index = 0; index < rawLine.length && kindChars < KIND_SPAN; index += 1) {
+    const char = rawLine[index];
+    if ("*_`".includes(char)) continue;
+    at.push(index);
+    plain += char;
+    if (index > close && !/\s/.test(char)) kindChars += 1;
+  }
+  const match = RATED_PLAN_FINDING.exec(plain);
+  if (!match) return undefined;
+  const kindEnd = at[match[0].length - 1] + 1;
+  const after = AFTER_KIND.exec(rawLine.slice(kindEnd))?.[0] ?? "";
+  return {
+    severity: match[1].toUpperCase(),
+    kind: PLAN_KINDS[match[2].toLowerCase()],
+    rest: rawLine.slice(kindEnd + after.length),
+  };
+}
 // One comment can hold several blocks of the same kind, such as the lens blocks of one code-review round (#98).
 // A block starts at the first line or at a later Markdown heading line that names the comment's review kind. A
 // quoted or list-item heading is prose, so a block that quotes an earlier round cannot open a block of its own. A
@@ -187,6 +258,7 @@ export function parseReviewComment(
     verdict = masked;
   if (kind === "code" && verdict === "pass" && allLines.some(severeFinding))
     verdict = "fixes-required";
+  if (kind === "plan" && verdict === "pass" && !planPassStands(allLines)) verdict = "repair";
   return { kind, verdict };
 }
 
@@ -215,11 +287,12 @@ export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind,
 
 // The record fields of a pass (contract, Disposition gate): whole lines at column 0 of plain values, so that no value
 // can hold a backtick or another Markdown character. They are read without Markdown parsing.
-export const RECEIPT_FIELD = /^Reviewed export: plan-review round ([0-9]+) sha256 ([0-9a-f]{64})$/;
+export const RECEIPT_FIELD =
+  /^Reviewed export: plan-review round ([0-9]+) blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const PLAN_PASS_FIELD = /^Plan pass: item ([0-9]+), round ([0-9]+)$/;
 export const LANDING_FIELD =
   /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
-export const REVIEWED_PLAN_FIELD = /^Reviewed plan: sha256 ([0-9a-f]{64})$/;
+export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
 export const FOLLOW_UP_FIELD = /^Follow-up issue: https:\/\/[A-Za-z0-9./_-]+$/;
 const FIELDS = [
@@ -444,12 +517,19 @@ const RUN_START = /^Run start: (.*)$/;
 type GrantEvent = {
   readonly id: string;
   readonly createdAt: string;
+  /** The comment body, which `show` hashes when it prints the event on its `authority:` line. */
+  readonly body: string;
   readonly quote: string;
   readonly parentEvent: string | undefined;
 };
 
 export type AuthorityEvent =
-  | { readonly id: string; readonly createdAt: string; readonly kind: "revocation" }
+  | {
+      readonly id: string;
+      readonly createdAt: string;
+      readonly body: string;
+      readonly kind: "revocation";
+    }
   | (GrantEvent & { readonly kind: "yolo" | "delegated" })
   | (GrantEvent & {
       readonly kind: "ultra-yolo";
@@ -481,7 +561,7 @@ function runStartTime(line: string): number | undefined {
 function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
-  if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
+  if (revocation === "delegation revoked") return { id, createdAt, body, kind: "revocation" };
   // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
   // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
   // removed: padding or a blank line after the metadata is another line, and it refuses the event.
@@ -493,6 +573,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
     return {
       id,
       createdAt,
+      body,
       kind: "ultra-yolo",
       quote: ultra[1],
       parentEvent,
@@ -508,6 +589,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   return {
     id,
     createdAt,
+    body,
     kind: grant[1] ? "yolo" : "delegated",
     quote: grant[2],
     parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
@@ -564,93 +646,140 @@ export type ParentRead =
     }
   | { readonly kind: "unreadable" };
 
-// The `grant:` line of `show` and its advice. The plan's latest trusted event decides; an ultra-yolo grant must also
-// pass its prior-event check. A child's grant then holds only while its parent allows it, and the parent is read
-// only for a child whose latest event is a grant. Last, the one live delegation line of Goal must match the deciding
-// event in kind and quote. When the rule needs the parent and `parentRead` is undefined, the result names the parent
-// to read; the caller reads it and calls again.
-export function grantState(
+/** A trusted authority event that grants: every kind but a revocation. */
+export type GrantingEvent = Exclude<AuthorityEvent, { readonly kind: "revocation" }>;
+
+/**
+ * What the events of a plan, and of its parent when it has one, say about its grant, before the Goal is read:
+ * no event, a revocation, an event that a rule refuses (with the reason), a parent event that ended the grant, a
+ * parent that cannot be read, or the deciding grant event.
+ */
+export type Authority =
+  | { readonly kind: "none" }
+  | { readonly kind: "revoked"; readonly id: string }
+  | { readonly kind: "invalid"; readonly reason: string }
+  | { readonly kind: "ended"; readonly parent: number; readonly id: string }
+  | { readonly kind: "parentUnreadable"; readonly parent: number }
+  | {
+      readonly kind: "event";
+      readonly event: GrantingEvent;
+      /** The parent event that a linked child event names and that keeps the child grant in force. */
+      readonly parent?: AuthorityEvent;
+    };
+
+const invalid = (reason: string): Authority => ({ kind: "invalid", reason });
+
+// The rules of the `grant:` line that read only the plan's own `events`, the authority events of `issue` in order.
+// The plan's latest trusted event decides; an ultra-yolo grant must also pass its prior-event check. For a child whose
+// latest event is a grant, the result names the parent to read and carries that event; the caller reads the parent
+// once and calls parentAuthority.
+export function resolveAuthority(
   issue: GrantSource,
-  goal: string,
   repositoryName: string,
-  parentRead?: ParentRead,
-): GrantState | { readonly readParent: number } {
-  const events = authorityEvents(issue);
+  events: ReadonlyArray<AuthorityEvent>,
+): Authority | { readonly readParent: number; readonly event: GrantingEvent } {
   const latest = events.at(-1);
-  const lines = liveDelegationLines(goal);
+  if (!latest) return { kind: "none" };
+  if (latest.kind === "revocation") return { kind: "revoked", id: latest.id };
+  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
+  if (failure) return invalid(failure);
+  const { parent } = issue;
+  if (!parent)
+    return latest.parentEvent === undefined
+      ? { kind: "event", event: latest }
+      : invalid(`comment ${latest.id} names a parent event, but the plan has no parent`);
+  if (parent.repository.nameWithOwner !== repositoryName)
+    return invalid(
+      `parent #${parent.number} is in another repository (${parent.repository.nameWithOwner})`,
+    );
+  return { readParent: parent.number, event: latest };
+}
+
+// The parent rules for the child grant `event` that resolveAuthority carried, with the read of parent #`parent`.
+export function parentAuthority(
+  event: GrantingEvent,
+  parent: number,
+  parentRead: ParentRead,
+): Authority {
+  if (parentRead.kind === "unreadable") return { kind: "parentUnreadable", parent };
+  const parentLatest = parentRead.events.at(-1);
+  // A linked grant holds only while the named event is the parent's latest, whatever the timestamps say; an
+  // unlinked grant ends at any parent event that is not older than it. Equal timestamps cannot prove the order, so
+  // a parent event with the same time ends the grant too (fail closed).
+  const ended =
+    event.parentEvent === undefined
+      ? parentLatest !== undefined &&
+        Date.parse(parentLatest.createdAt) >= Date.parse(event.createdAt)
+      : parentLatest?.id !== event.parentEvent;
+  if (ended)
+    return parentLatest
+      ? { kind: "ended", parent, id: parentLatest.id }
+      : invalid(`parent #${parent} has no trusted authority event`);
+  // An inherited ultra-yolo grant passes the merge one level down only: the parent event must be an ultra-yolo
+  // grant with the same quote that passes its own check, on a parent plan without a parent.
+  if (event.kind === "ultra-yolo" && parentLatest && event.parentEvent !== undefined) {
+    if (
+      parentLatest.kind !== "ultra-yolo" ||
+      delegationQuote(parentLatest.quote) !== delegationQuote(event.quote)
+    )
+      return invalid(`parent #${parent} comment ${parentLatest.id} is not an ultra-yolo grant`);
+    if (parentRead.hasParent)
+      return invalid(`parent #${parent} has a parent, so its ultra-yolo grant does not pass down`);
+    const parentFailure = priorEventFailure(parentRead.events, parentLatest);
+    if (parentFailure) return invalid(`parent #${parent}: ${parentFailure}`);
+  }
+  return {
+    kind: "event",
+    event,
+    ...(event.parentEvent !== undefined && parentLatest ? { parent: parentLatest } : {}),
+  };
+}
+
+// The `grant:` line of `show` and its advice, from `authority` and the live delegation lines of the Goal. The one live
+// line must match the deciding event in kind and quote. The reason for a line without an event, and the removal
+// advice of an ended grant, need a live line.
+export function formatGrant(authority: Authority, lines: ReadonlyArray<string>): GrantState {
   const none = (reason?: string): GrantState => ({
     line: reason ? `grant: none; ${reason}` : "grant: none",
     advice: [],
   });
-  if (!latest)
-    return none(
-      lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
-    );
-  if (latest.kind === "revocation")
-    return { line: `grant: ended by revocation comment ${latest.id}`, advice: [] };
-  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
-  if (failure) return none(failure);
-  const { parent } = issue;
-  if (!parent && latest.parentEvent !== undefined)
-    return none(`comment ${latest.id} names a parent event, but the plan has no parent`);
-  if (parent) {
-    if (parent.repository.nameWithOwner !== repositoryName)
+  switch (authority.kind) {
+    case "none":
       return none(
-        `parent #${parent.number} is in another repository (${parent.repository.nameWithOwner})`,
+        lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
       );
-    if (parentRead === undefined) return { readParent: parent.number };
-    if (parentRead.kind === "unreadable") return none(`parent #${parent.number} cannot be read`);
-    const parentLatest = parentRead.events.at(-1);
-    // A linked grant holds only while the named event is the parent's latest, whatever the timestamps say; an
-    // unlinked grant ends at any parent event that is not older than it. Equal timestamps cannot prove the order, so
-    // a parent event with the same time ends the grant too (fail closed).
-    const ended =
-      latest.parentEvent === undefined
-        ? parentLatest !== undefined &&
-          Date.parse(parentLatest.createdAt) >= Date.parse(latest.createdAt)
-        : parentLatest?.id !== latest.parentEvent;
-    if (ended && !parentLatest)
-      return none(`parent #${parent.number} has no trusted authority event`);
-    if (ended && parentLatest)
+    case "revoked":
+      return { line: `grant: ended by revocation comment ${authority.id}`, advice: [] };
+    case "invalid":
+      return none(authority.reason);
+    case "parentUnreadable":
+      return none(`parent #${authority.parent} cannot be read`);
+    case "ended":
       return {
-        line: `grant: ended by parent #${parent.number} comment ${parentLatest.id}`,
+        line: `grant: ended by parent #${authority.parent} comment ${authority.id}`,
         advice: lines.length
           ? [
-              `parent #${parent.number} comment ${parentLatest.id} ended the grant; remove the delegation line from Goal, with no new event`,
+              `parent #${authority.parent} comment ${authority.id} ended the grant; remove the delegation line from Goal, with no new event`,
             ]
           : [],
       };
-    // An inherited ultra-yolo grant passes the merge one level down only: the parent event must be an ultra-yolo
-    // grant with the same quote that passes its own check, on a parent plan without a parent.
-    if (latest.kind === "ultra-yolo" && parentLatest && latest.parentEvent !== undefined) {
-      if (
-        parentLatest.kind !== "ultra-yolo" ||
-        delegationQuote(parentLatest.quote) !== delegationQuote(latest.quote)
-      )
+    case "event": {
+      const { event } = authority;
+      if (lines.length !== 1)
         return none(
-          `parent #${parent.number} comment ${parentLatest.id} is not an ultra-yolo grant`,
+          lines.length
+            ? `the Goal has ${lines.length} delegation lines for comment ${event.id}`
+            : `the Goal has no delegation line for comment ${event.id}`,
         );
-      if (parentRead.hasParent)
-        return none(
-          `parent #${parent.number} has a parent, so its ultra-yolo grant does not pass down`,
-        );
-      const parentFailure = priorEventFailure(parentRead.events, parentLatest);
-      if (parentFailure) return none(`parent #${parent.number}: ${parentFailure}`);
+      const quote = DELEGATED_LINE.exec(lines[0])?.[1];
+      const matches =
+        event.kind === "yolo"
+          ? lines[0] === YOLO_DELEGATION_LINE
+          : event.kind === "ultra-yolo"
+            ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
+            : quote !== undefined && delegationQuote(quote) === delegationQuote(event.quote);
+      if (!matches) return none(`the Goal delegation line does not match comment ${event.id}`);
+      return { line: `grant: in force (${event.kind}) by comment ${event.id}`, advice: [] };
     }
   }
-  if (lines.length !== 1)
-    return none(
-      lines.length
-        ? `the Goal has ${lines.length} delegation lines for comment ${latest.id}`
-        : `the Goal has no delegation line for comment ${latest.id}`,
-    );
-  const quote = DELEGATED_LINE.exec(lines[0])?.[1];
-  const matches =
-    latest.kind === "yolo"
-      ? lines[0] === YOLO_DELEGATION_LINE
-      : latest.kind === "ultra-yolo"
-        ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
-        : quote !== undefined && delegationQuote(quote) === delegationQuote(latest.quote);
-  if (!matches) return none(`the Goal delegation line does not match comment ${latest.id}`);
-  return { line: `grant: in force (${latest.kind}) by comment ${latest.id}`, advice: [] };
 }

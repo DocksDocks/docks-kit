@@ -27,6 +27,8 @@ const REVIEW_BENCHMARK_PROJECTS =
           test: {
             name: "review-benchmark",
             include: [".agents/skills/review-benchmark/tests/**/*.test.mjs"],
+            // Every test of the project runs with the fixture environment and git config of this file.
+            setupFiles: [".agents/skills/review-benchmark/tests/setup.mjs"],
             testTimeout: REVIEW_BENCHMARK_TIMEOUT_MS,
           },
         },

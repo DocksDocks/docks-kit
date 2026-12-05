@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parsePlan } from '../../../../cli/src/plan/records.ts';
-import { parseReviewComment } from '../../../../cli/src/plan/reviews.ts';
+import { parseReviewComment, ratedPlanFinding } from '../../../../cli/src/plan/reviews.ts';
 import { extractFrontmatter, parseFrontmatter } from '../../../../cli/src/skills/frontmatter.ts';
 import {
   ABORTED_STOP_REASON,
@@ -35,6 +35,9 @@ import {
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
+import { codeFindingFields, codeFindingLine, normalizeFile, parseLocator, splitFields } from './locator.mjs';
+
+export { parseLocator };
 
 const USAGE =
   'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | names <ws>';
@@ -42,12 +45,7 @@ const CASE_KINDS = new Set(['code', 'code-delta', 'plan', 'plan-delta']);
 const REVIEWER_ORDER = ['full', 'correctness', 'spec-and-tests', 'text-and-safety', 'delta', 'plan'];
 const RUN_DIR = /^run-(\d+)$/;
 const ROUND_DIR = /^round-([1-9]\d*)$/;
-const CODE_FINDING = /^\s*[-*+]\s+(?:\*\*)?\[(critical|high|medium|low)\](?:\*\*)?\s*(.*)$/i;
 const PLAN_FINDING = /^\s*[-*+]\s+(?:\*\*|`)?(goal_fit|research_gap|security_risk)(?:\*\*|`)?(?=[\s:]|$)\s*:?\s*(.*)$/i;
-// Fields of a finding line are separated by a dash with spaces around it, so `plan-reviewer` and `12-30` stay whole.
-const FIELD_SEPARATOR = /\s+[-–—]\s+/;
-// `path`, `path:12`, `path:12-30`, `path:12:5`, `path#L12`, and `path#L12-L30`.
-const LOCATION = /^(.*?)(?:(?::|#L)(\d+)(?:[-–]L?(\d+))?(?::\d+)?)?$/;
 const MATCH_VERDICTS = new Set(['match', 'no', 'unknown']);
 const RATINGS = new Set(['valid', 'wrong', 'unknown']);
 // A round is as bad as its worst block, the rule that the plan helper applies to a comment with several blocks.
@@ -354,65 +352,24 @@ export function caseFamily(kind) {
   return kind.startsWith('plan') ? 'plan' : 'code';
 }
 
-// A reviewer may write a path relative to the snapshot root, a bare file name, or an absolute snapshot path.
-function normalizeFile(value) {
-  let file = value.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
-  const snapshot = file.lastIndexOf('/snapshot/');
-  if (file.startsWith('/') && snapshot !== -1) file = file.slice(snapshot + '/snapshot/'.length);
-  return file;
-}
-function isFilePath(value) {
-  if (!/^[\w@.+~/-]+$/.test(value) || /^[\d.]+$/.test(value)) return false;
-  const base = value.split('/').filter(Boolean).at(-1) ?? '';
-  return value.includes('/') ? base !== '' : /^[\w@+~-]*\.[A-Za-z][\w-]*$/.test(base);
-}
-
-// Every file in a locator with its line range; a locator without a file, such as a plan section, gives none.
-export function parseLocator(locator) {
-  const files = new Map();
-  for (const raw of String(locator ?? '').split(/[\s,;()[\]]+/)) {
-    const token = raw.replace(/^[`'"<]+/, '').replace(/[`'".:>]+$/, '');
-    if (!token || token.includes('://')) continue;
-    const [, candidate, start, end] = LOCATION.exec(token);
-    const file = normalizeFile(candidate);
-    if (!isFilePath(file)) continue;
-    const startLine = start === undefined ? null : Number(start);
-    const endLine = end === undefined ? startLine : Number(end);
-    files.set(`${file}:${startLine}:${endLine}`, { file, start: startLine, end: endLine });
+// `- [SEVERITY] goal_fit|research_gap|security_risk - locator - defect - fix`, `- [SEVERITY] Category - locator - defect
+// - fix`, or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
+// The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash. `rated`
+// is the classification of the line, the result of `ratedPlanFinding`: `undefined` is a classified miss, so this
+// function never scans the prefix itself. Only a plan block reads the rated plan form; `parseFindings` drops a rated
+// line of a code block before it calls this function, so such a line gives no finding, also not through
+// `codeFindingLine`.
+function findingOf(line, rated) {
+  // A rated plan finding keeps the plan type with its severity and kind, read through the marks the plan helper drops.
+  if (rated) {
+    const fields = splitFields(rated.rest, 1);
+    const [locator, text] = fields.length === 1 ? ['', fields[0]] : fields;
+    return { type: 'plan', severity: rated.severity, category: rated.kind, locator, files: parseLocator(locator), text };
   }
-  return [...files.values()];
-}
-
-function splitFields(text, separators) {
-  const fields = [];
-  let rest = text;
-  while (fields.length < separators) {
-    const match = FIELD_SEPARATOR.exec(rest);
-    if (!match) break;
-    fields.push(rest.slice(0, match.index).trim());
-    rest = rest.slice(match.index + match[0].length);
-  }
-  fields.push(rest.trim());
-  return fields;
-}
-
-// `- [SEVERITY] Category - locator - defect - fix` or `- goal_fit|research_gap|security_risk - locator - defect - fix`.
-// The defect and the fix stay together in `text`, because reviewers do not always separate them with a dash.
-export function parseFindingLine(line) {
-  const code = CODE_FINDING.exec(line);
+  const code = codeFindingLine(line);
   if (code) {
-    const fields = splitFields(code[2], 2);
-    let [category, locator, text] = fields;
-    if (fields.length === 1) [category, locator, text] = ['', '', fields[0]];
-    if (fields.length === 2 && parseLocator(locator).length === 0) [locator, text] = ['', locator];
-    return {
-      type: 'code',
-      severity: code[1].toUpperCase(),
-      category: category.replace(/[*`]/g, '').trim(),
-      locator,
-      files: parseLocator(locator),
-      text: text ?? '',
-    };
+    const { category, locator, text } = codeFindingFields(code.rest);
+    return { type: 'code', severity: code.severity, category, locator, files: parseLocator(locator), text };
   }
   const plan = PLAN_FINDING.exec(line);
   if (!plan) return undefined;
@@ -423,18 +380,25 @@ export function parseFindingLine(line) {
 }
 
 // Indented lines under a finding, such as a list of more instances of one defect class, belong to that finding.
-export function parseFindings(text) {
+export function parseFindings(text, family) {
   const findings = [];
   let current;
   for (const line of text.split(/\r?\n/)) {
-    const finding = parseFindingLine(line);
+    // In a code block, a rated plan line is neither a finding nor the continuation of the finding above it; an indented
+    // one, such as an example under a finding, keeps that finding open. The line is classified once.
+    const rated = ratedPlanFinding(line);
+    if (rated && family !== 'plan') {
+      if (!/^\s/.test(line)) current = undefined;
+      continue;
+    }
+    const finding = findingOf(line, rated);
     if (finding) {
       findings.push(finding);
       current = finding;
     } else if (current && /^\s+\S/.test(line)) {
       current.text = `${current.text} ${line.trim()}`.trim();
       const known = new Set(current.files.map((file) => `${file.file}:${file.start}:${file.end}`));
-      for (const file of parseLocator(line)) {
+      for (const file of parseLocator(line, false)) {
         if (!known.has(`${file.file}:${file.start}:${file.end}`)) current.files.push(file);
       }
     } else {
@@ -699,7 +663,7 @@ function structuredLocation(file, start, end) {
   return { locator: `${file}${range}`, file: { file: normalizeFile(file), start: startLine, end: endLine } };
 }
 
-// A finding of a structured reply in the shape of a finding line (see parseFindingLine). A `security-reviewer` finding
+// A finding of a structured reply in the shape of a finding line (see findingOf). A `security-reviewer` finding
 // keeps every location, in the order of the reply, so each location file is a candidate file of a judge pair (see
 // pairWanted).
 function structuredFinding(reviewer, item) {
@@ -757,7 +721,10 @@ export function parseBlock(text, family, reviewer) {
   if (isBundledReviewer(reviewer)) return parseStructuredBlock(text, reviewer);
   const block = unwrapBlock(text);
   const review = parseReviewComment(block);
-  return { verdict: review?.kind === family ? review.verdict : 'unreadable', findings: parseFindings(block) };
+  return {
+    verdict: review?.kind === family ? review.verdict : 'unreadable',
+    findings: parseFindings(block, family),
+  };
 }
 
 export function roundVerdict(verdicts) {

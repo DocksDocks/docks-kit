@@ -53,8 +53,26 @@ export class SpawnError extends Schema.TaggedError<SpawnError, { readonly brand:
   },
 ) {}
 
-/** Every failure of a plan command. The command edge prints its message on stderr and exits 1. */
-export type PlanFailure = PlanRefusal | GhError | GraphqlError | GitError | FileError | SpawnError;
+/**
+ * `follow-up` started `gh issue create`, and it failed or printed no issue URL, so the issue may exist. The command edge
+ * exits 3, so that a caller does not retry it as a failure that created nothing.
+ */
+export class UnknownCreateError extends Schema.TaggedError<
+  UnknownCreateError,
+  { readonly brand: unique symbol }
+>()("UnknownCreateError", {
+  message: Schema.String,
+}) {}
+
+/** Every failure of a plan command. The command edge prints its message on stderr and exits 1, or 3 for an unknown create. */
+export type PlanFailure =
+  | PlanRefusal
+  | GhError
+  | GraphqlError
+  | GitError
+  | FileError
+  | SpawnError
+  | UnknownCreateError;
 
 /** Stop pure code with a refusal. Effect code wraps the call in `attempt`. */
 export const fail = (message: string): never => {

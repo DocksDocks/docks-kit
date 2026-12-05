@@ -24,7 +24,7 @@ For APIs that the guide does not cover, search `node_modules/effect/src/` and `n
 Do not use web search, blog posts, or memory for Effect APIs. They often show Effect 3 or beta names.
 `Effect.Service`, `Context.Tag`, `catchAll`, `Either`, `ServiceMap`, `TaggedErrorClass`, and `effect/unstable/*` do not exist in Effect 4.
 Run Effect programs only in <entry-file>. All other code returns an Effect.
-Check: `<pm> run typecheck` runs `effect-tsgo tsc`. One pass reports type errors and Effect diagnostics. It must exit 0. Do not run a second type check in its place or next to it.
+Check: `<pm> run typecheck` runs the Effect gate (`effect-tsgo tsc` by default). One pass reports type errors and Effect diagnostics. It must exit 0. Do not run a second type check in its place or next to it.
 Tests: `@effect/vitest` (`it.effect`, `layer(...)`, `TestClock` from `effect/testing`). Run `<pm> run test`.
 Never silence a type error or an Effect diagnostic with `as any`, `@ts-expect-error`, or an `@effect-diagnostics` comment, unless the user approves an exception.
 ```
