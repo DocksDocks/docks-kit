@@ -347,16 +347,6 @@ const FIELDS = [
 ];
 // Whether `line` is a field line in its exact form.
 export const isField = (line: string): boolean => FIELDS.some((pattern) => pattern.test(line));
-// The field names, each with its colon: a comment whose first non-blank line starts with one is a record candidate.
-const FIELD_NAMES = [
-  "Reviewed export:",
-  "Plan pass:",
-  "Landing:",
-  "Reviewed plan:",
-  "Reopened:",
-  "Follow-up issue:",
-];
-
 /** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
 export type Decision = "Plan pass" | "Landing";
 const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
@@ -370,17 +360,21 @@ export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 // An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
 const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 
+// A line start of a raw body is its start or the position after LF, CR, U+2028, U+2029, or U+0085, so that no line break
+// form can hide a field from discovery; the caller refuses every break other than LF or CRLF.
+const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
+// A manager response starts with its heading; its pass line is evidence, not a record.
+const RESPONSE_HEADING = /^#### Manager response to round [0-9]+/;
+
 /**
- * The non-blank lines of a record candidate of `decision`: a comment whose first non-blank line starts with a field
- * name and that holds a line that starts with the name of `decision`. Only names count, so that a line break inside a
- * field value cannot hide the candidate; the caller checks its line breaks and that every line is a field.
+ * The non-blank lines of a record candidate: a comment that is no manager response and in whose raw body a line start
+ * begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any split or trim, so no
+ * line break form or field value can hide a candidate; the caller checks its line breaks, that every line is a field,
+ * and that it holds the decision field of its phase.
  */
-function recordCandidate(body: string, decision: Decision): Array<string> | undefined {
-  const lines = textLines(body).filter((line) => !isBlank(line));
-  return lines.length > 0 &&
-    FIELD_NAMES.some((name) => lines[0].startsWith(name)) &&
-    lines.some((line) => line.startsWith(`${decision}:`))
-    ? lines
+function recordCandidate(body: string): Array<string> | undefined {
+  return !RESPONSE_HEADING.test(body) && RECORD_DISCOVERY.test(body)
+    ? textLines(body).filter((line) => !isBlank(line))
     : undefined;
 }
 
@@ -458,14 +452,10 @@ export interface DecidingRecord {
 }
 
 /**
- * The latest trusted review of `kind` and the one record comment of its window with a `decision` line. Undefined when
- * the plan has no such review.
+ * The latest trusted review of `kind` and the one record candidate of its window, of either phase (`recordCandidate`);
+ * two candidates are ambiguous. Undefined when the plan has no such review.
  */
-export function decidingRecord(
-  issue: CommentSource,
-  kind: ReviewKind,
-  decision: Decision,
-): DecidingRecord | undefined {
+export function decidingRecord(issue: CommentSource, kind: ReviewKind): DecidingRecord | undefined {
   const trusted = trustedComments(issue);
   const reviews = trusted.map((comment) => parseReviewComment(comment.body));
   const at = reviews.reduce(
@@ -480,7 +470,7 @@ export function decidingRecord(
   const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
   const round = /round ([0-9]+)/i.exec(firstLine)?.[1];
   const records = window.flatMap((comment) => {
-    const lines = recordCandidate(comment.body, decision);
+    const lines = recordCandidate(comment.body);
     return lines === undefined ? [] : [{ comment, lines }];
   });
   return {
@@ -565,9 +555,10 @@ export function lineBreakCharacter(text: string): number | undefined {
 }
 
 /**
- * The receipt candidates of a filing (contract, Follow-up issues): the trusted comments of the window after `response`
- * and before `record` whose first line starts with `Follow-up issue:`, each with its lines up to the last non-blank one.
- * The caller refuses a candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
+ * The receipt candidates after a pass response (contract, Follow-up issues): the trusted comments of the window after
+ * `response` and before `record` whose raw body starts with `Follow-up issue:`, each with its lines: the raw body
+ * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
+ * candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
@@ -576,11 +567,13 @@ export function filingReceipts(
 ): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
   const from = deciding.window.indexOf(response);
   const to = deciding.window.indexOf(record);
-  return deciding.window.slice(from + 1, to < 0 ? undefined : to).flatMap((comment) => {
-    const lines = textLines(comment.body);
-    while (lines.length > 0 && isBlank(lines[lines.length - 1])) lines.pop();
-    return FOLLOW_UP_FIELD.test(lines[0] ?? "") ? [{ comment, lines }] : [];
-  });
+  return deciding.window
+    .slice(from + 1, to < 0 ? undefined : to)
+    .flatMap((comment) =>
+      FOLLOW_UP_FIELD.test(comment.body)
+        ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
+        : [],
+    );
 }
 
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.

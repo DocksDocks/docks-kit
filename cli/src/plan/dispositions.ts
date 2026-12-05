@@ -528,7 +528,13 @@ function checkResponse(
   if (unsafeMarkup(response.body) !== undefined) refused(disagree);
   const lines = decisionLines(response.body, decision);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
+  // Receipt candidates are found after every pass response, filing or not, so that none is skipped.
+  const receipts = filingReceipts(deciding, response, record.comment);
+  const receiptLabel = (receipt: { readonly comment: IssueComment }): string =>
+    `the receipt ${receipt.comment.fullDatabaseId} after the pass response to ${phase} round ${round}`;
   if (!files) {
+    if (receipts.length > 0)
+      refused(`${receiptLabel(receipts[0])} follows a pass that files no follow-up issue`);
     // Any line that holds the field refuses, whatever its position, so no example or prose can hide a filing.
     const followUp = [...response.body.split(/\r?\n/), ...record.lines].find((entry) =>
       entry.includes("Follow-up issue:"),
@@ -546,12 +552,11 @@ function checkResponse(
       refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
     return candidate;
   };
-  // Each receipt candidate, found by its first line alone, must be exactly the `Follow-up issue:` line and the line
-  // `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses and is never dropped.
-  const receipts = filingReceipts(deciding, response, record.comment);
+  // Each receipt candidate, found by the start of its raw body alone, must be exactly the `Follow-up issue:` line and
+  // the line `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses, never dropped.
   const bound = `For: ${response.fullDatabaseId}`;
   for (const receipt of receipts) {
-    const where = `the receipt ${receipt.comment.fullDatabaseId} after the pass response to ${phase} round ${round}`;
+    const where = receiptLabel(receipt);
     checkBreaks(receipt.comment.body, where);
     if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
       refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
@@ -601,7 +606,7 @@ function checkResponse(
 
 /** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
 function checkPlanRecord(issue: PlanIssue, blob: string): void {
-  const deciding = decidingRecord(issue, "plan", "Plan pass");
+  const deciding = decidingRecord(issue, "plan");
   if (deciding?.verdict !== "pass")
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
   const round = deciding.round ?? refused("the latest plan review names no round");
@@ -652,7 +657,7 @@ function checkCodeRecord(
   head: string,
   blob: string,
 ): ReadonlyArray<string> {
-  const deciding = decidingRecord(issue, "code", "Landing");
+  const deciding = decidingRecord(issue, "code");
   if (deciding?.verdict !== "pass")
     return refused(`code review reads ${deciding?.verdict ?? "none"}, not pass`);
   const latest = deciding.round ?? refused("the latest code review names no round");

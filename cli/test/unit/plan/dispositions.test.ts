@@ -1856,6 +1856,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeRecord(R, S)]),
       });
       refused(list(g), "code review round 1 has no single completion response before its record");
+      const planless = gate(planCliContext(), {
+        thread: (values) => passedThread(values).filter((_, index) => index !== PLAN_RESPONSE),
+      });
+      refused(
+        list(planless),
+        "plan review round 1 has no single completion response before its record",
+      );
       // A pass that files a follow-up issue needs the receipt that names its response before the record.
       const unfiled = gate(planCliContext(), {
         thread: (values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6),
@@ -2085,6 +2092,53 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(crRecord, ROUND_3),
         "plan review round 3 has no single record comment with a Plan pass line",
       );
+      // Discovery reads the raw body: a competing record whose fields a U+2028, U+2029, or U+0085 separates counts.
+      for (const separator of ["\u2028", "\u2029", "\u0085"]) {
+        const hidden = gate(planCliContext(), {
+          thread: codePass(({ S, R }) => [
+            codeResponse(R),
+            codeRecord(R, S),
+            `Reviewed plan: blob ${S}${separator}${landingLine(R)}`,
+          ]),
+        });
+        refused(
+          list(hidden),
+          "code review round 1 has no single record comment with a Landing line",
+        );
+      }
+      // A record candidate of the other phase counts too: a stray Landing record in a plan round, and a stray Plan pass
+      // record in a code round.
+      const strayLanding = gate(planCliContext(), {
+        thread: (values) =>
+          passedThread(values).flatMap((entry, index): Array<Entry> =>
+            index === 2 ? [entry, landingLine(values.R)] : [entry],
+          ),
+      });
+      refused(
+        list(strayLanding),
+        "plan review round 1 has no single record comment with a Plan pass line",
+      );
+      const strayPass = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), planPassLine()]),
+      });
+      refused(
+        list(strayPass),
+        "code review round 1 has no single record comment with a Landing line",
+      );
+      // A receipt candidate after a pass that files nothing refuses.
+      const strayReceipt = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [codeResponse(R), "Follow-up issue:", codeRecord(R, S)]),
+      });
+      refused(
+        list(strayReceipt),
+        `the receipt ${strayReceipt.posted[5]} after the pass response to code round 1 follows a pass that files no follow-up issue`,
+      );
+      // A receipt is exactly two lines: a third line of spaces refuses.
+      const spaces = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n   `);
+      refused(
+        list(spaces, ROUND_3),
+        `${receiptOf(spaces, 3)} is not exactly its Follow-up issue line and the line For: ${spaces.posted[1]}`,
+      );
       // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
       const glued = gate(planCliContext(), {
         thread: codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)]),
@@ -2117,6 +2171,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeResponse(OTHER_HEAD), codeRecord(R, S)]),
       });
       refused(list(g), "the pass response to code round 1 does not agree with its record");
+      // The plan round has the same check with its own label.
+      const plan = gate(planCliContext(), {
+        thread: replaced(
+          PLAN_RESPONSE,
+          "#### Manager response to round 1\n\nPlan pass: item 3, round 1",
+        ),
+      });
+      refused(list(plan), "the pass response to plan round 1 does not agree with its record");
     },
     SPAWN_TIMEOUT_MS,
   );

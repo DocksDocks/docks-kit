@@ -844,9 +844,10 @@ each hold one, checked with no network request. In a receipt, the inline
 evidence of an earlier response, or a record, a line that starts with
 `Follow-up issue:` is such a field whatever follows; one without exactly one
 space and then an issue URL, or with U+2028 or U+2029 in it, refuses. After
-a pass response and before its record, a comment whose first line starts with
-`Follow-up issue:` is a receipt candidate; it refuses unless it is exactly that
-line and `For: <c>`, with LF or CRLF line breaks only.
+any pass response and before its record, a comment whose body starts with
+`Follow-up issue:` is a receipt candidate. After a pass that files nothing it
+refuses; otherwise it refuses unless its line breaks are LF or CRLF and, without
+at most one final line ending, it is exactly two lines: that line and `For: <c>`.
 
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
@@ -1404,11 +1405,12 @@ the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,
 code round ran), and `Reopened: none (<id>)` for exactly the rejected IDs and
 parts that no finding reopened; and `Follow-up issue: <url>` when the pass
 made one. The helper reads completion fields only from the one record comment
-of the deciding round, before the next review. A comment of that window whose
-first non-blank line starts with a field name and that holds a line that starts
-with `Plan pass:` or `Landing:` is a record candidate; it refuses unless each
-non-blank line is a field in its exact form and its line breaks are LF or CRLF,
-and two candidates refuse. The completion response, the one response to that round after
+of the deciding round, before the next review. A comment of that window that is
+no manager response is a record candidate when a line in it starts with
+`Plan pass:` or `Landing:`, of either phase; a line starts at the body start or
+after LF, CR, U+2028, U+2029, or U+0085. Two candidates refuse; the one record
+refuses a line break other than LF or CRLF, a non-blank line that is not a field
+in its exact form, and a missing decision field of its phase. The completion response, the one response to that round after
 its passing review that holds a `Plan pass:` or `Landing:` evidence line,
 must hold the record's line and no other such line; pending responses without
 one are skipped. A deciding round comment, plan or code, or a completion
