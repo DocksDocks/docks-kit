@@ -46,8 +46,10 @@
   resolves one token for the host, makes that read with it, and creates the
   issue in that repository with the same token, only for a plan issue whose
   comment `<c>` is the acting login's unedited pending response to round `<k>`
-  of that phase, and only when every page of the read shows the same login,
-  repository, issue, body, and owner; it prints the issue URL. A refusal
+  of that phase, with one pass line and one pending line outside code,
+  quotes, and comments, and only when every page of the read and a final read
+  of the issue and that comment show the same login, repository, issue, body,
+  owner, and comment; it prints the issue URL. A refusal
   creates nothing and exits 1; a create that started and failed exits 3, and
   the run does not retry it. The filing check reads the verified host and
   checks the issue URL on every page.

@@ -758,7 +758,7 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
         ? connection
         : { ...connection, totalCount: issue.assignedActorCount };
     },
-    comments: page((issue.comments ?? []).map((comment) => commentJson(comment, issue))),
+    comments: page((issue.comments ?? []).map((comment) => commentNode(comment, issue))),
     subIssues: (selection) =>
       page((issue.subIssues ?? []).map((number) => issueObject(issueByNumber(number), variables)))(
         selection,
@@ -958,6 +958,16 @@ function commentJson(comment: StubComment, issue: StubIssue): GqlObject {
     url: comment.url ?? `${issue.url}#issuecomment-${comment.id}`,
     lastEditedAt: comment.lastEditedAt ?? null,
   };
+}
+
+// GitHub's global node ID of an issue comment, which `node(id:)` resolves.
+function commentNodeId(comment: StubComment): string {
+  return `IC_${comment.id}`;
+}
+
+// An issue comment as a GraphQL `IssueComment` object: its `id` is its global node ID.
+function commentNode(comment: StubComment, issue: StubIssue): GqlObject {
+  return { ...commentJson(comment, issue), __typename: "IssueComment", id: commentNodeId(comment) };
 }
 
 function apiCommentJson(comment: StubComment, issue: StubIssue): GqlObject {
@@ -1248,6 +1258,14 @@ if (group === "api" && command === "graphql") {
       id: state.viewerLogin && !state.nodeIdsMissing ? userNodeId(state.viewerLogin) : null,
     },
     repository: () => repository,
+    // A node by its global ID; the fake gh resolves issue comments only, as `IssueComment` nodes.
+    node: (selection) => {
+      const id = graphqlValue(selection.args.get("id"), variables);
+      for (const issue of state.issues)
+        for (const comment of issue.comments ?? [])
+          if (commentNodeId(comment) === id) return commentNode(comment, issue);
+      return null;
+    },
   };
   const data = selectFields(root, operationSelection(query));
   // `afterListOnce` lands a change right after one list request, such as a plan that closes while `list` reads.

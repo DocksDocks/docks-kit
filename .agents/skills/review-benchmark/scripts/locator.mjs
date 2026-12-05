@@ -352,8 +352,9 @@ function unwrapList(text) {
 // (`foldWord`). An explicit locator field (`field`) first loses a balanced wrapper around all of it (`unwrapList`).
 // There an item, the text between commas and semicolons outside code spans, that is one code span, also inside
 // emphasis or brackets, whose text without its padding the path grammar reads as one path is one file, also when the
-// path holds spaces; an item without a code span that loses such a wrapper, such as `__src/cache.ts:10__`, is one file
-// when the path grammar reads it as one unquoted path. Other text, and all of a continuation line, is read word by
+// path holds spaces; an item without a code span that loses such a wrapper, such as `__src/cache.ts:10__` or
+// `**src/cache.ts.**`, is one file when it reads as one unquoted path word (`wordFile`), with the prose punctuation
+// trimmed as for a plain word. Other text, and all of a continuation line, is read word by
 // word, the prose and the text of each code span apart: `cat src/b.ts` gives `src/b.ts`, and `src/b.ts` followed by
 // `!` gives `src/b.ts`. Scoring (`parseLocator`) and the draw key of escapes.mjs read locators only through this
 // function.
@@ -388,7 +389,7 @@ export function readLocator(locator, field = true) {
       const item = unwrapEmphasis(unwrapBrackets(unwrapEmphasis(raw)));
       const whole = wholeSpan(item);
       const found =
-        whole === undefined ? (item !== raw ? pathLocation(item) : undefined) : pathLocation(whole.trim(), true);
+        whole === undefined ? (item !== raw ? wordFile(item, true) : undefined) : pathLocation(whole.trim(), true);
       if (found === undefined) read(start, end);
       else {
         add(found);

@@ -232,6 +232,22 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
       { file: 'src/cache.ts', start: 10, end: 10 },
     ]);
   }
+  // The prose punctuation after a stripped item goes as after a plain word; a code span keeps it.
+  for (const [plain, wrapped, file, line] of [
+    ['src/cache.ts.', '**src/cache.ts.**', 'src/cache.ts', null],
+    ['src/cache.ts:10!', '__src/cache.ts:10!__', 'src/cache.ts', 10],
+  ]) {
+    for (const locator of [`\`src/A - B.ts:9\`, ${plain}`, `\`src/A - B.ts:9\`, ${wrapped}`]) {
+      assert.deepEqual(parseLocator(locator), [
+        { file: 'src/A - B.ts', start: 9, end: 9 },
+        { file, start: line, end: line },
+      ]);
+    }
+  }
+  assert.deepEqual(parseLocator('`src/A - B.ts:9`, `src/cache.ts.`'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache.ts.', start: null, end: null },
+  ]);
   // Separately emphasized items enclose no list, and each keeps its quoted path.
   assert.deepEqual(parseLocator('**`src/x - y.ts`**, **`src/z.ts`**'), [
     { file: 'src/x - y.ts', start: null, end: null },

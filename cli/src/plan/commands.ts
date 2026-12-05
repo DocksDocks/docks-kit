@@ -154,9 +154,11 @@ const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // The pass line of a pending response that files, by phase: Plan pass item 3 names its round, Code pass item 4 the
 // reviewed head of its round.
 const FILING_LINE = {
-  plan: (round: number) => `Plan pass: item 3, round ${round}`,
+  plan: (round: string) => `Plan pass: item 3, round ${round}`,
   code: () => "Landing: Code pass item 4, reviewed head <sha>",
 } as const;
+// A pass declaration of a manager response: a `Plan pass:` or a `Landing:` line.
+const PASS_DECLARATION = /^(?:Plan pass|Landing):/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1260,20 +1262,43 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   return url;
 });
 
-/** The lines of a comment body without their trailing white space. */
-const bodyLines = (body: string): ReadonlyArray<string> =>
-  body.split("\n").map((line) => line.replace(/\s+$/, ""));
+/**
+ * The lines of a comment body that Markdown shows as text, without their white space at both ends: not the lines of a
+ * fenced code block, an indented code line, a blockquote, or an HTML comment.
+ */
+function activeLines(body: string): ReadonlyArray<string> {
+  const active: Array<string> = [];
+  let fence: string | undefined;
+  let comment = false;
+  for (const raw of body.split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    if (fence !== undefined) {
+      const close = /^ {0,3}(`{3,}|~{3,})$/.exec(line)?.[1];
+      if (close?.[0] === fence[0] && close.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (comment) {
+      comment = !line.includes("-->");
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (open !== undefined) fence = open;
+    else if (/^ {0,3}<!--/.test(line))
+      comment = !line.slice(line.indexOf("<!--") + 4).includes("-->");
+    else if (!/^ {0,3}>/.test(line) && !/^(?: {4}|\t)/.test(line)) active.push(line.trimStart());
+  }
+  return active;
+}
 
 /**
  * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
  * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` once and
- * gives it to both GitHub calls as their only credential, in the child environment. One paginated read on that host
- * and repository gives, on every page, the acting login, the issue URL and body, and every assigned actor with their
- * count, and the pages give every comment. The issue is created in `<owner>/<repo>` only when every page showed the
- * same facts, the body holds the plan marker, the login is the sole assigned actor, comment `<c>` is that login's
- * unedited manager response to round `<k>` with the pass line of its phase and the pending line, and, for a plan pass,
- * the body has the blob ID `<oid>` of the reviewed export; a code pass passes `-`. A refusal creates nothing and exits
- * 1; a create that started and failed exits 3 (UnknownCreateError).
+ * gives it to both GitHub calls as their only credential, in the child environment. The reads on that host and
+ * repository (`readFollowUpIssue`) end with a final read of the issue facts and comment `<c>`, and only that final read
+ * authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment `<c>` is that
+ * login's unedited manager response to round `<k>` whose text holds one pass line, the one of its phase and round, and
+ * one pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass passes
+ * `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
  */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -1303,9 +1328,10 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
   if (phase !== "plan" && phase !== "code")
     return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
-  const round = /^[1-9]\d*$/.test(roundValue) ? Number(roundValue) : 0;
-  if (round < 3)
+  const roundNumber = Number(roundValue);
+  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber) || roundNumber < 3)
     return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
+  const round = roundValue;
   if (phase === "plan" && !BLOB_ID.test(reviewedBlob))
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
   if (phase === "code" && reviewedBlob !== "-")
@@ -1316,15 +1342,13 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(`gh auth token printed no token for ${host}; no issue created`);
   // GH_TOKEN authenticates github.com and ghe.com, GH_ENTERPRISE_TOKEN other hosts; both outrank stored logins.
   const env = { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential };
-  const read = yield* readFollowUpIssue({ host, owner, name, env }, number);
+  const read = yield* readFollowUpIssue({ host, owner, name, env }, number, pending);
   if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
-  const { login, actors, actorCount } = read;
+  const { login, actors, actorCount, comment } = read;
   if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
     return yield* refuse(
       `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}; count ${actorCount}); no issue created`,
     );
-  const comment = read.comments.find((entry) => entry.fullDatabaseId === pending);
-  if (!comment) return yield* refuse(`plan #${number} has no comment ${pending}; no issue created`);
   const author = comment.author?.login;
   if (author !== login)
     return yield* refuse(
@@ -1332,24 +1356,34 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     );
   if (comment.lastEditedAt !== null)
     return yield* refuse(`comment ${pending} was edited; no issue created`);
-  const lines = bodyLines(comment.body);
-  if (lines[0] !== `#### Manager response to round ${round}`)
+  if (comment.body.split("\n")[0].replace(/\s+$/, "") !== `#### Manager response to round ${round}`)
     return yield* refuse(
       `comment ${pending} is no manager response to round ${round}; no issue created`,
     );
-  const passLine =
+  const lines = activeLines(comment.body);
+  const declarations = lines.filter((line) => PASS_DECLARATION.test(line));
+  if (declarations.length > 1)
+    return yield* refuse(
+      `comment ${pending} holds ${declarations.length} pass lines, not one; no issue created`,
+    );
+  const declaration = declarations[0];
+  const matches =
     phase === "plan"
-      ? lines.includes(FILING_LINE.plan(round))
-      : lines.some((line) => {
-          const head = /^Landing: Code pass item 4, reviewed head ([0-9a-f]+)$/.exec(line)?.[1];
-          return head !== undefined && BLOB_ID.test(head);
-        });
-  if (!passLine)
+      ? declaration === FILING_LINE.plan(round)
+      : BLOB_ID.test(
+          /^Landing: Code pass item 4, reviewed head (\S+)$/.exec(declaration ?? "")?.[1] ?? "",
+        );
+  if (!matches)
     return yield* refuse(
       `comment ${pending} holds no \`${FILING_LINE[phase](round)}\` line; no issue created`,
     );
-  if (!lines.includes(PENDING_LINE))
-    return yield* refuse(`comment ${pending} holds no \`${PENDING_LINE}\` line; no issue created`);
+  const pendingLines = lines.filter((line) => line === PENDING_LINE).length;
+  if (pendingLines !== 1)
+    return yield* refuse(
+      pendingLines === 0
+        ? `comment ${pending} holds no \`${PENDING_LINE}\` line; no issue created`
+        : `comment ${pending} holds ${pendingLines} \`${PENDING_LINE}\` lines, not one; no issue created`,
+    );
   if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);
     if (current !== reviewedBlob)

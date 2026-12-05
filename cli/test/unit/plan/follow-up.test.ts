@@ -55,7 +55,7 @@ function fill(context: PlanCliContext, number: number, count: number): void {
 interface Filing {
   readonly pending: string;
   readonly phase?: string;
-  readonly round?: number;
+  readonly round?: number | string;
   readonly blob: string;
   readonly repo?: string;
 }
@@ -88,7 +88,7 @@ const issueCount = (context: PlanCliContext): number => context.loadState().issu
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
-    "files a plan pass and a code pass, each from its own pending response",
+    "files a plan pass and a code pass",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("reviewed plan");
@@ -120,7 +120,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "uses one token pinned to the host and repository",
+    "uses one token on the named host",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("pinned plan");
@@ -135,12 +135,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       expect(calls.map((call) => call.slice(0, 2).join(" "))).toEqual([
         "auth token",
         "api graphql",
+        "api graphql",
         "issue create",
       ]);
       expect(calls[0]).toEqual(["auth", "token", "--hostname", "github.com"]);
       expect(calls[1].slice(2, 4)).toEqual(["--hostname", "github.com"]);
-      expect(calls[2].slice(-2)).toEqual(["--repo", TARGET]);
+      expect(calls[2].slice(2, 4)).toEqual(["--hostname", "github.com"]);
+      expect(calls[3].slice(-2)).toEqual(["--repo", TARGET]);
       expect(tokens?.slice(1)).toEqual([
+        ["api graphql", "gho_resolved_once", "gho_resolved_once"],
         ["api graphql", "gho_resolved_once", "gho_resolved_once"],
         ["issue create", "gho_resolved_once", "gho_resolved_once"],
       ]);
@@ -150,7 +153,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses another owner, a second actor, or a count mismatch",
+    "refuses another or a second owner",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("handed-off plan");
@@ -185,7 +188,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a foreign, edited, or plain pending comment",
+    "refuses a foreign, edited, or plain comment",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("pending plan");
@@ -219,7 +222,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a pending response of another phase or round and a blob of the other phase",
+    "refuses another phase or round",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("phase plan");
@@ -251,10 +254,113 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         "invalid --round: 2 (a filing pass is round 3 or later)",
       );
       refuse(
+        followUp(context, plan, { pending: planResponse, round: "9007199254740993", blob }),
+        "invalid --round: 9007199254740993 (a filing pass is round 3 or later)",
+      );
+      refuse(
         followUp(context, plan, { pending: planResponse, phase: "landing", blob }),
         "invalid --phase: landing (use plan or code)",
       );
       expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reads only active pass and pending lines",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("quoted plan");
+      const blob = exportedBlob(context, plan);
+      const landing = `Landing: Code pass item 4, reviewed head ${HEAD}`;
+      const code = (pending: string): Filing => ({ pending, phase: "code", round: 3, blob: "-" });
+      const quoted = [
+        planPending().replace("\n\n- [LOW]", `\n\n\`\`\`text\n${landing}\n\`\`\`\n\n- [LOW]`),
+        planPending().replace("\n\n- [LOW]", `\n\n> ${landing}\n\n- [LOW]`),
+        planPending().replace(
+          "\n\n- [LOW]",
+          `\n\n    ${landing}\n\n<!-- ${landing} -->\n\n- [LOW]`,
+        ),
+      ].map((text) => comment(context, plan, text));
+      for (const id of quoted)
+        refuse(
+          followUp(context, plan, code(id)),
+          `comment ${id} holds no \`Landing: Code pass item 4, reviewed head <sha>\` line; no issue created`,
+        );
+      expectSuccess(
+        followUp(context, plan, { pending: quoted[0], blob }),
+        "plan pass with a quoted landing",
+      );
+      const both = comment(
+        context,
+        plan,
+        planPending().replace("\n\n- [LOW]", `\n${landing}\n\n- [LOW]`),
+      );
+      refuse(
+        followUp(context, plan, code(both)),
+        `comment ${both} holds 2 pass lines, not one; no issue created`,
+      );
+      refuse(
+        followUp(context, plan, { pending: both, blob }),
+        `comment ${both} holds 2 pass lines, not one; no issue created`,
+      );
+      const twice = comment(context, plan, `${planPending()}Follow-up issue: pending\n`);
+      refuse(
+        followUp(context, plan, { pending: twice, blob }),
+        `comment ${twice} holds 2 \`Follow-up issue: pending\` lines, not one; no issue created`,
+      );
+      const fencedPending = comment(
+        context,
+        plan,
+        planPending().replace("Follow-up issue: pending\n", "```\nFollow-up issue: pending\n```\n"),
+      );
+      refuse(
+        followUp(context, plan, { pending: fencedPending, blob }),
+        `comment ${fencedPending} holds no \`Follow-up issue: pending\` line; no issue created`,
+      );
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a comment changed before the final read",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("final read plan");
+      const pending = comment(context, plan, codePending());
+      const filing = { pending, phase: "code", blob: "-" };
+      const nextRead = (): number => (context.issue(plan).graphqlReads ?? 0) + 1;
+      const stored = context.issue(plan).comments ?? [];
+      context.schedule(plan, {
+        afterReads: nextRead(),
+        comments: stored.map((entry) =>
+          String(entry.id) === pending
+            ? {
+                ...entry,
+                body: entry.body.replace("- [LOW]", "- [HIGH]"),
+                lastEditedAt: "2026-08-21T00:00:00Z",
+              }
+            : entry,
+        ),
+      });
+      refuse(
+        followUp(context, plan, filing),
+        `comment ${pending} changed during the read; no issue created`,
+      );
+      context.updateIssue(plan, (entry) => {
+        entry.comments = stored;
+      });
+      context.schedule(plan, {
+        afterReads: nextRead(),
+        comments: stored.filter((entry) => String(entry.id) !== pending),
+      });
+      refuse(followUp(context, plan, filing), `comment ${pending} is gone; no issue created`);
+      context.updateIssue(plan, (entry) => {
+        entry.comments = stored;
+      });
+      expectSuccess(followUp(context, plan, filing), "follow-up with a stable pending comment");
+      expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -288,7 +394,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a body or owner change that only a later page shows",
+    "refuses a change on a later page",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("long plan");
@@ -319,7 +425,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a renamed repository, another issue URL, and a failed token read",
+    "refuses another repository or URL and a failed token",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("moved plan");

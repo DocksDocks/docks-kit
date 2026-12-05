@@ -346,8 +346,9 @@ const pinnedGraphql = (
     { env: target.env },
   );
 
-const FOLLOW_UP_COMMENT_FIELDS = "fullDatabaseId body author{login} lastEditedAt";
+const FOLLOW_UP_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
 const FollowUpComment = Schema.Struct({
+  id: Schema.NonEmptyString,
   fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
   body: Schema.String,
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
@@ -367,39 +368,54 @@ const decodeFollowUpComments = malformed(
   Schema.Struct({ nodes: Schema.Array(FollowUpComment), pageInfo: PageInfo }),
   "issue comments",
 );
-// Every page of the `follow-up` read selects the viewer, the repository, the issue URL and body, and the assigned
-// actors with their count beside one page of comments, so each page shows the facts that decide the filing.
-const FOLLOW_UP_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}} comments(first:100,after:$after){nodes{${FOLLOW_UP_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
+const decodeFinalComment = malformed(Schema.NullOr(FollowUpComment), "issue comments");
+// The issue facts that every request of `follow-up` selects: the viewer, the repository, the issue URL and body, and
+// the assigned actors with their count.
+const FOLLOW_UP_FACTS = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
+// A page of the paginated read: the facts beside one page of comments.
+const FOLLOW_UP_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){${FOLLOW_UP_FACTS} comments(first:100,after:$after){nodes{${FOLLOW_UP_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
+// The final read: the facts and the pending comment by its node ID, right before the create.
+const FOLLOW_UP_FINAL_QUERY = `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${FOLLOW_UP_FACTS}}} node(id:$id){... on IssueComment{${FOLLOW_UP_COMMENT_FIELDS}}}}`;
 
-/** What `follow-up` reads of the plan issue in one paginated read; every page showed the same values. */
-export interface FollowUpRead {
+/** The issue facts that decide a `follow-up` filing, as one request of it shows them. */
+export interface FollowUpFacts {
   readonly login: string;
   readonly body: string;
-  /** The `totalCount` of the assigned actors, beside the logins that the page lists. */
+  /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
-  readonly comments: ReadonlyArray<FollowUpComment>;
 }
 
+/** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
+export interface FollowUpRead extends FollowUpFacts {
+  readonly comment: FollowUpComment;
+}
+
+const sameFacts = (left: FollowUpFacts, right: FollowUpFacts): ReadonlyArray<string> =>
+  [
+    left.login !== right.login && "viewer",
+    left.body !== right.body && "body",
+    (left.actorCount !== right.actorCount || left.actors.join("\n") !== right.actors.join("\n")) &&
+      "assigned actors",
+  ].filter((change): change is string => change !== false);
+
 /**
- * The one read of `follow-up`, on the host and repository of `target`, page by page: each page gives the viewer login,
- * the repository name, the plan issue's URL and body, every assigned actor with their count, and one page of comments
- * with their author and edit state. Refuses a page whose repository or issue URL names another target than `target`,
- * such as a renamed repository, and a page whose login, body, or actors differ from the first page.
+ * The reads of `follow-up`, on the host and repository of `target`. The paginated read gives on every page the viewer
+ * login, the repository name, the plan issue's URL and body, and every assigned actor with their count, beside one page
+ * of comments, and finds comment `pending` (its `fullDatabaseId`). A final read right after it gives the same facts and
+ * that comment by its node ID. Refuses a request whose repository or issue URL names another target than `target`, such
+ * as a renamed repository, facts that differ between requests, and a pending comment that is missing, gone, or changed
+ * at the final read. The caller authorizes the create only from the result, which is the final read.
  */
 export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
   target: PinnedRepository,
   number: number,
+  pending: string,
 ) {
   const expected = `${target.owner}/${target.name}`;
   const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
   const refuse = (message: string) => new PlanRefusal({ message: `${message}; no issue created` });
-  const readPage = Effect.fn("plan.readFollowUpPage")(function* (after: string | undefined) {
-    const data = yield* pinnedGraphql(
-      target,
-      FOLLOW_UP_QUERY,
-      after === undefined ? { number } : { number, after },
-    );
+  const readFacts = Effect.fn("plan.readFollowUpFacts")(function* (data: unknown) {
     const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
     const repo = field(data, "repository");
     const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
@@ -412,16 +428,25 @@ export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
     if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
       return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
     const actors = yield* decodeFollowUpActors(field(rawIssue, "assignedActors"));
-    const facts: Omit<FollowUpRead, "comments"> = {
+    const facts: FollowUpFacts = {
       login,
       body: issue.body,
       actorCount: actors.totalCount,
       actors: actors.nodes.map((actor) => actor.login),
     };
+    return { facts, rawIssue };
+  });
+  const readPage = Effect.fn("plan.readFollowUpPage")(function* (after: string | undefined) {
+    const data = yield* pinnedGraphql(
+      target,
+      FOLLOW_UP_QUERY,
+      after === undefined ? { number } : { number, after },
+    );
+    const { facts, rawIssue } = yield* readFacts(data);
     return { facts, comments: yield* decodeFollowUpComments(field(rawIssue, "comments")) };
   });
   const first = yield* readPage(undefined);
-  const comments: Array<FollowUpComment> = [...first.comments.nodes];
+  let selected = first.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
   const seen = new Set<string>();
   for (let { pageInfo } = first.comments; pageInfo.hasNextPage;) {
     const cursor = pageInfo.endCursor;
@@ -431,19 +456,28 @@ export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
       });
     seen.add(cursor);
     const page = yield* readPage(cursor);
-    const changed = [
-      first.facts.login !== page.facts.login && "viewer",
-      first.facts.body !== page.facts.body && "body",
-      (first.facts.actorCount !== page.facts.actorCount ||
-        first.facts.actors.join("\n") !== page.facts.actors.join("\n")) &&
-        "assigned actors",
-    ].filter(Boolean);
+    const changed = sameFacts(first.facts, page.facts);
     if (changed.length)
       return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
-    comments.push(...page.comments.nodes);
+    selected ??= page.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
     pageInfo = page.comments.pageInfo;
   }
-  const read: FollowUpRead = { ...first.facts, comments };
+  if (!selected) return yield* refuse(`plan #${number} has no comment ${pending}`);
+  const data = yield* pinnedGraphql(target, FOLLOW_UP_FINAL_QUERY, { number, id: selected.id });
+  const { facts } = yield* readFacts(data);
+  const changed = sameFacts(first.facts, facts);
+  if (changed.length)
+    return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
+  const comment = yield* decodeFinalComment(field(data, "node") ?? null);
+  if (!comment) return yield* refuse(`comment ${pending} is gone`);
+  if (
+    comment.fullDatabaseId !== selected.fullDatabaseId ||
+    comment.body !== selected.body ||
+    comment.lastEditedAt !== selected.lastEditedAt ||
+    comment.author?.login !== selected.author?.login
+  )
+    return yield* refuse(`comment ${pending} changed during the read`);
+  const read: FollowUpRead = { ...facts, comment };
   return read;
 });
 

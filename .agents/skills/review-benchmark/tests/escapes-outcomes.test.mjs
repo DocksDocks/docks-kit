@@ -1405,6 +1405,8 @@ test('escape draw keys escaped marks and an emphasized item path like the plain 
     ['`A - B.ts:9`, `C - D.ts:10`, note\\*', '**`A - B.ts:9`, `C - D.ts:10`, note\\***'],
     ['`A - B.ts:9`, \\*note cache_key.ts:10', '**`A - B.ts:9`, \\*note cache_key.ts:10**'],
     ['`A - B.ts:9`, cache.ts:10', '`A - B.ts:9`, __cache.ts:10__'],
+    ['`A - B.ts:9`, cache.ts.', '`A - B.ts:9`, **cache.ts.**'],
+    ['`A - B.ts:9`, cache.ts:10!', '`A - B.ts:9`, __cache.ts:10!__'],
   ]) {
     const fixture = escapeFixture();
     fixture.repository.issues = [];

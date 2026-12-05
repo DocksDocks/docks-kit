@@ -779,17 +779,21 @@ round, directly after Plan pass or Code pass decides that the pass files:
    links the plan issue as `<owner>/<repo>#<n>` and lists each open finding
    with its round, its locator, and its rating. The command resolves the token
    of `<host>` once with `gh auth token` and gives it to its read and its
-   create as their only credential, in their environment only. Its one
+   create as their only credential, in their environment only. Its
    paginated read on `<host>` returns on every page the acting login, the
    repository, the issue URL, the plan body, and every assigned actor with
    their count, and the pages return every comment; it refuses a page that
    names another repository or issue URL, or whose login, body, or actors
-   differ from the first page. It creates the issue in
+   differ from the first page. A final read right after it returns the same
+   facts and comment `<c>` by its node ID, and only that read authorizes the
+   issue: it refuses facts that changed and a comment `<c>` that is gone or
+   changed. It creates the issue in
    `<host>/<owner>/<repo>` only when the body holds the plan marker, the login
    is the sole assigned actor, comment `<c>` is an unedited comment of that
-   login whose first line is `#### Manager response to round <k>` and that
-   holds the line `Plan pass: item 3, round <k>` for `plan` or
-   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and the line
+   login whose first line is `#### Manager response to round <k>`, and its
+   text outside code blocks, blockquotes, and HTML comments holds one pass
+   line, `Plan pass: item 3, round <k>` for `plan` or
+   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and one line
    `Follow-up issue: pending`, and, for a plan pass, the body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
    issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
