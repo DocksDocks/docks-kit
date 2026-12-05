@@ -332,16 +332,16 @@ function sectionMap(body: string, strictInfo = false): Map<string, string> {
   return sections;
 }
 
-// Split a table row on pipes that are not escaped. The legacy reading escapes a pipe only after an odd run of
-// backslashes, so `\\|` is a literal backslash followed by a delimiter. The strict reading of the disposition gate
-// (`strict`) is the GFM table scanner's: a backslash right before a pipe escapes it, whatever precedes the backslash
-// (`delimiterOffsets`).
+// Split a table row on its delimiters. The legacy reading escapes a pipe only after an odd run of backslashes, so `\\|`
+// is a literal backslash followed by a delimiter. In the strict reading of the disposition gate (`strict`), every pipe
+// is a delimiter: the gate refuses a Steps or Acceptance table that holds a backslash right before a pipe, so it never
+// reads an escaped pipe (`delimiterOffsets`).
 function splitCells(row: string, strict = false): Array<string> {
   const cells: Array<string> = [];
   let cell = "";
   let backslashes = 0;
   for (const char of row) {
-    if (char === "|" && (strict ? backslashes === 0 : backslashes % 2 === 0)) {
+    if (char === "|" && (strict || backslashes % 2 === 0)) {
       cells.push(cell);
       cell = "";
     } else cell += char;
@@ -672,12 +672,11 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
-// The offsets of the cell delimiters of a table row as the strict reading of `splitCells` reads them: each `|` that no
-// backslash directly precedes (the GFM table scanner).
+// The offsets of the cell delimiters of a table row as the strict reading of `splitCells` reads them: each `|`.
 function delimiterOffsets(row: string): Array<number> {
   const offsets: Array<number> = [];
-  for (let index = 0; index < row.length; index += 1)
-    if (row[index] === "|" && row[index - 1] !== "\\") offsets.push(index);
+  for (let index = row.indexOf("|"); index >= 0; index = row.indexOf("|", index + 1))
+    offsets.push(index);
   return offsets;
 }
 

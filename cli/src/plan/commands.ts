@@ -91,8 +91,7 @@ import {
   formatGrant,
   landingRecord,
   parentRecord,
-  PENDING_LINE,
-  pendingHeaderMismatch,
+  pendingResponseMismatch,
   recorded,
   reviewVerdicts,
   trustedComments,
@@ -152,10 +151,6 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 // An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-// A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
-// head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
-const PASS_LINE =
-  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1242,19 +1237,14 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     );
   if (comment.lastEditedAt !== null)
     return yield* refuse(`comment ${pending} was edited; no issue created`);
-  // Markdown line endings, as `parseReviewComment` splits a comment: CRLF, LF, or a bare CR.
-  const lines = comment.body.split(/\r\n|\r|\n/);
-  const mismatch = pendingHeaderMismatch(lines, phase, round);
-  if (mismatch !== undefined)
+  const mismatch = pendingResponseMismatch(comment.body, phase, round);
+  if (mismatch?.kind === "header")
     return yield* refuse(
-      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch}); no issue created`,
+      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch.line}); no issue created`,
     );
-  const extra = lines.findIndex(
-    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
-  );
-  if (extra >= 0)
+  if (mismatch?.kind === "extra")
     return yield* refuse(
-      `comment ${pending} holds another pass or pending line (line ${extra + 1}); no issue created`,
+      `comment ${pending} holds another pass or pending line (line ${mismatch.line}); no issue created`,
     );
   if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);

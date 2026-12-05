@@ -1291,12 +1291,13 @@ refuses an ATX heading line that is not at column 0, also after container
 prefixes, and a setext underline: a line of only `=` after container prefixes,
 or a contiguous run of only `-` after a non-blank line (`- - -` stays a
 thematic break), so only column-0 headings end a section or a Research
-list. It refuses an Acceptance section that is
-not one canonical table: exactly the canonical header, a delimiter row of
-three cells, then rows, each a line that starts with `|` and ends with an
-unescaped `|` and only spaces or tabs, and no other line; as GitHub's table
-scanner does, a backslash right before a pipe escapes it, whatever precedes
-the backslash. It refuses a Steps row with another cell count than 8.
+list. In the export and in the live body, it refuses an Acceptance section
+that is not one canonical table: exactly the canonical header, a delimiter row
+of three cells, then rows, each a line that starts with `|` and ends with `|`
+and only spaces or tabs, with three cells, and no other line. The Steps
+section is one such table too, with the canonical Steps header, a delimiter
+row of eight cells, and rows of eight cells. Neither table holds a backslash
+right before a pipe, so no row command holds a pipe.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
@@ -1340,11 +1341,12 @@ order: the pass response that starts with the pending header of Follow-up
 issues item 1, whose pass line counts, then `plan follow-up`, then the receipt
 `For: <c>` of that response, then the record comment. These two items count
 only from round 3. For them the helper refuses unless that receipt, with a
-response that starts with that pending header as `plan follow-up` checks it,
-or, in a response without a `Follow-up issue: pending` line, one
-`Follow-up issue: <url>` evidence line, comes before the record, and the
-record names that same URL. A pass of another item holds no
-`Follow-up issue:` line in its response or its record.
+response that passes the check of `plan follow-up` (the pending header, then
+no other pass or pending line), or, in a response without a
+`Follow-up issue: pending` line, one `Follow-up issue: <url>` evidence line,
+comes before the record, and the record names that same URL. A pass of
+another item holds no line with `Follow-up issue:` anywhere in its response
+or its record.
 For a gated plan, a plan pass ends
 the review loop (item 3) only once all three records exist.
 
@@ -1398,7 +1400,8 @@ refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 `GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
 `GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and while the Git
 configuration holds the `core.worktree` key, a blank value included, and when
-`git status` writes any diagnostic, such as a folder that it cannot open), then prints the closure set, each mapped row with its command, and
+`git status` writes any diagnostic, such as a folder that it cannot open; it
+scans with `core.fsmonitor` and `core.untrackedCache` off), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`

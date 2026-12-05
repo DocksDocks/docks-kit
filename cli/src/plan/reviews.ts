@@ -531,21 +531,32 @@ export function filingReceipts(
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
 export const PENDING_LINE = "Follow-up issue: pending";
 // The pass line of a code pass that files (Code pass item 4).
-export const CODE_FILING_LINE =
-  /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
+// head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
+const PASS_LINE =
+  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
+
+/** Where a pending response breaks its form: in the pending header, or with a later pass or pending line. */
+export interface PendingMismatch {
+  readonly kind: "header" | "extra";
+  /** The 1-based line. */
+  readonly line: number;
+}
 
 /**
- * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
- * `round`, line 3 the pass line of `phase` (for code with a 40- or 64-hex reviewed head), line 5 the pending line, and lines
- * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
- * undefined. A header that starts the comment is in no list, quote, code block, or HTML block. `plan follow-up` and the
- * disposition gate both check it.
+ * The one check of a pending response (D20), which `plan follow-up` and the disposition gate share. The comment starts
+ * with the pending header: line 1 the response heading of round `round`, line 3 the pass line of `phase` (for code with
+ * a 40- or 64-hex reviewed head), line 5 the pending line, and lines 2, 4, and 6 blank (or the comment ends after line
+ * 5); a header that starts the comment is in no list, quote, code block, or HTML block. After the header, no line holds
+ * another pass line or pending line. Lines end at CRLF, LF, or a bare CR, as `parseReviewComment` splits a comment.
  */
-export function pendingHeaderMismatch(
-  lines: ReadonlyArray<string>,
+export function pendingResponseMismatch(
+  body: string,
   phase: "plan" | "code",
   round: string,
-): number | undefined {
+): PendingMismatch | undefined {
+  const lines = body.split(/\r\n|\r|\n/);
   const passLine = (line: string | undefined) =>
     phase === "plan"
       ? line === `Plan pass: item 3, round ${round}`
@@ -558,8 +569,12 @@ export function pendingHeaderMismatch(
     (line) => line === PENDING_LINE,
     (line) => line === undefined || line === "",
   ];
-  const index = checks.findIndex((check, at) => !check(lines[at]));
-  return index < 0 ? undefined : index + 1;
+  const header = checks.findIndex((check, at) => !check(lines[at]));
+  if (header >= 0) return { kind: "header", line: header + 1 };
+  const extra = lines.findIndex(
+    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
+  );
+  return extra < 0 ? undefined : { kind: "extra", line: extra + 1 };
 }
 
 /**

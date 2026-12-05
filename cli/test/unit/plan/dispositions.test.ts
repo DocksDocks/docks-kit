@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -46,12 +46,12 @@ const STEPS = [
   "| 2 | check_comments | Check the comments | - | 1 | local | planned | `fail_c` fails |",
 ];
 // The command of `pass_a` creates a file, so a case can check that the helper runs no row. The command of `pass_b`
-// holds a pipe, an em dash, and two spaces, which the helper must list as the export holds them.
+// holds an em dash and two spaces, which the helper must list as the export holds them.
 const SIDE_EFFECT = "pass-a-ran";
-const PASS_B_COMMAND = "echo 'a—b  c' | cat";
+const PASS_B_COMMAND = "echo 'a—b  c'";
 const ROWS = [
   `| pass_a | \`touch ${SIDE_EFFECT}\` | Exit 0 |`,
-  `| pass_b | \`${PASS_B_COMMAND.replace("|", "\\|")}\` | Prints \`a—b  c\` |`,
+  `| pass_b | \`${PASS_B_COMMAND}\` | Prints \`a—b  c\` |`,
   "| fail_c | `false` | Exit 1 |",
 ];
 // The gate row form of the contract, exactly so: a wrapper that checks its inputs, then the call of the installed
@@ -388,23 +388,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           planText(number, { acceptance: [...ROWS, gateRow(number, "./docks-kit")] }),
       });
       listed(list(checkout));
-      // A backslash right before a pipe escapes it, whatever precedes the backslash, as the GFM table scanner reads
-      // it: `\\|` stays in one cell and reads as a backslash and a pipe.
-      const escaped = list(
-        gate(planCliContext(), {
-          text: (number) =>
-            planText(number, {
-              acceptance: [
-                ROWS[0],
-                "| pass_b | `printf a \\\\| cat` | Exit 0 |",
-                ROWS[2],
-                gateRow(number),
-              ],
-            }),
-        }),
-      );
-      expect(escaped.status, escaped.stderr).toBe(0);
-      expect(escaped.stdout).toContain("\nrow pass_b: printf a \\| cat\n");
+      // A backslash right before a pipe refuses in the strict tables, so the gate never reads an escaped pipe.
+      const escaped = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [
+              ROWS[0],
+              "| pass_b | `printf a \\| cat` | Exit 0 |",
+              ROWS[2],
+              gateRow(number),
+            ],
+          }),
+      });
+      refused(list(escaped), "the reviewed export holds an escaped pipe in Acceptance row 2");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -607,13 +603,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         live: (text) => text.replace("| local | planned | `pass_a`", "| local | `pass_a`"),
       });
       refused(list(noStatus), "plan #1 holds Steps row 1 with 7 cells, not 8");
-      // A live edit that deletes the delimiter row of the Steps table is a change, not a status edit.
+      // A live edit that deletes the delimiter row of the Steps table leaves no table.
       const noDelimiter = gate(planCliContext(), {
         live: (text) => text.replace("|---:|---|---|---|---|---|---|---|\n", ""),
       });
       refused(
         list(noDelimiter),
-        "the plan changed after its reviewed export in Steps; review those edits first",
+        "plan #1 holds Steps line 2, which is not a row of its one table: | 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | planned | `pass_a` and `pass_b` pass |",
       );
       // A live body that is no plan refuses with the prefix of the helper.
       const unreadable = gate(planCliContext(), {
@@ -817,6 +813,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       swapped.git("replace", withReplacement.R, other);
       expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
       refused(list(withReplacement), "the checkout has changes: tracked.txt");
+      // A filesystem monitor that reports no change cannot hide a tracked edit, because the scan reads the files.
+      const monitored = planCliContext();
+      writeFileSync(join(monitored.scratch, "tracked.txt"), "one\n");
+      monitored.git("add", "tracked.txt");
+      monitored.git("commit", "--quiet", "-m", "tracked");
+      const withMonitor = gate(monitored);
+      const hook = join(monitored.scratch, ".git", "fsmonitor-hook");
+      writeFileSync(hook, "#!/bin/sh\nprintf 'token\\0'\n", { mode: 0o755 });
+      monitored.git("config", "core.fsmonitor", hook);
+      monitored.git("status", "--porcelain=v1");
+      monitored.git("status", "--porcelain=v1");
+      writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
+      expect(monitored.git("status", "--porcelain=v1"), "the monitor hides the change").toBe("");
+      refused(list(withMonitor), "the checkout has changes: tracked.txt");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -829,9 +839,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(context.scratch, ".git", "index"), "damaged");
       refused(
         list(g),
-        "git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none failed: fatal: .git/index: index file smaller than expected",
+        "git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none failed: fatal: .git/index: index file smaller than expected",
       );
-      // A folder that git cannot open leaves the scan incomplete though git exits 0, so its warning refuses.
+      // A folder that git cannot open leaves the scan incomplete though git exits 0, so its warning refuses. A
+      // privileged runner can still read a mode-000 folder, so this subcase runs only where the folder is unreadable.
       const locked = planCliContext();
       const lockedGate = gate(locked);
       const folder = join(locked.scratch, "locked");
@@ -839,10 +850,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(folder, "hidden.txt"), "hidden\n");
       chmodSync(folder, 0o000);
       try {
-        refused(
-          list(lockedGate),
-          "git status could not scan the whole checkout: warning: could not open directory 'locked/': Permission denied",
-        );
+        let readable = true;
+        try {
+          accessSync(folder, constants.R_OK);
+        } catch {
+          readable = false;
+        }
+        if (!readable)
+          refused(
+            list(lockedGate),
+            "git status could not scan the whole checkout: warning: could not open directory 'locked/': Permission denied",
+          );
       } finally {
         chmodSync(folder, 0o755);
       }
@@ -1316,7 +1334,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         const tables = gate(planCliContext(), {
           text: (number) => planText(number, { acceptance: [...ROWS, gateRow(number), ...extra] }),
         });
-        refused(list(tables), `Acceptance line 7 is not a row of its one table: ${line}`);
+        refused(
+          list(tables),
+          `the reviewed export holds Acceptance line 7, which is not a row of its one table: ${line}`,
+        );
       }
       // The header must be exactly the canonical one, the delimiter must have three cells, and only spaces or tabs may
       // follow a closing pipe.
@@ -1338,7 +1359,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ],
       ] as const) {
         const shape = gate(planCliContext(), { text: (number) => edit(planText(number)) });
-        refused(list(shape), `Acceptance line ${line} is not a row of its one table: ${text}`);
+        refused(
+          list(shape),
+          `the reviewed export holds Acceptance line ${line}, which is not a row of its one table: ${text}`,
+        );
       }
       // A command with a control character refuses, so the list never shows a changed command.
       const control = gate(planCliContext(), {
@@ -1382,6 +1406,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(ninth), "the reviewed export holds Steps row 2 with 9 cells, not 8");
+      // A row without its leading pipe, a missing delimiter row, or a delimiter row of another width is no row of the
+      // one table, though GitHub can show the first, so each refuses before the table proves an effect.
+      const noPipe = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            steps: [
+              STEPS[0],
+              "2 | check_comments | Check the comments | - | 1 | probe | planned | `pass_b` passes |",
+            ],
+          }),
+      });
+      refused(
+        list(noPipe),
+        "the reviewed export holds Steps line 4, which is not a row of its one table: 2 | check_comments | Check the comments | - | 1 | probe | planned | `pass_b` passes |",
+      );
+      for (const delimiter of ["", "|---|---|---|\n"]) {
+        const table = gate(planCliContext(), {
+          text: (number) =>
+            planText(number).replace("|---:|---|---|---|---|---|---|---|\n", delimiter),
+        });
+        refused(
+          list(table),
+          `the reviewed export holds Steps line 2, which is not a row of its one table: ${delimiter === "" ? STEPS[0] : "|---|---|---|"}`,
+        );
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1648,6 +1697,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         list(extraResponse),
         "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
+      );
+      // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
+      const glued = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)]),
+      });
+      refused(
+        list(glued),
+        `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+      );
+      // A receipt-backed filing whose response holds a second pending line refuses, as `plan follow-up` refuses it.
+      const twice = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 1
+              ? "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nFollow-up issue: pending"
+              : entry,
+          ),
+      });
+      refused(
+        list(twice, ROUND_3),
+        "the pass response to plan round 3 holds another pass or pending line (line 7)",
       );
     },
     SPAWN_TIMEOUT_MS,

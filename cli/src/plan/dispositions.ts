@@ -25,6 +25,7 @@ import {
   parseIssueNumber,
   parseRawPlan,
   reviewedWorkChanges,
+  STEPS_HEADER,
   strictFenceScan,
   token,
   unquoteCode,
@@ -42,7 +43,7 @@ import {
   isBlank,
   LANDING_FIELD,
   lineBreakCharacter,
-  pendingHeaderMismatch,
+  pendingResponseMismatch,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
   receiptIndex,
@@ -83,7 +84,11 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
+// The checkout scans read the files themselves: no filesystem monitor and no untracked cache can report a path as
+// unchanged that changed.
+const NO_SCAN_CACHE = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
 const STATUS_ARGS = [
+  ...NO_SCAN_CACHE,
   "status",
   "--porcelain=v1",
   "-z",
@@ -253,14 +258,10 @@ function spanText(span: CodeSpan): string {
     : text;
 }
 
-/**
- * The command of a cell that is one code span, or undefined. As GFM does, `\|` reads as `|` in the cell before its
- * inline content is read, so the span text holds the decoded pipe.
- */
+/** The command of a cell that is one code span, or undefined. */
 function cellCommand(cell: string): string | undefined {
-  const text = cell.replaceAll("\\|", "|");
-  const spans = codeSpans(text);
-  return spans.length === 1 && spans[0].start === 0 && spans[0].end === text.length
+  const spans = codeSpans(cell);
+  return spans.length === 1 && spans[0].start === 0 && spans[0].end === cell.length
     ? spanText(spans[0])
     : undefined;
 }
@@ -276,7 +277,45 @@ const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "")
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
 
-/** The plan as written, or a refusal that names `label`; a Steps row with another cell count than 8 refuses. */
+/**
+ * A strict table section (contract, Disposition gate): exactly the canonical `header`, a delimiter row of `width` cells,
+ * then rows, each a line that starts with `|` and ends with `|` and only spaces or tabs, with `width` cells, and no other
+ * line, so the rows that the gate reads are every row that GitHub shows. No row holds a backslash right before a pipe,
+ * so every pipe is a delimiter. `rows` is the number of rows that the table reader read.
+ */
+function checkTable(
+  text: string,
+  name: string,
+  header: string,
+  width: number,
+  rows: number,
+  label: string,
+): void {
+  const delimiter = new RegExp(String.raw`^\|(?:[ \t]*:?-+:?[ \t]*\|){${width}}$`);
+  const lines = text.split("\n");
+  lines.forEach((line, index) => {
+    if (index > 1 && line.includes("\\|"))
+      refused(`${label} holds an escaped pipe in ${name} row ${index - 1}`);
+    const closed = line.replace(/[ \t]+$/, "");
+    const canonical =
+      index === 0
+        ? closed === header
+        : index === 1
+          ? delimiter.test(closed)
+          : /^\|.*\|$/.test(closed);
+    if (!canonical)
+      refused(
+        `${label} holds ${name} line ${index + 1}, which is not a row of its one table: ${escapeControls(line)}`,
+      );
+    const cells = closed.split("|").length - 2;
+    if (index > 1 && cells !== width)
+      refused(`${label} holds ${name} row ${index - 1} with ${cells} cells, not ${width}`);
+  });
+  if (lines.length - 2 !== rows)
+    refused(`${label} holds ${lines.length - 2} ${name} rows, and the table reader read ${rows}`);
+}
+
+/** The plan as written, with its Steps and Acceptance sections each one strict table, or a refusal that names `label`. */
 function rawPlan(text: string, label: string): ParsedPlan {
   let plan: ParsedPlan;
   try {
@@ -286,9 +325,16 @@ function rawPlan(text: string, label: string): ParsedPlan {
       `${label} cannot be read: ${error instanceof PlanRefusal ? error.message : String(error)}`,
     );
   }
-  const [malformed] = plan.malformedSteps;
-  if (malformed !== undefined)
-    refused(`${label} holds Steps row ${malformed.line} with ${malformed.cells} cells, not 8`);
+  const steps = plan.steps.length + plan.malformedSteps.length;
+  checkTable(plan.sections.get("Steps") ?? "", "Steps", STEPS_HEADER, 8, steps, label);
+  checkTable(
+    plan.sections.get("Acceptance") ?? "",
+    "Acceptance",
+    ACCEPTANCE_HEADER,
+    3,
+    plan.acceptance.length,
+    label,
+  );
   return plan;
 }
 
@@ -308,33 +354,8 @@ function gateClosures(
   );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
-  // The Acceptance section is one canonical table: exactly the canonical header, a delimiter row of three cells, then
-  // rows, each a line that starts with `|` and ends with an unescaped `|` and only spaces or tabs, and no other line,
-  // so the rows that the gate reads are every row that GitHub shows. The header and the delimiter are checked before
-  // any row.
-  const lines = (exported.sections.get("Acceptance") ?? "").split("\n");
-  const closed = (line: string): string => line.replace(/[ \t]+$/, "");
-  lines.forEach((line, index) => {
-    const canonical =
-      index === 0
-        ? closed(line) === ACCEPTANCE_HEADER
-        : index === 1
-          ? /^\|(?:[ \t]*:?-+:?[ \t]*\|){3}$/.test(closed(line))
-          : /^\|(?:.*[^\\])?\|$/.test(closed(line));
-    if (!canonical)
-      refused(
-        `Acceptance line ${index + 1} is not a row of its one table: ${escapeControls(line)}`,
-      );
-  });
-  if (lines.length - 2 !== exported.acceptance.length)
-    refused(
-      `the Acceptance table holds ${lines.length - 2} rows, and the table reader read ${exported.acceptance.length}`,
-    );
   for (const row of exported.acceptance)
-    if (
-      gateLauncher(row, number) === undefined &&
-      HELPER_NAME.test((row[1] ?? "").replaceAll("\\|", "|"))
-    )
+    if (gateLauncher(row, number) === undefined && HELPER_NAME.test(row[1] ?? ""))
       refused(`row ${rowId(row)} names plan dispositions outside the gate-row form`);
   const launchers = exported.acceptance.flatMap((row) => gateLauncher(row, number) ?? []);
   if (launchers.length !== 1) refused(`the reviewed export has ${launchers.length} gate rows`);
@@ -464,30 +485,34 @@ function checkResponse(
   const lines = decisionLines(response.body, decision);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
   if (!files) {
-    const fields = [
-      ...evidenceLines(response.body).map((entry) => entry.line),
-      ...record.lines,
-    ].filter((entry) => entry.startsWith("Follow-up issue:"));
-    if (fields.length > 0)
+    // Any line that holds the field refuses, whatever its position, so no example or prose can hide a filing.
+    const followUp = [...response.body.split(/\r?\n/), ...record.lines].find((entry) =>
+      entry.includes("Follow-up issue:"),
+    );
+    if (followUp !== undefined)
       refused(
-        `the ${phase} pass of round ${round} files no follow-up issue, but it holds ${escapeControls(fields[0])}`,
+        `the ${phase} pass of round ${round} files no follow-up issue, but it holds ${escapeControls(followUp.trim())}`,
       );
     return;
   }
   const receipts = filingReceipts(deciding, response, record.comment);
   for (const receipt of receipts)
     checkBreaks(receipt.comment.body, `the receipt For: ${response.fullDatabaseId}`);
-  // A receipt-backed filing ran `plan follow-up`, which needs the pending header; the inline URL line of an earlier
-  // docks-kit response is the only other route.
+  // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
+  // earlier docks-kit response is the only other route.
   if (receipts.length > 0) {
-    const mismatch = pendingHeaderMismatch(
-      response.body.split(/\r?\n/),
+    const mismatch = pendingResponseMismatch(
+      response.body,
       decision === "Plan pass" ? "plan" : "code",
       String(round),
     );
-    if (mismatch !== undefined)
+    if (mismatch?.kind === "header")
       refused(
-        `the pass response to ${phase} round ${round} does not start with the pending header (line ${mismatch})`,
+        `the pass response to ${phase} round ${round} does not start with the pending header (line ${mismatch.line})`,
+      );
+    if (mismatch?.kind === "extra")
+      refused(
+        `the pass response to ${phase} round ${round} holds another pass or pending line (line ${mismatch.line})`,
       );
   }
   const urls = new Set(receipts.map((receipt) => receipt.line));
@@ -691,30 +716,44 @@ function mappedRows(
   number: number,
 ): Array<{ readonly id: string; readonly command: string }> {
   const named = new Set(entries.flatMap((entry) => (entry.kind === "fixed" ? entry.rows : [])));
-  const mapped: Array<{ readonly id: string; readonly command: string }> = [];
+  // One pass over each table: the Acceptance rows in order with their IDs and commands, the rows of each ID, and the
+  // steps that each row ID names in their Done when.
+  const rows = exported.acceptance.map((row) => {
+    const command = cellCommand(row[1] ?? "");
+    const gate = GATE_LAUNCHERS.some((launcher) => command === gateCommand(number, launcher));
+    return { id: rowId(row), command, gate };
+  });
+  const byId = new Map<string, Array<(typeof rows)[number]>>();
+  for (const row of rows) {
+    const same = byId.get(row.id);
+    if (same === undefined) byId.set(row.id, [row]);
+    else same.push(row);
+  }
+  const stepsById = new Map<string, Array<ParsedPlan["steps"][number]>>();
+  for (const step of exported.steps)
+    for (const id of new Set(codeSpans(step.doneWhen).map(spanText))) {
+      const naming = stepsById.get(id);
+      if (naming === undefined) stepsById.set(id, [step]);
+      else naming.push(step);
+    }
   for (const id of named) {
-    const rows = exported.acceptance.filter((row) => rowId(row) === id);
-    if (rows.length !== 1) refused(`row ${id} appears ${rows.length} times in Acceptance`);
-    const command = cellCommand(rows[0][1] ?? "");
-    if (gateLauncher(rows[0], number) !== undefined || command === undefined)
-      return refused(`row ${id} holds no single code span`);
+    const matches = byId.get(id) ?? [];
+    if (matches.length !== 1) refused(`row ${id} appears ${matches.length} times in Acceptance`);
+    const { command, gate } = matches[0];
+    if (gate || command === undefined) return refused(`row ${id} holds no single code span`);
     // The manager runs the command as the export holds it, so the helper never prints a changed command: a command
     // with a control character, which `escapeControls` would change, refuses.
     if (escapeControls(command) !== command)
       refused(`row ${id} holds a control character in its command`);
-    const steps = exported.steps.filter((step) =>
-      codeSpans(step.doneWhen).some((span) => spanText(span) === id),
-    );
+    const steps = stepsById.get(id) ?? [];
     if (steps.length === 0) refused(`row ${id} is named by no step`);
     for (const step of steps)
       if (token(step.effect) !== "local")
         refused(`row ${id} belongs to step ${step.id} with effect ${token(step.effect)}`);
   }
-  for (const row of exported.acceptance) {
-    const command = cellCommand(row[1] ?? "");
-    if (named.has(rowId(row)) && command !== undefined) mapped.push({ id: rowId(row), command });
-  }
-  return mapped;
+  return rows.flatMap(({ id, command }) =>
+    named.has(id) && command !== undefined ? [{ id, command }] : [],
+  );
 }
 
 /** The `Reopened: none (<id>)` lines of the code record name exactly the rejected IDs and parts, each once. */
@@ -874,7 +913,14 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
   // `ls-files -v`, run at the top folder with no pathspec, lists the whole index; it tags an assume-unchanged path with
   // a lowercase letter and a skip-worktree path with `S`.
   const top = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
-  const flagged = (yield* runGit(["-C", top === "" ? "." : top, "ls-files", "-v", "-z"]))
+  const flagged = (yield* runGit([
+    ...NO_SCAN_CACHE,
+    "-C",
+    top === "" ? "." : top,
+    "ls-files",
+    "-v",
+    "-z",
+  ]))
     .split("\0")
     .filter((entry) => /^(?:[a-z]|S) /.test(entry))
     .map((entry) => entry.slice(2));
