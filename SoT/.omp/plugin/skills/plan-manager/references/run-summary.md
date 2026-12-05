@@ -18,7 +18,7 @@ Pull request: <url>. Checks: <state>. Reviewed head: `<sha>`.
 
 ### Reviews
 Plan review passed in round <k>. Code review passed in round <k>.
-Open findings: <LOW findings that landed from round 3, with the follow-up issue URL; findings that landed at the last round of the ceiling; or none>.
+Open findings: <LOW plan findings of a plan pass that completed from round 3 and LOW code findings that landed from round 3, each with its follow-up issue URL; findings that landed at the last round of the ceiling; or none>.
 
 ### Verification
 - `<command>`: <result>
@@ -37,12 +37,18 @@ Open findings: <LOW findings that landed from round 3, with the follow-up issue 
 - [ ] <item without evidence> - <reason>
 
 Closes #<n>
+Closes <identity>
 ```
 
 Fill the Checklist from the contract's Pull requests: the template items of
 the repository, then the required checks, the tested-locally item with the IDs
 of its Acceptance rows, and code review. Use only top-level task items, so that
-GitHub shows `k of n tasks`.
+GitHub shows `k of n tasks`. For a gated plan, add one Closes line per
+identity of the closes: line of the contract's Disposition gate.
+
+End the description with the closing footer that the contract's Disposition
+gate defines for every plan: an ungated plan keeps only the template line
+`Closes #<n>`.
 
 Copy each failure and limitation from Verification Results into Limits and
 failures. Report a check that partly failed as a failure with its cause, not as

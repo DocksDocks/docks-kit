@@ -5,36 +5,21 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   source_files:
-    - path: cli/src/engine-native/tidy.ts
-      lines: "1-1544"
-    - path: cli/src/engine-native/tidyReport.ts
-      lines: "1-586"
-    - path: cli/src/engine-native/kitLock.ts
-      lines: "1-112"
-    - path: cli/src/engine-native/processes.ts
-      lines: "1-20"
-    - path: cli/src/engine-native/scratch.ts
-      lines: "1-237"
-    - path: cli/src/commands/tidy.ts
-      lines: "1-190"
-    - path: cli/src/commands/scratch.ts
-      lines: "1-77"
-    - path: SoT/.omp/plugin/extensions/hygiene.ts
-      lines: "1-345"
-    - path: SoT/.omp/plugin/extensions/hygiene-core.ts
-      lines: "1-1951"
-    - path: cli/test/unit/tidy.test.ts
-      lines: "1-1946"
-    - path: cli/test/unit/kitLock.test.ts
-      lines: "1-342"
-    - path: cli/test/unit/tidyReport.test.ts
-      lines: "1-197"
-    - path: cli/test/unit/scratch.test.ts
-      lines: "1-244"
-    - path: cli/test/unit/ompKitPluginExtension.test.ts
-      lines: "1-1520"
-    - path: cli/test/lib/gitSandbox.ts
-      lines: "1-181"
+    - cli/src/engine-native/tidy.ts
+    - cli/src/engine-native/tidyReport.ts
+    - cli/src/engine-native/kitLock.ts
+    - cli/src/engine-native/processes.ts
+    - cli/src/engine-native/scratch.ts
+    - cli/src/commands/tidy.ts
+    - cli/src/commands/scratch.ts
+    - SoT/.omp/plugin/extensions/hygiene.ts
+    - SoT/.omp/plugin/extensions/hygiene-core.ts
+    - cli/test/unit/tidy.test.ts
+    - cli/test/unit/kitLock.test.ts
+    - cli/test/unit/tidyReport.test.ts
+    - cli/test/unit/scratch.test.ts
+    - cli/test/unit/ompKitPluginExtension.test.ts
+    - cli/test/lib/gitSandbox.ts
   updated: "2026-12-03"
 ---
 

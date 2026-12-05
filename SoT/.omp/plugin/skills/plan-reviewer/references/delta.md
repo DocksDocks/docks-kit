@@ -25,10 +25,11 @@ full review and use the full heading.
 1. Check each finding of the previous round. Decide from the current export and
    the repository whether the repair resolves it, and do not rely on the
    manager's summary of the repair. Mark the finding `resolved` or `open`.
-   Repeat an open finding as a finding line with its kind. For a finding that
-   names a class, check each instance that the repair record lists, and search
-   the export for instances that the list leaves out. An instance that still
-   has the defect keeps the finding `open`, with that instance as a locator.
+   Repeat an open finding as a finding line with its severity and kind, rated
+   again with the Severity table of `SKILL.md`. For a finding that names a
+   class, check each instance that the repair record lists, and search the
+   export for instances that the list leaves out. An instance that still has
+   the defect keeps the finding `open`, with that instance as a locator.
 2. Review every changed line of the plan diff with the finding bar and the
    checklist. Also review the sections that depend on a changed line, because
    a repair can break a part of the plan that the diff does not change. For
@@ -39,7 +40,8 @@ full review and use the full heading.
    `rejected`.
 
 Choose the verdict with the verdict rules of `SKILL.md`. The open findings and
-the new findings count toward it.
+the new findings count toward it, and the round of the pass rule is the round
+of this block.
 
 ## Output
 
@@ -48,7 +50,7 @@ the new findings count toward it.
 
 Plan-review: <pass|repair|blocked>
 
-- goal_fit - <locator> - <defect> - <fix> - class: <defect class>
+- [MEDIUM] goal_fit - <locator> - <defect> - <fix> - class: <defect class>
 
 Previous findings:
 

@@ -2,6 +2,7 @@
  * The subcommands of `docks-kit plan`, one function each, and the dispatcher. Each port keeps the arguments, the
  * output lines, and the refusals of plan.mjs; a line that named `plan.mjs` names `docks-kit plan`.
  */
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -26,6 +27,7 @@ import {
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
+  readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
   runGh,
@@ -86,22 +88,31 @@ import {
   archiveKind,
   authorityEvents,
   cycleComments,
-  grantState,
+  formatGrant,
+  isIssueUrl,
   landingRecord,
   parentRecord,
+  pendingResponseMismatch,
   recorded,
   reviewVerdicts,
   trustedComments,
+  type Authority,
+  type AuthorityEvent,
   type GrantState,
 } from "./reviews";
-import { PlanFiles, PlanWaits, type PlanProcess, type PlanRepository } from "./services";
+import { dispositions } from "./dispositions";
+import { readGrantDecision, readGrantState, resolveGrant } from "./grant";
+import { printErrorLine, printLine, refuse, writeOut } from "./output";
+import { readPlanIssue, type PlanRead } from "./planRead";
+import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
 import {
   attempt,
   fail,
   field,
   GhError,
+  GitError,
   GraphqlError,
-  PlanRefusal,
+  UnknownCreateError,
   type Closer,
   type IssueSummary,
   type PlanFailure,
@@ -129,23 +140,21 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions> ...";
+const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
+  "--repo",
+  "--pending",
+  "--phase",
+  "--round",
+  "--title",
+  "--body-file",
+  "--reviewed-blob",
+]);
+// An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
+const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
-
-/** Write domain output to stdout as is. */
-const writeOut = (text: string | Uint8Array): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stdout.write(text);
-  });
-const printLine = (line: string): Effect.Effect<void> => writeOut(`${line}\n`);
-const printErrorLine = (line: string): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stderr.write(`${line}\n`);
-  });
-
-const refuse = (message: string): PlanRefusal => new PlanRefusal({ message });
 
 const printAdvice = Effect.fn("plan.printAdvice")(function* (
   text: string,
@@ -160,13 +169,6 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
   String(issue.state).toUpperCase() === "CLOSED";
 
-/** A plan issue with its parsed body and its derived status. */
-interface PlanRead {
-  readonly issue: PlanIssue;
-  readonly parsed: ParsedPlan;
-  readonly status: string;
-}
-
 /** A plan read for a write: the issue prepared for mutation and the plan label ids that the read looked up. */
 interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;
@@ -178,22 +180,6 @@ const hasPlanLabel = (issue: Pick<PlanIssue, "labels">): boolean =>
 
 const lacksPlanLabel = (number: number): string =>
   `plan #${number} lacks the plan label; add it with \`gh issue edit ${number} --add-label plan\``;
-
-const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
-  value: string | undefined,
-  connections: SnapshotConnections = {},
-) {
-  const number = yield* attempt(() => parseIssueNumber(value));
-  const { issue } = yield* readSnapshot(number, connections);
-  if (!contractVersion(issue.body))
-    return yield* refuse(`unreadable plan contract: #${issue.number}`);
-  const read: PlanRead = {
-    issue,
-    parsed: yield* attempt(() => parsePlan(issue.body)),
-    status: statusFromIssueOf(issue),
-  };
-  return read;
-});
 
 // The read of a plan for a write: it refuses a foreign owner and an open plan without the base label, and prepares the
 // issue for the acting viewer.
@@ -374,28 +360,71 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-/** The `grant:` state of a plan, with the parent read when the grant rule needs it. */
-const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  const { nameWithOwner } = yield* currentRepository();
-  const first = grantState(issue, goal, nameWithOwner);
-  if (!("readParent" in first)) return first;
-  const parentRead = yield* Effect.result(
-    readSnapshot(first.readParent, { comments: true, parent: true }),
-  );
-  const second = grantState(
-    issue,
-    goal,
-    nameWithOwner,
-    parentRead._tag === "Failure"
-      ? { kind: "unreadable" }
-      : {
-          kind: "read",
-          events: authorityEvents(parentRead.success.issue),
-          hasParent: Boolean(parentRead.success.issue.parent),
-        },
-  );
-  const state: GrantState = "readParent" in second ? { line: "grant: none", advice: [] } : second;
-  return state;
+const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
+
+const bodyHash = (event: AuthorityEvent): string =>
+  createHash("sha256").update(event.body, "utf8").digest("hex");
+
+// The `authority:` line of `show`, from one decision: the latest trusted authority event on the plan issue itself,
+// with the SHA-256 of its body, and, when that decision puts a linked child grant in force, the parent comment that it
+// names and the SHA-256 of that body. The bytes that decide the grant are the bytes that the hashes cover, so a run
+// compares them with the bodies it posted. Only the printed bodies are hashed.
+function authorityLine(
+  latest: AuthorityEvent | undefined,
+  authority: Authority,
+  state: GrantState,
+): string {
+  if (!latest) return "authority: none";
+  const parent =
+    authority.kind === "event" && authority.parent && inForce(state)
+      ? ` parent comment ${authority.parent.id} sha256 ${bodyHash(authority.parent)}`
+      : "";
+  return `authority: latest comment ${latest.id} sha256 ${bodyHash(latest)}${parent}`;
+}
+
+// The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
+// the deciding grant event puts in force alone, or why no line was checked or matched.
+function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
+  if (authority.kind === "parentUnreadable")
+    return `the Goal has ${lines.length} live delegation lines, and parent #${authority.parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read`;
+  if (authority.kind === "event") {
+    const kept = lines.find((line) => inForce(formatGrant(authority, [line])));
+    if (kept !== undefined)
+      return `the Goal has ${lines.length} live delegation lines; keep only the line that matches the grant event comment ${authority.event.id}, "${kept}", and remove the others`;
+  }
+  return `the Goal has ${lines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`;
+}
+
+// What changed on plan `issue` since the read that `show` decided on, as two more reads of the issue give it: the
+// body, the owners, the parent link, and the trusted authority events, IDs and bodies, from a read with every comment
+// page, then the body, the owners, and the parent link from a last read after those pages. `events` are the deciding
+// events.
+const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
+  issue: PlanIssue,
+  events: ReadonlyArray<AuthorityEvent>,
+) {
+  const { issue: paged } = yield* readSnapshot(issue.number, { comments: true, parent: true });
+  const { issue: last } = yield* readSnapshot(issue.number, { parent: true });
+  const owners = (source: PlanIssue): string =>
+    source.assignees
+      .map((owner) => owner.login)
+      .sort()
+      .join(" ");
+  const parent = (source: PlanIssue): string =>
+    source.parent ? `${source.parent.repository.nameWithOwner}#${source.parent.number}` : "none";
+  const pagedEvents = authorityEvents(paged);
+  const sameEvents =
+    pagedEvents.length === events.length &&
+    pagedEvents.every(
+      (event, index) => event.id === events[index].id && event.body === events[index].body,
+    );
+  const changes: Array<string> = [];
+  if (paged.body !== issue.body || last.body !== issue.body) changes.push("the body");
+  if (owners(paged) !== owners(issue) || owners(last) !== owners(issue)) changes.push("the owners");
+  if (parent(paged) !== parent(issue) || parent(last) !== parent(issue))
+    changes.push("the parent link");
+  if (!sameEvents) changes.push("the trusted authority events");
+  return changes;
 });
 
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
@@ -405,19 +434,30 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   const connections = { comments: true, closure: true, children: true, parent: true };
   const { issue, parsed, status } = yield* readPlanIssue(value, connections);
   const reviews = reviewVerdicts(issue);
-  const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
-  // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
-  const authority = authorityEvents(issue).at(-1);
+  const {
+    authority,
+    events,
+    latest,
+    state: grant,
+  } = yield* readGrantDecision(issue, parsed.sections.get("Goal") ?? "");
   const metadata = [
     headerStrip(issue, status),
     `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
     grant.line,
-    authority ? `authority: latest comment ${authority.id}` : "authority: none",
+    // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+    authorityLine(latest, authority, grant),
     ...issue.children.map(
       (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
     ),
   ].join("\n");
   if (flags.length) {
+    // The grant decision read the parent and the comment pages after the plan issue, so read the plan issue again and
+    // print only when its body, owners, parent link, and trusted authority events did not change in between.
+    const changes = yield* changesSinceRead(issue, events);
+    if (changes.length)
+      return yield* refuse(
+        `plan #${issue.number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`,
+      );
     yield* printErrorLine(metadata);
     yield* writeOut(issue.body);
     return;
@@ -558,7 +598,14 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
   yield* files.writeFile(fileBytes, body);
-  yield* writeIssueIfUnchanged(issue, { body });
+  const owners = yield* writeIssueIfUnchanged(issue, { body });
+  // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
+  // when that set is exactly the viewer, so the claim of an unassigned plan counts and no other owner does.
+  const owned: PlanIssue = {
+    ...issue,
+    assignees:
+      owners?.length === 1 && owners[0] === issue.viewer.id ? [{ login: issue.viewer.login }] : [],
+  };
   // Refresh provenance only after the remote write, so a failed write can be retried with the same file (#78).
   yield* files.writeFile(originBytes, `${bodyDigest(body)}\n`, 0o600);
   yield* files.chmod(originBytes, 0o600);
@@ -571,7 +618,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
   // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
-    const grant = yield* readGrantState(issue, parsed.sections.get("Goal") ?? "");
+    const grant = yield* readGrantState(owned, parsed.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
@@ -580,25 +627,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
         `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
       ]
     : [];
-  // With more than one live delegation line, `show` reads no grant. The advice names the one line that a valid
-  // trusted grant event would put in force alone, or tells the user to remove the lines when no line has one.
+  // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
-    let kept: { readonly line: string; readonly id: string } | undefined;
-    for (const line of delegationLines) {
-      const id = /^grant: in force \([a-z-]+\) by comment (\d+)$/.exec(
-        (yield* readGrantState(issue, line)).line,
-      )?.[1];
-      if (id !== undefined) {
-        kept = { line, id };
-        break;
-      }
-    }
-    extra.push(
-      kept
-        ? `the Goal has ${delegationLines.length} live delegation lines; keep only the line that matches the grant event comment ${kept.id}, "${kept.line}", and remove the others`
-        : `the Goal has ${delegationLines.length} live delegation lines, and no valid trusted grant event matches one of them; remove them`,
-    );
+    const { nameWithOwner } = yield* currentRepository();
+    extra.push(delegationLinesAdvice(yield* resolveGrant(owned, nameWithOwner), delegationLines));
   }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))
     extra.push(
@@ -1093,6 +1126,138 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* printLine(`plan #${issue.number} retired`);
 });
 
+/** The blob ID that `git hash-object --no-filters` gives the bytes that `export` writes for `body`. */
+const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
+  const processes = yield* PlanProcess;
+  const result = yield* processes.run(
+    "git",
+    ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
+    { input: body },
+  );
+  if (result.error?.code === "ENOENT")
+    return yield* new GitError({ message: "git is not installed or not on PATH" });
+  if (result.error)
+    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
+  if (result.status !== 0)
+    return yield* new GitError({
+      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+    });
+  const oid = result.stdout.trim();
+  if (!BLOB_ID.test(oid))
+    return yield* new GitError({ message: "git hash-object printed no blob ID" });
+  return oid;
+});
+
+/** Run the create of `follow-up`: a failure once gh started, or output without an issue URL, leaves the result unknown. */
+const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
+  argv: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+) {
+  const unknown = (detail: string) =>
+    new UnknownCreateError({
+      message: `gh issue create ${detail}: the create result is unknown; do not retry`,
+    });
+  const processes = yield* PlanProcess;
+  const result = yield* processes
+    .run("gh", argv, { env })
+    .pipe(Effect.mapError((error) => unknown(`failed: ${error.message}`)));
+  if (result.error?.code === "ENOENT")
+    return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error) return yield* unknown(`failed: ${result.error.message}`);
+  if (result.status !== 0)
+    return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
+  const url = result.stdout.trim();
+  if (!isIssueUrl(url)) return yield* unknown("printed no issue URL");
+  return url;
+});
+
+/**
+ * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
+ * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` with
+ * `gh auth token` and gives it to every later GitHub call as their only credential, in their child environment. Then
+ * `readFollowUpIssue` reads the issue page by page, comparing the issue facts on every page and finding comment `<c>`,
+ * and makes the final authorization read of the issue facts and comment `<c>`; then `gh issue create` runs. Only the
+ * final read authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment
+ * `<c>` is that login's unedited response that starts with the pending header of its phase and round (D20) and holds no
+ * other pass or pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass
+ * passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
+ */
+const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
+  const [value, ...flags] = args;
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
+  const repo = options.get("--repo");
+  const pending = options.get("--pending");
+  const phase = options.get("--phase");
+  const roundValue = options.get("--round");
+  const title = options.get("--title");
+  const bodyFile = options.get("--body-file");
+  const reviewedBlob = options.get("--reviewed-blob");
+  if (
+    !repo ||
+    !pending ||
+    !phase ||
+    !roundValue ||
+    !title?.trim() ||
+    !bodyFile ||
+    reviewedBlob === undefined
+  )
+    return yield* refuse(
+      "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, and --reviewed-blob",
+    );
+  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(repo);
+  if (!target) return yield* refuse(`invalid --repo: ${repo} (use <host>/<owner>/<repo>)`);
+  if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
+  if (phase !== "plan" && phase !== "code")
+    return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
+  const roundNumber = Number(roundValue);
+  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber) || roundNumber < 3)
+    return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
+  const round = roundValue;
+  if (phase === "plan" && !BLOB_ID.test(reviewedBlob))
+    return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
+  if (phase === "code" && reviewedBlob !== "-")
+    return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
+  const [, host, owner, name] = target;
+  const credential = (yield* runGh(["auth", "token", "--hostname", host])).trim();
+  if (!credential)
+    return yield* refuse(`gh auth token printed no token for ${host}; no issue created`);
+  // GH_TOKEN authenticates github.com and ghe.com, GH_ENTERPRISE_TOKEN other hosts; both outrank stored logins.
+  const env = { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential };
+  const read = yield* readFollowUpIssue({ host, owner, name, env }, number, pending);
+  if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
+  const { login, actors, actorCount, comment } = read;
+  if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
+    return yield* refuse(
+      `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}; count ${actorCount}); no issue created`,
+    );
+  const author = comment.author?.login;
+  if (author !== login)
+    return yield* refuse(
+      `comment ${pending} is by ${author ?? "a deleted account"}, not ${login}; no issue created`,
+    );
+  if (comment.lastEditedAt !== null)
+    return yield* refuse(`comment ${pending} was edited; no issue created`);
+  const mismatch = pendingResponseMismatch(comment.body, phase, round);
+  if (mismatch?.kind === "header")
+    return yield* refuse(
+      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch.line}); no issue created`,
+    );
+  if (mismatch?.kind === "extra")
+    return yield* refuse(
+      `comment ${pending} holds another pass or pending line (line ${mismatch.line}); no issue created`,
+    );
+  if (phase === "plan") {
+    const current = yield* bodyBlobId(read.body);
+    if (current !== reviewedBlob)
+      return yield* refuse(
+        `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
+      );
+  }
+  const argv = ["issue", "create", "--title", title, "--body-file", bodyFile, "--repo", repo];
+  yield* printLine(yield* createFollowUp(argv, env));
+});
+
 // Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
 // with it; false while that close predates the merge or the plan has none. Refuses a stuck plan and a close by
 // another closer after the merge.
@@ -1482,6 +1647,8 @@ const COMMANDS: Readonly<
   archive: archivePlan,
   retire: retirePlan,
   reopen: reopenPlan,
+  "follow-up": fileFollowUp,
+  dispositions,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
@@ -1489,7 +1656,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown exits 3. `base-blob` and `checkout-state` keep
+ * the exit codes of their shell scripts.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1510,6 +1678,7 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
       GitError: printFailure,
       FileError: printFailure,
       SpawnError: printFailure,
+      UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
     }),
   );
 });

@@ -76,7 +76,12 @@ import {
   MODEL_KEYS,
   OMP_COMMAND,
   OMP_VERSION_OUTPUT,
+  ompFrontmatter,
+  ompFrontmatterParts,
+  ompKey,
+  ompMetadataLines,
   PROJECT_CONFIG,
+  prototypeKeyPaths,
   SELF_REVIEW_TOOLS,
   SERVICE_TIERS,
   SETTINGS,
@@ -752,60 +757,59 @@ export function pluginRootText(text, pluginRoot) {
     .replace(SKILL_URI, (_, skill, rest) => `${pluginRoot}/skills/${skill}${rest ?? '/SKILL.md'}`);
 }
 
-// The frontmatter of an agent file; group 1 holds its lines. The text after it is the body, the prompt of the agent.
+// The frontmatter of a bundled agent file (see bundledSource); group 1 holds its lines.
 const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
-// A top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or single-quoted.
-const FRONTMATTER_KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#"'-][^:]*?|-[^\s:][^:]*?))[ \t]*:(?:[ \t]|$)/;
-// The key of a top-level frontmatter line, unquoted, or undefined for another line, such as an indented line of a
-// mapping. A double-quoted key keeps its text when its escapes are not JSON escapes; checkCopiedFrontmatter then
-// catches a removed key that this reading missed.
-function frontmatterKey(line) {
-  const match = FRONTMATTER_KEY.exec(line);
-  if (!match) return undefined;
-  if (match[1] !== undefined) {
-    try {
-      return JSON.parse(`"${match[1]}"`);
-    } catch {
-      return match[1];
-    }
-  }
-  return match[2] !== undefined ? match[2].replaceAll("''", "'") : match[3];
-}
-// The top-level entries of agent frontmatter lines, in order. An entry starts at a line with a key at the first
-// column and holds each later line that is indented, empty, a comment, or starts a block sequence item (`- item`),
-// so an entry holds the whole value of its key, also a block list with a comment between its items.
+// The key token of a top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or
+// single-quoted (group 1).
+const FRONTMATTER_KEY = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'-][^:]*?|-[^\s:][^:]*?)[ \t]*:(?:[ \t]|$)/;
+// The top-level entries of agent frontmatter, in order, read from its lines as omp parses them, without HTML comments
+// (ompMetadataLines: `text`). An entry starts at a line with a key at the first column and holds each later line that
+// is indented, empty, a comment, or starts a block sequence item (`- item`), so an entry holds the whole value of its
+// key, also a block list with a comment between its items. Each entry gives the indexes of its lines, whose raw bytes
+// the copy takes. The key of an entry is its key token read alone as omp reads it (ompFrontmatter, raw keys), so a
+// quoted escape decodes, a merge key stays `<<`, and no value or alias is read; a line without a key token has no key.
 function frontmatterEntries(lines) {
   const entries = [];
-  for (const line of lines) {
-    const continues = entries.length > 0 && /^(?:[ \t]|#|-(?:[ \t]|$)|$)/.test(line);
-    if (continues) entries.at(-1).lines.push(line);
-    else entries.push({ key: frontmatterKey(line), lines: [line] });
+  for (const [index, { text }] of lines.entries()) {
+    const continues = entries.length > 0 && /^(?:[ \t]|#|-(?:[ \t]|$)|$)/.test(text);
+    if (continues) {
+      entries.at(-1).indexes.push(index);
+      continue;
+    }
+    const token = FRONTMATTER_KEY.exec(text)?.[1];
+    const key = token === undefined ? undefined : Object.keys(ompFrontmatter(`${token}: 0`, { rawKeys: true }))[0];
+    entries.push({ key, indexes: [index] });
   }
   return entries;
 }
 
-// The frontmatter keys that renderAgent writes itself: the pins of the copy.
-const PINNED_KEYS = ['name', 'model', EFFORT_KEY];
+// The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
+const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 
-// Checks a copied frontmatter against its source with the Bun YAML parser, which reads keys as omp reads them: the
-// copy holds no removed key, also one with escapes in its quoted text, its pins read as `pins`, and each other entry
-// equals the entry of the source. The skill path rewrites of pluginRootText come after this check.
+// Checks the final text of a copied agent against the text of its source, each read once as omp 19.4.1 reads it
+// (ompFrontmatterParts, ompFrontmatter): the copy holds no key that sets a prototype (PROTOTYPE_KEYS), no removed key,
+// also one that a merged mapping brings, its pins read as `pins`, it has the nonempty string description that omp
+// needs to load an agent, also after a parse recovery, and each other key has the value of the source.
 function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
-  const parse = (text, label) => {
-    try {
-      return Bun.YAML.parse(text) ?? {};
-    } catch (error) {
-      throw new Error(`the ${label} frontmatter of the agent is not valid YAML: ${error.message}`, { cause: error });
-    }
-  };
-  const source = parse(sourceText, 'source');
-  const copy = parse(copyText, 'copied');
+  const source = ompFrontmatter(ompFrontmatterParts(sourceText).metadata);
+  const copy = ompFrontmatter(ompFrontmatterParts(copyText).metadata);
+  const inherited = prototypeKeyPaths(copy);
+  if (inherited.length > 0) {
+    throw new Error(
+      `the agent copy holds the frontmatter key ${inherited.join(', ')}, which sets an object prototype when omp reads it`,
+    );
+  }
   const left = Object.keys(copy).filter((key) => removed(key) && !PINNED_KEYS.includes(key));
   if (left.length > 0) {
-    throw new Error(`the agent copy still holds the removed frontmatter key ${left.join(', ')}; write the key bare`);
+    throw new Error(
+      `the agent copy still holds the removed frontmatter key ${left.join(', ')}; a YAML merge or another construct of the source brings it back`,
+    );
   }
   const wrongPins = PINNED_KEYS.filter((key) => copy[key] !== pins[key]);
   if (wrongPins.length > 0) throw new Error(`the agent copy does not pin ${wrongPins.join(', ')}`);
+  if (typeof copy.description !== 'string' || copy.description === '') {
+    throw new Error('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
+  }
   const kept = (fields) => Object.entries(fields).filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key));
   const expected = Object.fromEntries(kept(source));
   const actual = Object.fromEntries(kept(copy));
@@ -815,26 +819,44 @@ function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
   if (changed.length > 0) throw new Error(`the agent copy changed the frontmatter entry ${changed.join(', ')}`);
 }
 
-// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It removes every model and effort key
-// of the source (omp.mjs MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`,
-// the copy reads its skill from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and
-// each skill path names the plugin copy (pluginRootText). Each key goes with its whole value, and a quoted key counts
-// as the same key; checkCopiedFrontmatter proves both with the YAML parser. The body stays byte for byte.
+// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the agent as omp 19.4.1 does
+// (ompFrontmatterParts) and removes every model and effort key of the source (omp.mjs MODEL_KEYS), also the `effort`
+// key that an agent at an old ref can have. With `pluginRoot`, the copy reads its skill from that plugin copy: it loses
+// AUTOLOAD_KEYS, which would load the installed skill, and each skill path of the body names the plugin copy
+// (pluginRootText). The frontmatter keeps the source bytes of each kept entry, so no rewrite can break a YAML scalar.
+// Each key goes with its whole value, in any spelling that omp reads as the key; checkCopiedFrontmatter proves it on
+// the final text. The body starts right after the three closing dashes, as omp and parseVariants read it, so the rest
+// of the closing line is body text too.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
-  const frontmatter = AGENT_FRONTMATTER.exec(source);
-  if (!frontmatter) throw new Error('the agent file has no frontmatter');
-  const removed = (key) => MODEL_KEYS.includes(key) || (pluginRoot !== undefined && AUTOLOAD_KEYS.includes(key));
-  const lines = frontmatterEntries(frontmatter[1].split('\n'))
-    .filter(({ key }) => !removed(key))
-    .flatMap((entry) => entry.lines);
-  const nameAt = lines.findIndex((line) => line.startsWith('name:'));
-  if (nameAt < 0) throw new Error('the agent frontmatter has no name');
+  const parts = ompFrontmatterParts(source);
+  if (!parts) throw new Error('the agent file has no frontmatter');
+  const removedKeys = new Set([...MODEL_KEYS, ...(pluginRoot === undefined ? [] : AUTOLOAD_KEYS)].map(ompKey));
+  const removed = (key) => key !== undefined && removedKeys.has(ompKey(key));
+  const metadata = ompMetadataLines(parts.metadata);
+  const entries = frontmatterEntries(metadata).filter(({ key }) => !removed(key));
+  const nameEntry = entries.find(({ key }) => key === 'name');
+  if (!nameEntry) throw new Error('the agent frontmatter has no name');
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
-  lines.splice(nameAt, 1, `name: ${name}`, `model: ${modelValue}`, `${EFFORT_KEY}: ${effort}`);
-  checkCopiedFrontmatter(frontmatter[1], lines.join('\n'), removed, { name, model, [EFFORT_KEY]: effort });
-  const body = source.slice(frontmatter[0].length);
-  const text = `---\n${lines.join('\n')}\n---\n${body}`;
-  return pluginRoot === undefined ? text : pluginRootText(text, pluginRoot);
+  // The pins replace the whole name value, also the indented lines of a block scalar such as `name: >-`. The empty
+  // lines and the comment lines of the entry stay, but a line with an HTML comment goes, so each HTML comment of the
+  // entry goes whole.
+  const lines = entries.flatMap(({ indexes }) =>
+    indexes[0] === nameEntry.indexes[0]
+      ? [
+          `name: ${name}`,
+          `model: ${modelValue}`,
+          `${EFFORT_KEY}: ${effort}`,
+          ...indexes.slice(1).flatMap((i) => {
+            const { raw, text } = metadata[i];
+            return raw === text && /^(?:#|$)/.test(raw) ? [raw] : [];
+          }),
+        ]
+      : indexes.map((i) => metadata[i].raw),
+  );
+  const body = pluginRoot === undefined ? parts.after : pluginRootText(parts.after, pluginRoot);
+  const text = `---\n${lines.join('\n')}\n---${body}`;
+  checkCopiedFrontmatter(source, text, removed, { name, model, [ompKey(EFFORT_KEY)]: effort });
+  return text;
 }
 
 // The key of a bare top-level frontmatter line of a bundled agent. The bundled reader slices the value after the key,
@@ -1993,8 +2015,9 @@ function commitTree(repo, tree, parent, message) {
   return git(repo, args, { env: LOOP_IDENTITY }).toString().trim();
 }
 
-// A finding as the reviewer wrote it: `- [<severity>] <category> - <locator> - <text>` for a code finding, and
-// `- <kind> - <locator> - <text>` for a plan finding, which has no severity.
+// A finding as the reviewer wrote it: `- [<severity>] <category> - <locator> - <text>` for a code finding and for a
+// rated plan finding, whose category is its kind, and `- <kind> - <locator> - <text>` for an unrated plan finding of a
+// legacy record, which has no severity.
 function findingLine({ severity, category, locator, text }) {
   const fields = [category, locator, text].filter(Boolean).join(' - ');
   return severity ? `- [${severity}] ${fields}` : `- ${fields}`;
@@ -2878,8 +2901,8 @@ function parseVariants(options, repo, baselineDir) {
     // a complete path in the body of the rendered agent counts: renderAgent drops frontmatter fields, and omp gives
     // the reviewer the body. reviewerSkillPaths reads each path whole, as the read scope does, so a quoted path can
     // hold an apostrophe in any folder, and `SKILL.md.bak` or `SKILL.md/x` names no skill.
-    const frontmatter = AGENT_FRONTMATTER.exec(text);
-    const body = pluginRootText(frontmatter ? text.slice(frontmatter[0].length) : text, dir);
+    const parts = ompFrontmatterParts(text);
+    const body = pluginRootText(parts ? parts.body : text, dir);
     const paths = reviewerSkillPaths(body);
     const roots = [...new Set(paths.map((item) => item.root))];
     const skills = [...new Set(paths.map((item) => item.skill))];

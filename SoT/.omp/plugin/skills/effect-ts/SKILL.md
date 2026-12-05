@@ -4,8 +4,8 @@ description: "Use when writing, reviewing, or setting up TypeScript code that us
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-30"
-  content_hash: "f162dbdcb8823d0d81d6b893080866728cea6d75616f2a80e06b0f11dc9f4414"
+  updated: "2026-12-04"
+  content_hash: "d9d3375251c27d77be8b42fadb3785abbbfd777d2926a2bcf11bfd31764c0eee"
 ---
 
 # Effect (TypeScript)
@@ -23,7 +23,7 @@ Every Effect name that you write must exist in the installed source. When a name
 </constraint>
 
 <constraint>
-Effect diagnostics must fail a command that runs outside the editor. Agents and continuous integration (CI) run the same command. On TypeScript 7, that command is `effect-tsgo tsc --noEmit -p <tsconfig>`. One pass reports plain type errors and Effect diagnostics. `bun check` and stock `tsc` do not load the Effect plugin. Do not add a second type check to the gate.
+Effect diagnostics must fail a command that runs outside the editor. Agents and continuous integration (CI) run the same command. On TypeScript 7, the default command is `effect-tsgo tsc --noEmit -p <tsconfig>`; `effect-tsgo tsrs` replaces it only under its conditions in [references/lint-setup.md](references/lint-setup.md#effect-tsgo-modes). One pass reports plain type errors and Effect diagnostics. `bun check` and stock `tsc` do not load the Effect plugin. Do not add a second type check to the gate.
 </constraint>
 
 ## When to use
@@ -42,7 +42,7 @@ Effect diagnostics must fail a command that runs outside the editor. Agents and 
 | Lint rules that are not specific to Effect | `code-guardrails` |
 | A lint or type error that tempts you to add a suppression comment | `lint-no-suppressions` |
 | Slow CI jobs | `ci-speed` |
-| Tests for code that does not use Effect | `test-coverage` |
+| Tests for code that does not use Effect | `tests` |
 | A project on Effect 3 | This skill does not cover it. The route is the official `effect-v3-to-v4` skill in https://github.com/Effect-TS/skills |
 
 ## Workflow
@@ -203,7 +203,9 @@ effect-tsgo diagnostics --project tsconfig.json --format text --strict
 vitest run
 ```
 
-With the default plugin options, the gate exits 1 on a plain type error, an Effect error, or an Effect warning. Suggestions and messages print, but do not change the exit code. The `ignoreEffect*InTscExitCode` options in [references/lint-setup.md](references/lint-setup.md#exit-options) change this.
+With the default plugin options, the gate exits with a nonzero status on a plain type error, an Effect error, or an Effect warning: `effect-tsgo tsc` exits 1, and `effect-tsgo tsrs` exits 2. Test the gate for a nonzero status, not for one value. Suggestions and messages print, but do not change the exit status. The `ignoreEffect*InTscExitCode` options in [references/lint-setup.md](references/lint-setup.md#exit-options) change this.
+
+The Effect-patched tsrs (`effect-tsgo tsrs --noEmit`) can replace the gate under its conditions. Oxlint with the Effect rules (`effect-tsgo oxlint --type-aware`, or `effect-tsgo --tsrs-lint oxlint --type-aware`) is an extra lint pass that never replaces the gate; it can replace the `effect-tsgo diagnostics` investigation pass only under its conditions. See [references/lint-setup.md](references/lint-setup.md#effect-tsgo-modes).
 
 The entry-file check finds `Effect.run*` calls outside the entry files. The type check misses them: `runEffectInsideEffect` fires only inside an Effect, so an `async` wrapper passes. The check fails closed: a scan or filter error exits 2.
 
@@ -223,9 +225,9 @@ Each command must exit 0. A failed check means that you fix the code. It never m
 
 | Gotcha | What to do |
 |---|---|
-| `bun check` ignores `compilerOptions.plugins`, so it reports no Effect diagnostics. When `package.json` has a `check` script, `bun check` runs that script, not the type checker (`bun fmt` and a `fmt` script act the same way) | Use `bun check --no-script` only for fast plain type feedback, outside the gate. Keep `effect-tsgo tsc` as the gate |
-| `effect-tsgo patch` rewrites files in `node_modules`. With a shared pnpm store, it changes the compiler for every project that links it | Use `effect-tsgo tsc` in scripts and CI |
-| Without a version, `effect-tsgo tsc` runs its build for the installed `typescript`. When the release has no build for that version, it runs the latest supported build. Each tsgo version supports only the `typescript` versions in its README table. The README on the default branch can name a tsgo version that is not on npm yet | Pin both packages exactly to one pair from `node_modules/@effect/tsgo/README.md`. `effect-tsgo tsc -v` prints the build, for example `Version 7.0.2+effect-tsgo.0.74.1`: it must show the installed `typescript` version. Do not use `tsc@latest`, `tsc@beta`, or `tsc@next` in a gate. See [references/lint-setup.md](references/lint-setup.md) |
+| `bun check` ignores `compilerOptions.plugins`, so it reports no Effect diagnostics. When `package.json` has a `check` script, `bun check` runs that script, not the type checker (`bun fmt` and a `fmt` script act the same way) | Use `bun check --no-script` only for fast plain type feedback, outside the gate. Keep the Effect gate (`effect-tsgo tsc` by default) |
+| `effect-tsgo patch` rewrites files in `node_modules`. With a shared pnpm store, it changes the compiler for every project that links it | Use the `effect-tsgo` commands in scripts and CI |
+| Without a version, `effect-tsgo tsc` runs its build for the installed native TypeScript package: the first of `typescript` and `@typescript/native` at major 7 or later. When the release has no build for that version, it runs the latest supported build. Each tsgo version supports only the TypeScript versions in its README table. The README on the default branch can name a tsgo version that is not on npm yet | Pin both packages exactly to one supported pair. Confirm the pair with the [support table check](references/lint-setup.md#support-table-check): `effect-tsgo tsc --version` prints the build, for example `Version 7.0.2+effect-tsgo.0.74.1`, and it must show the version of that selected native package. Do not use `tsc@latest`, `tsc@beta`, or `tsc@next` in a gate |
 | Effect unstable modules (`http`, `sql`, `cli`, `ai`, and others) can break in minor releases | Pin exact versions of every Effect library package |
 | `unstableApiUsage` warns on every unstable API, for example `BunRuntime`, `effect/http`, and `@effect/vitest`. `experimentalApiUsage` warns on experimental APIs. Warnings fail `effect-tsgo tsc` | Add each module that the project uses on purpose to `allowedUnstableApis` or `allowedExperimentalApis` |
 | An Effect library package (`@effect/platform-*`, `@effect/vitest`, and others) has a version other than the `effect` version | Use the exact `effect` version for each Effect library package. `@effect/tsgo` and `@effect/language-service` keep their own versions. `duplicatePackage` warns about a second copy |
@@ -235,7 +237,7 @@ Each command must exit 0. A failed check means that you fix the code. It never m
 
 ## References
 
-- [references/lint-setup.md](references/lint-setup.md): package choice, `tsconfig.json` plugin block, scripts, severities, unstable APIs, CI step, editor setup, and a setup check.
+- [references/lint-setup.md](references/lint-setup.md): package choice, `tsconfig.json` plugin block, scripts, severities, unstable APIs, CI step, editor setup, the effect-tsgo modes, the support table check, and a setup check.
 - [references/testing.md](references/testing.md): `@effect/vitest` install, helpers, test doubles as layers, failure assertions, and a verified minimal test.
 - [references/agents.md](references/agents.md): the `AGENTS.md` block for an Effect project, sources to trust and to avoid, and the agent feedback loop.
 

@@ -4,7 +4,7 @@
  */
 import {
   DELEGATED_LINE,
-  liveDelegationLines,
+  REPOSITORY_NAME,
   ULTRA_YOLO_DELEGATION_LINE,
   YOLO_DELEGATION_LINE,
 } from "./records";
@@ -65,6 +65,82 @@ const severeFinding = (text: string): boolean =>
   /\[(?:critical|high)\]/i.test(text) ||
   /^(?:critical|high)\s*:/i.test(text) ||
   /^severity\s*:\s*(?:critical|high)\b/i.test(text);
+// Contract, Plan pass: each finding record (fenced too) needs the prefix `[LOW] <kind>`, kind not security_risk, and a
+// record needs round 3 or later. `reviewText` drops `_`, so the kinds read `goalfit`, `researchgap`, `securityrisk`.
+const PLAN_RECORD =
+  /^(?:\[|(?:goalfit|researchgap|securityrisk)\b|(?:critical|high|medium|low|severity)\s*:)/i;
+// Quote and list markers in any nesting order, such as `- > ` in a list item that holds a quote. `reviewText` strips
+// quote markers and then one list marker, so a record reads through the rest of them here.
+const NESTED_MARKERS = /^(?:>\s*|(?:[-+]|\d+[.)])\s+)+/;
+// A kind is a whole token: white space, `:`, or the line end follows it, so `goal_fit-extra` is no kind.
+const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
+const PLAN_PREFIX = new RegExp(String.raw`^\[(critical|high|medium|low)\]\s*${PLAN_KIND}`, "i");
+// A whole round number: `,`, white space, or the line end follows it, so `round 3.5` names no round.
+const PLAN_ROUND = /^(?:#+\s*)?plan review round (\d+)(?=[,\s]|$)/i;
+function planPassStands(lines: ReadonlyArray<string>): boolean {
+  let records = 0;
+  for (const line of lines) {
+    const text = line.replace(NESTED_MARKERS, "");
+    if (!PLAN_RECORD.test(text)) continue;
+    const prefix = PLAN_PREFIX.exec(text);
+    if (!prefix || prefix[1].toLowerCase() !== "low" || prefix[2].toLowerCase() === "securityrisk")
+      return false;
+    records += 1;
+  }
+  const round = PLAN_ROUND.exec(lines[0] ?? "");
+  return records === 0 || (round !== null && Number(round[1]) >= 3);
+}
+const RATED_PLAN_FINDING = new RegExp(
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  "i",
+);
+// Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.
+const BEFORE_RATING = /^[\s>*_`+\-\d.)]*$/;
+// The prefix ends within the longest kind and the character after it, counted without white space after the `]`.
+const KIND_SPAN = "securityrisk".length + 1;
+// After the kind: its closing marks, the separator (`-`, an en or em dash, or `:`) with the marks around it, and the
+// closing marks right after the separator that end a marked prefix, as in `- **[LOW] goal_fit -** Goal` or
+// `` - [LOW] goal_fit `-` Goal ``. A mark after white space opens the locator and stays, as in
+// `` - [LOW] goal_fit - `_config.ts:9` ``.
+const AFTER_KIND = /^[*_`]*\s*(?:[*_`]*[-–—:](?:[*_`]+(?=\s))?\s*)?/;
+const PLAN_KINDS: Readonly<Record<string, string>> = {
+  goalfit: "goal_fit",
+  researchgap: "research_gap",
+  securityrisk: "security_risk",
+};
+/**
+ * A rated plan finding, `- [SEVERITY] <kind> - <rest>`. The severity and the kind are read as `reviewText` reads a
+ * line: through `*`, `_`, backticks, and quote and list markers in any nesting order. `rest` is the raw text after
+ * the prefix (`AFTER_KIND`), so a locator such as `` `_config.ts:9` `` keeps its marks. The scan reads only the
+ * prefix. The review benchmark's `score.mjs` reads plan findings with it, and `escapes.mjs` holds a copy.
+ */
+export function ratedPlanFinding(
+  rawLine: string,
+): { readonly severity: string; readonly kind: string; readonly rest: string } | undefined {
+  const open = rawLine.indexOf("[");
+  if (open < 0 || !BEFORE_RATING.test(rawLine.slice(0, open))) return undefined;
+  const close = rawLine.indexOf("]", open);
+  if (close < 0) return undefined;
+  const at: Array<number> = [];
+  let plain = "";
+  let kindChars = 0;
+  for (let index = 0; index < rawLine.length && kindChars < KIND_SPAN; index += 1) {
+    const char = rawLine[index];
+    if ("*_`".includes(char)) continue;
+    at.push(index);
+    plain += char;
+    if (index > close && !/\s/.test(char)) kindChars += 1;
+  }
+  const match = RATED_PLAN_FINDING.exec(plain);
+  if (!match) return undefined;
+  const kindEnd = at[match[0].length - 1] + 1;
+  const after = AFTER_KIND.exec(rawLine.slice(kindEnd))?.[0] ?? "";
+  return {
+    severity: match[1].toUpperCase(),
+    kind: PLAN_KINDS[match[2].toLowerCase()],
+    rest: rawLine.slice(kindEnd + after.length),
+  };
+}
 // One comment can hold several blocks of the same kind, such as the lens blocks of one code-review round (#98).
 // A block starts at the first line or at a later Markdown heading line that names the comment's review kind. A
 // quoted or list-item heading is prose, so a block that quotes an earlier round cannot open a block of its own. A
@@ -187,6 +263,7 @@ export function parseReviewComment(
     verdict = masked;
   if (kind === "code" && verdict === "pass" && allLines.some(severeFinding))
     verdict = "fixes-required";
+  if (kind === "plan" && verdict === "pass" && !planPassStands(allLines)) verdict = "repair";
   return { kind, verdict };
 }
 
@@ -211,6 +288,355 @@ export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind,
     if (review) verdicts[review.kind] = review.verdict;
   }
   return verdicts;
+}
+
+// The record fields of a pass (contract, Disposition gate): whole lines at column 0 of plain values, so that no value
+// can hold a backtick or another Markdown character. They are read without Markdown parsing.
+export const RECEIPT_FIELD =
+  /^Reviewed export: plan-review round ([0-9]+) blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const PLAN_PASS_FIELD = /^Plan pass: item ([0-9]+), round ([0-9]+)$/;
+export const LANDING_FIELD =
+  /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
+// A `Follow-up issue:` field line, found by the field name alone at the start of the line, whatever follows, so that a
+// missing separator, a line break inside the value, or a malformed URL refuses and is never dropped: each caller
+// checks the line with `followUpUrl`.
+export const FOLLOW_UP_FIELD = /^Follow-up issue:/;
+const FOLLOW_UP_PREFIX = "Follow-up issue: ";
+
+/**
+ * The issue URL of a `Follow-up issue:` field line: the value after exactly one space, when it holds no U+2028 or
+ * U+2029 and `isIssueUrl` accepts it; undefined otherwise.
+ */
+export function followUpUrl(line: string): string | undefined {
+  if (!line.startsWith(FOLLOW_UP_PREFIX)) return undefined;
+  const value = line.slice(FOLLOW_UP_PREFIX.length);
+  return /[\u2028\u2029]/.test(value) || !isIssueUrl(value) ? undefined : value;
+}
+const ISSUE_PATH = new RegExp(String.raw`^\/${REPOSITORY_NAME}\/issues\/[1-9][0-9]*$`);
+
+/**
+ * Whether `value` is the URL of an issue, `https://<host>/<owner>/<repo>/issues/<n>`, as the URL Standard parser writes
+ * it back byte for byte: no user, password, port, query, or fragment, and no dot segment, default port, or case change.
+ * The one check of a filing URL for `plan follow-up`, a receipt, the inline evidence of a legacy response, and a
+ * record; it makes no network request.
+ */
+export function isIssueUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.port === "" &&
+    url.search === "" &&
+    url.hash === "" &&
+    url.href === value &&
+    value === `https://${url.hostname}${url.pathname}` &&
+    ISSUE_PATH.test(url.pathname)
+  );
+}
+const FIELDS = [
+  RECEIPT_FIELD,
+  PLAN_PASS_FIELD,
+  LANDING_FIELD,
+  REVIEWED_PLAN_FIELD,
+  REOPENED_FIELD,
+  FOLLOW_UP_FIELD,
+];
+// Whether `line` is a field line in its exact form.
+export const isField = (line: string): boolean => FIELDS.some((pattern) => pattern.test(line));
+/** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
+export type Decision = "Plan pass" | "Landing";
+
+const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
+// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
+export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
+// An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
+const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
+
+// A line start of a raw body is its start or the position after LF, CR, U+2028, U+2029, or U+0085, so that no line break
+// form can hide a field from discovery; the caller refuses every break other than LF or CRLF.
+const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
+// A manager response: its raw body starts with exactly `#### Manager response to round <n>`, `<n>` a positive decimal
+// with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
+// `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
+const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
+const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+
+/**
+ * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
+ * body a line start begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any
+ * split or trim, so no line break form or field value can hide a candidate; the caller checks its line breaks, that
+ * every line is a field, and that it holds the decision field of its phase.
+ */
+function recordCandidate(body: string): Array<string> | undefined {
+  return responseRound(body) === undefined && RECORD_DISCOVERY.test(body)
+    ? textLines(body).filter((line) => !isBlank(line))
+    : undefined;
+}
+
+/**
+ * The evidence lines of `text`, with their indexes: a line at column 0 that no top-level fence masks and that is the
+ * first line, follows a blank line, or directly follows an unmasked ATX heading line. GFM ends a quote, a list item,
+ * and a paragraph at a blank line, and no lazy continuation reaches past a heading, so an evidence line starts a
+ * block of its own.
+ */
+export function evidenceLines(
+  text: string,
+): Array<{ readonly index: number; readonly line: string }> {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  return lines.flatMap((line, index) => {
+    if (fenced[index] || /^[ \t]/.test(line)) return [];
+    const before = lines[index - 1];
+    const starts =
+      before === undefined || isBlank(before) || (!fenced[index - 1] && ATX_HEADING.test(before));
+    return starts ? [{ index, line }] : [];
+  });
+}
+
+/**
+ * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
+ * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
+ */
+export function unsafeMarkup(text: string): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  // An indented backtick run whose line holds another backtick is an inline code span, not a fence (GFM).
+  const indentedFence = (line: string): boolean => {
+    const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
+  };
+  const index = lines.findIndex(
+    (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
+  );
+  return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The index of the receipt of review round `round` in its comment `text`: the last non-blank line before the first
+ * unmasked heading line `#### Manager response to round <round - 1>` from round 2 on, else the last non-blank line.
+ * Undefined when that line is no evidence line or round 2 or later has no such heading.
+ */
+export function receiptIndex(text: string, round: number): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  let end = lines.length;
+  if (round >= 2) {
+    end = lines.findIndex(
+      (line, index) => !fenced[index] && line === `#### Manager response to round ${round - 1}`,
+    );
+    if (end < 0) return undefined;
+  }
+  let last = end - 1;
+  while (last >= 0 && isBlank(lines[last])) last -= 1;
+  if (last < 0) return undefined;
+  return evidenceLines(text).some((entry) => entry.index === last) ? last : undefined;
+}
+
+/** The record comment that decides a review round, with the comments of its window. */
+export interface DecidingRecord {
+  readonly review: IssueComment;
+  readonly verdict: Verdict;
+  /** The first `round <k>` of the first non-blank line of the review comment. */
+  readonly round: number | undefined;
+  /** The trusted comments after the review, up to the next trusted review record of either kind. */
+  readonly window: ReadonlyArray<IssueComment>;
+  readonly record:
+    | { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }
+    | "none"
+    | "ambiguous";
+}
+
+/**
+ * The latest trusted review of `kind` and the one record candidate of its window, of either phase (`recordCandidate`);
+ * two candidates are ambiguous. Undefined when the plan has no such review.
+ */
+export function decidingRecord(issue: CommentSource, kind: ReviewKind): DecidingRecord | undefined {
+  const trusted = trustedComments(issue);
+  const reviews = trusted.map((comment) => parseReviewComment(comment.body));
+  const at = reviews.reduce(
+    (latest, review, index) => (review?.kind === kind ? index : latest),
+    -1,
+  );
+  const parsed = reviews[at];
+  if (parsed === undefined) return undefined;
+  const review = trusted[at];
+  const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
+  const window = trusted.slice(at + 1, next < 0 ? undefined : next);
+  const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
+  // The round number at its one position, right after `### Plan review round ` or `### Code review round ` of `kind`:
+  // a positive decimal with no leading zero, then the line end or a documented suffix such as `, delta`, `, full`, or
+  // `, lens <name>`. `round 3.5` names no round, also when a suffix names another.
+  const round = new RegExp(`^### ${kind} review round ([1-9][0-9]*)(?:,|[ \\t]*$)`, "i").exec(
+    firstLine,
+  )?.[1];
+  const records = window.flatMap((comment) => {
+    const lines = recordCandidate(comment.body);
+    return lines === undefined ? [] : [{ comment, lines }];
+  });
+  return {
+    review,
+    verdict: parsed.verdict,
+    round: round === undefined ? undefined : Number(round),
+    window,
+    record: records.length === 0 ? "none" : records.length === 1 ? records[0] : "ambiguous",
+  };
+}
+
+/**
+ * The completion response of a deciding record: among the comments of its window before the record whose first line is
+ * exactly `#### Manager response to round <round>`, the one with a decision evidence line of either kind. A pending
+ * response without such a line is skipped.
+ */
+export function completionResponse(
+  deciding: DecidingRecord,
+  record: IssueComment,
+  round: number,
+): IssueComment | "none" | "ambiguous" {
+  const end = deciding.window.indexOf(record);
+  const responses = deciding.window
+    .slice(0, end < 0 ? undefined : end)
+    .filter(
+      (comment) =>
+        responseRound(comment.body) === String(round) && decisionLines(comment.body).length > 0,
+    );
+  if (responses.length === 0) return "none";
+  return responses.length === 1 ? responses[0] : "ambiguous";
+}
+
+// A decision line of either kind, `Plan pass:` or `Landing:`, by the record field patterns: the one grammar of a pass
+// line for the completion response, the pending response, and the filing header.
+const isDecisionLine = (line: string): boolean =>
+  PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line);
+
+/** The evidence lines of `text` that match a decision field of either kind. */
+export const decisionLines = (text: string): Array<string> =>
+  evidenceLines(text)
+    .map((entry) => entry.line)
+    .filter(isDecisionLine);
+
+const REVIEWED_HEAD_LINE =
+  /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The head of the `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads
+ * it: of all lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and
+ * that candidate is the footer, with only blank lines after it up to the end of the comment or up to the first
+ * unfenced `#### Manager response to round <j>` heading. Undefined when the comment has no record.
+ */
+export function reviewedHead(body: string): string | undefined {
+  const lines = textLines(body);
+  const fenced = fencedLines(lines);
+  const candidates = lines.flatMap((line, index) => {
+    const match = fenced[index] ? null : REVIEWED_HEAD_LINE.exec(line);
+    const before = lines[index - 1];
+    const after = lines[index + 1];
+    return match &&
+      (before === undefined || isBlank(before)) &&
+      (after === undefined || isBlank(after))
+      ? [{ index, head: match[1] }]
+      : [];
+  });
+  if (candidates.length !== 1) return undefined;
+  const boundary = lines.findIndex(
+    (line, index) => index > 0 && !fenced[index] && MANAGER_RESPONSE_HEADING.test(line),
+  );
+  const end = boundary < 0 ? lines.length : boundary;
+  const [candidate] = candidates;
+  return candidate.index < end && lines.slice(candidate.index + 1, end).every(isBlank)
+    ? candidate.head
+    : undefined;
+}
+
+// A line break that the JavaScript line match and GitHub can read in different ways (contract, Disposition gate):
+// U+2028, U+2029, U+0085, or a CR that no LF follows. The gate refuses text that holds one.
+const LINE_BREAK_CHARACTER = /\r(?!\n)|[\u0085\u2028\u2029]/;
+
+/** The 1-based line, counted at LF, of the first line break character of `text` other than LF and CRLF. */
+export function lineBreakCharacter(text: string): number | undefined {
+  const index = text.search(LINE_BREAK_CHARACTER);
+  return index < 0 ? undefined : text.slice(0, index).split("\n").length;
+}
+
+/**
+ * The receipt candidates after a pass response (contract, Follow-up issues): the trusted comments of the window after
+ * `response` and before `record` whose raw body starts with `Follow-up issue:`, each with its lines: the raw body
+ * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
+ * candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
+ */
+export function filingReceipts(
+  deciding: DecidingRecord,
+  response: IssueComment,
+  record: IssueComment,
+): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
+  const from = deciding.window.indexOf(response);
+  const to = deciding.window.indexOf(record);
+  return deciding.window
+    .slice(from + 1, to < 0 ? undefined : to)
+    .flatMap((comment) =>
+      FOLLOW_UP_FIELD.test(comment.body)
+        ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
+        : [],
+    );
+}
+
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+const PENDING_LINE = "Follow-up issue: pending";
+/** Where a pending response breaks its form: in the pending header, or with a later pass or pending line. */
+export interface PendingMismatch {
+  readonly kind: "header" | "extra";
+  /** The 1-based line. */
+  readonly line: number;
+}
+
+/**
+ * The one check of a pending response (D20), which `plan follow-up` and the disposition gate share. The comment starts
+ * with the pending header: line 1 the response heading of round `round`, line 3 the pass line of `phase` (for code with
+ * a 40- or 64-hex reviewed head), line 5 the pending line, and lines 2, 4, and 6 blank (or the comment ends after line
+ * 5); a header that starts the comment is in no list, quote, code block, or HTML block. After the header, no line holds
+ * another pass line or pending line. Lines end at CRLF, LF, or a bare CR, as `parseReviewComment` splits a comment.
+ */
+export function pendingResponseMismatch(
+  body: string,
+  phase: "plan" | "code",
+  round: string,
+): PendingMismatch | undefined {
+  const lines = body.split(/\r\n|\r|\n/);
+  // The filing pass line of `phase`, read by the record field pattern with its item checked on the parsed match.
+  const passLine = (line: string | undefined) => {
+    if (phase === "code") return LANDING_FIELD.exec(line ?? "")?.[1] === "4";
+    const pass = PLAN_PASS_FIELD.exec(line ?? "");
+    return pass?.[1] === "3" && pass[2] === round;
+  };
+  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
+    (line) => line === `#### Manager response to round ${round}`,
+    (line) => line === "",
+    passLine,
+    (line) => line === "",
+    (line) => line === PENDING_LINE,
+    (line) => line === undefined || line === "",
+  ];
+  const header = checks.findIndex((check, at) => !check(lines[at]));
+  if (header >= 0) return { kind: "header", line: header + 1 };
+  const extra = lines.findIndex(
+    (line, index) => index >= 5 && (isDecisionLine(line.trim()) || line.trim() === PENDING_LINE),
+  );
+  return extra < 0 ? undefined : { kind: "extra", line: extra + 1 };
+}
+
+/**
+ * The `Follow-up issue:` evidence lines of a response as earlier docks-kit versions wrote it, whatever their values,
+ * in a response that holds no `Follow-up issue: pending` line, so that no pending response counts. The caller checks
+ * that there is one and that its value is an issue URL.
+ */
+export function inlineFollowUps(response: IssueComment): Array<string> {
+  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return [];
+  return evidenceLines(response.body)
+    .map((entry) => entry.line)
+    .filter((line) => FOLLOW_UP_FIELD.test(line));
 }
 
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive
@@ -268,12 +694,19 @@ const RUN_START = /^Run start: (.*)$/;
 type GrantEvent = {
   readonly id: string;
   readonly createdAt: string;
+  /** The comment body, which `show` hashes when it prints the event on its `authority:` line. */
+  readonly body: string;
   readonly quote: string;
   readonly parentEvent: string | undefined;
 };
 
 export type AuthorityEvent =
-  | { readonly id: string; readonly createdAt: string; readonly kind: "revocation" }
+  | {
+      readonly id: string;
+      readonly createdAt: string;
+      readonly body: string;
+      readonly kind: "revocation";
+    }
   | (GrantEvent & { readonly kind: "yolo" | "delegated" })
   | (GrantEvent & {
       readonly kind: "ultra-yolo";
@@ -305,7 +738,7 @@ function runStartTime(line: string): number | undefined {
 function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   const { fullDatabaseId: id, createdAt, body } = comment;
   const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
-  if (revocation === "delegation revoked") return { id, createdAt, kind: "revocation" };
+  if (revocation === "delegation revoked") return { id, createdAt, body, kind: "revocation" };
   // An ultra-yolo event is exactly three lines, or four with an exact `Parent event:` line. Any other line refuses it,
   // so a displaced or malformed link never turns a linked event into a direct grant. Only one terminal line ending is
   // removed: padding or a blank line after the metadata is another line, and it refuses the event.
@@ -317,6 +750,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
     return {
       id,
       createdAt,
+      body,
       kind: "ultra-yolo",
       quote: ultra[1],
       parentEvent,
@@ -332,6 +766,7 @@ function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
   return {
     id,
     createdAt,
+    body,
     kind: grant[1] ? "yolo" : "delegated",
     quote: grant[2],
     parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
@@ -388,93 +823,140 @@ export type ParentRead =
     }
   | { readonly kind: "unreadable" };
 
-// The `grant:` line of `show` and its advice. The plan's latest trusted event decides; an ultra-yolo grant must also
-// pass its prior-event check. A child's grant then holds only while its parent allows it, and the parent is read
-// only for a child whose latest event is a grant. Last, the one live delegation line of Goal must match the deciding
-// event in kind and quote. When the rule needs the parent and `parentRead` is undefined, the result names the parent
-// to read; the caller reads it and calls again.
-export function grantState(
+/** A trusted authority event that grants: every kind but a revocation. */
+export type GrantingEvent = Exclude<AuthorityEvent, { readonly kind: "revocation" }>;
+
+/**
+ * What the events of a plan, and of its parent when it has one, say about its grant, before the Goal is read:
+ * no event, a revocation, an event that a rule refuses (with the reason), a parent event that ended the grant, a
+ * parent that cannot be read, or the deciding grant event.
+ */
+export type Authority =
+  | { readonly kind: "none" }
+  | { readonly kind: "revoked"; readonly id: string }
+  | { readonly kind: "invalid"; readonly reason: string }
+  | { readonly kind: "ended"; readonly parent: number; readonly id: string }
+  | { readonly kind: "parentUnreadable"; readonly parent: number }
+  | {
+      readonly kind: "event";
+      readonly event: GrantingEvent;
+      /** The parent event that a linked child event names and that keeps the child grant in force. */
+      readonly parent?: AuthorityEvent;
+    };
+
+const invalid = (reason: string): Authority => ({ kind: "invalid", reason });
+
+// The rules of the `grant:` line that read only the plan's own `events`, the authority events of `issue` in order.
+// The plan's latest trusted event decides; an ultra-yolo grant must also pass its prior-event check. For a child whose
+// latest event is a grant, the result names the parent to read and carries that event; the caller reads the parent
+// once and calls parentAuthority.
+export function resolveAuthority(
   issue: GrantSource,
-  goal: string,
   repositoryName: string,
-  parentRead?: ParentRead,
-): GrantState | { readonly readParent: number } {
-  const events = authorityEvents(issue);
+  events: ReadonlyArray<AuthorityEvent>,
+): Authority | { readonly readParent: number; readonly event: GrantingEvent } {
   const latest = events.at(-1);
-  const lines = liveDelegationLines(goal);
+  if (!latest) return { kind: "none" };
+  if (latest.kind === "revocation") return { kind: "revoked", id: latest.id };
+  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
+  if (failure) return invalid(failure);
+  const { parent } = issue;
+  if (!parent)
+    return latest.parentEvent === undefined
+      ? { kind: "event", event: latest }
+      : invalid(`comment ${latest.id} names a parent event, but the plan has no parent`);
+  if (parent.repository.nameWithOwner !== repositoryName)
+    return invalid(
+      `parent #${parent.number} is in another repository (${parent.repository.nameWithOwner})`,
+    );
+  return { readParent: parent.number, event: latest };
+}
+
+// The parent rules for the child grant `event` that resolveAuthority carried, with the read of parent #`parent`.
+export function parentAuthority(
+  event: GrantingEvent,
+  parent: number,
+  parentRead: ParentRead,
+): Authority {
+  if (parentRead.kind === "unreadable") return { kind: "parentUnreadable", parent };
+  const parentLatest = parentRead.events.at(-1);
+  // A linked grant holds only while the named event is the parent's latest, whatever the timestamps say; an
+  // unlinked grant ends at any parent event that is not older than it. Equal timestamps cannot prove the order, so
+  // a parent event with the same time ends the grant too (fail closed).
+  const ended =
+    event.parentEvent === undefined
+      ? parentLatest !== undefined &&
+        Date.parse(parentLatest.createdAt) >= Date.parse(event.createdAt)
+      : parentLatest?.id !== event.parentEvent;
+  if (ended)
+    return parentLatest
+      ? { kind: "ended", parent, id: parentLatest.id }
+      : invalid(`parent #${parent} has no trusted authority event`);
+  // An inherited ultra-yolo grant passes the merge one level down only: the parent event must be an ultra-yolo
+  // grant with the same quote that passes its own check, on a parent plan without a parent.
+  if (event.kind === "ultra-yolo" && parentLatest && event.parentEvent !== undefined) {
+    if (
+      parentLatest.kind !== "ultra-yolo" ||
+      delegationQuote(parentLatest.quote) !== delegationQuote(event.quote)
+    )
+      return invalid(`parent #${parent} comment ${parentLatest.id} is not an ultra-yolo grant`);
+    if (parentRead.hasParent)
+      return invalid(`parent #${parent} has a parent, so its ultra-yolo grant does not pass down`);
+    const parentFailure = priorEventFailure(parentRead.events, parentLatest);
+    if (parentFailure) return invalid(`parent #${parent}: ${parentFailure}`);
+  }
+  return {
+    kind: "event",
+    event,
+    ...(event.parentEvent !== undefined && parentLatest ? { parent: parentLatest } : {}),
+  };
+}
+
+// The `grant:` line of `show` and its advice, from `authority` and the live delegation lines of the Goal. The one live
+// line must match the deciding event in kind and quote. The reason for a line without an event, and the removal
+// advice of an ended grant, need a live line.
+export function formatGrant(authority: Authority, lines: ReadonlyArray<string>): GrantState {
   const none = (reason?: string): GrantState => ({
     line: reason ? `grant: none; ${reason}` : "grant: none",
     advice: [],
   });
-  if (!latest)
-    return none(
-      lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
-    );
-  if (latest.kind === "revocation")
-    return { line: `grant: ended by revocation comment ${latest.id}`, advice: [] };
-  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
-  if (failure) return none(failure);
-  const { parent } = issue;
-  if (!parent && latest.parentEvent !== undefined)
-    return none(`comment ${latest.id} names a parent event, but the plan has no parent`);
-  if (parent) {
-    if (parent.repository.nameWithOwner !== repositoryName)
+  switch (authority.kind) {
+    case "none":
       return none(
-        `parent #${parent.number} is in another repository (${parent.repository.nameWithOwner})`,
+        lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
       );
-    if (parentRead === undefined) return { readParent: parent.number };
-    if (parentRead.kind === "unreadable") return none(`parent #${parent.number} cannot be read`);
-    const parentLatest = parentRead.events.at(-1);
-    // A linked grant holds only while the named event is the parent's latest, whatever the timestamps say; an
-    // unlinked grant ends at any parent event that is not older than it. Equal timestamps cannot prove the order, so
-    // a parent event with the same time ends the grant too (fail closed).
-    const ended =
-      latest.parentEvent === undefined
-        ? parentLatest !== undefined &&
-          Date.parse(parentLatest.createdAt) >= Date.parse(latest.createdAt)
-        : parentLatest?.id !== latest.parentEvent;
-    if (ended && !parentLatest)
-      return none(`parent #${parent.number} has no trusted authority event`);
-    if (ended && parentLatest)
+    case "revoked":
+      return { line: `grant: ended by revocation comment ${authority.id}`, advice: [] };
+    case "invalid":
+      return none(authority.reason);
+    case "parentUnreadable":
+      return none(`parent #${authority.parent} cannot be read`);
+    case "ended":
       return {
-        line: `grant: ended by parent #${parent.number} comment ${parentLatest.id}`,
+        line: `grant: ended by parent #${authority.parent} comment ${authority.id}`,
         advice: lines.length
           ? [
-              `parent #${parent.number} comment ${parentLatest.id} ended the grant; remove the delegation line from Goal, with no new event`,
+              `parent #${authority.parent} comment ${authority.id} ended the grant; remove the delegation line from Goal, with no new event`,
             ]
           : [],
       };
-    // An inherited ultra-yolo grant passes the merge one level down only: the parent event must be an ultra-yolo
-    // grant with the same quote that passes its own check, on a parent plan without a parent.
-    if (latest.kind === "ultra-yolo" && parentLatest && latest.parentEvent !== undefined) {
-      if (
-        parentLatest.kind !== "ultra-yolo" ||
-        delegationQuote(parentLatest.quote) !== delegationQuote(latest.quote)
-      )
+    case "event": {
+      const { event } = authority;
+      if (lines.length !== 1)
         return none(
-          `parent #${parent.number} comment ${parentLatest.id} is not an ultra-yolo grant`,
+          lines.length
+            ? `the Goal has ${lines.length} delegation lines for comment ${event.id}`
+            : `the Goal has no delegation line for comment ${event.id}`,
         );
-      if (parentRead.hasParent)
-        return none(
-          `parent #${parent.number} has a parent, so its ultra-yolo grant does not pass down`,
-        );
-      const parentFailure = priorEventFailure(parentRead.events, parentLatest);
-      if (parentFailure) return none(`parent #${parent.number}: ${parentFailure}`);
+      const quote = DELEGATED_LINE.exec(lines[0])?.[1];
+      const matches =
+        event.kind === "yolo"
+          ? lines[0] === YOLO_DELEGATION_LINE
+          : event.kind === "ultra-yolo"
+            ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
+            : quote !== undefined && delegationQuote(quote) === delegationQuote(event.quote);
+      if (!matches) return none(`the Goal delegation line does not match comment ${event.id}`);
+      return { line: `grant: in force (${event.kind}) by comment ${event.id}`, advice: [] };
     }
   }
-  if (lines.length !== 1)
-    return none(
-      lines.length
-        ? `the Goal has ${lines.length} delegation lines for comment ${latest.id}`
-        : `the Goal has no delegation line for comment ${latest.id}`,
-    );
-  const quote = DELEGATED_LINE.exec(lines[0])?.[1];
-  const matches =
-    latest.kind === "yolo"
-      ? lines[0] === YOLO_DELEGATION_LINE
-      : latest.kind === "ultra-yolo"
-        ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
-        : quote !== undefined && delegationQuote(quote) === delegationQuote(latest.quote);
-  if (!matches) return none(`the Goal delegation line does not match comment ${latest.id}`);
-  return { line: `grant: in force (${latest.kind}) by comment ${latest.id}`, advice: [] };
 }

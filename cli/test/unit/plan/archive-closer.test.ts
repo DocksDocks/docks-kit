@@ -192,6 +192,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive closer", () => {
   );
 
   it(
+    "archive accepts a qualified closing keyword of a managed owner",
+    () => {
+      // The owner of a GitHub Enterprise managed user holds `_`, and the qualified reference still names the repository.
+      const context = planCliContext();
+      const plan = context.closedPlan("managed owner closing keyword", {
+        prBody: "Fixes docks_SHORTCODE/fixture#ISSUE",
+      });
+      context.updateState((state) => {
+        const renamed: unknown = JSON.parse(
+          JSON.stringify(state).replaceAll("DocksDocks/fixture", "Docks_shortcode/fixture"),
+        );
+        Object.assign(state, renamed);
+      });
+      expectSuccess(archive(context, plan), "archive a qualified managed-owner keyword");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "archive accepts a closing keyword separated from the reference by a tab",
     () => {
       const context = planCliContext();

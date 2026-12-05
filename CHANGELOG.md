@@ -1,5 +1,211 @@
 # Changelog
 
+## 2026-12-05 - docks-kit 0.33.17: a plan helper for the disposition gate
+
+### Added
+
+- `docks-kit plan dispositions` checks the reviewed export against the issue,
+  the completed plan pass and the landed code pass of their rounds (with the
+  reviewed head of the code round and, for each follow-up filing, a bound
+  receipt or a legacy inline issue URL),
+  the head, and a clean checkout, then lists the Acceptance rows that the
+  `### Dispositions` list names. After the rows run, `--results` maps their
+  exit statuses to the findings of each issue that the Goal closes and exits
+  0 only when each is fixed or rejected. Its proof covers the checkout states
+  and plan text forms that its refusals name, not a checkout, plan text, or
+  trusted comment prepared on purpose to make Git or GitHub show other content.
+
+## 2026-12-04 - docks-kit 0.33.16: plan review passes from round 3 with only LOW findings open
+
+### Changed
+
+- Plan review rates each finding `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW`, and
+  each finding line starts with its rating and its kind. From round 3, a
+  plan-review pass whose open findings all stay `LOW` after the manager's
+  check completes plan review, and those findings go to one follow-up issue,
+  as code review does. A `security_risk` finding, and a finding that a stated
+  requirement or an Acceptance proof depends on, keeps plan review from
+  completing. Each round stores the export that it reviewed as a Git blob,
+  records its blob ID as the only identity of the reviewed bytes, and keeps it
+  by a local ref of the plan and phase that teardown removes after archive. A
+  fresh export with the same blob ID needs no review; a body edit that the
+  contract does not exempt needs a new review, judged from a complete raw patch
+  of the two blobs with object replacement, relative paths, external diff, and
+  text conversion off, and the refactor executor checks the blob ID of the plan
+  that it reads with `git hash-object`, on every supported host.
+- One session works on a plan at a time. Only a pass that ends its review loop
+  with open findings that qualify (`LOW` findings of a plan pass that completes
+  from round 3, or of a code pass that lands from round 3) files a follow-up
+  issue; any other pass files none and posts no pending line. The filing runs
+  only in the session that posted the passing review, right after it: the pass
+  response with `Follow-up issue: pending`, then the issue, then a receipt with
+  the URL and `For: <comment id>` of that response. Every later run reads the
+  plan issue's assigned actors (users and bots), comments, with their bodies
+  and edit state, its deletion events, and its assignment events in one read,
+  and before its first write stops for the user when that read shows no sole
+  assigned actor, an assignment change after the first review round or at the
+  same time in any order, any comment edited by any author, any comment
+  deleted, or that read fails or is incomplete; when any round from round 3
+  that passes by its whole verdict and holds findings has no manager response;
+  or when a pass response that files has neither its receipt nor its URL. That
+  stop also covers a run that stopped under docks-kit 0.33.15 or earlier, which
+  created the issue before its pass response. A child split, start,
+  retirement, or landing runs the same check on its parent before its first
+  write there. The run never searches issues, never reads another issue's
+  text, and never edits or closes an issue.
+- A pass creates its follow-up issue only after one read right before it
+  shows the acting login as the sole assigned actor and, for a plan-review
+  pass, a body with the blob ID of the reviewed export; a plan-review pass
+  that files also posts its pass response only for that blob ID. The new
+  `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid|->`
+  resolves one token for the host, makes that read with it, and creates the
+  issue in that repository with the same token, only for a plan issue whose
+  comment `<c>` is the acting login's unedited pending response to round `<k>`
+  of that phase, which starts with a fixed header (the round heading, a blank
+  line, the pass line, a blank line, `Follow-up issue: pending`, and a blank
+  line or the end of the comment; lines end at CRLF, LF, or a bare CR) and
+  holds no other pass line or pending line. Every page of the read shows the
+  same login, repository, issue, body, and owner, and a final read of those
+  facts and that comment, which must be unchanged, authorizes the create; it
+  prints the issue URL. A refusal
+  creates nothing and exits 1; a create that started and failed exits 3, and
+  the run does not retry it. The filing check reads the verified host and
+  checks the issue URL on every page.
+- The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.16 or
+  later and stop before their first write when `docks-kit --version` is older.
+- A plan-only run reports its open findings with the follow-up issue URL, and
+  a refactor revision builds its assignment from the plan export it verified.
+- `docks-kit plan show` reads a plan-review pass as `plan=repair` when a
+  finding line does not start with `[LOW]` and a kind other than
+  `security_risk`, or when a `LOW` finding stands before round 3.
+
+## 2026-12-04 - docks-kit 0.33.15: plan edit advice reads the claimed owner, and code rounds name their head
+
+### Fixed
+
+- `docks-kit plan edit`: the advice for several live delegation lines
+  trusts only its own write's owner set, reads the grant once, and gives no
+  removal advice when the parent cannot be read.
+- `docks-kit plan show`: the `authority:` line gives the SHA-256 of the
+  plan's latest trusted authority event and, for an in-force linked grant, of
+  the parent event that it names, so an ultra-yolo run compares them with the
+  bodies that it posted. With `--body`, it reads the plan issue twice more
+  and exits 1 when those reads show another body, other owners, another
+  parent link, or other trusted authority events. It decides on the values
+  that each request returns, so it cannot prove that a change was not
+  reversed before its field was read.
+- Plan readers skip a Goal or table line whose leading spaces and tabs reach
+  column 4, with a tab counted to the next multiple of 4. This rule is
+  stricter than Markdown: it also skips such a line right after a paragraph
+  line.
+- Plan contract and skills: code rounds name their head and base tip; the
+  merge polls the head and the test merge commit; only an attended merge can
+  use the local check fallback; ultra-yolo keeps each verified grant.
+
+## 2026-12-04 - docks-kit 0.33.14: effect-ts documents the effect-tsgo tsrs and Oxlint modes
+
+### Changed
+
+- effect-ts: `effect-tsgo tsc` is the default gate; `tsrs` replaces it only
+  with a build for the pinned TypeScript and a parity run on planted probes.
+  Oxlint with the Effect rules, also on tsrs, is an extra lint pass. A
+  support table check lists the packages that each mode reads.
+
+## 2026-12-04 - docks-kit 0.33.13: ci-speed allows an affected-only required gate
+
+### Changed
+
+- ci-speed: a required gate may run only the tasks that Nx or Turborepo
+  selects by task inputs, when every full-run trigger is a global input; a
+  full-suite workflow keeps an unfiltered push trigger on the default branch
+  (a merge queue adds a run, never replaces it), and a release needs a
+  passing push run of its exact commit, so a commit whose push run GitHub
+  suppressed cannot be released. A tooling scan of each phase comes before
+  any tuning.
+
+## 2026-12-04 - docks-kit 0.33.12: plan test rows name their tests, repeated findings follow a redesign order, and independent areas split
+
+### Changed
+
+- plan-manager, Test rows: a row that runs selected tests names each test by
+  its file and full name and needs a fresh run of the locked runner that
+  exits 0 and a report file with exactly one report in which each named test
+  passed once. It no longer asserts the total count. A required gate such as
+  `bun run check` is not such a row. A Vitest example row comes with its
+  preconditions and writes its report into a new private folder for each run.
+- plan-manager, Redesign order: when the same finding returns after two
+  different approaches, the next approach follows a fixed order: a fail-closed
+  rule, then a narrower scope (in tests, in-process seams in place of real
+  processes, FIFOs, and signals), then a rejection with evidence of the part
+  beyond the requirement, and last a more complete model. A later option
+  applies only when each earlier option cannot meet the stated requirement.
+  A finding with a repaired part and a rejected part keeps both records, and
+  the next review round is not a delta round.
+- plan-manager, Split by area: areas that share no changed file and no
+  Acceptance row become children of one parent at drafting; from plan review
+  round 3, a child splits into siblings only when no existing child depends on
+  an area that moves. In any review round, areas that cannot split get a split
+  proposal in the manager response. A finding that moves gets one `Transferred`
+  line for each sibling that receives a part of it, with only the locators of
+  that sibling, and each locator has one owner: that sibling, or the plan that
+  keeps it, where a redesign can give it both a repair and a rejection. Each
+  sibling reproduces its part and repairs or rejects it before its work starts.
+  The child gets a full plan review, and a parent that passed review gets a new
+  review. The yolo `Plan repair` row follows the same review loop.
+
+## 2026-12-04 - docks-kit 0.33.11: one tests skill, a test-purpose rule, and a test guard
+
+### Added
+
+- `docks-kit tests guard <path>...` parses Vitest and Bun tests and refuses
+  literal-only assertions, assertion-count marks, and unconditional skip and
+  focus marks; it names other test APIs as unsupported.
+- The test-purpose rule (`tests` skill, `references/test-purpose.md`): a test
+  stays only when a plausible defect in the code makes it fail. The global
+  guidance, plan-manager, and code-reviewer cite it.
+
+### Changed
+
+- The `tests` skill replaces `tdd-workflow` and `test-coverage`. Sync removes
+  the two old skill folders.
+- The checkout launchers reinstall dependencies when `bun.lock` changed.
+
+## 2026-12-04 - docks-kit 0.33.10: skills cite source files by path, never by line number
+
+### Changed
+
+- `skill-maintenance`: the drift table finds a line-number citation; cite the
+  path and a named anchor instead. `metadata.source_files` lists paths only.
+- `write-skill` and `skill-agent-pipeline`: a line range in
+  `metadata.source_files` is an authoring trap. Each anchor self-check finds a
+  path with or without an extension, every anchor of a line, and a path that
+  resolves from the folder of the checked file.
+
+## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
+
+### Fixed
+
+- `omp-qualify.ts` resolves `TMPDIR` once and gives the absolute path to the
+  V6 driver and each launcher run. For each smoke mode it reads the removal
+  roots again and makes the registry folder only on the filesystem of the root
+  that removes it, trying the next root when the folder cannot be made.
+- The catalog check reads one snapshot of the shipped files and stops as
+  `invalid` on a malformed selector list; it reports a role alias, a candidate
+  list, `:auto`, `:inherit`, and a selector with `*` as `unsupported`. A
+  symbolic link or special file in `SoT/.omp/plugin`, or a manifest entry
+  that is absolute, outside it, or a folder, makes the rules, discovery, and
+  smoke checks `invalid`.
+- The gate and the V6 smoke stop with exit 2 when `PATH` is unset or empty,
+  instead of letting the checkout launcher install Bun.
+- The gate never signals a process group: at a deadline or a stop it signals
+  only the program's own process, then waits for the group to be empty, and a
+  group that keeps a process makes the check `invalid` and keeps its folders.
+  The V6 smoke stops the units of the omp worker daemon with `omp ps stop`.
+  The cleanup reads process environments from `/proc` on Linux and signals
+  no listed process; a process of the run that it can identify (by its
+  environment, its parent chain, or its command line), or whose parent chain
+  or command line cannot be read, keeps the folders while it runs.
+
 ## 2026-12-03 - docks-kit 0.33.8: the verify gate refuses named lines with unmodeled shell syntax
 
 ### Fixed

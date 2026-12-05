@@ -15,6 +15,7 @@ import {
   PlanFiles,
   PlanProcess,
   PlanRepository,
+  type ProcessOptions,
   type ProcessResult,
 } from "./services";
 import {
@@ -49,8 +50,9 @@ const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
 ).join(" ");
 // The pre-write read returns the facts that a write compares with the snapshot and the node ids that the write needs.
 const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,updatedAt,assignees";
-// The last field of a write mutation returns the stored state that the post-write checks read.
-const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignees(first:100){nodes{id}}`;
+// The last field of a write mutation returns the stored state that the post-write checks read. `assignedActors` lists
+// every owner, bots included, where `assignees` lists users only; GitHub allows at most 10 owners, so one page holds all.
+const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Node{id}}}`;
 // A plan list row and a sub-issue row: enough to derive the status of each issue.
 export const ISSUE_SUMMARY_FIELDS = `number title state stateReason labels(first:100){nodes{name} ${PAGE_INFO}}`;
 // The snapshot pages every issue label with its node id, so a write removes labels from the complete list.
@@ -142,7 +144,9 @@ const PreWriteFields = Schema.Struct({
 const StoredIssue = Schema.Struct({
   body: Schema.String,
   labels: Schema.Struct({ nodes: Schema.Array(Schema.Unknown) }),
-  assignees: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })) }),
+  assignedActors: Schema.Struct({
+    nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
+  }),
 });
 const PullRequestFieldsRead = Schema.Struct({
   url: Schema.String,
@@ -174,10 +178,16 @@ const malformed = <T>(
 
 const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
 
-/** Start gh and refuse only when it cannot run, so that a caller can read a failed exit. */
-export const ghResult = Effect.fn("plan.ghResult")(function* (argv: ReadonlyArray<string>) {
+/**
+ * Start gh and refuse only when it cannot run, so that a caller can read a failed exit. `options` reaches the process
+ * runner as is, such as a child environment.
+ */
+export const ghResult = Effect.fn("plan.ghResult")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("gh", argv);
+  const result = yield* processes.run("gh", argv, options);
   if (result.error?.code === "ENOENT")
     return yield* new GhError({ message: "gh is not installed or not on PATH" });
   if (result.error?.code === "ENOBUFS")
@@ -198,8 +208,11 @@ export const ghOutput = Effect.fn("plan.ghOutput")(function* (
   return yield* new GhError({ message: `gh ${ghCommand(argv)} failed: ${detail}` });
 });
 
-export const runGh = Effect.fn("plan.runGh")(function* (argv: ReadonlyArray<string>) {
-  return yield* ghOutput(argv, yield* ghResult(argv));
+export const runGh = Effect.fn("plan.runGh")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* ghOutput(argv, yield* ghResult(argv, options));
 });
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -211,8 +224,14 @@ export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, 
 });
 
 /** Run `gh api graphql` with the given fields and return the response data. */
-export const graphqlData = Effect.fn("plan.graphqlData")(function* (fields: ReadonlyArray<string>) {
-  const response = yield* parseJson(yield* runGh(["api", "graphql", ...fields]), "gh api graphql");
+export const graphqlData = Effect.fn("plan.graphqlData")(function* (
+  fields: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  const response = yield* parseJson(
+    yield* runGh(["api", "graphql", ...fields], options),
+    "gh api graphql",
+  );
   const errors = field(response, "errors");
   if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
     const message = field(field(errors, "0"), "message") ?? "malformed errors";
@@ -291,6 +310,175 @@ export const issueNodes = Effect.fn("plan.issueNodes")(function* (
       Effect.map((data) => field(field(field(data, "repository"), "issue"), name)),
     ),
   );
+});
+
+/**
+ * The plan repository of `follow-up`, named in full, and the child environment of each of its gh calls, which holds
+ * the one token that the command resolved for `host`.
+ */
+export interface PinnedRepository {
+  readonly host: string;
+  readonly owner: string;
+  readonly name: string;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+/** A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder. */
+const pinnedGraphql = (
+  target: PinnedRepository,
+  query: string,
+  variables: Readonly<Record<string, string | number>>,
+) =>
+  graphqlData(
+    [
+      "--hostname",
+      target.host,
+      "-f",
+      `query=${query}`,
+      "-f",
+      `owner=${target.owner}`,
+      "-f",
+      `name=${target.name}`,
+      ...Object.entries(variables).flatMap(([key, value]) =>
+        typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+      ),
+    ],
+    { env: target.env },
+  );
+
+const FOLLOW_UP_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
+const FollowUpComment = Schema.Struct({
+  id: Schema.NonEmptyString,
+  fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
+  body: Schema.String,
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  lastEditedAt: Schema.NullOr(Schema.String),
+});
+export type FollowUpComment = typeof FollowUpComment.Type;
+const decodeFollowUpRepository = malformed(RepositoryName, "repository");
+const decodeFollowUpIssue = malformed(
+  Schema.Struct({ number: Schema.Finite, url: Schema.String, body: Schema.String }),
+  "plan issue",
+);
+const decodeFollowUpActors = malformed(
+  Schema.Struct({ totalCount: Schema.Int, nodes: Schema.Array(Assignee) }),
+  "plan issue labels or assignees",
+);
+const decodeFollowUpComments = malformed(
+  Schema.Struct({ nodes: Schema.Array(FollowUpComment), pageInfo: PageInfo }),
+  "issue comments",
+);
+const decodeFinalComment = malformed(Schema.NullOr(FollowUpComment), "issue comments");
+// The issue facts that every request of `follow-up` selects: the viewer, the repository, the issue URL and body, and
+// the assigned actors with their count.
+const FOLLOW_UP_FACTS = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
+// A page of the paginated read: the facts beside one page of comments.
+const FOLLOW_UP_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){${FOLLOW_UP_FACTS} comments(first:100,after:$after){nodes{${FOLLOW_UP_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
+// The final read: the facts and the pending comment by its node ID, right before the create.
+const FOLLOW_UP_FINAL_QUERY = `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${FOLLOW_UP_FACTS}}} node(id:$id){... on IssueComment{${FOLLOW_UP_COMMENT_FIELDS}}}}`;
+
+/** The issue facts that decide a `follow-up` filing, as one request of it shows them. */
+export interface FollowUpFacts {
+  readonly login: string;
+  readonly body: string;
+  /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
+  readonly actorCount: number;
+  readonly actors: ReadonlyArray<string>;
+}
+
+/** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
+export interface FollowUpRead extends FollowUpFacts {
+  readonly comment: FollowUpComment;
+}
+
+const sameFacts = (left: FollowUpFacts, right: FollowUpFacts): ReadonlyArray<string> =>
+  [
+    left.login !== right.login && "viewer",
+    left.body !== right.body && "body",
+    (left.actorCount !== right.actorCount || left.actors.join("\n") !== right.actors.join("\n")) &&
+      "assigned actors",
+  ].filter((change): change is string => change !== false);
+
+/**
+ * The reads of `follow-up`, on the host and repository of `target`. The paginated read gives on every page the viewer
+ * login, the repository name, the plan issue's URL and body, and every assigned actor with their count, beside one page
+ * of comments, and finds comment `pending` (its `fullDatabaseId`). A final read right after it gives the same facts and
+ * that comment by its node ID. Refuses a request whose repository or issue URL names another target than `target`, such
+ * as a renamed repository, facts that differ between requests, and a pending comment that is missing, gone, or changed
+ * at the final read. The caller authorizes the create only from the result, which is the final read.
+ */
+export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
+  target: PinnedRepository,
+  number: number,
+  pending: string,
+) {
+  const expected = `${target.owner}/${target.name}`;
+  const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
+  const refuse = (message: string) => new PlanRefusal({ message: `${message}; no issue created` });
+  const readFacts = Effect.fn("plan.readFollowUpFacts")(function* (data: unknown) {
+    const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
+    const repo = field(data, "repository");
+    const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
+    if (nameWithOwner.toLowerCase() !== expected.toLowerCase())
+      return yield* refuse(`${target.host}/${expected} resolves to ${nameWithOwner}`);
+    const rawIssue = field(repo, "issue");
+    const issue = yield* decodeFollowUpIssue(rawIssue);
+    if (issue.number !== number)
+      return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
+    if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
+      return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
+    const actors = yield* decodeFollowUpActors(field(rawIssue, "assignedActors"));
+    const facts: FollowUpFacts = {
+      login,
+      body: issue.body,
+      actorCount: actors.totalCount,
+      actors: actors.nodes.map((actor) => actor.login),
+    };
+    return { facts, rawIssue };
+  });
+  const readPage = Effect.fn("plan.readFollowUpPage")(function* (after: string | undefined) {
+    const data = yield* pinnedGraphql(
+      target,
+      FOLLOW_UP_QUERY,
+      after === undefined ? { number } : { number, after },
+    );
+    const { facts, rawIssue } = yield* readFacts(data);
+    return { facts, comments: yield* decodeFollowUpComments(field(rawIssue, "comments")) };
+  });
+  const first = yield* readPage(undefined);
+  let selected = first.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
+  const seen = new Set<string>();
+  for (let { pageInfo } = first.comments; pageInfo.hasNextPage;) {
+    const cursor = pageInfo.endCursor;
+    if (!cursor || seen.has(cursor))
+      return yield* new GraphqlError({
+        message: "gh api graphql returned malformed comments cursor",
+      });
+    seen.add(cursor);
+    const page = yield* readPage(cursor);
+    const changed = sameFacts(first.facts, page.facts);
+    if (changed.length)
+      return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
+    selected ??= page.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
+    pageInfo = page.comments.pageInfo;
+  }
+  if (!selected) return yield* refuse(`plan #${number} has no comment ${pending}`);
+  const data = yield* pinnedGraphql(target, FOLLOW_UP_FINAL_QUERY, { number, id: selected.id });
+  const { facts } = yield* readFacts(data);
+  const changed = sameFacts(first.facts, facts);
+  if (changed.length)
+    return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
+  const comment = yield* decodeFinalComment(field(data, "node") ?? null);
+  if (!comment) return yield* refuse(`comment ${pending} is gone`);
+  if (
+    comment.fullDatabaseId !== selected.fullDatabaseId ||
+    comment.body !== selected.body ||
+    comment.lastEditedAt !== selected.lastEditedAt ||
+    comment.author?.login !== selected.author?.login
+  )
+    return yield* refuse(`comment ${pending} changed during the read`);
+  const read: FollowUpRead = { ...facts, comment };
+  return read;
 });
 
 /** Every pull request associated with the commit that closed a plan. */
@@ -834,7 +1022,8 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
 // before that read, so the read is the last one before the write. GitHub runs the mutation fields in order: updateIssue
 // first, so the body and the claim of an unassigned plan land in one write; then discrete label additions and
 // removals, so a non-phase label that someone else adds meanwhile survives. The last field returns the stored state,
-// which the post-write checks read: the body, the claim, and exactly the expected phase labels.
+// which the post-write checks read: the body, the claim, and exactly the expected phase labels. A sent write returns the
+// IDs of every owner that the stored issue holds, bots included.
 export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(function* (
   issue: WritablePlanIssue,
   { body, add, remove = [], labelIds, state, stateReason, phases, verify = false }: IssueWrite = {},
@@ -912,7 +1101,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   if (body !== undefined && stored.body !== body)
     return yield* new PlanRefusal({ message: "plan issue body differs after edit" });
   if (claims) {
-    if (!stored.assignees.nodes.some((owner) => owner.id === issue.viewer.id))
+    if (!stored.assignedActors.nodes.some((owner) => owner.id === issue.viewer.id))
       return yield* new PlanRefusal({
         message: "plan issue claim did not land; re-read and retry",
       });
@@ -928,6 +1117,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   ]);
   if (!sameList(phaseLabels(storedLabels), expected))
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
+  return stored.assignedActors.nodes.map((owner) => owner.id);
 });
 
 export interface MergedPullRequest {
