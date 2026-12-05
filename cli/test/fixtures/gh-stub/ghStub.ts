@@ -1377,7 +1377,9 @@ if (group === "issue" && command === "create") {
     delete state.issueCreateLostOnce;
     die(message);
   }
-  emit(issue.url);
+  const printed = state.issueCreatePrintsOnce ?? issue.url;
+  delete state.issueCreatePrintsOnce;
+  emit(printed);
   save();
   process.exit(0);
 }

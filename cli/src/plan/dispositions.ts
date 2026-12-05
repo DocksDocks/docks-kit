@@ -41,8 +41,9 @@ import {
   evidenceLines,
   filingReceipts,
   FOLLOW_UP_FIELD,
-  inlineFollowUp,
+  inlineFollowUps,
   isBlank,
+  isIssueUrl,
   LANDING_FIELD,
   lineBreakCharacter,
   pendingResponseMismatch,
@@ -530,9 +531,18 @@ function checkResponse(
       );
     return;
   }
+  // Each `Follow-up issue:` candidate, found by its field name and position, must hold an issue URL; a malformed one
+  // refuses, so that it is never dropped before the count.
+  const issueUrl = (candidate: string, where: string): string => {
+    if (!isIssueUrl(FOLLOW_UP_FIELD.exec(candidate)?.[1] ?? ""))
+      refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
+    return candidate;
+  };
   const receipts = filingReceipts(deciding, response, record.comment);
-  for (const receipt of receipts)
+  for (const receipt of receipts) {
     checkBreaks(receipt.comment.body, `the receipt For: ${response.fullDatabaseId}`);
+    issueUrl(receipt.line, `the receipt For: ${response.fullDatabaseId}`);
+  }
   // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
   // earlier docks-kit response is the only other route.
   if (receipts.length > 0) {
@@ -551,8 +561,13 @@ function checkResponse(
       );
   }
   const urls = new Set(receipts.map((receipt) => receipt.line));
-  const inline = inlineFollowUp(response);
-  if (inline !== undefined) urls.add(inline);
+  const inline = inlineFollowUps(response);
+  for (const candidate of inline)
+    urls.add(issueUrl(candidate, `the pass response to ${phase} round ${round}`));
+  if (inline.length > 1)
+    refused(
+      `the pass response to ${phase} round ${round} holds ${inline.length} Follow-up issue lines`,
+    );
   if (urls.size === 0)
     refused(
       `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
@@ -563,6 +578,7 @@ function checkResponse(
     );
   const [url] = urls;
   const named = record.lines.find((entry) => FOLLOW_UP_FIELD.test(entry));
+  if (named !== undefined) issueUrl(named, `the record of ${phase} round ${round}`);
   if (named !== url)
     refused(
       `the record of ${phase} round ${round} names ${named ?? "no Follow-up issue line"}, not ${url}`,

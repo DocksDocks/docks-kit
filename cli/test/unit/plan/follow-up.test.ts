@@ -530,4 +530,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "exits 3 when the create prints no canonical issue URL",
+    () => {
+      // Each printed text is no issue URL as the URL Standard parser writes it back: a dot segment, a port out of
+      // range, a case change, a query, or a repository page. The issue exists, so the result is unknown.
+      const context = planCliContext();
+      for (const printed of [
+        "https://github.com/DocksDocks/../issues/9",
+        "https://github.com:99999/DocksDocks/fixture/issues/9",
+        "https://GitHub.com/DocksDocks/fixture/issues/9",
+        "https://github.com/DocksDocks/fixture/issues/9?x=1",
+        "https://github.com/DocksDocks/fixture",
+      ]) {
+        const plan = context.createPlan(`printed ${printed}`);
+        const filing = { pending: comment(context, plan, codePending()), phase: "code", blob: "-" };
+        const before = issueCount(context);
+        context.updateState((state) => {
+          state.issueCreatePrintsOnce = printed;
+        });
+        const result = followUp(context, plan, filing);
+        expect(result.status, printed).toBe(3);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toBe(`gh issue create printed no issue URL: ${UNKNOWN}\n`);
+        expect(issueCount(context)).toBe(before + 1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { delimiter as PATH_DELIMITER, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
 import {
@@ -364,6 +365,15 @@ const PLAN_REVIEW = 0;
 const PLAN_RESPONSE = 1;
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
+  // The gate refuses Git older than 2.45, so every case below needs it; one check names the cause once.
+  beforeAll(() => {
+    const version = spawnSync("git", ["--version"], { encoding: "utf8" }).stdout?.trim() ?? "";
+    const found = /^git version (\d+)\.(\d+)/.exec(version);
+    if (found === null || Number(found[1]) * 1000 + Number(found[2]) < 2045)
+      throw new Error(
+        `the disposition tests need Git 2.45 or later; git reports ${version === "" ? "no version" : version}`,
+      );
+  });
   it(
     "lists each mapped row with its command as written",
     () => {
@@ -749,22 +759,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
-      // Git older than 2.45 refuses before any other git call, because it cannot turn off lazy fetches.
-      const bin = join(context.scratch, ".git", "old-git");
-      mkdirSync(bin);
-      const calls = join(bin, "calls.log");
-      writeFileSync(
-        join(bin, "git"),
-        `#!/bin/sh\necho "$@" >> '${calls}'\necho 'git version 2.44.0'\n`,
-        { mode: 0o755 },
-      );
-      refused(
-        list(g, { env: { PATH: `${bin}${PATH_DELIMITER}${process.env["PATH"] ?? ""}` } }),
-        "the disposition gate needs Git 2.45 or later, and git reports git version 2.44.0",
-      );
-      expect(readFileSync(calls, "utf8")).toBe(
-        "-c core.fsmonitor=false -c core.hooksPath=/dev/null --version\n",
-      );
       // A switch to a commit with other content refuses: its index differs from the reviewed tree, and HEAD is read
       // again after the proof.
       writeFileSync(join(context.scratch, "switched.txt"), "switched\n");
@@ -1957,20 +1951,59 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(extraResponse),
         "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
       );
-      // A filing URL must be an issue URL, as `plan follow-up` prints it: a repository page in the legacy inline
-      // evidence and the record makes no record.
-      const page = "Follow-up issue: https://github.com/DocksDocks/fixture";
-      const notIssue = gate(planCliContext(), {
+      // A filing URL must be an issue URL as the URL Standard parser writes it back. Each candidate is found by its
+      // field name and checked with a valid record, so a malformed receipt or inline line refuses and is not dropped.
+      const dotted = "Follow-up issue: https://github.com/DocksDocks/../issues/50";
+      const badReceipt = gate(planCliContext(), {
         thread: (values) =>
-          codeRound3(
-            values,
-            `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${page}`,
-            `${codeRecord(values.R, values.S, REOPENED, 4)}\n${page}`,
+          filingThread(values).map((entry, index) =>
+            index === 2 ? (posted: ReadonlyArray<string>) => `${dotted}\nFor: ${posted[1]}` : entry,
           ),
       });
       refused(
-        list(notIssue, ROUND_3),
-        "code review round 3 has no single record comment with a Landing line",
+        list(badReceipt, ROUND_3),
+        `the receipt For: ${badReceipt.posted[1]} holds ${dotted}, which names no issue URL`,
+      );
+      const page = "Follow-up issue: https://github.com/DocksDocks/fixture";
+      const twoReceipts = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
+            (entry, index): Array<Entry> =>
+              index === 2
+                ? [entry, (posted: ReadonlyArray<string>) => `${page}\nFor: ${posted[1]}`]
+                : [entry],
+          ),
+      });
+      refused(
+        list(twoReceipts, ROUND_3),
+        `the receipt For: ${twoReceipts.posted[1]} holds ${page}, which names no issue URL`,
+      );
+      const port = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issues/50";
+      const legacy = (line: string): Gate =>
+        gate(planCliContext(), {
+          thread: (values) =>
+            codeRound3(
+              values,
+              `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${line}`,
+            ),
+        });
+      refused(
+        list(legacy(port), ROUND_3),
+        `the pass response to code round 3 holds ${port}, which names no issue URL`,
+      );
+      refused(
+        list(legacy(`${FOLLOW_UP}\n\n${page}`), ROUND_3),
+        `the pass response to code round 3 holds ${page}, which names no issue URL`,
+      );
+      const badRecord = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 3 ? `Plan pass: item 3, round 3\n${page}` : entry,
+          ),
+      });
+      refused(
+        list(badRecord, ROUND_3),
+        `the record of plan round 3 holds ${page}, which names no issue URL`,
       );
       // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
       const glued = gate(planCliContext(), {
@@ -2230,6 +2263,38 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ),
       });
       listed(list(tab));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});
+
+// Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.44.0, and the
+// gate refuses before any other git call.
+describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions on an older Git", () => {
+  it(
+    "refuses Git older than 2.45 before any other git call",
+    () => {
+      const g = gate(planCliContext());
+      const bin = join(g.context.scratch, ".git", "old-git");
+      mkdirSync(bin);
+      const calls = join(bin, "calls.log");
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh\necho "$@" >> "$DISPOSITIONS_GIT_LOG"\necho 'git version 2.44.0'\n`,
+        { mode: 0o755 },
+      );
+      refused(
+        list(g, {
+          env: {
+            PATH: `${bin}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
+            DISPOSITIONS_GIT_LOG: calls,
+          },
+        }),
+        "the disposition gate needs Git 2.45 or later, and git reports git version 2.44.0",
+      );
+      expect(readFileSync(calls, "utf8")).toBe(
+        "-c core.fsmonitor=false -c core.hooksPath=/dev/null --version\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

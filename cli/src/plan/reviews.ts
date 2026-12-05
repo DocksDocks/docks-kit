@@ -2,7 +2,12 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import { DELEGATED_LINE, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
+import {
+  DELEGATED_LINE,
+  REPOSITORY_NAME,
+  ULTRA_YOLO_DELEGATION_LINE,
+  YOLO_DELEGATION_LINE,
+} from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
 export type ReviewKind = "plan" | "code";
@@ -294,10 +299,32 @@ export const LANDING_FIELD =
   /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
-// The URL of an issue, `https://<host>/<owner>/<repo>/issues/<n>`, as `plan follow-up` prints it: the one grammar of a
-// filing URL for `plan follow-up`, the receipt, the inline evidence of a legacy response, and the record.
-export const ISSUE_URL = String.raw`https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*`;
-export const FOLLOW_UP_FIELD = new RegExp(`^Follow-up issue: ${ISSUE_URL}$`);
+// A `Follow-up issue:` field line, found by its name whatever its value, so that a malformed value refuses and is
+// never dropped: each caller checks the value with `isIssueUrl`.
+export const FOLLOW_UP_FIELD = /^Follow-up issue: (.*)$/;
+const ISSUE_PATH = new RegExp(String.raw`^\/${REPOSITORY_NAME}\/issues\/[1-9][0-9]*$`);
+
+/**
+ * Whether `value` is the URL of an issue, `https://<host>/<owner>/<repo>/issues/<n>`, as the URL Standard parser writes
+ * it back byte for byte: no user, password, port, query, or fragment, and no dot segment, default port, or case change.
+ * The one check of a filing URL for `plan follow-up`, a receipt, the inline evidence of a legacy response, and a
+ * record; it makes no network request.
+ */
+export function isIssueUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.port === "" &&
+    url.search === "" &&
+    url.hash === "" &&
+    url.href === value &&
+    value === `https://${url.hostname}${url.pathname}` &&
+    ISSUE_PATH.test(url.pathname)
+  );
+}
 const FIELDS = [
   RECEIPT_FIELD,
   PLAN_PASS_FIELD,
@@ -510,8 +537,8 @@ export function lineBreakCharacter(text: string): number | undefined {
 
 /**
  * The receipts of a filing (contract, Follow-up issues): the trusted comments of the window after `response` and
- * before `record` whose only lines are `Follow-up issue: <url>` and `For: <id>` with the `fullDatabaseId` of the
- * response, each with its `Follow-up issue:` line.
+ * before `record` whose only lines are a `Follow-up issue:` field line and `For: <id>` with the `fullDatabaseId` of the
+ * response, each with its `Follow-up issue:` line, whose value the caller checks.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
@@ -581,16 +608,15 @@ export function pendingResponseMismatch(
 }
 
 /**
- * The `Follow-up issue: <url>` line of a response as earlier docks-kit versions wrote it: the one evidence line of the
- * field, in a response that holds no `Follow-up issue: pending` line, so that neither an example nor a pending
- * response counts. Undefined otherwise.
+ * The `Follow-up issue:` evidence lines of a response as earlier docks-kit versions wrote it, whatever their values,
+ * in a response that holds no `Follow-up issue: pending` line, so that no pending response counts. The caller checks
+ * that there is one and that its value is an issue URL.
  */
-export function inlineFollowUp(response: IssueComment): string | undefined {
-  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return undefined;
-  const lines = evidenceLines(response.body)
+export function inlineFollowUps(response: IssueComment): Array<string> {
+  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return [];
+  return evidenceLines(response.body)
     .map((entry) => entry.line)
     .filter((line) => FOLLOW_UP_FIELD.test(line));
-  return lines.length === 1 ? lines[0] : undefined;
 }
 
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive

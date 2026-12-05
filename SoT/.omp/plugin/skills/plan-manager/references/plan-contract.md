@@ -819,7 +819,8 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Follow-up issue: pending` or a pass line of either phase (a code pass line
    with such a head), and, for a plan pass, the body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
-   issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
+   issue URL and exits 0; output that is not an issue URL exits 3. Exit 1
+   means that it created nothing; exit 3 means
    that it started the create and its result is unknown, so an issue may
    exist. After any exit other than 0, never run it again: stop, report the
    plan and the exit, and leave the pending response for the filing check,
@@ -833,7 +834,12 @@ A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
 as decimal strings; any other receipt is not its receipt. A pass response that
 itself holds `Follow-up issue: <url>`, as earlier docks-kit versions wrote it,
-is resolved too.
+is resolved too. An issue URL is `https://<host>/<owner>/<repo>/issues/<n>`
+exactly as the URL Standard parser writes it back: no user, password, port,
+query, or fragment, and no dot segment or case change. The output of
+`follow-up`, a receipt, the inline URL of an earlier response, and a record
+each hold one, checked with no network request; a `Follow-up issue:` line
+with another value refuses.
 
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
@@ -906,9 +912,10 @@ checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
 checks `docks-kit --version` before its first write and stops when it is older.
 The dispositions command needs docks-kit 0.33.17 or later. It also needs Git
 2.45 or later, the first Git that can turn off lazy fetches. A run on a gated
-plan (Disposition gate) checks that minimum with `docks-kit --version` before
-its first write and stops when it is older; an ungated run keeps the 0.33.16
-minimum.
+plan (Disposition gate) checks both minimums before its first write: it runs
+`docks-kit --version` and `git --version`, and when either is older, it stops
+and names the tool to upgrade, docks-kit (`docks-kit update`) or Git. An
+ungated run keeps the 0.33.16 minimum and needs no Git check.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -1351,10 +1358,13 @@ round: the `Reviewed export:` line of review loop item 2 in the round comment,
 the line `Plan pass: item <i>, round <k>` in the pass response to that round,
 and the record comment after that response. `<i>` is the Plan pass item
 that completed the pass, 1 or 3; the helper accepts no other item. A pass
-that files a follow-up issue (Plan pass item 3, Code pass item 4) keeps this
-order: the pass response that starts with the pending header of Follow-up
-issues item 1, whose pass line counts, then `plan follow-up`, then the receipt
-`For: <c>` of that response, then the record comment. These two items count
+that files a follow-up issue through a pending response (Plan pass item 3,
+Code pass item 4) keeps this order: the pass response that starts with the
+pending header of Follow-up issues item 1, whose pass line counts, then
+`plan follow-up`, then the receipt `For: <c>` of that response, then the
+record comment. A legacy pass response that holds its `Follow-up issue: <url>`
+line, as earlier docks-kit versions wrote it, needs no receipt: its record
+comment follows it. These two items count
 only from round 3. For them the helper refuses unless that receipt, with a
 response that passes the check of `plan follow-up` (the pending header, then
 no other pass or pending line), or, in a response without a
@@ -1379,7 +1389,7 @@ the response heading or after a blank line. Keep the exact bytes of
 that export, for example as `plan-<n>-reviewed.md` in the review scratch
 directory of the checkout that implements the plan; their Git blob ID is
 `<oid>`, as Plan pass computes it. Right after each pass
-response, or after its receipt when the pass files, post its record comment: a comment whose whole body is field lines,
+response, or after its receipt when the pass files through a pending response, post its record comment: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
 the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,
