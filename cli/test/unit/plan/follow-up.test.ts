@@ -20,11 +20,12 @@ const TARGET = "github.com/DocksDocks/fixture";
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const UNKNOWN = "the create result is unknown; do not retry";
 
-// The pass response of a plan pass that files (Plan pass item 3) and of a code pass that files (Code pass item 4).
+// The pass response of a plan pass that files (Plan pass item 3) and of a code pass that files (Code pass item 4): the
+// pending header (D20), then free text.
 const planPending = (round = 3): string =>
-  `#### Manager response to round ${round}\n\nPlan pass: item 3, round ${round}\n\n- [LOW] research_gap - Research - LOW\n\nFollow-up issue: pending\n`;
+  `#### Manager response to round ${round}\n\nPlan pass: item 3, round ${round}\n\nFollow-up issue: pending\n\n- [LOW] research_gap - Research - LOW\n`;
 const codePending = (round = 5): string =>
-  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${HEAD}\n\n- [LOW] Bug - src/parser.mjs:4 - LOW\n\nFollow-up issue: pending\n`;
+  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${HEAD}\n\nFollow-up issue: pending\n\n- [LOW] Bug - src/parser.mjs:4 - LOW\n`;
 
 // The blob ID of the plan export, as the round's `Reviewed export:` line records it.
 function exportedBlob(context: PlanCliContext, number: number): string {
@@ -210,7 +211,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const plain = comment(context, plan, codePending().replace("Follow-up issue: pending\n", ""));
       refuse(
         followUp(context, plan, code(plain)),
-        `comment ${plain} holds no \`Follow-up issue: pending\` line at column 0; no issue created`,
+        `comment ${plain} does not start with the pending header of code round 5 (line 5); no issue created`,
       );
       refuse(
         followUp(context, plan, code("999")),
@@ -231,15 +232,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const codeResponse = comment(context, plan, codePending());
       refuse(
         followUp(context, plan, { pending: planResponse, phase: "code", round: 3, blob: "-" }),
-        `comment ${planResponse} holds no \`Landing: Code pass item 4, reviewed head <sha>\` line; no issue created`,
+        `comment ${planResponse} does not start with the pending header of code round 3 (line 3); no issue created`,
       );
       refuse(
         followUp(context, plan, { pending: codeResponse, phase: "plan", round: 5, blob }),
-        `comment ${codeResponse} holds no \`Plan pass: item 3, round 5\` line; no issue created`,
+        `comment ${codeResponse} does not start with the pending header of plan round 5 (line 3); no issue created`,
       );
       refuse(
         followUp(context, plan, { pending: planResponse, round: 4, blob }),
-        `comment ${planResponse} is no manager response to round 4; no issue created`,
+        `comment ${planResponse} does not start with the pending header of plan round 4 (line 1); no issue created`,
       );
       refuse(
         followUp(context, plan, { pending: planResponse, blob: "-" }),
@@ -267,51 +268,51 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses any Markdown container in the pending response",
+    "requires the pending header and no other pass or pending line",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("quoted plan");
+      const plan = context.createPlan("header plan");
       const blob = exportedBlob(context, plan);
+      const heading = "#### Manager response to round 3";
+      const pass = "Plan pass: item 3, round 3";
+      const pendingLine = "Follow-up issue: pending";
       const landing = `Landing: Code pass item 4, reviewed head ${HEAD}`;
-      const withBlock = (block: string): string =>
-        planPending().replace("\n\n- [LOW]", `\n\n${block}\n\n- [LOW]`);
-      for (const block of [
-        `\`\`\`text\n${landing}\n\`\`\``,
-        `~~~\n${landing}\n~~~`,
-        `> ${landing}`,
-        `> A quoted note\n${landing}`,
-        `\t${landing}`,
-        `    ${landing}`,
-        `Some prose <!--\n${landing}\n-->`,
-      ]) {
-        const id = comment(context, plan, withBlock(block));
+      const cases: ReadonlyArray<readonly [string, number]> = [
+        [`${heading}\n\n${pendingLine}\n\n${pass}\n`, 3],
+        [`${heading}\n${pass}\n\n${pendingLine}\n`, 2],
+        [`\n${heading}\n\n${pass}\n\n${pendingLine}\n`, 1],
+        [`${heading}\n\n${pass}\n${pendingLine}\n`, 4],
+        [`${heading}\n\n${pass}\n\nA note.\n`, 5],
+        [`${heading}\n\n${pass}\n\n${pendingLine}\nA note.\n`, 6],
+        [`${heading}\n\n  ${pass}\n\n${pendingLine}\n`, 3],
+        [`${heading}\n\n- ${pass}\n\n  ${pendingLine}\n`, 3],
+        [`${heading}\n\n> - ${pass}\n>\n> ${pendingLine}\n`, 3],
+        [`${heading}\n\n<pre>\n${pass}\n\n${pendingLine}\n</pre>\n`, 3],
+      ];
+      for (const [text, line] of cases) {
+        const id = comment(context, plan, text);
         refuse(
           followUp(context, plan, { pending: id, blob }),
-          `comment ${id} holds a quote, code, indented line, tab, or HTML comment (line 5); no issue created`,
+          `comment ${id} does not start with the pending header of plan round 3 (line ${line}); no issue created`,
         );
       }
-      const both = comment(context, plan, withBlock(`  ${landing}`));
-      refuse(
-        followUp(context, plan, { pending: both, blob }),
-        `comment ${both} holds 2 pass lines, not one; no issue created`,
-      );
-      const twice = comment(context, plan, `${planPending()}Follow-up issue: pending\n`);
-      refuse(
-        followUp(context, plan, { pending: twice, blob }),
-        `comment ${twice} holds 2 \`Follow-up issue: pending\` lines, not one; no issue created`,
-      );
-      const shifted = comment(
-        context,
-        plan,
-        planPending().replace("Follow-up issue: pending", "  Follow-up issue: pending"),
-      );
-      refuse(
-        followUp(context, plan, { pending: shifted, blob }),
-        `comment ${shifted} holds no \`Follow-up issue: pending\` line at column 0; no issue created`,
-      );
+      for (const [extra, line] of [
+        [landing, 9],
+        [`   ${pass}`, 9],
+        [`A note.\n\n  ${pendingLine}`, 11],
+      ] as const) {
+        const id = comment(context, plan, `${planPending()}\n${extra}\n`);
+        refuse(
+          followUp(context, plan, { pending: id, blob }),
+          `comment ${id} holds another pass or pending line (line ${line}); no issue created`,
+        );
+      }
       expect(issueCount(context)).toBe(1);
-      const clean = comment(context, plan, withBlock("A note in plain prose."));
-      expectSuccess(followUp(context, plan, { pending: clean, blob }), "clean pending response");
+      const free = `${planPending()}\n> A quoted note.\n\n\`\`\`text\nsome code\n\`\`\`\n\n<pre>\nraw text\n</pre>\n`;
+      expectSuccess(
+        followUp(context, plan, { pending: comment(context, plan, free), blob }),
+        "header in order with free text",
+      );
       expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,

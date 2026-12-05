@@ -151,14 +151,9 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
 const PENDING_LINE = "Follow-up issue: pending";
 // An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-// The pass line of a pending response that files, by phase: Plan pass item 3 names its round, Code pass item 4 the
-// reviewed head of its round.
-const FILING_LINE = {
-  plan: (round: string) => `Plan pass: item 3, round ${round}`,
-  code: () => "Landing: Code pass item 4, reviewed head <sha>",
-} as const;
-// A pass declaration of a manager response: a `Plan pass:` or a `Landing:` line.
-const PASS_DECLARATION = /^(?:Plan pass|Landing):/;
+// A pass line of either phase that files or not, as a manager response writes it.
+const PASS_LINE =
+  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head \S+)$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1262,33 +1257,43 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   return url;
 });
 
-// A line of a Markdown container that a pending response must not hold (D19): after optional spaces, a code fence of
-// backticks or tildes, a blockquote, or an HTML comment delimiter; or 4 or more leading spaces.
-const CONTAINER_LINE = /^ *(?:```|~~~|>|<!--|-->)|^ {4}/;
-
 /**
- * The number (from 1) of the first line of `body` that belongs to or opens a Markdown container (`CONTAINER_LINE`, a
- * tab, or `<!--` anywhere), or undefined. A pending response without one shows every line as text, so its pass and
- * pending lines need no Markdown parser.
+ * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
+ * `round`, line 3 the pass line of `phase` (for code with a 40-hex reviewed head), line 5 the pending line, and lines
+ * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
+ * undefined. A header that starts the comment is in no list, quote, code block, or HTML block.
  */
-const containerLine = (lines: ReadonlyArray<string>): number | undefined => {
-  const index = lines.findIndex(
-    (line) => CONTAINER_LINE.test(line) || line.includes("\t") || line.includes("<!--"),
-  );
+function headerMismatch(
+  lines: ReadonlyArray<string>,
+  phase: "plan" | "code",
+  round: string,
+): number | undefined {
+  const passLine = (line: string | undefined) =>
+    phase === "plan"
+      ? line === `Plan pass: item 3, round ${round}`
+      : /^Landing: Code pass item 4, reviewed head [0-9a-f]{40}$/.test(line ?? "");
+  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
+    (line) => line === `#### Manager response to round ${round}`,
+    (line) => line === "",
+    passLine,
+    (line) => line === "",
+    (line) => line === PENDING_LINE,
+    (line) => line === undefined || line === "",
+  ];
+  const index = checks.findIndex((check, at) => !check(lines[at]));
   return index < 0 ? undefined : index + 1;
-};
+}
 
 /**
  * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
- * --reviewed-blob <oid|->`: the follow-up issue of a passing review round, in four GitHub calls: `gh auth token` for
- * `<host>`, whose token goes to the next three as their only credential, in their child environment; the paginated
- * read of `readFollowUpIssue`, which compares the issue facts on every page and finds comment `<c>`; its final read of
- * the issue facts and comment `<c>`; and `gh issue create`. Only the final read authorizes the create: the body holds
- * the plan marker, the login is the sole assigned actor, and comment `<c>` is that login's unedited manager response to
- * round `<k>` with no Markdown container line (D19), exactly one pass line, the one of its phase and round, and
- * exactly one pending line, each at column 0; for a plan pass, the body has the blob ID `<oid>` of the reviewed export,
- * and a code pass passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3
- * (UnknownCreateError).
+ * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` with
+ * `gh auth token` and gives it to every later GitHub call as their only credential, in their child environment. Then
+ * `readFollowUpIssue` reads the issue page by page, comparing the issue facts on every page and finding comment `<c>`,
+ * and makes the final authorization read of the issue facts and comment `<c>`; then `gh issue create` runs. Only the
+ * final read authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment
+ * `<c>` is that login's unedited response that starts with the pending header of its phase and round (D20) and holds no
+ * other pass or pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass
+ * passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
  */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -1346,39 +1351,18 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     );
   if (comment.lastEditedAt !== null)
     return yield* refuse(`comment ${pending} was edited; no issue created`);
-  if (comment.body.split("\n")[0].replace(/\s+$/, "") !== `#### Manager response to round ${round}`)
-    return yield* refuse(
-      `comment ${pending} is no manager response to round ${round}; no issue created`,
-    );
   const lines = comment.body.split("\n").map((line) => line.replace(/\r$/, ""));
-  const container = containerLine(lines);
-  if (container !== undefined)
+  const mismatch = headerMismatch(lines, phase, round);
+  if (mismatch !== undefined)
     return yield* refuse(
-      `comment ${pending} holds a quote, code, indented line, tab, or HTML comment (line ${container}); no issue created`,
+      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch}); no issue created`,
     );
-  const texts = lines.map((line) => line.trim());
-  const declarations = lines.filter((_, index) => PASS_DECLARATION.test(texts[index]));
-  if (declarations.length > 1)
+  const extra = lines.findIndex(
+    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
+  );
+  if (extra >= 0)
     return yield* refuse(
-      `comment ${pending} holds ${declarations.length} pass lines, not one; no issue created`,
-    );
-  const declaration = declarations[0]?.replace(/\s+$/, "");
-  const matches =
-    phase === "plan"
-      ? declaration === FILING_LINE.plan(round)
-      : BLOB_ID.test(
-          /^Landing: Code pass item 4, reviewed head (\S+)$/.exec(declaration ?? "")?.[1] ?? "",
-        );
-  if (!matches)
-    return yield* refuse(
-      `comment ${pending} holds no \`${FILING_LINE[phase](round)}\` line; no issue created`,
-    );
-  const pendingLines = lines.filter((_, index) => texts[index] === PENDING_LINE);
-  if (pendingLines.length !== 1 || pendingLines[0].replace(/\s+$/, "") !== PENDING_LINE)
-    return yield* refuse(
-      pendingLines.length > 1
-        ? `comment ${pending} holds ${pendingLines.length} \`${PENDING_LINE}\` lines, not one; no issue created`
-        : `comment ${pending} holds no \`${PENDING_LINE}\` line at column 0; no issue created`,
+      `comment ${pending} holds another pass or pending line (line ${extra + 1}); no issue created`,
     );
   if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);

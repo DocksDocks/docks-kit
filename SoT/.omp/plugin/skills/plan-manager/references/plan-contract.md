@@ -766,12 +766,14 @@ pass.
 A filing runs only in the session that posted the passing review block of the
 round, directly after Plan pass or Code pass decides that the pass files:
 
-1. Run the comment check, then post the pass response with the rating of each
-   open finding and the line `Follow-up issue: pending`. Write it without
-   quotes, code blocks, indented lines, tabs, or HTML comments, with its pass
-   line and its pending line each at the start of a line: `follow-up` refuses
-   any other form. `gh issue comment` prints its URL; `<c>` is the number after
-   `#issuecomment-`.
+1. Run the comment check, then post the pass response, which starts with this
+   pending header, each line exactly as shown: `#### Manager response to round <k>`,
+   a blank line, the pass line (`Plan pass: item 3, round <k>` or
+   `Landing: Code pass item 4, reviewed head <sha>`), a blank line,
+   `Follow-up issue: pending`, and a blank line. The rating of each open
+   finding follows the header, with no other pass line or pending line;
+   `follow-up` refuses any other start. `gh issue comment` prints its URL;
+   `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
@@ -781,7 +783,7 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Reviewed export:` line for a plan pass and `-` for a code pass. The body
    links the plan issue as `<owner>/<repo>#<n>` and lists each open finding
    with its round, its locator, and its rating. The command resolves the token
-   of `<host>` once with `gh auth token` and gives it to its read and its
+   of `<host>` once with `gh auth token` and gives it to its reads and its
    create as their only credential, in their environment only. Its
    paginated read on `<host>` returns on every page the acting login, the
    repository, the issue URL, the plan body, and every assigned actor with
@@ -793,14 +795,12 @@ round, directly after Plan pass or Code pass decides that the pass files:
    is gone or changed. It creates the issue in
    `<host>/<owner>/<repo>` only when the body holds the plan marker, the login
    is the sole assigned actor, comment `<c>` is an unedited comment of that
-   login whose first line is `#### Manager response to round <k>`, it holds no
-   line that starts, after spaces, with three backticks or tildes, `>`,
-   `<!--`, or `-->`, no tab, no line with 4 or more leading spaces, and no
-   `<!--`, and it holds exactly one pass line,
-   `Plan pass: item 3, round <k>` for `plan` or
-   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and exactly one
-   line `Follow-up issue: pending`, each at column 0, and, for a plan pass, the
-   body bytes, which are
+   login that starts with the pending header of item 1 for `<phase>` and `<k>`
+   (line 3 is `Plan pass: item 3, round <k>` for `plan` or
+   `Landing: Code pass item 4, reviewed head <sha>` with a 40-hex `<sha>` for
+   `code`), no later line of it, after trimming, is a pass line of either
+   phase or `Follow-up issue: pending`, and, for a plan pass, the body bytes,
+   which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
    issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
    that it started the create and its result is unknown, so an issue may
@@ -869,7 +869,9 @@ exists, when:
   before its pass response;
 - a trusted manager response with `Plan pass: item 3` or
   `Landing: Code pass item 4` has no receipt bound to it and holds no
-  `Follow-up issue: <url>` line.
+  `Follow-up issue: <url>` line;
+- a trusted comment that holds a `Follow-up issue: pending` line anywhere,
+  which may be a pending response in any form, has no receipt bound to it.
 
 Plan pass and Code pass count a `Plan pass: item 3` or
 `Landing: Code pass item 4` as complete only with a resolved filing. On a
@@ -900,7 +902,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for both calls, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for every call, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, a final authorization read of those facts and comment `<c>`, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
