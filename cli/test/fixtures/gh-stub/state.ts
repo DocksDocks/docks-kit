@@ -15,6 +15,8 @@ export type StubComment = {
   createdAt?: string;
   updatedAt?: string;
   url?: string;
+  /** When the comment was last edited; null or unset for an unedited comment. */
+  lastEditedAt?: string | null;
 };
 
 /** A REST issue event, such as `{ event: "labeled", label: { name } }`. */
@@ -59,6 +61,8 @@ export type StubIssue = {
   assignees?: Array<string>;
   /** Bot owners, which GitHub lists in `assignedActors` but not in `assignees`. */
   botAssignees?: Array<string>;
+  /** The `totalCount` of `assignedActors`, when it differs from the listed actors. */
+  assignedActorCount?: number;
   url: string;
   createdAt: string;
   updatedAt: string;
@@ -136,6 +140,8 @@ export type StubState = {
     /** False for a repository with issues turned off; true when unset. */
     hasIssuesEnabled?: boolean;
     defaultBranchRef?: { name: string } | null;
+    /** Earlier names (`<owner>/<name>`) that GitHub still resolves to this repository, as after a rename. */
+    formerNames?: Array<string>;
   };
   repositoryDefaults?: Record<string, string>;
   viewerLogin?: string;
@@ -187,6 +193,15 @@ export type StubState = {
   afterListOnce?: StubChange & { issue: number };
   /** The next `gh issue create` fails with this message and creates nothing. */
   issueCreateErrorOnce?: string;
+  /** The next `gh issue create` creates the issue and then fails with this message, as a lost response. */
+  issueCreateLostOnce?: string;
+  /** What `gh auth token` prints; a fixed test token when unset. */
+  authToken?: string;
+  /** `gh auth token` fails with this message. */
+  authTokenError?: string;
+  /** Record the command and the `GH_TOKEN` and `GH_ENTERPRISE_TOKEN` of each gh call in `tokens`. */
+  recordTokens?: boolean;
+  tokens?: Array<[string, string | null, string | null]>;
   ghLacksParentFlag?: boolean;
   dropCreateAssignee?: boolean;
   issueCloseErrorBeforeWriteOnce?: string;

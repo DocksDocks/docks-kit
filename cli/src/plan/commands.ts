@@ -27,6 +27,7 @@ import {
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
+  readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
   runGh,
@@ -108,6 +109,7 @@ import {
   GitError,
   GraphqlError,
   PlanRefusal,
+  UnknownCreateError,
   type Closer,
   type IssueSummary,
   type PlanFailure,
@@ -137,10 +139,14 @@ const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retir
 const USAGE =
   "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
+  "--repo",
+  "--pending",
   "--title",
   "--body-file",
   "--reviewed-blob",
 ]);
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+const PENDING_LINE = "Follow-up issue: pending";
 // A blob ID of a SHA-1 or a SHA-256 repository.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
@@ -1223,51 +1229,89 @@ const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
   return oid;
 });
 
+/** Run the create of `follow-up`: a failure once gh started, or output without an issue URL, leaves the result unknown. */
+const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
+  argv: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+) {
+  const unknown = (detail: string) =>
+    new UnknownCreateError({
+      message: `gh issue create ${detail}: the create result is unknown; do not retry`,
+    });
+  const processes = yield* PlanProcess;
+  const result = yield* processes
+    .run("gh", argv, { env })
+    .pipe(Effect.mapError((error) => unknown(`failed: ${error.message}`)));
+  if (result.error?.code === "ENOENT")
+    return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error) return yield* unknown(`failed: ${result.error.message}`);
+  if (result.status !== 0)
+    return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
+  const url = result.stdout.trim();
+  if (!/^https:\/\/\S+\/issues\/[1-9]\d*$/.test(url)) return yield* unknown("printed no issue URL");
+  return url;
+});
+
 /**
- * `follow-up <n> --title <t> --body-file <f> --reviewed-blob <oid|->`: the follow-up issue of a passing review round.
- * One read gives the acting login, every assigned actor of the plan, and its body. The issue is created only when the
- * login is the sole assigned actor and, for a plan pass (`<oid>`, not `-`), the body has the blob ID of the reviewed
- * export. The read and the create run through the same process runner, so both use one gh, one host, and one
- * environment.
+ * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title <t> --body-file <f> --reviewed-blob <oid|->`: the
+ * follow-up issue of a passing review round. It resolves the token of `<host>` once and gives it to both GitHub calls
+ * as their only credential, in the child environment. One read on that host and repository gives the acting login, the
+ * plan body, every assigned actor with their count, and every comment. The issue is created in `<owner>/<repo>` only
+ * when the body holds the plan marker, the login is the sole assigned actor, comment `<c>` is that login's unedited
+ * pending response, and, for a plan pass (`<oid>`, not `-`), the body has the blob ID of the reviewed export. A
+ * refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
  */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const number = yield* attempt(() => parseIssueNumber(value));
   const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
+  const repo = options.get("--repo");
+  const pending = options.get("--pending");
   const title = options.get("--title");
   const bodyFile = options.get("--body-file");
   const reviewedBlob = options.get("--reviewed-blob");
-  if (!title?.trim() || !bodyFile || reviewedBlob === undefined)
-    return yield* refuse("follow-up requires --title, --body-file, and --reviewed-blob");
+  if (!repo || !pending || !title?.trim() || !bodyFile || reviewedBlob === undefined)
+    return yield* refuse(
+      "follow-up requires --repo, --pending, --title, --body-file, and --reviewed-blob",
+    );
+  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(repo);
+  if (!target) return yield* refuse(`invalid --repo: ${repo} (use <host>/<owner>/<repo>)`);
+  if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
   if (reviewedBlob !== "-" && !BLOB_ID.test(reviewedBlob))
     return yield* refuse(`invalid --reviewed-blob: ${reviewedBlob}`);
-  const { login, issue } = yield* readSnapshot(number, { acting: true });
-  const actors = issue.assignees.map((actor) => actor.login);
-  if (actors.length !== 1 || actors[0] !== login)
+  const [, host, owner, name] = target;
+  const credential = (yield* runGh(["auth", "token", "--hostname", host])).trim();
+  if (!credential)
+    return yield* refuse(`gh auth token printed no token for ${host}; no issue created`);
+  // GH_TOKEN authenticates github.com and ghe.com, GH_ENTERPRISE_TOKEN other hosts; both outrank stored logins.
+  const env = { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential };
+  const read = yield* readFollowUpIssue({ host, owner, name, env }, number);
+  if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
+  const { login, actors, actorCount } = read;
+  if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
     return yield* refuse(
-      `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}); no issue created`,
+      `plan #${number} is not owned by ${login} alone (assigned: ${actors.join(", ") || "none"}; count ${actorCount}); no issue created`,
     );
+  const comment = read.comments.find((entry) => entry.fullDatabaseId === pending);
+  if (!comment) return yield* refuse(`plan #${number} has no comment ${pending}; no issue created`);
+  const author = comment.author?.login;
+  if (author !== login)
+    return yield* refuse(
+      `comment ${pending} is by ${author ?? "a deleted account"}, not ${login}; no issue created`,
+    );
+  if (comment.lastEditedAt !== null)
+    return yield* refuse(`comment ${pending} was edited; no issue created`);
+  if (!comment.body.split("\n").some((line) => line.trim() === PENDING_LINE))
+    return yield* refuse(`comment ${pending} holds no \`${PENDING_LINE}\` line; no issue created`);
   if (reviewedBlob !== "-") {
-    const current = yield* bodyBlobId(issue.body);
+    const current = yield* bodyBlobId(read.body);
     if (current !== reviewedBlob)
       return yield* refuse(
         `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
       );
   }
-  const { nameWithOwner } = yield* currentRepository();
-  const url = (yield* runGh([
-    "issue",
-    "create",
-    "--title",
-    title,
-    "--body-file",
-    bodyFile,
-    "--repo",
-    nameWithOwner,
-  ])).trim();
-  if (!/\/issues\/[1-9]\d*\/?$/.test(url))
-    return yield* new GhError({ message: "gh issue create returned an invalid issue URL" });
-  yield* printLine(url);
+  const argv = ["issue", "create", "--title", title, "--body-file", bodyFile, "--repo", repo];
+  yield* printLine(yield* createFollowUp(argv, env));
 });
 
 // Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
@@ -1667,7 +1711,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown exits 3. `base-blob` and `checkout-state` keep
+ * the exit codes of their shell scripts.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1688,6 +1733,7 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
       GitError: printFailure,
       FileError: printFailure,
       SpawnError: printFailure,
+      UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
     }),
   );
 });

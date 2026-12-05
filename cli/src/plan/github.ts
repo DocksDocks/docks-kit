@@ -15,6 +15,7 @@ import {
   PlanFiles,
   PlanProcess,
   PlanRepository,
+  type ProcessOptions,
   type ProcessResult,
 } from "./services";
 import {
@@ -177,10 +178,16 @@ const malformed = <T>(
 
 const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
 
-/** Start gh and refuse only when it cannot run, so that a caller can read a failed exit. */
-export const ghResult = Effect.fn("plan.ghResult")(function* (argv: ReadonlyArray<string>) {
+/**
+ * Start gh and refuse only when it cannot run, so that a caller can read a failed exit. `options` reaches the process
+ * runner as is, such as a child environment.
+ */
+export const ghResult = Effect.fn("plan.ghResult")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("gh", argv);
+  const result = yield* processes.run("gh", argv, options);
   if (result.error?.code === "ENOENT")
     return yield* new GhError({ message: "gh is not installed or not on PATH" });
   if (result.error?.code === "ENOBUFS")
@@ -201,8 +208,11 @@ export const ghOutput = Effect.fn("plan.ghOutput")(function* (
   return yield* new GhError({ message: `gh ${ghCommand(argv)} failed: ${detail}` });
 });
 
-export const runGh = Effect.fn("plan.runGh")(function* (argv: ReadonlyArray<string>) {
-  return yield* ghOutput(argv, yield* ghResult(argv));
+export const runGh = Effect.fn("plan.runGh")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* ghOutput(argv, yield* ghResult(argv, options));
 });
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -214,8 +224,14 @@ export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, 
 });
 
 /** Run `gh api graphql` with the given fields and return the response data. */
-export const graphqlData = Effect.fn("plan.graphqlData")(function* (fields: ReadonlyArray<string>) {
-  const response = yield* parseJson(yield* runGh(["api", "graphql", ...fields]), "gh api graphql");
+export const graphqlData = Effect.fn("plan.graphqlData")(function* (
+  fields: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  const response = yield* parseJson(
+    yield* runGh(["api", "graphql", ...fields], options),
+    "gh api graphql",
+  );
   const errors = field(response, "errors");
   if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
     const message = field(field(errors, "0"), "message") ?? "malformed errors";
@@ -294,6 +310,132 @@ export const issueNodes = Effect.fn("plan.issueNodes")(function* (
       Effect.map((data) => field(field(field(data, "repository"), "issue"), name)),
     ),
   );
+});
+
+/**
+ * The plan repository of `follow-up`, named in full, and the child environment of each of its gh calls, which holds
+ * the one token that the command resolved for `host`.
+ */
+export interface PinnedRepository {
+  readonly host: string;
+  readonly owner: string;
+  readonly name: string;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+/** A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder. */
+const pinnedGraphql = (
+  target: PinnedRepository,
+  query: string,
+  variables: Readonly<Record<string, string | number>>,
+) =>
+  graphqlData(
+    [
+      "--hostname",
+      target.host,
+      "-f",
+      `query=${query}`,
+      "-f",
+      `owner=${target.owner}`,
+      "-f",
+      `name=${target.name}`,
+      ...Object.entries(variables).flatMap(([key, value]) =>
+        typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+      ),
+    ],
+    { env: target.env },
+  );
+
+/** Every node of an issue connection of `target`, from the first page in `initial` on. */
+const pinnedIssueNodes = (
+  target: PinnedRepository,
+  number: number,
+  initial: unknown,
+  connection: string,
+  nodeFields: string,
+) => {
+  const query = `query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection(connection, nodeFields, "", true)}}}}`;
+  return connectionNodes(initial, connection, (after) =>
+    pinnedGraphql(target, query, { number, after }).pipe(
+      Effect.map((data) => field(field(field(data, "repository"), "issue"), connection)),
+    ),
+  );
+};
+
+const FOLLOW_UP_COMMENT_FIELDS = "fullDatabaseId body author{login} lastEditedAt";
+const FollowUpComment = Schema.Struct({
+  fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
+  body: Schema.String,
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  lastEditedAt: Schema.NullOr(Schema.String),
+});
+export type FollowUpComment = typeof FollowUpComment.Type;
+const decodeFollowUpRepository = malformed(RepositoryName, "repository");
+const decodeFollowUpIssue = malformed(
+  Schema.Struct({ number: Schema.Finite, body: Schema.String }),
+  "plan issue",
+);
+const decodeActorCount = malformed(
+  Schema.Struct({ totalCount: Schema.Int }),
+  "plan issue labels or assignees",
+);
+const decodeFollowUpComments = malformed(Schema.Array(FollowUpComment), "issue comments");
+
+/** What `follow-up` reads of the plan issue in one paginated read. */
+export interface FollowUpRead {
+  readonly login: string;
+  readonly body: string;
+  /** The `totalCount` of the assigned actors, beside the logins that their pages list. */
+  readonly actorCount: number;
+  readonly actors: ReadonlyArray<string>;
+  readonly comments: ReadonlyArray<FollowUpComment>;
+}
+
+/**
+ * The one read of `follow-up`, on the host and repository of `target`: the viewer login, then the plan issue's body,
+ * every assigned actor with their count, and every comment with its author and edit state. Refuses a repository that
+ * GitHub names other than `target`, such as the new name of a renamed repository.
+ */
+export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
+  target: PinnedRepository,
+  number: number,
+) {
+  const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}} ${PAGE_INFO}} ${issueConnectionSelection("comments", FOLLOW_UP_COMMENT_FIELDS)}}}}`;
+  const data = yield* pinnedGraphql(target, query, { number });
+  const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
+  const repo = field(data, "repository");
+  const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
+  const expected = `${target.owner}/${target.name}`;
+  if (nameWithOwner.toLowerCase() !== expected.toLowerCase())
+    return yield* new PlanRefusal({
+      message: `${target.host}/${expected} resolves to ${nameWithOwner}; no issue created`,
+    });
+  const rawIssue = field(repo, "issue");
+  const issue = yield* decodeFollowUpIssue(rawIssue);
+  if (issue.number !== number)
+    return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
+  const rawActors = field(rawIssue, "assignedActors");
+  const { totalCount } = yield* decodeActorCount(rawActors);
+  const actors = yield* decodeAssignees(
+    yield* pinnedIssueNodes(target, number, rawActors, "assignedActors", ASSIGNEE_FIELDS),
+  );
+  const comments = yield* decodeFollowUpComments(
+    yield* pinnedIssueNodes(
+      target,
+      number,
+      field(rawIssue, "comments"),
+      "comments",
+      FOLLOW_UP_COMMENT_FIELDS,
+    ),
+  );
+  const read: FollowUpRead = {
+    login,
+    body: issue.body,
+    actorCount: totalCount,
+    actors: actors.map((actor) => actor.login),
+    comments,
+  };
+  return read;
 });
 
 /** Every pull request associated with the commit that closed a plan. */

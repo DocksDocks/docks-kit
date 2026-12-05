@@ -767,19 +767,27 @@ round, directly after Plan pass or Code pass decides that the pass files:
    prints its URL; `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
-   `docks-kit plan follow-up <n> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
-   where `<phase>` is `plan` or `code`, `<k>` is the round of the pass, and
-   `<oid>` is the blob ID of the round's `Reviewed export:` line for a plan
-   pass and `-` for a code pass. The body links the plan issue as
-   `<owner>/<repo>#<n>` and lists each open finding with its round, its
-   locator, and its rating. The command makes one read of the acting login,
-   every assigned actor of the plan, and the plan body, and creates the issue
-   in the same process, with the same `gh`, host, and credentials, only when
-   the login is the sole assigned actor and, for a plan pass, the body bytes,
-   which are the bytes that `export` writes, have the blob ID `<oid>`. It
-   prints the issue URL and exits 0. When it exits otherwise, it prints why
-   and created nothing, or its create failed: stop, and leave the pending
-   response for the filing check, which stops every later reader.
+   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
+   where `<host>/<owner>/<repo>` is the plan repository that Plan target
+   verified, on the host of its issue URL, `<phase>` is `plan` or `code`, `<k>`
+   is the round of the pass, and `<oid>` is the blob ID of the round's
+   `Reviewed export:` line for a plan pass and `-` for a code pass. The body
+   links the plan issue as `<owner>/<repo>#<n>` and lists each open finding
+   with its round, its locator, and its rating. The command resolves the token
+   of `<host>` once with `gh auth token` and gives it to its read and its
+   create as their only credential, in their environment only. Its one read on
+   `<host>` returns the acting login, the plan body, every assigned actor with
+   their count, and every comment, and refuses a repository that GitHub names
+   otherwise. It creates the issue in `<host>/<owner>/<repo>` only when the
+   body holds the plan marker, the login is the sole assigned actor, comment
+   `<c>` is an unedited comment of that login with the line
+   `Follow-up issue: pending`, and, for a plan pass, the body bytes, which are
+   the bytes that `export` writes, have the blob ID `<oid>`. It prints the
+   issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
+   that it started the create and its result is unknown, so an issue may
+   exist. After any exit other than 0, never run it again: stop, report the
+   plan and the exit, and leave the pending response for the filing check,
+   which stops every later reader.
 3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
    `follow-up` printed, and whose second line is `For: <c>`.
@@ -871,7 +879,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
-| `follow-up <n> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one read of the acting login, every assigned actor, and the body, then `gh issue create` in the same process, only when the login is the sole assigned actor and, unless `-`, the body has blob ID `<oid>` (Follow-up issues); otherwise exits 1 with the reason and creates nothing |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for both calls, one read of the acting login, the body, every assigned actor with their count, and every comment, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
@@ -1003,7 +1011,8 @@ gh api graphql returned errors: <message>
 
 A failure can be short-lived, such as
 `GraphQL: Something went wrong while executing your query`. After such a
-failure:
+failure of any command other than `follow-up`, which is never run again
+(Follow-up issues item 2):
 
 1. Run `show <n>` and check whether the change is on the issue.
 2. If it is not, run the same command once more. For `edit`, use the same file.

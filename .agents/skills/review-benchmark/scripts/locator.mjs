@@ -212,15 +212,68 @@ function foldWord(raw) {
 const SPACE = /\s/;
 const PUNCTUATION = /[\p{P}\p{S}]/u;
 
+// The emphasis pairs of the delimiter runs `runs`, in order, by the delimiter processing of CommonMark: each closing run
+// closes the nearest open run of its mark that the rule of 3 allows, two characters at a time when both runs have two
+// left, else one, so a run splits between pairs and one closing run can close several openers, as `***` closes both
+// `*` and `**` in `**a *b***`. The runs between a pair stop being delimiters. Returns a map from the first character of
+// each opening part to the number of its characters (`use`) and the end of the closing part (`end`).
+function emphasisPairs(runs) {
+  const pairs = new Map();
+  runs.forEach((run, index) => {
+    run.prev = runs[index - 1] ?? null;
+    run.next = runs[index + 1] ?? null;
+  });
+  const remove = (run) => {
+    if (run.prev) run.prev.next = run.next;
+    if (run.next) run.next.prev = run.prev;
+  };
+  // The run below which no opener can match a closer of the same kind, so each search starts where the last one ended.
+  const bottoms = new Map();
+  for (let closer = runs[0] ?? null; closer; ) {
+    if (!closer.closes) {
+      closer = closer.next;
+      continue;
+    }
+    const kind = `${closer.mark}${closer.opens}${closer.length % 3}`;
+    const bottom = bottoms.get(kind);
+    let opener = closer.prev;
+    for (; opener && opener !== bottom; opener = opener.prev) {
+      if (opener.mark !== closer.mark || !opener.opens) continue;
+      const sum = opener.length + closer.length;
+      const ruleOf3 = (opener.closes || closer.opens) && sum % 3 === 0;
+      if (!ruleOf3 || (opener.length % 3 === 0 && closer.length % 3 === 0)) break;
+    }
+    if (opener && opener !== bottom) {
+      const use = opener.left >= 2 && closer.left >= 2 ? 2 : 1;
+      opener.left -= use;
+      closer.from += use;
+      closer.left -= use;
+      pairs.set(opener.start + opener.left, { use, end: closer.from });
+      opener.next = closer;
+      closer.prev = opener;
+      if (opener.left === 0) remove(opener);
+      if (closer.left === 0) {
+        remove(closer);
+        closer = closer.next;
+      }
+    } else {
+      bottoms.set(kind, closer.prev);
+      const next = closer.next;
+      if (!closer.opens) remove(closer);
+      closer = next;
+    }
+  }
+  return pairs;
+}
+
 // The wrappers of `text` outside its code spans, from one pass: `brackets` maps each `(` or `[` to the closer that
-// matches it, and `emphasis` maps the start of each `*` or `_` run that opens emphasis to the run that closes it. A run
-// opens or closes by the flanking rules of CommonMark and pairs with the nearest open run of the same mark and length,
-// so the `_` inside `cache_key` neither opens nor closes, and in `**a**, **b**` the first run closes after `a`.
+// matches it, and `emphasis` holds the pairs of the `*` and `_` runs (`emphasisPairs`). A run opens or closes by the
+// flanking rules of CommonMark, so the `_` inside `cache_key` neither opens nor closes, and in `**a**, **b**` the
+// first run closes after `a`.
 function wrapperPairs(text) {
   const brackets = new Map();
-  const emphasis = new Map();
   const openBrackets = { '(': [], '[': [] };
-  const openRuns = new Map();
+  const runs = [];
   const spans = codeSpans(text);
   let span = 0;
   for (let i = 0; i < text.length; ) {
@@ -245,24 +298,22 @@ function wrapperPairs(text) {
       const right = !SPACE.test(before) && (!punctBefore || SPACE.test(after) || punctAfter);
       const opens = mark === '*' ? left : left && (!right || punctBefore);
       const closes = mark === '*' ? right : right && (!left || punctAfter);
-      const key = text.slice(i, end);
-      const stack = openRuns.get(key) ?? [];
-      openRuns.set(key, stack);
-      if (closes && stack.length > 0) emphasis.set(stack.pop(), { start: i, end });
-      else if (opens) stack.push(i);
+      if (opens || closes)
+        runs.push({ mark, start: i, length: end - i, left: end - i, from: i, opens, closes });
       i = end;
       continue;
     }
     i += 1;
   }
-  return { brackets, emphasis };
+  return { brackets, emphasis: emphasisPairs(runs) };
 }
 
 // `text` without every emphasis and balanced bracket pair that encloses all of it, in any order and nesting, such as
-// `` __`A - B.ts:9`, `C - D.ts:10`__ ``, `` (**`src/A - B.ts:9`, `src/C - D.ts:10`**) ``, or
-// `` __(`src/A - B.ts:9`, src/cache_key.ts:10)__ ``: the pairs come from one pass (`wrapperPairs`), and each wrapper is
-// peeled by offset. Separately emphasized items, marks inside a word or a code span stay; without such a wrapper,
-// `text` stays as it is.
+// `` __`A - B.ts:9`, `C - D.ts:10`__ ``, `` (**`src/A - B.ts:9`, `src/C - D.ts:10`**) ``,
+// `` __(`src/A - B.ts:9`, src/cache_key.ts:10)__ ``, `` **`src/A - B.ts:9`, *src/cache_key.ts:10*** ``, or
+// `` ***`src/A - B.ts:9`**, `src/C - D.ts:10`* ``: the pairs come from one pass (`wrapperPairs`), and each wrapper is
+// peeled by offset, the characters of its own pair only. Separately emphasized items, marks inside a word or a code
+// span stay; without such a wrapper, `text` stays as it is.
 function unwrapList(text) {
   const { brackets, emphasis } = wrapperPairs(text);
   let start = 0;
@@ -274,13 +325,13 @@ function unwrapList(text) {
   trim();
   let unwrapped = false;
   for (;;) {
-    const closer = emphasis.get(start);
+    const pair = emphasis.get(start);
     if (brackets.get(start) === end - 1) {
       start += 1;
       end -= 1;
-    } else if (closer?.end === end) {
-      start += closer.end - closer.start;
-      end = closer.start;
+    } else if (pair?.end === end) {
+      start += pair.use;
+      end -= pair.use;
     } else break;
     unwrapped = true;
     trim();

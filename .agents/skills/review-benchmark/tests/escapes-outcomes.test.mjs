@@ -1358,7 +1358,8 @@ test('escape draw keys a list in any enclosing emphasis like the plain list', ()
       round(4, `__${list}__`),
       round(5, `__${items}__`),
       round(6, `(**${items}**)`),
-      round(7, list),
+      round(7, '***`A - B.ts:9`**, `C - D.ts:10`*'),
+      round(8, list),
       ...later,
     ];
     return escapes
@@ -1367,10 +1368,10 @@ test('escape draw keys a list in any enclosing emphasis like the plain list', ()
       .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
   };
   assert.deepEqual(units(), []);
-  assert.deepEqual(units(round(8)), [[1, [2]]]);
+  assert.deepEqual(units(round(9)), [[1, [2]]]);
 });
-// A literal underscore in an unquoted path of the list is no emphasis mark: the enclosing `__` still goes, so the
-// same list in that wrapper is the same finding.
+// A literal underscore in an unquoted path of the list is no emphasis mark, and a closing `***` closes both the inner
+// `*` and the enclosing `**`: in both the enclosing emphasis still goes, so the same list is the same finding.
 test('escape draw keys a mixed quoted and unquoted list in enclosing emphasis like the plain list', () => {
   const fixture = escapeFixture();
   fixture.repository.issues = [];
@@ -1381,14 +1382,21 @@ test('escape draw keys a mixed quoted and unquoted list in enclosing emphasis li
     body: `### Code review round ${id}\n${locator ? `- [HIGH] Bug - ${locator} - listed - fix it.` : 'None.'}`,
   });
   const units = (...later) => {
-    fixture.comments[10] = [round(1), round(2, list), round(3, `__${list}__`), round(4, list), ...later];
+    fixture.comments[10] = [
+      round(1),
+      round(2, list),
+      round(3, `__${list}__`),
+      round(4, '**`A - B.ts:9`, *cache_key.ts:10***'),
+      round(5, list),
+      ...later,
+    ];
     return escapes
       .buildDraw(fixture, 'test', DRAW_OPTIONS)
       .record.frozen.units.filter((unit) => unit.issue === 10)
       .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
   };
   assert.deepEqual(units(), []);
-  assert.deepEqual(units(round(5)), [[1, [2]]]);
+  assert.deepEqual(units(round(6)), [[1, [2]]]);
 });
 // A bare severity bullet is no finding, for the draw as for scoring, so its absence in a later old-format round
 // confirms no fix.

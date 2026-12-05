@@ -197,6 +197,15 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
     { file: 'src/A - B.ts', start: 9, end: 9 },
     { file: 'src/cache_key.ts', start: 10, end: 10 },
   ]);
+  // A closing run can close more than one opener, and an opening run can split between pairs, as in CommonMark.
+  assert.deepEqual(parseLocator('**`src/A - B.ts:9`, *src/cache_key.ts:10***'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/cache_key.ts', start: 10, end: 10 },
+  ]);
+  assert.deepEqual(parseLocator('***`src/A - B.ts:9`**, `src/C - D.ts:10`*'), [
+    { file: 'src/A - B.ts', start: 9, end: 9 },
+    { file: 'src/C - D.ts', start: 10, end: 10 },
+  ]);
   // Separately emphasized items enclose no list, and each keeps its quoted path.
   assert.deepEqual(parseLocator('**`src/x - y.ts`**, **`src/z.ts`**'), [
     { file: 'src/x - y.ts', start: null, end: null },
