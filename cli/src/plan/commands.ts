@@ -1262,43 +1262,33 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   return url;
 });
 
+// A line of a Markdown container that a pending response must not hold (D19): after optional spaces, a code fence of
+// backticks or tildes, a blockquote, or an HTML comment delimiter; or 4 or more leading spaces.
+const CONTAINER_LINE = /^ *(?:```|~~~|>|<!--|-->)|^ {4}/;
+
 /**
- * The lines of a comment body that Markdown shows as text, without their white space at both ends: not the lines of a
- * fenced code block, an indented code line, a blockquote, or an HTML comment.
+ * The number (from 1) of the first line of `body` that belongs to or opens a Markdown container (`CONTAINER_LINE`, a
+ * tab, or `<!--` anywhere), or undefined. A pending response without one shows every line as text, so its pass and
+ * pending lines need no Markdown parser.
  */
-function activeLines(body: string): ReadonlyArray<string> {
-  const active: Array<string> = [];
-  let fence: string | undefined;
-  let comment = false;
-  for (const raw of body.split("\n")) {
-    const line = raw.replace(/\s+$/, "");
-    if (fence !== undefined) {
-      const close = /^ {0,3}(`{3,}|~{3,})$/.exec(line)?.[1];
-      if (close?.[0] === fence[0] && close.length >= fence.length) fence = undefined;
-      continue;
-    }
-    if (comment) {
-      comment = !line.includes("-->");
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (open !== undefined) fence = open;
-    else if (/^ {0,3}<!--/.test(line))
-      comment = !line.slice(line.indexOf("<!--") + 4).includes("-->");
-    else if (!/^ {0,3}>/.test(line) && !/^(?: {4}|\t)/.test(line)) active.push(line.trimStart());
-  }
-  return active;
-}
+const containerLine = (lines: ReadonlyArray<string>): number | undefined => {
+  const index = lines.findIndex(
+    (line) => CONTAINER_LINE.test(line) || line.includes("\t") || line.includes("<!--"),
+  );
+  return index < 0 ? undefined : index + 1;
+};
 
 /**
  * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
- * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` once and
- * gives it to both GitHub calls as their only credential, in the child environment. The reads on that host and
- * repository (`readFollowUpIssue`) end with a final read of the issue facts and comment `<c>`, and only that final read
- * authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment `<c>` is that
- * login's unedited manager response to round `<k>` whose text holds one pass line, the one of its phase and round, and
- * one pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass passes
- * `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
+ * --reviewed-blob <oid|->`: the follow-up issue of a passing review round, in four GitHub calls: `gh auth token` for
+ * `<host>`, whose token goes to the next three as their only credential, in their child environment; the paginated
+ * read of `readFollowUpIssue`, which compares the issue facts on every page and finds comment `<c>`; its final read of
+ * the issue facts and comment `<c>`; and `gh issue create`. Only the final read authorizes the create: the body holds
+ * the plan marker, the login is the sole assigned actor, and comment `<c>` is that login's unedited manager response to
+ * round `<k>` with no Markdown container line (D19), exactly one pass line, the one of its phase and round, and
+ * exactly one pending line, each at column 0; for a plan pass, the body has the blob ID `<oid>` of the reviewed export,
+ * and a code pass passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3
+ * (UnknownCreateError).
  */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -1360,13 +1350,19 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(
       `comment ${pending} is no manager response to round ${round}; no issue created`,
     );
-  const lines = activeLines(comment.body);
-  const declarations = lines.filter((line) => PASS_DECLARATION.test(line));
+  const lines = comment.body.split("\n").map((line) => line.replace(/\r$/, ""));
+  const container = containerLine(lines);
+  if (container !== undefined)
+    return yield* refuse(
+      `comment ${pending} holds a quote, code, indented line, tab, or HTML comment (line ${container}); no issue created`,
+    );
+  const texts = lines.map((line) => line.trim());
+  const declarations = lines.filter((_, index) => PASS_DECLARATION.test(texts[index]));
   if (declarations.length > 1)
     return yield* refuse(
       `comment ${pending} holds ${declarations.length} pass lines, not one; no issue created`,
     );
-  const declaration = declarations[0];
+  const declaration = declarations[0]?.replace(/\s+$/, "");
   const matches =
     phase === "plan"
       ? declaration === FILING_LINE.plan(round)
@@ -1377,12 +1373,12 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(
       `comment ${pending} holds no \`${FILING_LINE[phase](round)}\` line; no issue created`,
     );
-  const pendingLines = lines.filter((line) => line === PENDING_LINE).length;
-  if (pendingLines !== 1)
+  const pendingLines = lines.filter((_, index) => texts[index] === PENDING_LINE);
+  if (pendingLines.length !== 1 || pendingLines[0].replace(/\s+$/, "") !== PENDING_LINE)
     return yield* refuse(
-      pendingLines === 0
-        ? `comment ${pending} holds no \`${PENDING_LINE}\` line; no issue created`
-        : `comment ${pending} holds ${pendingLines} \`${PENDING_LINE}\` lines, not one; no issue created`,
+      pendingLines.length > 1
+        ? `comment ${pending} holds ${pendingLines.length} \`${PENDING_LINE}\` lines, not one; no issue created`
+        : `comment ${pending} holds no \`${PENDING_LINE}\` line at column 0; no issue created`,
     );
   if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);

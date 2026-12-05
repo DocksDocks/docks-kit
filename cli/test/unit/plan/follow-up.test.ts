@@ -210,7 +210,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const plain = comment(context, plan, codePending().replace("Follow-up issue: pending\n", ""));
       refuse(
         followUp(context, plan, code(plain)),
-        `comment ${plain} holds no \`Follow-up issue: pending\` line; no issue created`,
+        `comment ${plain} holds no \`Follow-up issue: pending\` line at column 0; no issue created`,
       );
       refuse(
         followUp(context, plan, code("999")),
@@ -267,39 +267,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "reads only active pass and pending lines",
+    "refuses any Markdown container in the pending response",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("quoted plan");
       const blob = exportedBlob(context, plan);
       const landing = `Landing: Code pass item 4, reviewed head ${HEAD}`;
-      const code = (pending: string): Filing => ({ pending, phase: "code", round: 3, blob: "-" });
-      const quoted = [
-        planPending().replace("\n\n- [LOW]", `\n\n\`\`\`text\n${landing}\n\`\`\`\n\n- [LOW]`),
-        planPending().replace("\n\n- [LOW]", `\n\n> ${landing}\n\n- [LOW]`),
-        planPending().replace(
-          "\n\n- [LOW]",
-          `\n\n    ${landing}\n\n<!-- ${landing} -->\n\n- [LOW]`,
-        ),
-      ].map((text) => comment(context, plan, text));
-      for (const id of quoted)
+      const withBlock = (block: string): string =>
+        planPending().replace("\n\n- [LOW]", `\n\n${block}\n\n- [LOW]`);
+      for (const block of [
+        `\`\`\`text\n${landing}\n\`\`\``,
+        `~~~\n${landing}\n~~~`,
+        `> ${landing}`,
+        `> A quoted note\n${landing}`,
+        `\t${landing}`,
+        `    ${landing}`,
+        `Some prose <!--\n${landing}\n-->`,
+      ]) {
+        const id = comment(context, plan, withBlock(block));
         refuse(
-          followUp(context, plan, code(id)),
-          `comment ${id} holds no \`Landing: Code pass item 4, reviewed head <sha>\` line; no issue created`,
+          followUp(context, plan, { pending: id, blob }),
+          `comment ${id} holds a quote, code, indented line, tab, or HTML comment (line 5); no issue created`,
         );
-      expectSuccess(
-        followUp(context, plan, { pending: quoted[0], blob }),
-        "plan pass with a quoted landing",
-      );
-      const both = comment(
-        context,
-        plan,
-        planPending().replace("\n\n- [LOW]", `\n${landing}\n\n- [LOW]`),
-      );
-      refuse(
-        followUp(context, plan, code(both)),
-        `comment ${both} holds 2 pass lines, not one; no issue created`,
-      );
+      }
+      const both = comment(context, plan, withBlock(`  ${landing}`));
       refuse(
         followUp(context, plan, { pending: both, blob }),
         `comment ${both} holds 2 pass lines, not one; no issue created`,
@@ -309,22 +300,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         followUp(context, plan, { pending: twice, blob }),
         `comment ${twice} holds 2 \`Follow-up issue: pending\` lines, not one; no issue created`,
       );
-      const fencedPending = comment(
+      const shifted = comment(
         context,
         plan,
-        planPending().replace("Follow-up issue: pending\n", "```\nFollow-up issue: pending\n```\n"),
+        planPending().replace("Follow-up issue: pending", "  Follow-up issue: pending"),
       );
       refuse(
-        followUp(context, plan, { pending: fencedPending, blob }),
-        `comment ${fencedPending} holds no \`Follow-up issue: pending\` line; no issue created`,
+        followUp(context, plan, { pending: shifted, blob }),
+        `comment ${shifted} holds no \`Follow-up issue: pending\` line at column 0; no issue created`,
       );
+      expect(issueCount(context)).toBe(1);
+      const clean = comment(context, plan, withBlock("A note in plain prose."));
+      expectSuccess(followUp(context, plan, { pending: clean, blob }), "clean pending response");
       expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
-    "refuses a comment changed before the final read",
+    "refuses a comment or body changed before the final read",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("final read plan");
@@ -359,6 +353,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       context.updateIssue(plan, (entry) => {
         entry.comments = stored;
       });
+      context.schedule(plan, { afterReads: nextRead(), body: `${body()}\nOne more line.\n` });
+      refuse(
+        followUp(context, plan, filing),
+        `plan #${plan} changed during the read (body); no issue created`,
+      );
+      context.updateIssue(plan, (entry) => {
+        entry.body = body();
+      });
+      expect(issueCount(context)).toBe(1);
       expectSuccess(followUp(context, plan, filing), "follow-up with a stable pending comment");
       expect(issueCount(context)).toBe(2);
     },

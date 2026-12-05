@@ -767,8 +767,11 @@ A filing runs only in the session that posted the passing review block of the
 round, directly after Plan pass or Code pass decides that the pass files:
 
 1. Run the comment check, then post the pass response with the rating of each
-   open finding and the line `Follow-up issue: pending`. `gh issue comment`
-   prints its URL; `<c>` is the number after `#issuecomment-`.
+   open finding and the line `Follow-up issue: pending`. Write it without
+   quotes, code blocks, indented lines, tabs, or HTML comments, with its pass
+   line and its pending line each at the start of a line: `follow-up` refuses
+   any other form. `gh issue comment` prints its URL; `<c>` is the number after
+   `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
@@ -782,19 +785,22 @@ round, directly after Plan pass or Code pass decides that the pass files:
    create as their only credential, in their environment only. Its
    paginated read on `<host>` returns on every page the acting login, the
    repository, the issue URL, the plan body, and every assigned actor with
-   their count, and the pages return every comment; it refuses a page that
-   names another repository or issue URL, or whose login, body, or actors
-   differ from the first page. A final read right after it returns the same
-   facts and comment `<c>` by its node ID, and only that read authorizes the
-   issue: it refuses facts that changed and a comment `<c>` that is gone or
-   changed. It creates the issue in
+   their count, compared on every page, and the pages return every comment; it
+   refuses a page that names another repository or issue URL, or whose login,
+   body, or actors differ from the first page. A final read right after it
+   returns the same facts and comment `<c>` by its node ID, and only that read
+   authorizes the issue: it refuses facts that changed and a comment `<c>` that
+   is gone or changed. It creates the issue in
    `<host>/<owner>/<repo>` only when the body holds the plan marker, the login
    is the sole assigned actor, comment `<c>` is an unedited comment of that
-   login whose first line is `#### Manager response to round <k>`, and its
-   text outside code blocks, blockquotes, and HTML comments holds one pass
-   line, `Plan pass: item 3, round <k>` for `plan` or
-   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and one line
-   `Follow-up issue: pending`, and, for a plan pass, the body bytes, which are
+   login whose first line is `#### Manager response to round <k>`, it holds no
+   line that starts, after spaces, with three backticks or tildes, `>`,
+   `<!--`, or `-->`, no tab, no line with 4 or more leading spaces, and no
+   `<!--`, and it holds exactly one pass line,
+   `Plan pass: item 3, round <k>` for `plan` or
+   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and exactly one
+   line `Follow-up issue: pending`, each at column 0, and, for a plan pass, the
+   body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
    issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
    that it started the create and its result is unknown, so an issue may
