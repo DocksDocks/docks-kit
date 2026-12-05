@@ -1513,12 +1513,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // Before the first item, only a list marker followed by a code span starts an item: any other line is prose, as a
-      // ten-digit number, a no-break space after the marker, a wrapped `2026.` line, or a `- - -` break.
+      // Before the first item, a line that GFM reads as a list item start must be a finding item; other lines are
+      // prose: a ten-digit number, a no-break space after the marker, a wrapped `2026.` line, which no ordered item
+      // other than 1 can interrupt, also with a code span, and a `- - -` thematic break.
       for (const prose of [
         "1234567890. Export batch of #41.",
         "-\u00a0Export batch of #41.",
         "The oldest export is from\n2026. It is the first batch.",
+        "The oldest export is from\n2026. `plan export` wrote it first.",
         "The first note.\n\n- - -\n\nThe second note.",
       ]) {
         const text = gate(planCliContext(), {
@@ -1528,6 +1530,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             }),
         });
         listed(list(text));
+      }
+      // A leading bullet without the ID backticks and an ordered item after a blank line are list items that are no
+      // finding items.
+      for (const [prose, reason] of [
+        [
+          "- #41-1 The parser keeps the case.",
+          "inventory line 2 is not a finding item: - #41-1 The parser keeps the case.",
+        ],
+        [
+          "Export notes.\n\n1. Export batch of #41.",
+          "inventory line 4 is not a finding item: 1. Export batch of #41.",
+        ],
+      ] as const) {
+        const text = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              research: RESEARCH.replace("Run `git status` to see the findings of #41.", prose),
+            }),
+        });
+        refused(list(text), reason);
       }
       // HTML anywhere in the export refuses before any section is read, also after container prefixes: a block in
       // Research, a comment around the Goal and Research headings, a `<pre>` block around the Acceptance heading and
@@ -1866,6 +1888,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         dispositions(g, ["--results", g.resultsFile]),
         `${g.resultsFile} holds ${g.header.length + 1 + 65_536} bytes, more than the 65536 that the gate reads`,
+      );
+      // A file that reports a size within the limit refuses when it gives more bytes: on Linux, `/proc/self/environ`
+      // of the gate reports 0 bytes and holds its environment.
+      if (process.platform === "linux")
+        refused(
+          dispositions(g, ["--results", "/proc/self/environ"], {
+            env: { DISPOSITIONS_PAD: "x".repeat(70_000) },
+          }),
+          "/proc/self/environ holds more than the 65536 bytes that the gate reads",
+        );
+      // A named pipe without a writer refuses at once as no regular file.
+      unlinkSync(g.resultsFile);
+      expect(spawnSync("mkfifo", [g.resultsFile]).status).toBe(0);
+      refused(
+        dispositions(g, ["--results", g.resultsFile]),
+        `${g.resultsFile} is not a regular file`,
       );
       writeFileSync(g.exportFile, " ".repeat(262_145));
       refused(

@@ -1008,8 +1008,8 @@ The status of that issue stays `unreadable`. `list` advises when it reaches 500
 plans. The scope advice of a started v5 plan is in Status, ownership, and
 frozen state. `show` and `edit` advise `split into child plans: <reason>` when
 the body passes 50,000 bytes, the Steps table passes 20 rows, or the issue holds
-more than 60 comments. GitHub refuses an issue body or a comment above 262,144
-characters. When a parent event ended a child's grant and the child's Goal
+more than 60 comments. GitHub refuses an issue body above 65,536 characters and
+a comment above 262,144 bytes. When a parent event ended a child's grant and the child's Goal
 still holds a delegation line, `show` advises
 `parent #<p> comment <id> ended the grant; remove the delegation line from Goal, with no new event`
 (Authority events). Advice is not approval.
@@ -1410,7 +1410,10 @@ that export at the path that the gate row opens, `plan-<n>-reviewed.md` in the
 folder that `git rev-parse --git-path docks-review` names in the checkout that
 implements the plan, and before each gate run check that
 `git hash-object --no-filters` of that file prints `<oid>`, the Git blob ID
-of the reviewed export, as Plan pass computes it. Right after each pass
+of the reviewed export, as Plan pass computes it. That file is a regular file
+of at most 262,144 bytes, which holds every issue body that GitHub accepts: a
+body is at most 65,536 characters, and each character is at most 4 bytes in
+UTF-8. Right after each pass
 response, or after its receipt when the pass files through a pending response, post its record comment: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
@@ -1472,7 +1475,8 @@ a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
 per row, `<exit status>` a canonical unpadded decimal from 0 to 255; a blank
-line holds only spaces and tabs. Then run the gate row. It refuses a file whose header names other
+line holds only spaces and tabs. The file is a regular file of at most 65,536
+bytes. Then run the gate row. It refuses a file whose header names other
 values. Record its result in Verification Results before you build the
 Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the

@@ -88,11 +88,15 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
 
-// The start of a finding item: a bullet or an ordered marker of one to nine digits, a space or a tab, then a code span,
-// at any indent of spaces and tabs. Before the first item, only such a line counts; any other line is prose, such as a
-// wrapped `2026. ...` line or a `- - -` thematic break.
-const ITEM_START = /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+`/;
-// The largest export the gate reads, the plan body limit, and the largest results file.
+// The start of a list item as GFM reads it: up to three spaces, a bullet or an ordered marker of one to nine digits and
+// `.` or `)` (its number in group 1), then a space or a tab. Block quote prefixes come off first.
+const LIST_START = /^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])[ \t]/;
+// A thematic break, which GFM reads before a list item: three or more of one of `-`, `*`, and `_`, with spaces and tabs.
+const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const QUOTE_PREFIX = /^ {0,3}> ?/;
+// The largest export that the gate reads, in bytes: an issue body holds at most 65,536 characters of at most 4 bytes
+// each in UTF-8. Then the largest results file, in bytes.
 const EXPORT_LIMIT = 262_144;
 const RESULTS_LIMIT = 65_536;
 const INVENTORY_ITEM = /^- `([^`]+)` \S/;
@@ -711,8 +715,30 @@ function findingInventory(
   const seen = new Set<string>();
   const closing = new Set(closures);
   const covered = new Set<string>();
+  // Before the first finding, a line that starts a list item where GFM reads one is an item and must be a finding item;
+  // other lines are prose. An ordered item interrupts a paragraph only when its number is 1, and a paragraph continues
+  // only at the same block quote depth.
+  let paragraphDepth: number | undefined;
   subsection(research, "### Finding inventory").forEach((line, index) => {
-    if (isBlank(line) || (ids.length === 0 && !ITEM_START.test(line))) return;
+    let rest = line;
+    let depth = 0;
+    for (let prefix = QUOTE_PREFIX.exec(rest); prefix !== null; prefix = QUOTE_PREFIX.exec(rest)) {
+      rest = rest.slice(prefix[0].length);
+      depth += 1;
+    }
+    if (isBlank(line)) {
+      paragraphDepth = undefined;
+      return;
+    }
+    const marker = THEMATIC_BREAK.test(rest) ? null : LIST_START.exec(rest);
+    const item =
+      marker !== null &&
+      (paragraphDepth !== depth || marker[1] === undefined || Number(marker[1]) === 1);
+    if (ids.length === 0 && !item) {
+      paragraphDepth =
+        isBlank(rest) || THEMATIC_BREAK.test(rest) || ATX_HEADING.test(rest) ? undefined : depth;
+      return;
+    }
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
@@ -873,20 +899,28 @@ function readResults(
 
 /**
  * The bytes of a file option, at most `limit` bytes. `bytes` is its path as one character per byte, as `plan export`
- * writes it, so a path that is not UTF-8 opens; `file` is its text for messages. The size comes from the open file, so
- * a larger file refuses before any byte of it is read.
+ * writes it, so a path that is not UTF-8 opens; `file` is its text for messages. The file opens without blocking where
+ * the host supports it, so a named pipe without a writer refuses as no regular file and does not wait. A size above
+ * the limit refuses before any read, and the read stops one byte after the limit, whatever size the file reported.
  */
 function readFile(file: string, bytes: string, limit: number): Buffer {
   let fd: number | undefined;
   try {
-    fd = fs.openSync(Buffer.from(bytes, "latin1"), "r");
-    const { size } = fs.fstatSync(fd);
-    if (size > limit)
-      refused(`${file} holds ${size} bytes, more than the ${limit} that the gate reads`);
-    const data = fs.readFileSync(fd);
-    if (data.length > limit)
-      refused(`${file} holds more than the ${limit} bytes that the gate reads`);
-    return data;
+    const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
+    fd = fs.openSync(Buffer.from(bytes, "latin1"), fs.constants.O_RDONLY | nonBlocking);
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile()) refused(`${file} is not a regular file`);
+    if (stats.size > limit)
+      refused(`${file} holds ${stats.size} bytes, more than the ${limit} that the gate reads`);
+    const data = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < data.length) {
+      const read = fs.readSync(fd, data, length, data.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > limit) refused(`${file} holds more than the ${limit} bytes that the gate reads`);
+    return data.subarray(0, length);
   } catch (error) {
     if (error instanceof PlanRefusal) throw error;
     return refused(
