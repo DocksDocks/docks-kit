@@ -64,6 +64,7 @@ const BACK = "back to landing";
 const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
 const NEITHER = "merge on neither path";
+const MANUAL = "merge on neither path; run the filing check of Follow-up issues by hand";
 // The gates of land-check by their numbers in the contract's Merge without the question.
 const GATES: Readonly<Record<number, string>> = {
   1: "branch",
@@ -1628,24 +1629,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A plan round 3 that passed with a finding; the response to round 3 follows a code round 3 instead.
-  stopCase("stops at gate 6 on a cross-phase response", 6, NEITHER, (land) => {
+  // A plan round 3 that passed with a finding and a code round 3; the response to round 3 names no phase.
+  stopCase("stops at gate 6 on a cross-phase response", 6, MANUAL, (land) => {
     land.history = [
       historyComment(9101, PLAN_ROUND_3),
       historyComment(9102, "### Code review round 3\n\nCode-review: pass\n\nNone."),
       historyComment(9103, "#### Manager response to round 3\n\nAccepted."),
     ];
-    return "plan review round 3 passes with findings and has no manager response";
+    return "the response 9103 to round 3 names no phase, and both phases have a round 3";
   });
 
   // A fence at the first column masks the attached heading; after one to three spaces it does not, so the comment
-  // that would answer the round stops gate 6 as markup.
+  // that would answer the round stops gate 6 for the manual check.
   it(
     "stops at gate 6 on a fenced response",
     () => {
-      for (const [indent, reason] of [
-        ["", "plan review round 3 passes with findings and has no manager response"],
-        ["   ", "comment 9102 holds markup that can hide an example: line 7"],
+      for (const [indent, reason, action] of [
+        ["", "plan review round 3 passes with findings and has no manager response", NEITHER],
+        ["   ", "comment 9102 holds markup that can hide an example: line 7", MANUAL],
       ] as const) {
         const land = landing();
         land.history = [
@@ -1655,29 +1656,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
             `### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n${indent}\`\`\`text\n\n#### Manager response to round 3\n${indent}\`\`\``,
           ),
         ];
-        expectStop(land, landCheck(land), 6, reason, NEITHER);
+        expectStop(land, landCheck(land), 6, reason, action);
       }
     },
     2 * SPAWN_TIMEOUT_MS,
   );
 
-  // A filing response with a fence, at the first column or indented, is no evidence.
+  // A filing response with a fence opener is no evidence: at the first column, indented, and with U+2028 or U+2029,
+  // which GFM keeps in the info string.
   it(
     "stops at gate 6 on a fenced URL",
     () => {
-      for (const indent of ["", "   "]) {
+      for (const opener of ["```text", "   ```text", "   ```te\u2028xt", "   ```te\u2029xt"]) {
         const land = landing();
         land.history = [
           historyComment(
             9101,
-            `${FILING_RESPONSE}\n\n${indent}\`\`\`text\nFollow-up issue: https://${HOST}/${NWO}/issues/9\n${indent}\`\`\``,
+            `${FILING_RESPONSE}\n\n${opener}\nFollow-up issue: https://${HOST}/${NWO}/issues/9`,
           ),
         ];
         const reason = "comment 9101 holds markup that can hide an example: line 5";
-        expectStop(land, landCheck(land), 6, reason, NEITHER);
+        expectStop(land, landCheck(land), 6, reason, MANUAL);
       }
     },
-    2 * SPAWN_TIMEOUT_MS,
+    4 * SPAWN_TIMEOUT_MS,
   );
 
   stopCase("stops at gate 6 on two receipts", 6, NEITHER, (land) => {
@@ -1775,4 +1777,48 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // A history that the closed rule reads: each case lands.
+  const passCase = (title: string, history: ReadonlyArray<unknown>): void => {
+    it(
+      title,
+      () => {
+        const land = landing();
+        land.history = [...history];
+        const result = landCheck(land);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(gateLines(land)[5][1]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+  };
+
+  // Only the plan phase has a round 3, so a response that names no phase answers it.
+  passCase("passes an unbound one-phase response", [
+    historyComment(9101, PLAN_ROUND_3),
+    historyComment(9102, "#### Manager response to round 3\n\nAccepted."),
+  ]);
+
+  stopCase("stops at gate 6 on a mismatched round", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(9101, "#### Manager response to round 3\n\nPlan pass: item 1, round 2"),
+    ];
+    return "the decision field of response 9101 names another round than 3";
+  });
+
+  // The attached heading directly follows the last line of the next plan review.
+  passCase("passes a tight attached heading", [
+    historyComment(9101, PLAN_ROUND_3),
+    historyComment(
+      9102,
+      "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n#### Manager response to round 3\n\nAccepted.",
+    ),
+  ]);
+
+  // A code review between the plan round and its phase-bound response does not hide the response.
+  passCase("passes a plan response after code", [
+    historyComment(9101, PLAN_ROUND_3),
+    historyComment(9102, "### Code review round 2\n\nCode-review: pass\n\nNone."),
+    historyComment(9103, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
+  ]);
 });

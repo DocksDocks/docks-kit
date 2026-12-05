@@ -367,8 +367,8 @@ const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exe
 
 /**
  * The response sections that `body` attaches to a review comment: each starts at a heading line exactly
- * `#### Manager response to round <n>` at column 0, after a blank line, outside every top-level fence, and runs to the
- * next such heading or the end; lines split at CRLF, LF, or a bare CR.
+ * `#### Manager response to round <n>` at column 0 after the first line, with or without a blank line before it,
+ * outside every top-level fence, and runs to the next such heading or the end; lines split at CRLF, LF, or a bare CR.
  */
 export function responseSections(
   body: string,
@@ -377,7 +377,7 @@ export function responseSections(
   const fenced = fencedLines(lines);
   const starts = lines.flatMap((line, index) => {
     const round =
-      index > 0 && isBlank(lines[index - 1]) && !fenced[index]
+      index > 0 && !fenced[index]
         ? /^#### Manager response to round ([1-9][0-9]*)$/.exec(line)?.[1]
         : undefined;
     return round === undefined ? [] : [{ round, index }];
@@ -452,15 +452,13 @@ export function unsafeMarkup(text: string): number | undefined {
 }
 
 /**
- * The 1-based number of the first line that can hold an example: a fence opener after zero to three spaces, at the
- * first column too, or a line that starts an HTML block. A historical comment used as filing evidence holds none.
+ * The 1-based number of the first line that can hold an example: a fence opener, three or more backticks or tildes
+ * after zero to three spaces, with nothing after the marker tested, or a line that starts with `<` after zero to three
+ * spaces. Lines split at CRLF, LF, or a bare CR, as `plan follow-up` splits a response. A historical comment used as
+ * filing evidence holds none.
  */
 export function exampleMarkup(text: string): number | undefined {
-  const opener = (line: string): boolean => {
-    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
-  };
-  const index = textLines(text).findIndex((line) => /^ {0,3}</.test(line) || opener(line));
+  const index = textLines(text).findIndex((line) => /^ {0,3}(?:`{3,}|~{3,}|<)/.test(line));
   return index < 0 ? undefined : index + 1;
 }
 

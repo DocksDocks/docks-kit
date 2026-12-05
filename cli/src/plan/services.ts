@@ -84,6 +84,8 @@ export class PlanProcess extends Context.Service<
               input: options.input,
               env: options.env,
               timeout: deadline,
+              // A child that handles SIGTERM still ends at the deadline; an untimed child keeps the defaults.
+              ...(deadline === undefined ? {} : { killSignal: "SIGKILL" as const }),
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
             }),
           catch: (error) => new SpawnError({ message: errorMessage(error) }),
