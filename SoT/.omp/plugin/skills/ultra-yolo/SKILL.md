@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-04"
-  content_hash: "eb6b3ca116bd4dd1b6d5393b455fac5c223b750401874a07a0b4ee690e51750e"
+  updated: "2026-12-05"
+  content_hash: "48c44624abbabb8c63c779457f6a4358b4c997968cb603f799d40d8fdfda5b6e"
 ---
 
 # Ultra-yolo
@@ -94,8 +94,11 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version`. When it is older than
    0.33.16, stop before any write and tell the user to run `docks-kit update`.
-   Then run the hash command check of the contract's Startup, and stop before
-   any write when it does not print the known result.
+   For each plan, once its Goal is known, at startup and at adoption, run the
+   contract's version check before any write for it: a gated plan also needs
+   docks-kit 0.33.17 and Git 2.45. Then run the hash command check of the
+   contract's Startup, and stop before any write when it does not print the
+   known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
    plans that the request names directly.
 4. For each of these plans, parents first, run the contract's Startup

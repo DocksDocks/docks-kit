@@ -349,10 +349,6 @@ const FIELDS = [
 export const isField = (line: string): boolean => FIELDS.some((pattern) => pattern.test(line));
 /** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
 export type Decision = "Plan pass" | "Landing";
-const DECISION_FIELD: Readonly<Record<Decision, RegExp>> = {
-  "Plan pass": PLAN_PASS_FIELD,
-  Landing: LANDING_FIELD,
-};
 
 const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
@@ -492,32 +488,30 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
 
 /**
  * The completion response of a deciding record: among the comments of its window before the record whose first line is
- * exactly `#### Manager response to round <round>`, the one with an evidence line of the `decision` field. A pending
+ * exactly `#### Manager response to round <round>`, the one with a decision evidence line of either kind. A pending
  * response without such a line is skipped.
  */
 export function completionResponse(
   deciding: DecidingRecord,
   record: IssueComment,
   round: number,
-  decision: Decision,
 ): IssueComment | "none" | "ambiguous" {
   const end = deciding.window.indexOf(record);
   const responses = deciding.window
     .slice(0, end < 0 ? undefined : end)
     .filter(
       (comment) =>
-        responseRound(comment.body) === String(round) &&
-        decisionLines(comment.body, decision).length > 0,
+        responseRound(comment.body) === String(round) && decisionLines(comment.body).length > 0,
     );
   if (responses.length === 0) return "none";
   return responses.length === 1 ? responses[0] : "ambiguous";
 }
 
-/** The evidence lines of `text` that match the `decision` field. */
-export const decisionLines = (text: string, decision: Decision): Array<string> =>
+/** The evidence lines of `text` that match a decision field of either kind, `Plan pass:` or `Landing:`. */
+export const decisionLines = (text: string): Array<string> =>
   evidenceLines(text)
     .map((entry) => entry.line)
-    .filter((line) => DECISION_FIELD[decision].test(line));
+    .filter((line) => PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line));
 
 const REVIEWED_HEAD_LINE =
   /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;

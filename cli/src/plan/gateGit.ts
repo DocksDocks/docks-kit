@@ -1,0 +1,103 @@
+/**
+ * The git calls and refusals of the disposition gate (contract, Disposition gate): every git call runs with no
+ * filesystem monitor and no hook, takes no optional lock, fetches no missing object, and refuses on any stderr byte;
+ * a refusal prints `dispositions: refused: <reason>` with control characters escaped.
+ */
+import { Effect } from "effect";
+
+import { refuse } from "./output";
+import { PlanProcess } from "./services";
+import { PlanRefusal } from "./types";
+
+// The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
+// tree that the checkout check compares with, and no inherited pathspec mode changes what a listing covers.
+const PATHSPEC_ENV = [
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+];
+// Git takes no optional lock and so writes no index refresh or cache update for a read of the gate, and it fetches no
+// missing object of a partial clone: a missing object fails the call.
+export const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+  Object.entries({
+    ...process.env,
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+  }).filter(([name]) => !PATHSPEC_ENV.includes(name)),
+);
+
+// A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
+export function escapeControls(text: string): string {
+  let escaped = "";
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    escaped +=
+      code < 0x20 || (code >= 0x7f && code <= 0x9f)
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : char;
+  }
+  return escaped;
+}
+
+export const refusal = (reason: string): PlanRefusal =>
+  refuse(`dispositions: refused: ${escapeControls(reason)}`);
+export const refused = (reason: string): never => {
+  throw refusal(reason);
+};
+
+export const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+// The settings of every git call of the gate: no filesystem monitor and no hook runs, so the gate starts no program
+// of the repository (D16).
+const NO_PROGRAMS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+];
+
+/**
+ * A git call whose exit status is one of `accepted` and whose stderr is empty, or a refusal that names the call and its
+ * last error line or its diagnostic. Every call runs with `NO_PROGRAMS`; `env` is the environment of the child, and the
+ * gate never changes its own.
+ */
+export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
+  args: ReadonlyArray<string>,
+  encoding: "utf8" | "latin1",
+  accepted: ReadonlyArray<number>,
+  env: NodeJS.ProcessEnv = GIT_ENV,
+) {
+  const processes = yield* PlanProcess;
+  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], { env, encoding });
+  const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
+  if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
+    const detail =
+      result.error?.message ??
+      stderr
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .at(-1) ??
+      `exit ${result.status}`;
+    return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
+  }
+  // Any stderr byte, a lone line break included, is a diagnostic, so no warning passes with a result.
+  if (stderr.length > 0) {
+    const line =
+      stderr
+        .split("\n")
+        .find((entry) => entry.trim() !== "")
+        ?.trim() ?? stderr;
+    return yield* refusal(`git ${args.join(" ")} reported: ${line}`);
+  }
+  return result;
+});
+
+export const runGit = Effect.fn("plan.gateGit.runGit")(function* (
+  args: ReadonlyArray<string>,
+  encoding: "utf8" | "latin1" = "utf8",
+) {
+  return (yield* gitResult(args, encoding, [0])).stdout;
+});

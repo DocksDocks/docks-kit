@@ -861,9 +861,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       monitored.git("add", "tracked.txt");
       monitored.git("commit", "--quiet", "-m", "tracked");
       const withMonitor = gate(monitored);
-      const hook = join(monitored.scratch, ".git", "fsmonitor-hook");
-      writeFileSync(hook, "#!/bin/sh\nprintf 'token\\0'\n", { mode: 0o755 });
-      monitored.git("config", "core.fsmonitor", hook);
+      // Git runs the monitor through a shell in the work tree root, so a fixed relative path holds no scratch path
+      // character that the shell would split or unquote.
+      writeFileSync(
+        join(monitored.scratch, ".git", "fsmonitor-hook"),
+        "#!/bin/sh\nprintf 'token\\0'\n",
+        {
+          mode: 0o755,
+        },
+      );
+      monitored.git("config", "core.fsmonitor", ".git/fsmonitor-hook");
       monitored.git("status", "--porcelain=v1");
       monitored.git("status", "--porcelain=v1");
       writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
@@ -964,8 +971,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       filtered.git("add", "tracked.txt");
       filtered.git("commit", "--quiet", "-m", "tracked");
       const withFilter = gate(filtered);
+      // The filter would run through a shell in the work tree root, so its marker path is fixed and relative.
       const marker = join(filtered.scratch, ".git", "filter-ran");
-      filtered.git("config", "filter.lower.clean", `touch '${marker}' && tr A-Z a-z`);
+      filtered.git("config", "filter.lower.clean", "touch .git/filter-ran && tr A-Z a-z");
       writeFileSync(join(filtered.scratch, ".git", "info", "attributes"), "*.txt filter=lower\n");
       writeFileSync(join(filtered.scratch, "tracked.txt"), "ONE\n");
       refused(list(withFilter), `the checkout differs from ${withFilter.R}: tracked.txt`);
@@ -980,8 +988,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const withPartial = gate(partial);
       const missing = partial.git("rev-parse", "HEAD:sub");
       unlinkSync(join(partial.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
+      // `ext::` starts its command with no shell and reads `% ` as a space and `%%` as `%` in an argument.
       const fetched = join(partial.scratch, ".git", "fetched");
-      partial.git("config", "remote.origin.url", `ext::sh -c touch% ${fetched}`);
+      partial.git(
+        "config",
+        "remote.origin.url",
+        `ext::touch ${fetched.replaceAll("%", "%%").replaceAll(" ", "% ")}`,
+      );
       partial.git("config", "remote.origin.promisor", "true");
       partial.git("config", "extensions.partialClone", "origin");
       partial.git("config", "protocol.ext.allow", "always");
@@ -1011,6 +1024,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(indexed.scratch, "added.txt"), "");
       indexed.git("add", "-N", "added.txt");
       refused(list(withIndex), "the index holds an intent-to-add entry: added.txt");
+      // A configured `core.splitIndex` key refuses on its own, also `false` with an index that is not split.
+      indexed.git("reset", "--quiet", "added.txt");
+      indexed.git("config", "core.splitIndex", "false");
+      refused(
+        list(withIndex),
+        "the repository sets core.splitIndex; run the gate without a split index",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1028,6 +1048,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const g = gate(context);
       writeFileSync(join(context.scratch, ".git", "index"), "damaged");
       refused(list(g), "the index file has no index header");
+      // A missing index file is an empty index: the entry comparison still runs, and a reviewed path refuses.
+      unlinkSync(join(context.scratch, ".git", "index"));
+      const first = context.git("ls-tree", "-r", "--name-only", g.R).split("\n")[0];
+      refused(list(g), `the index differs from ${g.R}: ${first}`);
       const missing = context.git("rev-parse", "HEAD:sub");
       unlinkSync(join(context.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
       refused(
@@ -1467,6 +1491,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
+      // Prose before the first item is no list item when its number has ten digits or a no-break space follows its
+      // marker, as GFM reads it.
+      for (const prose of ["1234567890. Export batch of #41.", "-\u00a0Export batch of #41."]) {
+        const text = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              research: RESEARCH.replace("Run `git status` to see the findings of #41.", prose),
+            }),
+        });
+        listed(list(text));
+      }
       // HTML anywhere in the export refuses before any section is read, also after container prefixes: a block in
       // Research, a comment around the Goal and Research headings, a `<pre>` block around the Acceptance heading and
       // table, and a `<pre>` block opened after `- `, `1. `, or `> ` around an indented Goal heading.
@@ -1657,6 +1692,28 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_b belongs to step probe_pipe with effect probe");
+      // A row that no step names refuses, and so does a row that a local step and a probe step both name.
+      const unnamed = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            steps: [
+              "| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | planned | `pass_a` passes |",
+              STEPS[1],
+            ],
+          }),
+      });
+      refused(list(unnamed), "row pass_b is named by no step");
+      const both = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            steps: [
+              STEPS[0],
+              STEPS[1],
+              "| 3 | probe_pipe | Probe the pipe | - | 1 | probe | planned | `pass_b` passes |",
+            ],
+          }),
+      });
+      refused(list(both), "row pass_b belongs to step probe_pipe with effect probe");
       // A Steps row with a ninth cell refuses before the table proves an effect, though GitHub shows its eight cells.
       const ninth = gate(planCliContext(), {
         text: (number) =>
@@ -1759,6 +1816,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       );
       // Two statuses for one row refuse before any row output, so a later 0 cannot hide a failure.
       refused(results(g, ["pass_a 1", "pass_a 0", "pass_b 0"]), "results name row pass_a twice");
+      // A status is a canonical unpadded decimal, and a line with a no-break space is no blank line.
+      refused(
+        results(g, ["pass_a 00", "pass_b 0"]),
+        "results line 2 is not <row> <status>: pass_a 00",
+      );
+      refused(
+        results(g, ["pass_a 0", "\u00a0", "pass_b 0"]),
+        "results line 3 is not <row> <status>: \u00a0",
+      );
+      passed(results(g, ["pass_a 0", " \t", "pass_b 0"]));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2246,6 +2313,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ),
       });
       refused(list(plan), "the pass response to plan round 1 does not agree with its record");
+      // Decision lines of both kinds count: a response that holds its Landing line and a Plan pass line refuses.
+      const both = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `${codeResponse(R)}\n\n${planPassLine()}`,
+          codeRecord(R, S),
+        ]),
+      });
+      refused(list(both), "the pass response to code round 1 does not agree with its record");
     },
     SPAWN_TIMEOUT_MS,
   );

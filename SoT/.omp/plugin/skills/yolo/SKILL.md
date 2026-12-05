@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-04"
-  content_hash: "87bad7a60a4ea21598add08a2d50bf7d5d43fbf556f8bd20ad9343dbd9472935"
+  updated: "2026-12-05"
+  content_hash: "f053386ea41831f370a984b0c35f6fff1af7db10c200bf70d66fa4f524694173"
 ---
 
 # Yolo
@@ -31,7 +31,10 @@ Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`;
 when it is older than 0.33.16, which reads the plan-review verdict and the
 records that the contract's Follow-up issues check, stop and tell the user to
-run `docks-kit update`. If these files are missing, stop and name the missing
+run `docks-kit update`. Once the Goal of a plan is known, at draft and at
+adoption, and before the first write for it, run the contract's version check
+(Helper commands and output): a gated plan also needs docks-kit 0.33.17 and
+Git 2.45. If these files are missing, stop and name the missing
 docks-kit kit plugin.
 
 <constraint>

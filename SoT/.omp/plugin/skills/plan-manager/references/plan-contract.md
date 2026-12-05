@@ -681,7 +681,8 @@ and, for item 3 filed through a pending response, the receipt of its filing;
 a legacy pass response that holds its `Follow-up issue: <url>` line needs only
 the record comment after it. On an adoption or a recovery, run
 the filing check of Follow-up issues before any write; when it stops, stop.
-When that check passes and a gated plan holds the pass response, and for a
+When that check passes, the review evidence of round `<k>` is verified and
+current, and a gated plan holds the pass response, and for a
 pending-response filing its receipt, but not its record comment, post the
 record comment; post no new
 response and file nothing again. A current `plan=pass` whose evidence is
@@ -746,7 +747,8 @@ and, for item 4 filed through a pending response, the receipt of its filing;
 a legacy pass response that holds its `Follow-up issue: <url>` line needs only
 the record comment after it. On an adoption or a recovery, run
 the filing check of Follow-up issues before any write; when it stops, stop.
-When that check passes and a gated plan holds the pass response, and for a
+When that check passes, that round reviewed the current head on the current
+base tip, and a gated plan holds the pass response, and for a
 pending-response filing its receipt, but not its record comment, post the
 record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
@@ -923,7 +925,11 @@ The dispositions command needs docks-kit 0.33.17 or later. It also needs Git
 plan (Disposition gate) checks both minimums before its first write: it runs
 `docks-kit --version` and `git --version`, and when either is older, it stops
 and names the tool to upgrade, docks-kit (`docks-kit update`) or Git. An
-ungated run keeps the 0.33.16 minimum and needs no Git check.
+ungated run keeps the 0.33.16 minimum and needs no Git check. A plan already
+known to be gated checks both before Draft creates or writes it. When Research
+first finds that a plan is gated, the run checks both before the write that
+publishes the gated Goal. A yolo or ultra-yolo startup or adoption runs this
+same check once its Goal is known, before its first write.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -1185,9 +1191,12 @@ branch; when it fails, commit nothing and return as that check says. Commit
 the plan's own changes, the paths of the Steps Files cells, never ambient
 work, and push them as Linked branch says. When the pull request is open,
 update its body as Checklist says. A hook that refuses the commit or the push
-follows the Work preservation paragraph of Repository hooks. Then continue
-with the rule that called this one: it records its step state, then blocks,
-asks, or keeps the status.
+follows the Work preservation paragraph of Repository hooks. When the
+disposition gate of a gated plan refused on a head that is not pushed, commit
+the plan's own changes but push nothing: keep the commit local, list the branch
+under Kept resources as `not pushed`, and build no Checklist for that head.
+Then continue with the rule that called this one: it records its step state,
+then blocks, asks, or keeps the status.
 
 ### Repository hooks
 
@@ -1396,9 +1405,11 @@ A blank line is empty or holds only spaces and tabs; a no-break space is text.
 Another position or a second such line refuses. Put a blank line before the
 receipt. In a response, put its `Plan pass:` or `Landing:` line right after
 the response heading or after a blank line. Keep the exact bytes of
-that export, for example as `plan-<n>-reviewed.md` in the review scratch
-directory of the checkout that implements the plan; their Git blob ID is
-`<oid>`, as Plan pass computes it. Right after each pass
+that export at the path that the gate row opens, `plan-<n>-reviewed.md` in the
+folder that `git rev-parse --git-path docks-review` names in the checkout that
+implements the plan, and before each gate run check that
+`git hash-object --no-filters` of that file prints `<oid>`, the Git blob ID
+of the reviewed export, as Plan pass computes it. Right after each pass
 response, or after its receipt when the pass files through a pending response, post its record comment: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
@@ -1458,7 +1469,8 @@ It then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
-per row, and run the gate row. It refuses a file whose header names other
+per row, `<exit status>` a canonical unpadded decimal from 0 to 255; a blank
+line holds only spaces and tabs. Then run the gate row. It refuses a file whose header names other
 values. Record its result in Verification Results before you build the
 Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the
@@ -1467,8 +1479,9 @@ merge paths, also when no push is needed, as on a resume of an open pull
 request, rerun the gate row with `--results` and the row statuses that
 Verification Results recorded, for the current head, export blob, and code
 round: right before the merge question and again right before the merge, and,
-on Merge without the question, right before its final authority read (gate
-7). A stored result is never reused; a refusal blocks the merge, and the run
+on Merge without the question, as its gate 6, with the linked-issue read of
+this section, before the fresh pull request target read (gate 7) and the
+final authority read (gate 8). A stored result is never reused; a refusal blocks the merge, and the run
 reports it. Without recorded row statuses, run the gate as this section says
 first.
 
@@ -2558,7 +2571,7 @@ update, so no Startup can claim a plan exclusively.
 ### Verified-grant check
 
 Before each delegated decision and each write that relies on the grant, on
-recovery, before each child selection, and as gate 7, run
+recovery, before each child selection, and as gate 8, run
 `show <n> --body` once. After its parent and comment reads, the helper reads
 the plan issue twice more and exits nonzero, printing nothing on stdout, when
 one of those reads shows another body, other owners, another parent link, or
@@ -2714,11 +2727,12 @@ merge question only when all of them hold:
    reports `enforcement` `active` and `current_user_can_bypass` `never`. So
    the rule applies to the merge credential, and the merge write refuses a
    changed head or a base that the head does not contain.
-6. After every other gate, a new read of the pull request target with
+6. For a gated plan, the gate row run with `--results` exits 0 and the
+   linked-issue read passes (Disposition gate).
+7. After every other gate but the last, a new read of the pull request target with
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`
    shows the same head, the default branch, and the tested base.
-7. Last, right before the merge write, for a gated plan the gate row run with
-   `--results` exits 0 (Disposition gate), and then the Verified-grant check passes for
+8. Last, right before the merge write, the Verified-grant check passes for
    this plan. Its `show <n> --body`, with the re-read of the plan issue that
    the helper makes, is the last authority read before the merge write: its
    body holds the record, and its `grant:` and `authority:` lines must name

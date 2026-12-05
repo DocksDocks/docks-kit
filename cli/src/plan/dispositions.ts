@@ -6,10 +6,8 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
@@ -58,7 +56,8 @@ import {
   type Decision,
   type DecidingRecord,
 } from "./reviews";
-import { PlanProcess } from "./services";
+import { checkCheckout } from "./checkoutProof";
+import { escapeControls, refusal, refused, runGit } from "./gateGit";
 import { attempt, fail, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
 
 const USAGE =
@@ -89,8 +88,9 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
 
-// A list item line in GFM: a bullet or an ordered marker, then white space or the line end, at any indent.
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
+// A list item line in GFM: a bullet or an ordered marker of one to nine digits, then a space, a tab, or the line end, at
+// any indent of spaces and tabs, as the container scanner reads it.
+const LIST_ITEM = /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$)/;
 const INVENTORY_ITEM = /^- `([^`]+)` \S/;
 const ISSUE = String.raw`(?:(${REPOSITORY_NAME}))?#(\d+)`;
 const FINDING_ID = new RegExp(String.raw`^${ISSUE}-[A-Za-z0-9._/-]+$`);
@@ -117,6 +117,7 @@ const GIT_OVERRIDES = [
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_PARAMETERS",
 ];
+// A results line: a row ID, one space, and a status that is a canonical unpadded decimal from 0 to 255.
 const RESULT_LINE = /^(\S+) (0|[1-9][0-9]{0,2})$/;
 // The gate row form (contract, Disposition gate), exactly so, with `<n>` the issue number of the plan in digits. A
 // wrapper checks that the reviewed head, the blob ID of the export, and the code round are set. The call reads the export in
@@ -130,24 +131,6 @@ const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
 // can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
-// The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
-// tree that the checkout check compares with, and no inherited pathspec mode changes what a listing covers.
-const PATHSPEC_ENV = [
-  "GIT_LITERAL_PATHSPECS",
-  "GIT_GLOB_PATHSPECS",
-  "GIT_NOGLOB_PATHSPECS",
-  "GIT_ICASE_PATHSPECS",
-];
-// Git takes no optional lock and so writes no index refresh or cache update for a read of the gate, and it fetches no
-// missing object of a partial clone: a missing object fails the call.
-const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
-  Object.entries({
-    ...process.env,
-    GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_NO_LAZY_FETCH: "1",
-  }).filter(([name]) => !PATHSPEC_ENV.includes(name)),
-);
 // A leading run of Markdown container prefixes: spaces and tabs, `>`, and list markers (`-`, `*`, `+`, or one to nine
 // digits with `.` or `)`), a list marker only when a space, a tab, or the line end follows it, so `-## note` is text.
 const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
@@ -188,25 +171,6 @@ function checkBreaks(text: string, label: string): void {
   if (line !== undefined)
     refused(`${label} holds a line break other than LF or CRLF: line ${line}`);
 }
-
-// A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
-function escapeControls(text: string): string {
-  let escaped = "";
-  for (const char of text) {
-    const code = char.charCodeAt(0);
-    escaped +=
-      code < 0x20 || (code >= 0x7f && code <= 0x9f)
-        ? `\\x${code.toString(16).padStart(2, "0")}`
-        : char;
-  }
-  return escaped;
-}
-
-const refusal = (reason: string): PlanRefusal =>
-  refuse(`dispositions: refused: ${escapeControls(reason)}`);
-const refused = (reason: string): never => {
-  throw refusal(reason);
-};
 
 interface GateArguments {
   readonly issue: string;
@@ -540,13 +504,14 @@ function checkResponse(
   files: boolean,
 ): void {
   const phase = label.replace(" review", "");
-  const response = completionResponse(deciding, record.comment, round, decision);
+  const response = completionResponse(deciding, record.comment, round);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response before its record`);
   checkBreaks(response.body, `the pass response to ${phase} round ${round}`);
   const disagree = `the pass response to ${phase} round ${round} does not agree with its record`;
   if (unsafeMarkup(response.body) !== undefined) refused(disagree);
-  const lines = decisionLines(response.body, decision);
+  // Decision evidence lines of both kinds count, so a line of the other phase cannot stand beside the record's line.
+  const lines = decisionLines(response.body);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
   // Receipt candidates are found after every pass response, filing or not, so that none is skipped.
   const receipts = filingReceipts(deciding, response, record.comment);
@@ -883,7 +848,8 @@ function readResults(
   const statuses = new Map<string, number>();
   const mapped = new Set(rows.map((entry) => entry.id));
   lines.forEach((line, index) => {
-    if (index === 0 || line.trim() === "") return;
+    // A blank line holds only spaces and tabs; a no-break space is text, so its line refuses.
+    if (index === 0 || isBlank(line)) return;
     const match = RESULT_LINE.exec(line);
     if (match === null || Number(match[2]) > 255)
       return refused(`results line ${index + 1} is not <row> <status>: ${line}`);
@@ -911,58 +877,6 @@ function readFile(file: string, bytes: string): Buffer {
   }
 }
 
-// The settings of every git call of the gate: no filesystem monitor and no hook runs, so the gate starts no program
-// of the repository (D16).
-const NO_PROGRAMS = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
-];
-
-/**
- * A git call whose exit status is one of `accepted` and whose stderr is empty, or a refusal that names the call and its
- * last error line or its diagnostic. Every call runs with `NO_PROGRAMS`; `env` is the environment of the child, and the
- * gate never changes its own.
- */
-const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
-  args: ReadonlyArray<string>,
-  encoding: "utf8" | "latin1",
-  accepted: ReadonlyArray<number>,
-  env: NodeJS.ProcessEnv = GIT_ENV,
-) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], { env, encoding });
-  const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
-  if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
-    const detail =
-      result.error?.message ??
-      stderr
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .at(-1) ??
-      `exit ${result.status}`;
-    return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
-  }
-  // Any stderr byte, a lone line break included, is a diagnostic, so no warning passes with a result.
-  if (stderr.length > 0) {
-    const line =
-      stderr
-        .split("\n")
-        .find((entry) => entry.trim() !== "")
-        ?.trim() ?? stderr;
-    return yield* refusal(`git ${args.join(" ")} reported: ${line}`);
-  }
-  return result;
-});
-
-const runGit = Effect.fn("plan.dispositions.runGit")(function* (
-  args: ReadonlyArray<string>,
-  encoding: "utf8" | "latin1" = "utf8",
-) {
-  return (yield* gitResult(args, encoding, [0])).stdout;
-});
-
 /**
  * Whether the checkout is the one of docks-kit itself, which holds the launcher `./docks-kit`: its root holds a
  * `package.json` whose name is `docks-kit` and the launcher file `docks-kit`. The root is read as bytes, so a path
@@ -982,268 +896,6 @@ const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () 
       return false;
     }
   });
-});
-
-/** The first of `paths` and the count of the others, for a refusal. */
-const pathList = (paths: ReadonlyArray<string>): string =>
-  `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
-
-/** A path as git printed it with one character per byte, as text for a refusal. */
-const shownPath = (bytes: string): string => Buffer.from(bytes, "latin1").toString("utf8");
-
-/** The mode and object ID of one tree or index entry. */
-interface Entry {
-  readonly mode: string;
-  readonly oid: string;
-}
-
-/** The NUL-separated `<fields>\t<path>` records of a git listing, with the fields split at spaces. */
-function listingEntries(
-  listing: string,
-): Array<{ readonly fields: Array<string>; readonly file: string }> {
-  return listing
-    .split("\0")
-    .filter((entry) => entry !== "")
-    .map((entry) => {
-      const tab = entry.indexOf("\t");
-      return { fields: entry.slice(0, tab).split(" "), file: entry.slice(tab + 1) };
-    });
-}
-
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
-/**
- * Each reviewed path holds its reviewed bytes, read in process (D16): each name of the path is an entry of its parent
- * folder with the same bytes, read from the folder itself and so free of any ignore rule or case folding; its folders
- * are folders, not links; a regular file holds the blob bytes, with the executable bit of its mode on hosts other than
- * Windows; a symbolic link holds the blob bytes as its target. `format` is the object format of the repository, `top`
- * the work tree as bytes.
- */
-function checkWorkTree(
-  top: Buffer,
-  reviewed: ReadonlyMap<string, Entry>,
-  format: "sha1" | "sha256",
-  head: string,
-): void {
-  const at = (file: string): Buffer =>
-    Buffer.concat([top, Buffer.from("/"), Buffer.from(file, "latin1")]);
-  const differs = (file: string): never =>
-    refused(`the checkout differs from ${head}: ${shownPath(file)}`);
-  const folders = new Set<string>();
-  const listings = new Map<string, Set<string>>();
-  const holds = (parent: string, name: string): boolean => {
-    let names = listings.get(parent);
-    if (names === undefined) {
-      const entries = fs.readdirSync(parent === "" ? top : at(parent), { encoding: "buffer" });
-      names = new Set(entries.map((entry) => entry.toString("latin1")));
-      listings.set(parent, names);
-    }
-    return names.has(name);
-  };
-  for (const [file, entry] of reviewed) {
-    try {
-      let parent = "";
-      for (const name of file.split("/")) {
-        const current = parent === "" ? name : `${parent}/${name}`;
-        if (!holds(parent, name)) differs(current);
-        if (current !== file && !folders.has(current)) {
-          if (fs.lstatSync(at(current), { throwIfNoEntry: false })?.isDirectory() !== true)
-            differs(current);
-          folders.add(current);
-        }
-        parent = current;
-      }
-      const stat = fs.lstatSync(at(file), { throwIfNoEntry: false });
-      if (stat === undefined) return differs(file);
-      let bytes: Buffer;
-      if (entry.mode === "120000") {
-        if (!stat.isSymbolicLink()) differs(file);
-        bytes = fs.readlinkSync(at(file), { encoding: "buffer" });
-      } else if (entry.mode === "100644" || entry.mode === "100755") {
-        if (!stat.isFile()) differs(file);
-        if (
-          process.platform !== "win32" &&
-          ((stat.mode & 0o100) !== 0) !== (entry.mode === "100755")
-        )
-          differs(file);
-        bytes = fs.readFileSync(at(file));
-      } else return differs(file);
-      const oid = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-      if (oid !== entry.oid) differs(file);
-    } catch (error) {
-      if (error instanceof PlanRefusal) throw error;
-      refused(`cannot read ${shownPath(file)} of the checkout: ${errorText(error)}`);
-    }
-  }
-}
-
-/**
- * The flags of the index file `file` from its bytes (index format versions 2 to 4): whether it holds the `link`
- * extension of a split index, and the first entry with the intent-to-add flag. Reading the bytes in process keeps git
- * from refreshing a shared index file before the gate refuses it.
- */
-function indexFlags(
-  file: Buffer,
-  format: "sha1" | "sha256",
-): { readonly split: boolean; readonly intentToAdd: string | undefined } {
-  const oidLength = format === "sha1" ? 20 : 32;
-  try {
-    const bytes = fs.readFileSync(file);
-    if (bytes.toString("latin1", 0, 4) !== "DIRC")
-      return refused("the index file has no index header");
-    const version = bytes.readUInt32BE(4);
-    if (version < 2 || version > 4)
-      return refused(`the index file has version ${version}, which the gate does not read`);
-    // Each entry: 40 bytes of stat data, the object ID, 2 bytes of flags, 2 bytes of extended flags when the flags say
-    // so, then the path: NUL-terminated and padded to 8 bytes (versions 2 and 3), or prefix-compressed (version 4).
-    const fixed = 40 + oidLength;
-    let offset = 12;
-    let previous = "";
-    let intentToAdd: string | undefined;
-    for (let count = bytes.readUInt32BE(8); count > 0; count -= 1) {
-      const flags = bytes.readUInt16BE(offset + fixed);
-      let at = offset + fixed + 2;
-      const extended = (flags & 0x4000) === 0 ? 0 : bytes.readUInt16BE(at);
-      if ((flags & 0x4000) !== 0) at += 2;
-      let name: string;
-      if (version === 4) {
-        let byte = bytes[at];
-        let drop = byte & 0x7f;
-        at += 1;
-        while ((byte & 0x80) !== 0) {
-          byte = bytes[at];
-          drop = ((drop + 1) << 7) + (byte & 0x7f);
-          at += 1;
-        }
-        const end = bytes.indexOf(0, at);
-        name = previous.slice(0, previous.length - drop) + bytes.toString("latin1", at, end);
-        offset = end + 1;
-      } else {
-        const end = bytes.indexOf(0, at);
-        name = bytes.toString("latin1", at, end);
-        offset += (end - offset + 8) & ~7;
-      }
-      // The intent-to-add bit of the extended flags.
-      if ((extended & 0x2000) !== 0 && intentToAdd === undefined) intentToAdd = name;
-      previous = name;
-    }
-    // The extensions: a 4-byte signature and a 4-byte size each, up to the trailing checksum.
-    let split = false;
-    while (offset + 8 <= bytes.length - oidLength) {
-      if (bytes.toString("latin1", offset, offset + 4) === "link") split = true;
-      offset += 8 + bytes.readUInt32BE(offset + 4);
-    }
-    return { split, intentToAdd };
-  } catch (error) {
-    if (error instanceof PlanRefusal) throw error;
-    return refused(`cannot read the index file: ${errorText(error)}`);
-  }
-}
-/**
- * The checkout is the reviewed commit `head`, proven read-only (contract, Disposition gate; D16). It refuses a
- * `core.worktree` key and a sparse checkout (`core.sparseCheckout`, any value). The index (`ls-files -s`, stage 0 only)
- * lists exactly the entries of the tree of `head` (`ls-tree -r`), so a staged change or an unmerged entry refuses; each
- * reviewed path holds its reviewed bytes (`checkWorkTree`); the files that are not ignored, listed against an empty
- * index in a new private folder, are reviewed paths, with the exact spelling. No call writes an index or an object or
- * runs a filter, a hook, or a monitor, and every call's stderr is empty. HEAD is read last.
- */
-const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
-  // A configured work tree can make `git -C` find another repository than the gate reads, and a sparse checkout leaves
-  // reviewed paths out of the work tree, so each key refuses when it is present at all: `git config --get-all` exits 0
-  // when it is set and 1 when it is not. The gate has refused every variable that points git at other configuration.
-  for (const [key, advice] of [
-    ["core.worktree", "run the gate in a checkout without it"],
-    ["core.sparseCheckout", "run the gate in a full checkout"],
-    ["core.splitIndex", "run the gate without a split index"],
-  ] as const) {
-    const lookup = yield* gitResult(["config", "--get-all", key], "utf8", [0, 1]);
-    if (lookup.status === 0) return yield* refusal(`the repository sets ${key}; ${advice}`);
-  }
-  const format = (yield* runGit(["rev-parse", "--show-object-format"])).trim();
-  if (format !== "sha1" && format !== "sha256")
-    return yield* refusal(
-      `the repository uses the object format ${format}, which the gate does not read`,
-    );
-  const reviewed = new Map<string, Entry>();
-  const gitlinks: Array<string> = [];
-  for (const { fields, file } of listingEntries(
-    yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head], "latin1"),
-  )) {
-    if (fields[0] === "160000") gitlinks.push(escapeControls(shownPath(file)));
-    reviewed.set(file, { mode: fields[0], oid: fields[2] });
-  }
-  if (gitlinks.length > 0)
-    return yield* refusal(
-      `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
-    );
-  const cdup = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
-  const atTop = ["-C", cdup === "" ? "." : cdup];
-  // The index file, read in process before git opens it: git would refresh a shared index file of a split index, and
-  // `ls-files -s` shows no intent-to-add flag.
-  const indexFile = Buffer.from(
-    (yield* runGit(["rev-parse", "--git-path", "index"], "latin1")).replace(/\n$/, ""),
-    "latin1",
-  );
-  const { split, intentToAdd } = yield* attempt(() => indexFlags(indexFile, format));
-  if (split) return yield* refusal("the index is a split index; run the gate without it");
-  if (intentToAdd !== undefined)
-    return yield* refusal(`the index holds an intent-to-add entry: ${shownPath(intentToAdd)}`);
-  // The real index: stage 0 only, and exactly the reviewed entries.
-  const indexed = new Map<string, Entry>();
-  for (const { fields, file } of listingEntries(
-    yield* runGit([...atTop, "ls-files", "-s", "-z"], "latin1"),
-  )) {
-    if (fields[2] !== "0")
-      return yield* refusal(`the index holds an unmerged entry: ${shownPath(file)}`);
-    indexed.set(file, { mode: fields[0], oid: fields[1] });
-  }
-  const indexDiffers = (file: string) =>
-    refusal(`the index differs from ${head}: ${shownPath(file)}`);
-  for (const [file, entry] of indexed) {
-    const tree = reviewed.get(file);
-    if (tree === undefined || tree.mode !== entry.mode || tree.oid !== entry.oid)
-      return yield* indexDiffers(file);
-  }
-  for (const file of reviewed.keys()) if (!indexed.has(file)) return yield* indexDiffers(file);
-  // The work tree bytes.
-  const top = Buffer.from(
-    (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
-    "latin1",
-  );
-  yield* attempt(() => checkWorkTree(top, reviewed, format, head));
-  // The files that are not ignored, listed against a missing index file in a new 0700 folder, so no user index state
-  // hides one; the folder is removed after the listing, and a failure to remove it refuses after the listing result.
-  const folder = yield* attempt(() => {
-    try {
-      return fs.mkdtempSync(path.join(os.tmpdir(), "docks-kit-gate-"));
-    } catch (error) {
-      return refused(`cannot create the private folder of the checkout proof: ${errorText(error)}`);
-    }
-  });
-  const listing = yield* Effect.exit(
-    gitResult([...atTop, "ls-files", "--others", "--exclude-standard", "-z"], "latin1", [0], {
-      ...GIT_ENV,
-      GIT_INDEX_FILE: path.join(folder, "index"),
-    }),
-  );
-  const removal = yield* Effect.exit(
-    attempt(() => {
-      try {
-        fs.rmdirSync(folder);
-      } catch (error) {
-        refused(`cannot remove the private folder ${folder}: ${errorText(error)}`);
-      }
-    }),
-  );
-  if (Exit.isFailure(listing)) return yield* Effect.failCause(listing.cause);
-  if (Exit.isFailure(removal)) return yield* Effect.failCause(removal.cause);
-  for (const other of listing.value.stdout.split("\0"))
-    if (other !== "" && !reviewed.has(other))
-      return yield* refusal(`the checkout differs from ${head}: ${shownPath(other)}`);
-  // HEAD is read after the proof, so a switch during the proof refuses too.
-  const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
-  if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
 });
 
 export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {

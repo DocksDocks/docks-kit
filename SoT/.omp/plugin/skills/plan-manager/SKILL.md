@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "9b59aec9393cee5789673094a413c7e25368d156cd9a82014f9624ef14fc63d4"
+  content_hash: "5e9b4ebac903555efb80fcf7f9f03036837f65edf7ee9d06ff3e24641580cb0d"
 ---
 
 # Plan Manager
@@ -53,7 +53,9 @@ gate) needs 0.33.17 or later and Git 2.45 or later: before the first write of a
 run, run `docks-kit --version`, and for a gated plan also `git --version`.
 When docks-kit is older than the minimum of the plan, stop and tell the user to
 run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
-upgrade Git. Never copy a helper into the
+upgrade Git. A plan already known to be gated runs both checks before Draft;
+when Research first finds that a plan is gated, run both before the `edit`
+that publishes the gated Goal. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -94,6 +96,8 @@ Export the issue and edit the exported file. Follow the practices Research order
 Decisions and corrections, and Engineering standards. Bind research findings to
 repository paths and symbols or official URLs. Name the durable fix and the
 temporary approach it replaces. Make the Files cells cover the intended scope.
+When the Goal gains a closing reference to another issue, the plan becomes
+gated: run the gated check of Resolve the helper before `edit` publishes it.
 
 Fill acceptance with runnable proof, with each test row as the practices Test
 rows says, then use `edit` to publish the export.
