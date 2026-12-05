@@ -109,13 +109,15 @@ Report a Spec finding when the change uses a temporary workaround instead of the
 
 **Spec axis (`## Spec`).** Compare the diff with the plan:
 
-- Report missing or partial behavior when the diff does not deliver a stated
-  Goal outcome, Step task, or Acceptance row.
-- Report scope creep when the diff adds behavior that no Goal outcome, Step
-  task, or recorded decision asks for. A check, a refusal, or a test that makes
-  planned behavior correct is no scope creep. A wording difference from the
-  exact text that Research quotes is a mismatch only when it changes a rule
-  that the plan states.
+- Report missing or partial behavior when the diff does not deliver a
+  requirement of the plan: a Goal outcome, a requirement or a decision that
+  Research records, a Step task, or an Acceptance row.
+- Report scope creep when the diff adds behavior that no requirement of the
+  plan asks for. A behavior that an Acceptance row or Research requires is no
+  scope creep. A check, a refusal, or a test that makes planned behavior
+  correct is no scope creep. A wording difference from the exact text that
+  Research quotes is a mismatch only when it changes a rule that the plan
+  states.
 - Report implemented-but-wrong behavior when the diff resembles a requested
   change but violates its stated result.
 - Cite both the changed code and the plan statement that proves the mismatch.

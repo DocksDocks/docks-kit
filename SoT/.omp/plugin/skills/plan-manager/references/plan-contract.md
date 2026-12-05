@@ -534,9 +534,13 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
 4. A code repair that adds no decision edits only paths that a Files cell
    lists, and it changes no plan section except Verification Results. Record
    it in the `Repaired` list of the manager response (item 2) with its
-   commit. Record in Verification Results each check result that it changes,
-   and, when the reviewed head changes and the Checklist needs evidence for
-   the new head, the renewed result, also when it did not change. It adds no
+   commit. That record applies to a repair of a numbered review round. A fix
+   that the self-review before round 1 makes keeps its record, with its
+   commit, in the `Self-review` comment (practices Self-review in code
+   review), because no round has a manager response yet. Record in
+   Verification Results each check result that it changes, and, when the
+   reviewed head changes and the Checklist needs evidence for the new head,
+   the renewed result, also when it did not change. It adds no
    step, no Research text, and no plan-review round. A code repair that
    rewords an exact change that Research quotes, but changes no rule, leaves
    Research as it is. A repair that needs a path that no Files cell lists is a

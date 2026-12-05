@@ -720,14 +720,15 @@ export function buildPromptFile({
   return `agent: ${agent}\n\n${prompt}`;
 }
 
-// The mode of a code-review round of a loop with the round policy `policy` (LOOP_POLICIES), by the historical rules of
-// plan-contract.md (Code-review rounds) before docks-kit 0.33.19. Sizes count added plus removed lines: fullLines of
-// the full diff of the round's reviewed head, deltaLines of the diff from the reviewed head of the previous round. The
-// size rule gives `panel` from PANEL_LINES lines, else `full`; a policy without `panel` gives `full`. Round 1 follows
-// the size rule. A later round is `delta` only when the policy has `delta`, the previous round completed (every
-// reviewer returned a block with a verdict line, and none returned `blocked`), every change since its head repairs one
-// of its findings (repairsOnly), the change is not a merge of the default branch, and the delta diff is at most half
-// the full diff. Otherwise the size rule decides.
+// The mode of a code-review round of a loop with the round policy `policy` (LOOP_POLICIES), by the policy table of
+// SKILL.md (Review loop, step 1), which keeps the historical rules of plan-contract.md (Code-review rounds) before
+// docks-kit 0.33.19. Sizes count added plus removed lines: fullLines of the full diff of the round's reviewed head,
+// deltaLines of the diff from the reviewed head of the previous round. The size rule gives `panel` from PANEL_LINES
+// (50) changed lines, else `full`; a policy without `panel` gives `full`. Round 1 follows the size rule. A later round
+// is `delta` only when the policy has `delta`, the previous round completed (every reviewer returned a block with a
+// verdict line, and none returned `blocked`), every change since its head repairs one of its findings (repairsOnly),
+// the change is not a merge of the default branch, and the delta diff is at most half the full diff. Otherwise the
+// size rule decides.
 export function roundMode({
   policy,
   round,

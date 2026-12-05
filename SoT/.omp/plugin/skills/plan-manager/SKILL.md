@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "363394f377f9d34196f178aaf2c48dbb2906fab01c90a3903f84ab09e9a96ba4"
+  content_hash: "503988c6934f923b34be7218edc93565deb65106423bbdb17ae1b6e989867538"
 ---
 
 # Plan Manager
@@ -100,9 +100,9 @@ When the Goal gains a closing reference to another issue, the plan becomes
 gated: run the gated check of Resolve the helper before `edit` publishes it.
 
 Fill acceptance with runnable proof, with each test row as the practices Test
-rows says and each text row as its Text rows says, then use `edit` to publish
-the export. Write the threat-model line of the contract's Record and mode in
-Research.
+rows says and each text row as its Text rows says. Write the threat-model line
+of the contract's Record and mode in Research. Then use `edit` to publish the
+export.
 Read all advice and resolve any decision it exposes. A defaulted plan-only
 mode never authorizes implementation. Use a fresh export for each later body
 edit, and keep its provenance sidecar intact.

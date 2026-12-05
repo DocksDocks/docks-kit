@@ -372,26 +372,33 @@ with the configuration file `vitest.config.ts`, which has one project. It prints
 A text row is an Acceptance row that proves that a changed text, such as a
 skill, an agent, or a changelog, holds a changed rule. Check only the text
 that a behavior depends on: a command, a flag, a field, a marker, a number, or
-a line that a reader parses. Read the file as one line with runs of spaces
-joined, so that a new line wrap does not fail the row.
+a line that a reader parses. Select the section that states the rule, from its
+heading to the next heading of the same or a higher level, so that a phrase in
+a `BAD` example, a historical section, or another section does not count.
+Remove the carriage return of each CRLF line ending, then read the section as
+one line with runs of spaces and tabs joined, so that a new line wrap does not
+fail the row.
 
-Each check is a presence or an absence check. `grep -c -F` counts lines, so on
-the joined file it prints `1` when the phrase is present and `0` when it is
-absent. A presence check takes a phrase that the file before the change does
-not hold; an absence check takes a phrase that it holds, so that each check
-fails on that file. Check that the row read the file, because every absence
-check passes on a file that it could not read.
+Each check is a presence or an absence check. `grep -q -F` exits 0 when the
+phrase is present, 1 when it is absent, and 2 or more on an error. Record
+status 0 as `1`, status 1 as `0`, and any other status as `error`, which fails
+the row; do not hide the status with `|| true`. A presence check takes a
+phrase that the section before the change does not hold; an absence check
+takes a phrase that it holds, so that each check fails on that section. Check
+that the row read the file and found the section, because every absence check
+passes on a text that it could not read.
 
 Do not pin a whole paragraph by its SHA-256 digest: each word that a repair
 changes then needs a new digest, an Acceptance edit, and a plan-review round.
 Pin exact bytes only when a program reads those exact bytes, and pin only
 those bytes. Code review checks the rest of the changed text.
 
-Example row for two new phrases and one removed phrase of `docs/rules.md`. It
-prints `1 1 0` and exits 0:
+Example row for two new phrases and one removed phrase of the `## Rules`
+section of `docs/rules.md`. It needs bash for its here-strings, runs as
+written under `set -e`, prints `1 1 0`, and exits 0:
 
-```sh
-if test -s docs/rules.md && t=$(tr '\n' ' ' < docs/rules.md); then t=$(tr -s ' ' <<<"$t"); o=$(for p in 'first new phrase' 'second new phrase' 'removed phrase'; do grep -c -F -e "$p" <<<"$t"; done); o=$(echo $o); else o='unreadable docs/rules.md'; fi; echo "$o"; test "$o" = '1 1 0'
+```bash
+f=docs/rules.md; s='## Rules'; if test -s "$f" && t=$(awk -v s="$s" '{ sub(/\r$/, "") } $0 == s { on = 1; next } on && /^##? / { exit } on { t = t " " $0 } END { gsub(/[ \t]+/, " ", t); print t }' "$f") && test -n "$t"; then o=''; for p in 'first new phrase' 'second new phrase' 'removed phrase'; do n=0; grep -q -F -e "$p" <<<"$t" || n=$?; case $n in 0) o="$o 1" ;; 1) o="$o 0" ;; *) o="$o error" ;; esac; done; o=${o# }; else o="unreadable $f or no section $s"; fi; echo "$o"; test "$o" = '1 1 0'
 ```
 
 ## Commits
@@ -537,8 +544,10 @@ Then post one issue comment whose first line is `Self-review`, with one
 section per lens. List each finding with the commit that fixes it or the
 evidence that rejects it, and write `No findings.` for a lens that finds
 nothing. The helper does not read that comment as a review, so it is not a
-round. The self-review does not replace round 1. Then build the round 1 diffs
-and the base-instructions folder from the last commit, and dispatch round 1.
+round. The self-review does not replace round 1. A fix that adds no decision
+follows the contract's Repairs item 4, with this comment as its record in
+place of a manager response. Then build the round 1 diffs and the
+base-instructions folder from the last commit, and dispatch round 1.
 
 ## Work during a round
 
