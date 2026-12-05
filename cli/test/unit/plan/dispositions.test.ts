@@ -1154,6 +1154,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         "the latest code review names no round",
       );
       refused(
+        list(heading("### Code review round 1\n", "### Code review round 1.5, rerun of round 1\n")),
+        "the latest code review names no round",
+      );
+      refused(
         list(heading("### Plan review round 1\n", "### Plan review round 01\n")),
         "the latest plan review names no round",
       );

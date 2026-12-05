@@ -471,9 +471,12 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
   const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
   const window = trusted.slice(at + 1, next < 0 ? undefined : next);
   const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
-  // The whole round number of the heading, a positive decimal with no leading zero, then the line end or a documented
-  // suffix such as `, delta`, `, full`, or `, lens <name>`; `round 3.5` names no round.
-  const round = /round ([1-9][0-9]*)(?:,|[ \t]*$)/i.exec(firstLine)?.[1];
+  // The round number at its one position, right after `### Plan review round ` or `### Code review round ` of `kind`:
+  // a positive decimal with no leading zero, then the line end or a documented suffix such as `, delta`, `, full`, or
+  // `, lens <name>`. `round 3.5` names no round, also when a suffix names another.
+  const round = new RegExp(`^### ${kind} review round ([1-9][0-9]*)(?:,|[ \\t]*$)`, "i").exec(
+    firstLine,
+  )?.[1];
   const records = window.flatMap((comment) => {
     const lines = recordCandidate(comment.body);
     return lines === undefined ? [] : [{ comment, lines }];

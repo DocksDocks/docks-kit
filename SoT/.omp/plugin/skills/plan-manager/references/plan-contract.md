@@ -1327,7 +1327,9 @@ digits, `_`, and `-` that starts and ends with a letter or a digit, with no
 backticks, and each code span of a Done when holds exactly one such ID between
 single backticks. The gate reads plan text by this closed grammar only; it does
 not model every GitHub rendering rule, so plan text written to render otherwise
-in a form that these refusals do not name is outside its proof.
+in a form that these refusals do not name is outside its proof, and so is a
+trusted comment written to read otherwise than the records that this contract
+writes, in a form that its listed refusals do not name.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
