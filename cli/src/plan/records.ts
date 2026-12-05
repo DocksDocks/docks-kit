@@ -230,9 +230,10 @@ export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
 function sectionMap(body: string, strictInfo = false): Map<string, string> {
-  // The raw reader (`strictInfo`) ends lines only at LF, so U+2028 and U+2029 end no heading line.
+  // The raw reader (`strictInfo`) takes a heading only at column 0 and ends lines only at LF, so U+2028 and U+2029 end
+  // no heading line.
   const headingLine = strictInfo
-    ? /(?<=^|\n) {0,3}##[ \t]+([^\n]+)(?=\n|$)/g
+    ? /(?<=^|\n)##[ \t]+([^\n]+)(?=\n|$)/g
     : /^ {0,3}##[ \t]+([^\n]+)$/gm;
   const headings = [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
   const sections = new Map<string, string>();

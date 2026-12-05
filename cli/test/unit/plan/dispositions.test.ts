@@ -284,11 +284,15 @@ interface Overrides {
   readonly head?: string;
   readonly digest?: string;
   readonly round?: string;
+  /** The working folder of the run; the default is the scratch repository root. */
+  readonly cwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function dispositions(g: Gate, mode: ReadonlyArray<string>, overrides: Overrides = {}): PlanResult {
-  return g.context.runWithEnv(
-    {},
+  return g.context.runWithEnvIn(
+    overrides.cwd ?? g.context.scratch,
+    overrides.env ?? {},
     "dispositions",
     String(g.number),
     "--export",
@@ -603,6 +607,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
       });
       refused(list(unreadable), "unreadable plan contract: #1");
+      // The live body gets the checks of the export before any parsing: a comment around its sections refuses.
+      const comment = gate(planCliContext(), {
+        live: (text) =>
+          text.replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
+      });
+      refused(list(comment), "plan #1 holds HTML on line 3");
       // A failed GitHub read refuses with the prefix of the helper too.
       const failed = gate(planCliContext());
       failed.context.updateIssue(failed.number, (entry) => {
@@ -702,6 +712,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(withFlag),
         "the index marks tracked.txt assume-unchanged or skip-worktree; clear the flag first",
       );
+      // The scan reads the whole index: from a child folder with the flagged file outside it, and with an inherited
+      // literal pathspec mode.
+      mkdirSync(join(flagged.scratch, "child"));
+      for (const overrides of [
+        { cwd: join(flagged.scratch, "child") },
+        { env: { GIT_LITERAL_PATHSPECS: "1" } },
+      ])
+        refused(
+          list(withFlag, overrides),
+          "the index marks tracked.txt assume-unchanged or skip-worktree; clear the flag first",
+        );
       // A replacement object for the reviewed head cannot make a change look clean.
       const swapped = planCliContext();
       writeFileSync(join(swapped.scratch, "tracked.txt"), "one\n");
@@ -1117,8 +1138,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // HTML anywhere in the export refuses before any section is read: a block in Research, a comment around the Goal
-      // and Research headings, and a `<pre>` block around the Acceptance heading and table.
+      // HTML anywhere in the export refuses before any section is read, also after container prefixes: a block in
+      // Research, a comment around the Goal and Research headings, a `<pre>` block around the Acceptance heading and
+      // table, and a `<pre>` block opened after `- `, `1. `, or `> ` around an indented Goal heading.
       for (const [edit, line] of [
         [(text: string) => text.replace("The parser loses", "<pre>\nThe parser loses"), 11],
         [
@@ -1133,6 +1155,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               .replace("## Do not touch", "</pre>\n\n## Do not touch"),
           35,
         ],
+        [(text: string) => text.replace("## Goal", "- <pre>\n  ## Goal"), 3],
+        [(text: string) => text.replace("## Goal", "1. <pre>\n   ## Goal"), 3],
+        [(text: string) => text.replace("## Goal", "> <pre>\n> ## Goal"), 3],
       ] as const) {
         const html = gate(planCliContext(), { text: (number) => edit(planText(number)) });
         refused(list(html), `the reviewed export holds HTML on line ${line}`);
@@ -1174,6 +1199,28 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           text: (number) => planText(number, { acceptance: [...ROWS, gateRow(number), ...extra] }),
         });
         refused(list(tables), `Acceptance line 7 is not a row of its one table: ${line}`);
+      }
+      // The header must be exactly the canonical one, the delimiter must have three cells, and only spaces or tabs may
+      // follow a closing pipe.
+      for (const [edit, line, text] of [
+        [
+          (plan: string) =>
+            plan.replace(
+              "| ID | Command | Expected |\n|---|---|---|",
+              "| ID | Command | Expected |\n|---|",
+            ),
+          2,
+          "|---|",
+        ],
+        [
+          (plan: string) =>
+            plan.replace("| ID | Command | Expected |", "| ID | Command | Expected |\u00a0"),
+          1,
+          "| ID | Command | Expected |\u00a0",
+        ],
+      ] as const) {
+        const shape = gate(planCliContext(), { text: (number) => edit(planText(number)) });
+        refused(list(shape), `Acceptance line ${line} is not a row of its one table: ${text}`);
       }
       // A command with a control character refuses, so the list never shows a changed command.
       const control = gate(planCliContext(), {

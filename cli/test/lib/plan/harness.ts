@@ -236,6 +236,12 @@ export type PlanCliContext = {
    * `git`.
    */
   readonly runWithEnv: (env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>) => PlanResult;
+  /** `runWithEnv` with the working folder `cwd`, such as a child folder of the scratch repository. */
+  readonly runWithEnvIn: (
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    ...args: ReadonlyArray<string>
+  ) => PlanResult;
   /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
   readonly git: (...args: ReadonlyArray<string>) => string;
   readonly runSkippingWaits: (...args: ReadonlyArray<string>) => PlanResult;
@@ -318,11 +324,19 @@ export function planCliContext(): PlanCliContext {
     return spawnPlan(args, false);
   }
 
-  function runWithEnv(env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>): PlanResult {
+  function runWithEnvIn(
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    ...args: ReadonlyArray<string>
+  ): PlanResult {
     return runPlanCommand(args, {
-      cwd: scratch,
+      cwd,
       env: isolatedGitEnv({ ...childEnv, ...env }, gitConfigGlobal),
     });
+  }
+
+  function runWithEnv(env: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>): PlanResult {
+    return runWithEnvIn(scratch, env, ...args);
   }
 
   function scratchGit(...args: ReadonlyArray<string>): string {
@@ -502,6 +516,7 @@ export function planCliContext(): PlanCliContext {
     scratch,
     run,
     runWithEnv,
+    runWithEnvIn,
     git: scratchGit,
     runSkippingWaits,
     waits,

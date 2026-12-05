@@ -1275,12 +1275,15 @@ more backticks or tildes opens a fence at column 0 or closes the open fence at
 column 0 with only spaces and tabs after the run; the helper refuses any other
 such line (after `>` or a list marker, indented, inside a line, or in an
 unclosed fence) and any fence line in the two Research lists. Before it reads
-any section, it refuses an export that holds U+2028, U+2029, U+0085, or a
-carriage return that no line feed follows anywhere in its bytes, and it finds
-sections at LF or CRLF only; it refuses any line that starts with `<` after at
-most three spaces and any `<!--`, except the contract marker as line 1, and an
-Acceptance section that is not one canonical table: the header, the delimiter
-row, then rows, each a line that starts and ends with `|`, and no other line.
+any section of the export or of the live issue body, it refuses a text that
+holds U+2028, U+2029, U+0085, or a carriage return that no line feed follows
+anywhere, and it finds sections at LF or CRLF only, with each heading at
+column 0; it refuses any line that starts with `<` after a leading run of
+container prefixes (spaces, tabs, `>`, and list markers) and any `<!--`,
+except the contract marker as line 1. It refuses an Acceptance section that is
+not one canonical table: exactly the canonical header, a delimiter row of
+three cells, then rows, each a line that starts with `|` and ends with `|` and
+only spaces or tabs, and no other line.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,

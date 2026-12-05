@@ -116,8 +116,21 @@ const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
 // The indent, blockquote markers, and list markers that can open a line before its content (GFM).
 const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t]))[ \t]*)*[ \t]*/;
 // The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
-// tree that the checkout check compares with.
-const GIT_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+// tree that the checkout check compares with, and no inherited pathspec mode changes what a listing covers.
+const PATHSPEC_ENV = [
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+];
+const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+  Object.entries({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }).filter(
+    ([name]) => !PATHSPEC_ENV.includes(name),
+  ),
+);
+// A leading run of Markdown container prefixes: spaces and tabs, `>`, and list markers (`-`, `*`, `+`, or one to nine
+// digits with `.` or `)`), each with optional spaces or tabs after it.
+const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])[ \t]*)*/;
 
 // A fence line of a Research list: after any indent, blockquote markers, and list markers, a run of three or more
 // backticks or tildes. A backtick run whose line holds another backtick later is an inline code span (GFM).
@@ -288,16 +301,18 @@ function gateClosures(
   );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
-  // The Acceptance section is one canonical table: the header, the delimiter row, then rows, each a line that starts
-  // and ends with `|`, and no other line, so the rows that the gate reads are every row that GitHub shows.
+  // The Acceptance section is one canonical table: exactly the canonical header, a delimiter row of three cells, then
+  // rows, each a line that starts with `|` and ends with `|` and only spaces or tabs, and no other line, so the rows
+  // that the gate reads are every row that GitHub shows. The header and the delimiter are checked before any row.
   const lines = (exported.sections.get("Acceptance") ?? "").split("\n");
+  const closed = (line: string): string => line.replace(/[ \t]+$/, "");
   lines.forEach((line, index) => {
     const canonical =
       index === 0
-        ? line.trimEnd() === ACCEPTANCE_HEADER
+        ? closed(line) === ACCEPTANCE_HEADER
         : index === 1
-          ? /^\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$/.test(line)
-          : /^\|.*\|[ \t]*$/.test(line);
+          ? /^\|(?:[ \t]*:?-+:?[ \t]*\|){3}$/.test(closed(line))
+          : /^\|.*\|$/.test(closed(line));
     if (!canonical)
       refused(
         `Acceptance line ${index + 1} is not a row of its one table: ${escapeControls(line)}`,
@@ -319,17 +334,23 @@ function gateClosures(
 }
 
 /**
- * The reviewed export holds no HTML, whose end the line reader and GitHub can see in different places (contract,
- * Disposition gate): no line that starts with `<` after at most three spaces and no `<!--`, except the contract
- * marker as line 1.
+ * The text holds no HTML, whose end the line reader and GitHub can see in different places (contract, Disposition
+ * gate): after a leading run of container prefixes, no line starts with `<`, and no line holds `<!--`, except the
+ * contract marker as line 1.
  */
-function checkHtml(text: string): void {
+function checkHtml(text: string, label: string): void {
   text.split("\n").forEach((raw, index) => {
     const line = raw.replace(/\r$/, "");
     if (index === 0 && line === MARKER) return;
-    if (/^ {0,3}</.test(line) || line.includes("<!--"))
-      refused(`the reviewed export holds HTML on line ${index + 1}`);
+    if (line.replace(CONTAINER_RUN, "").startsWith("<") || line.includes("<!--"))
+      refused(`${label} holds HTML on line ${index + 1}`);
   });
+}
+
+/** The checks of a plan text before any parsing: its line breaks and its HTML (contract, Disposition gate). */
+function checkPlanText(text: string, label: string): void {
+  checkBreaks(text, label);
+  checkHtml(text, label);
 }
 
 /** The one record comment of a deciding round, or a refusal with `missing`. */
@@ -744,9 +765,10 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`; the
-  // pathspec `:/` reads the whole index, also from a subfolder of the checkout.
-  const flagged = (yield* runGit(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))
+  // `ls-files -v`, run at the top folder with no pathspec, lists the whole index; it tags an assume-unchanged path with
+  // a lowercase letter and a skip-worktree path with `S`.
+  const top = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
+  const flagged = (yield* runGit(["-C", top === "" ? "." : top, "ls-files", "-v", "-z"]))
     .split("\0")
     .filter((entry) => /^(?:[a-z]|S) /.test(entry))
     .map((entry) => entry.slice(2));
@@ -772,11 +794,10 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     .digest("hex");
   if (exportBlob !== gate.blob)
     return yield* refusal(`${gate.exportFile} has blob ${exportBlob}, not ${gate.blob}`);
-  // The export as written: its commands and reviewed work are the bytes that the blob ID names. It holds no line break
-  // that the line reader and GitHub can read in different places, anywhere in its bytes, before any parsing.
+  // The export as written: its commands and reviewed work are the bytes that the blob ID names. Before any parsing, it
+  // holds no line break that the line reader and GitHub can read in different places and no HTML.
   const exportText = exportBytes.toString("utf8");
-  yield* attempt(() => checkBreaks(exportText, "the reviewed export"));
-  yield* attempt(() => checkHtml(exportText));
+  yield* attempt(() => checkPlanText(exportText, "the reviewed export"));
   const exported = yield* attempt(() => rawPlan(exportText, "the reviewed export"));
   // b. The plan and its repository, read without the plan normalization: the live body is parsed as the export is.
   // An issue read that fails refuses as each check of the helper does.
@@ -792,6 +813,8 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   if (!contractVersion(issue.body))
     return yield* refusal(`unreadable plan contract: #${issue.number}`);
   const { nameWithOwner } = yield* currentRepository();
+  // The live body gets the same checks before any parsing, so no HTML can hide its sections either.
+  yield* attempt(() => checkPlanText(issue.body, `plan #${issue.number}`));
   const live = yield* attempt(() => rawPlan(issue.body, `plan #${issue.number}`));
   // c. The gate rule.
   const { closures, launcher } = yield* attempt(() =>
