@@ -32,11 +32,13 @@ import {
   decidingRecord,
   decisionLines,
   evidenceLines,
+  filingResolved,
   FOLLOW_UP_FIELD,
   LANDING_FIELD,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
   receiptIndex,
+  reviewedHead,
   REOPENED_FIELD,
   REVIEWED_PLAN_FIELD,
   unsafeMarkup,
@@ -106,34 +108,54 @@ const GATE_LAUNCHERS = ["docks-kit", CHECKOUT_LAUNCHER];
 // A Command cell that names the helper, in a code span or in plain text. Only the gate row may, so no other spelling
 // can stand in for it.
 const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
-// The blockquote markers that open a line of a quoted block (GFM).
-const QUOTE_PREFIX = /^(?: {0,3}>[ \t]?)+/;
+// The indent, blockquote markers, and list markers that can open a line before its content (GFM).
+const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t]))[ \t]*)*[ \t]*/;
 // The environment of each git call of the helper: git reads no replacement object, so the reviewed head names the
 // tree that the checkout check compares with.
 const GIT_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
 
+/** A fence marker of a line: a run of three or more backticks or tildes after its container prefix. */
+interface FenceMarker {
+  readonly char: string;
+  readonly length: number;
+  readonly rest: string;
+  /** Whether the run starts the line at column 0, outside every container. */
+  readonly topLevel: boolean;
+}
+
+// The fence marker of `line`, or undefined. A backtick run whose line holds another backtick later is an inline code
+// span (GFM), not a fence marker.
+function fenceMarker(line: string): FenceMarker | undefined {
+  const prefix = CONTAINER_PREFIX.exec(line)?.[0] ?? "";
+  const run = /^(`{3,}|~{3,})(.*)$/.exec(line.slice(prefix.length));
+  if (run === null || (run[1][0] === "`" && run[2].includes("`"))) return undefined;
+  return { char: run[1][0], length: run[1].length, rest: run[2], topLevel: prefix === "" };
+}
+
 /**
- * `text` with each fenced block blanked, also a fence inside a blockquote or a list item: the quote markers of a line
- * are left out, and a fence opens at any indent. A backtick fence whose info string holds a backtick does not open
- * (GFM). The Goal closures come only from the text that is left.
+ * Refuses `text` (the Goal) unless each fence in it is a top-level fence: it opens at column 0, outside every
+ * container, and closes at column 0 with a run of its character at least as long and nothing after it. A fence after
+ * `>` or a list marker, an indented fence, an unclosed fence, and a marker of the open fence's character that does not
+ * close it at column 0 refuse, so the closure set needs no model of Markdown containers.
  */
-function blankContainerFences(text: string): string {
-  let fence: { readonly char: string; readonly length: number } | undefined;
-  return text
-    .split("\n")
-    .map((line) => {
-      const content = line.replace(QUOTE_PREFIX, "").trimStart();
-      const run = /^(`{3,}|~{3,})(.*)$/.exec(content);
-      if (fence !== undefined) {
-        if (run && run[1][0] === fence.char && run[1].length >= fence.length && !run[2].trim())
-          fence = undefined;
-        return "";
-      }
-      if (run === null || (run[1][0] === "`" && run[2].includes("`"))) return line;
-      fence = { char: run[1][0], length: run[1].length };
-      return "";
-    })
-    .join("\n");
+function checkFences(text: string, label: string): void {
+  let open: (FenceMarker & { readonly line: number }) | undefined;
+  text.split("\n").forEach((line, index) => {
+    const marker = fenceMarker(line);
+    if (marker === undefined) return;
+    const unsupported = `the reviewed export holds an unsupported fence in ${label}: line ${index + 1}`;
+    if (open !== undefined) {
+      if (marker.char !== open.char) return;
+      if (marker.topLevel && marker.length >= open.length && marker.rest.trim() === "")
+        open = undefined;
+      else refused(unsupported);
+      return;
+    }
+    if (!marker.topLevel) refused(unsupported);
+    open = { ...marker, line: index + 1 };
+  });
+  if (open !== undefined)
+    refused(`the reviewed export holds an unsupported fence in ${label}: line ${open.line}`);
 }
 
 // A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
@@ -246,9 +268,11 @@ function gateClosures(
   nameWithOwner: string,
 ): { readonly closures: Array<string>; readonly launcher: string } {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
-  const closures = [
-    ...closingReferences(blankContainerFences(exported.sections.get("Goal") ?? ""), nameWithOwner),
-  ].filter((identity) => identity !== self);
+  const goal = exported.sections.get("Goal") ?? "";
+  checkFences(goal, "Goal");
+  const closures = [...closingReferences(blankFencedRegions(goal, true), nameWithOwner)].filter(
+    (identity) => identity !== self,
+  );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   for (const row of exported.acceptance)
@@ -292,7 +316,10 @@ function checkMarkup(body: string, label: string, round: number): void {
     refused(`${label} round ${round} holds markup that can hide an example: line ${markup}`);
 }
 
-/** The completion response must hold the record's decision line as its only decision evidence line. */
+/**
+ * The completion response must hold the record's decision line as its only decision evidence line. A pass that files a
+ * follow-up issue (Plan pass item 3, Code pass item 4) also needs its bound receipt before the record.
+ */
 function checkResponse(
   deciding: DecidingRecord,
   record: IssueComment,
@@ -300,14 +327,20 @@ function checkResponse(
   decision: Decision,
   line: string,
   label: string,
+  files: boolean,
 ): void {
   const response = completionResponse(deciding, record, round, decision);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response before its record`);
-  const disagree = `the pass response to ${label.replace(" review", "")} round ${round} does not agree with its record`;
+  const phase = label.replace(" review", "");
+  const disagree = `the pass response to ${phase} round ${round} does not agree with its record`;
   if (unsafeMarkup(response.body) !== undefined) refused(disagree);
   const lines = decisionLines(response.body, decision);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
+  if (files && !filingResolved(deciding, response, record))
+    refused(
+      `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
+    );
 }
 
 /** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
@@ -341,7 +374,15 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
   const pass = oneField(record.lines, PLAN_PASS_FIELD, "Plan pass");
   if (!COMPLETING_PLAN_ITEMS.has(Number(pass[1])) || Number(pass[2]) !== round)
     refused(`the Plan pass line reads item ${pass[1]}, round ${pass[2]}`);
-  checkResponse(deciding, record.comment, round, "Plan pass", pass[0], "plan review");
+  checkResponse(
+    deciding,
+    record.comment,
+    round,
+    "Plan pass",
+    pass[0],
+    "plan review",
+    Number(pass[1]) === 3,
+  );
 }
 
 /** The code record: the passing code review of round `round` landed `head` on the reviewed plan `blob`. */
@@ -357,6 +398,11 @@ function checkCodeRecord(
   const latest = deciding.round ?? refused("the latest code review names no round");
   if (latest !== round) refused(`the latest code review is round ${latest}, not ${round}`);
   checkMarkup(deciding.review.body, "code review", round);
+  // The round comment names the head that it reviewed (contract, Code-review rounds); it must be the reviewed head.
+  const reviewed = reviewedHead(deciding.review.body);
+  if (reviewed === undefined) refused(`code review round ${round} holds no Reviewed head record`);
+  if (reviewed !== head)
+    refused(`code review round ${round} reviewed head ${reviewed}, not ${head}`);
   const record = singleRecord(
     deciding,
     `code review round ${round} has no single record comment with a Landing line`,
@@ -368,7 +414,15 @@ function checkCodeRecord(
   if (landing[2] !== head) refused(`the Landing line names ${landing[2]}, not ${head}`);
   if (reviewedPlan[1] !== blob)
     refused(`code round ${round} evaluated reviewed plan ${reviewedPlan[1]}, not ${blob}`);
-  checkResponse(deciding, record.comment, round, "Landing", landing[0], "code review");
+  checkResponse(
+    deciding,
+    record.comment,
+    round,
+    "Landing",
+    landing[0],
+    "code review",
+    Number(landing[1]) === 4,
+  );
   return record.lines;
 }
 
@@ -383,7 +437,10 @@ function subsection(research: string, heading: string): Array<string> {
   const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
   const lines = raw.slice(first, end < 0 ? undefined : end);
   lines.forEach((line, index) => {
-    if (line.trim() !== "" && scan[first + index].trim() === "")
+    if (
+      fenceMarker(line) !== undefined ||
+      (line.trim() !== "" && scan[first + index].trim() === "")
+    )
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
   });
   return lines;
@@ -608,8 +665,9 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`.
-  const flagged = (yield* runGit(["ls-files", "-v", "-z"]))
+  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`, also in each
+  // initialized submodule; a submodule index that git cannot read fails the call, which refuses.
+  const flagged = (yield* runGit(["ls-files", "-v", "-z", "--recurse-submodules"]))
     .split("\0")
     .filter((entry) => /^(?:[a-z]|S) /.test(entry))
     .map((entry) => entry.slice(2));

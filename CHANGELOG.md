@@ -5,8 +5,9 @@
 ### Added
 
 - `docks-kit plan dispositions` checks the reviewed export against the issue,
-  the completed plan pass and the landed code pass of their rounds, the head,
-  and a clean checkout, then lists the Acceptance rows that the
+  the completed plan pass and the landed code pass of their rounds (with the
+  reviewed head of the code round and the receipt of each follow-up filing),
+  the head, and a clean checkout, then lists the Acceptance rows that the
   `### Dispositions` list names. After the rows run, `--results` maps their
   exit statuses to the findings of each issue that the Goal closes and exits
   0 only when each is fixed or rejected.

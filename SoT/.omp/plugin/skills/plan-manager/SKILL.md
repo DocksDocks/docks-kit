@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "40228edd02a18852d69d64dc4b8a7bf0c782a35591a6ef587444e8844eaaed06"
+  content_hash: "e2f855c83bcba025e3980ac2e5f7f466c108b8e56e1de2914a649a0e6043994d"
 ---
 
 # Plan Manager
@@ -127,8 +127,9 @@ plan review done for verified and current review evidence. On a resume, the
 filing check of the contract's Follow-up issues runs before any write; when it
 stops, the run stops. For a gated plan (the contract's Disposition gate), plan
 review is done, also on a resume, only once the record comment of that round
-follows its pass response; when plan review is otherwise done, post the
-missing record comment of that round.
+follows its pass response and, for Plan pass item 3, the receipt of its
+follow-up issue; when plan review is otherwise done, post the missing record
+comment of that round, with no new response and no new filing.
 
 ### 5. Implement
 
@@ -325,7 +326,10 @@ the current head and the current base tip, the default-branch tip of a new
 fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
 that names another head or another base tip, needs a fresh round on the
 current head, also when an update from the default branch left the head
-unchanged.
+unchanged. For a gated plan, code review is done only once the record comment
+of the landing round follows its pass response and, for Code pass item 4, the
+receipt of its follow-up issue; before the gate, post a missing record comment
+of that round, with no new response and no new filing.
 
 ## Landing and reporting
 

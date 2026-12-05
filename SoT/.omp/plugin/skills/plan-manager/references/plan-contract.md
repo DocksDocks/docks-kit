@@ -249,9 +249,9 @@ Run this review loop for plan review and for code review:
    blocks and that line. Never store a review in the body. Run the comment
    check below right before the post.
 3. Run `show <n>` and read the verdict. A plan pass ends the loop only when it
-   completes, as Plan pass says, and, for a gated plan, once its record comment
-   follows the pass response, as Disposition gate says; a code pass ends the
-   loop only when it lands, as Code pass says; otherwise continue with item 4.
+   completes, as Plan pass says, the record comment of a gated plan included;
+   a code pass ends the loop only when it lands, as Code pass says, the record
+   comment of a gated plan included; otherwise continue with item 4.
 4. Otherwise, in plan review, first apply the practices Split by area
    (`practices.md`) when a plan that is not a parent holds more than one
    independent area: split it from round 3 when that practice allows, and
@@ -675,9 +675,13 @@ no proof of the reviewed bytes. Plan review is done, also on
 an adoption or a recovery, only when `show <n>` reports `plan=pass`, round
 `<k>` is the latest trusted plan review, its review evidence is verified and
 current, the trusted pass response to round `<k>` holds its `Plan pass:`
-line, and, for `Plan pass: item 3`, its filing is resolved (Follow-up issues).
-On an adoption or a recovery, run the filing check of Follow-up issues before
-any write; when it stops, stop. A current `plan=pass` whose evidence is
+line, for `Plan pass: item 3`, its filing is resolved (Follow-up issues), and,
+for a gated plan (Disposition gate), its record comment follows that response
+and, for item 3, the receipt of its filing. On an adoption or a recovery, run
+the filing check of Follow-up issues before any write; when it stops, stop.
+When that check passes and a gated plan holds the pass response, and for item 3
+its receipt, but not its record comment, post the record comment; post no new
+response and file nothing again. A current `plan=pass` whose evidence is
 verified and current but whose pass response is missing resumes round `<k>`
 only when that check passes: apply Plan pass to it. A `repair` or `blocked`
 verdict keeps its route (review loop item 4). Dispatch a fresh plan-review
@@ -732,10 +736,14 @@ code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round holds
 the `Landing:` line for the current reviewed head, the trusted round comment
 of that round holds the `Reviewed head:` line with that head and the current
-base tip, the default-branch tip of a new fetch, and, for
-`Landing: Code pass item 4`, its filing is resolved (Follow-up issues). On an
-adoption or a recovery, run the filing check of Follow-up issues before any
-write; when it stops, stop. A raw `code=pass` without both lines continues the
+base tip, the default-branch tip of a new fetch, for
+`Landing: Code pass item 4`, its filing is resolved (Follow-up issues), and,
+for a gated plan (Disposition gate), its record comment follows that response
+and, for item 4, the receipt of its filing. On an adoption or a recovery, run
+the filing check of Follow-up issues before any write; when it stops, stop.
+When that check passes and a gated plan holds the pass response, and for item 4
+its receipt, but not its record comment, post the record comment before the
+gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
 round reviewed the current head on the current base tip. The
 `Reviewed head:` line of the trusted round comment shows which head and base
@@ -812,7 +820,8 @@ round, directly after Plan pass or Code pass decides that the pass files:
    which stops every later reader.
 3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
-   `follow-up` printed, and whose second line is `For: <c>`.
+   `follow-up` printed, and whose second line is `For: <c>`. For a gated plan,
+   post the record comment of the pass after this receipt (Disposition gate).
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
@@ -1258,7 +1267,10 @@ A closing reference is `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
 `resolve`, `resolves`, or `resolved`, in any case, with an optional `:`, then
 `#<x>` or `OWNER/REPO#<x>`, the form that `archive` reads. A plan is gated when
 its Goal, outside fences, holds a closing reference to an issue other than
-the plan. A gated plan proves each requirement of those issues before the
+the plan. A fence in the Goal of a gated plan opens at column 0 outside every
+list and quote and closes at column 0; the helper refuses any other fence
+line in the Goal (after `>` or a list marker, indented, or unclosed) and any
+fence line in the two Research lists. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
 one unindented `- ` item per requirement that starts with its ID in
 backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no other list item; each
@@ -1292,19 +1304,23 @@ inventory holds every requirement of the closed issues.
 A gated plan completes plan review only with three records of its passing
 round: the `Reviewed export:` line of review loop item 2 in the round comment,
 the line `Plan pass: item <i>, round <k>` in the pass response to that round,
-and the record comment right after that response. `<i>` is the Plan pass item
-that completed the pass, 1 or 3; the helper accepts no other item. The pass
-response of item 3 starts with the pending header of Follow-up issues item 1,
-whose pass line counts; post the record comment after the receipt of its
-follow-up issue. For a gated plan, a plan pass ends the review loop (item 3)
-only once all three exist.
+and the record comment after that response. `<i>` is the Plan pass item
+that completed the pass, 1 or 3; the helper accepts no other item. A pass
+that files a follow-up issue (Plan pass item 3, Code pass item 4) keeps this
+order: the pass response that starts with the pending header of Follow-up
+issues item 1, whose pass line counts, then `plan follow-up`, then the receipt
+`For: <c>` of that response, then the record comment. For those two items the
+helper refuses unless that receipt, or a `Follow-up issue: <url>` line in the
+response itself, comes before the record. For a gated plan, a plan pass ends
+the review loop (item 3) only once all three records exist.
 
 The helper reads the identity of the reviewed export from the one
 `Reviewed export: plan-review round <k> blob <oid>` line of the deciding
 plan-review round comment, which must be its last non-blank line before the
 manager response to the previous round, or its last non-blank line in round
 1. Only an evidence line counts: a line at column 0, outside a fence, that
-is the first line, follows a blank line, or directly follows a heading line.
+is the first line, follows a blank line, or directly follows a heading line
+at column 0 of one to six `#` and then a space, a tab, or the line end.
 A blank line is empty or holds only spaces and tabs; a no-break space is text.
 Another position or a second such line refuses. Put a blank line before the
 receipt. In a response, put its `Plan pass:` or `Landing:` line right after
@@ -1312,7 +1328,7 @@ the response heading or after a blank line. Keep the exact bytes of
 that export, for example as `plan-<n>-reviewed.md` in the review scratch
 directory of the checkout that implements the plan; their Git blob ID is
 `<oid>`, as Plan pass computes it. Right after each pass
-response, post its record comment: a comment whose whole body is field lines,
+response, or after its receipt when the pass files, post its record comment: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
 the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,
@@ -1325,8 +1341,11 @@ is no record. The completion response, the one response to that round after
 its passing review that holds a `Plan pass:` or `Landing:` evidence line,
 must hold the record's line and no other such line; pending responses without
 one are skipped. A deciding round comment, plan or code, or a completion
-response with a line that starts an HTML block or an indented fence refuses,
-because such text can hide an example. It checks each value against the
+response refuses when a line outside a fence starts with `<` after at most
+three spaces (an HTML block or an autolink) or is an indented fence, because
+such text can hide an example. The deciding code round comment must hold the
+`Reviewed head:` record of Code-review rounds, read by its one rule, with the
+head `--head`. It checks each value against the
 round, the head, and the blob ID that it computes from the export bytes, and refuses two records and
 two lines of one field; only `Reopened:` repeats, once per rejected ID or
 part. The helper also refuses while the issue holds an edit of reviewed work

@@ -140,8 +140,9 @@ const planReview = (digest: string, round = 1): string =>
 const planPassLine = (round = 1): string => `Plan pass: item 1, round ${round}`;
 const planResponse = (round = 1): string =>
   `#### Manager response to round ${round}\n\n${planPassLine(round)}`;
-const codeReview = (round = 1): string =>
-  `### Code review round ${round}\n\nCode-review: pass\n\nNone.`;
+// A code review round comment with the `Reviewed head:` footer of the contract's Code-review rounds.
+const codeReview = (head: string, round = 1): string =>
+  `### Code review round ${round}\n\nCode-review: pass\n\nNone.\n\nReviewed head: ${head} base tip ${head}`;
 const landingLine = (head: string, item = 1): string =>
   `Landing: Code pass item ${item}, reviewed head ${head}`;
 const codeResponse = (head: string, item = 1): string =>
@@ -154,7 +155,11 @@ const codeRecord = (
   item = 1,
 ): string => [landingLine(head, item), `Reviewed plan: blob ${digest}`, ...reopened].join("\n");
 
-type Entry = string | { readonly text: string; readonly author: string };
+// A function entry gets the comment IDs that the thread posted before it, such as the ID that a receipt names.
+type Entry =
+  | string
+  | { readonly text: string; readonly author: string }
+  | ((posted: ReadonlyArray<string>) => string);
 
 interface Values {
   readonly S: string;
@@ -167,9 +172,41 @@ const passedThread = ({ S, R }: Values): Array<Entry> => [
   planReview(S),
   planResponse(),
   planPassLine(),
-  codeReview(),
+  codeReview(R),
   codeResponse(R),
   codeRecord(R, S),
+];
+
+const FOLLOW_UP = "Follow-up issue: https://github.com/DocksDocks/fixture/issues/50";
+
+// A plan pass of item 3 in round 3 and a code pass of item 4, each of which files a follow-up issue: the pass
+// response starts with the pending header (contract, Follow-up issues item 1), the receipt that names the ID of that
+// response follows, and the record comes last. `bind` gives the ID that a receipt names; entry 1 is the plan response
+// and entry 5 is the code response.
+const filingThread = (
+  { S, R }: Values,
+  bind = (posted: ReadonlyArray<string>, response: number): string => posted[response],
+): Array<Entry> => [
+  [
+    "### Plan review round 3",
+    "",
+    "Plan-review: pass",
+    "",
+    "- [LOW] goal_fit - Step 2 could name its test file.",
+    "",
+    `Reviewed export: plan-review round 3 blob ${S}`,
+    "",
+    "#### Manager response to round 2",
+    "",
+    "Fixed the findings of round 2.",
+  ].join("\n"),
+  "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nThe open finding stays LOW.",
+  (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 1)}`,
+  `Plan pass: item 3, round 3\n${FOLLOW_UP}`,
+  codeReview(R),
+  `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+  (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 5)}`,
+  `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
 ];
 
 interface GateOptions {
@@ -187,6 +224,8 @@ interface Gate extends Values {
   readonly exportFile: string;
   readonly resultsFile: string;
   readonly header: string;
+  /** The IDs of the thread comments, in thread order. */
+  readonly posted: ReadonlyArray<string>;
 }
 
 const commit = (context: PlanCliContext): string => {
@@ -209,9 +248,11 @@ function gate(context: PlanCliContext, options: GateOptions = {}): Gate {
   // The Git blob ID of the export bytes, as `git hash-object --no-filters` gives it in a SHA-1 repository.
   const bytes = Buffer.from(text, "utf8");
   const S = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  const posted: Array<string> = [];
   for (const entry of (options.thread ?? passedThread)({ S, R })) {
-    if (typeof entry === "string") post(context, number, entry);
-    else post(context, number, entry.text, entry.author);
+    if (typeof entry === "string") posted.push(post(context, number, entry));
+    else if (typeof entry === "function") posted.push(post(context, number, entry(posted)));
+    else posted.push(post(context, number, entry.text, entry.author));
   }
   return {
     context,
@@ -221,6 +262,7 @@ function gate(context: PlanCliContext, options: GateOptions = {}): Gate {
     header: `results for plan #${number} head ${R} export ${S} code round 1`,
     S,
     R,
+    posted,
   };
 }
 
@@ -424,7 +466,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: ({ S, R }) => [
           planReview(S),
           planResponse(),
-          codeReview(),
+          codeReview(R),
           planPassLine(),
           codeResponse(R),
           codeRecord(R, S),
@@ -446,6 +488,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ],
       });
       listed(list(g));
+      // A pass that files a follow-up issue completes with its pending response, its bound receipt, then its record.
+      listed(list(gate(planCliContext(), { thread: filingThread })));
+      // A response that holds the URL itself, as earlier docks-kit versions wrote it, needs no receipt.
+      const inline = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
+          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+        ]),
+      });
+      listed(list(inline));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -626,6 +678,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
       expect(nested.git("status", "--porcelain=v1"), "the configuration hides the change").toBe("");
       refused(list(withSubmodule), "the checkout has changes: sub");
+      // A flag in the index of a submodule refuses too.
+      writeFileSync(join(nested.scratch, "sub", "f.txt"), "one\n");
+      nested.git("-C", join(nested.scratch, "sub"), "update-index", "--assume-unchanged", "f.txt");
+      writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
+      refused(
+        list(withSubmodule),
+        "the index marks sub/f.txt assume-unchanged or skip-worktree; clear the flag first",
+      );
       // A path that the index marks assume-unchanged refuses, because git status does not check it.
       const flagged = planCliContext();
       writeFileSync(join(flagged.scratch, "tracked.txt"), "one\n");
@@ -691,6 +751,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S }) => [codeResponse(OTHER_HEAD), codeRecord(OTHER_HEAD, S)]),
       });
       refused(list(g), `the Landing line names ${OTHER_HEAD}, not ${g.R}`);
+      // The Reviewed head footer of the round comment must name the reviewed head.
+      const stale = gate(planCliContext(), { thread: replaced(3, codeReview(OTHER_HEAD)) });
+      refused(list(stale), `code review round 1 reviewed head ${OTHER_HEAD}, not ${stale.R}`);
+      const bare = gate(planCliContext(), {
+        thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\nNone."),
+      });
+      refused(list(bare), "code review round 1 holds no Reviewed head record");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -710,7 +777,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     "refuses an older --round after a newer code review",
     () => {
       const g = gate(planCliContext(), {
-        thread: (values) => [...passedThread(values), codeReview(2)],
+        thread: (values) => [...passedThread(values), codeReview(values.R, 2)],
       });
       refused(list(g), "the latest code review is round 2, not 1");
     },
@@ -760,6 +827,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         text: (number) => planText(number, { goal: `Fix the parser.\n\nCloses #${number}` }),
       });
       refused(list(g), "plan #1 closes no other issue in its Goal, so it has no disposition gate");
+      // A Goal fence that is not a closed top-level fence at column 0 refuses: quoted, in a list item, indented, or
+      // unclosed.
+      const context = planCliContext();
+      for (const example of [
+        "> ```text\n> Closes #42\n> ```",
+        "- ```text\n  Closes #42\n  ```",
+        "   ```text\n   Closes #42\n   ```",
+        "```text\nCloses #42",
+      ]) {
+        const fenced = gate(context, {
+          text: (number) => planText(number, { goal: `${GOAL}\n\n${example}` }),
+        });
+        refused(list(fenced), "the reviewed export holds an unsupported fence in Goal: line 3");
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -775,11 +856,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "",
               "Resolves: Other/Repo#7",
               "",
-              "> An example that closes nothing:",
-              ">",
-              "> ```text",
-              "> Closes #42",
-              "> ```",
+              "An example that closes nothing:",
+              "",
+              "```text",
+              "Closes #42",
+              "```",
             ].join("\n"),
             research: [
               "### Finding inventory",
@@ -951,6 +1032,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(g),
         "inventory line 6 is not a finding item: * `#41-3` The parser keeps the comments.",
       );
+      // A fence in a Research list refuses, also after `>`.
+      const quoted = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            research: RESEARCH.replace(
+              "- `#41-3` The parser keeps the comments.",
+              "- `#41-3` The parser keeps the comments.\n\n> ```text\n> - `#41-9` A quoted example.\n> ```",
+            ),
+          }),
+      });
+      refused(list(quoted), "the reviewed export holds a fence in ### Finding inventory: line 8");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1028,6 +1120,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         results(g, ["pass_a 0", "pass_b \x1b[2J"]),
         "results line 3 is not <row> <status>: pass_b \\x1b[2J",
       );
+      // Two statuses for one row refuse before any row output, so a later 0 cannot hide a failure.
+      refused(results(g, ["pass_a 1", "pass_a 0", "pass_b 0"]), "results name row pass_a twice");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1163,6 +1257,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeRecord(R, S)]),
       });
       refused(list(g), "code review round 1 has no single completion response before its record");
+      // A pass that files a follow-up issue needs the receipt that names its response before the record.
+      const unfiled = gate(planCliContext(), {
+        thread: (values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6),
+      });
+      refused(
+        list(unfiled),
+        `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${unfiled.posted[1]} comes before its record`,
+      );
+      const unbound = gate(planCliContext(), {
+        thread: (values) => filingThread(values, (posted) => posted[1]),
+      });
+      refused(
+        list(unbound),
+        `the pass response to code round 1 files a follow-up issue, and no receipt For: ${unbound.posted[5]} comes before its record`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1225,7 +1334,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           ].join("\n"),
           planResponse(2),
           planPassLine(2),
-          codeReview(),
+          codeReview(R),
           codeResponse(R),
           codeRecord(R, S),
         ],
@@ -1263,7 +1372,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(list(code), "code review round 1 holds markup that can hide an example: line 5");
       // An indented inline span of three backticks is no fence, so it is no markup that can hide an example.
       const inline = gate(planCliContext(), {
-        thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\n  ```a``` is inline."),
+        thread: (values) =>
+          replaced(
+            3,
+            `### Code review round 1\n\nCode-review: pass\n\n  \`\`\`a\`\`\` is inline.\n\nReviewed head: ${values.R} base tip ${values.R}`,
+          )(values),
       });
       listed(list(inline));
     },
@@ -1353,7 +1466,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           ].join("\n"),
           planResponse(2),
           planPassLine(2),
-          codeReview(),
+          codeReview(R),
           codeResponse(R),
           codeRecord(R, S),
         ],

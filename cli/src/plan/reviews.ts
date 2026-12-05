@@ -462,6 +462,64 @@ export const decisionLines = (text: string, decision: Decision): Array<string> =
     .map((entry) => entry.line)
     .filter((line) => DECISION_FIELD[decision].test(line));
 
+const REVIEWED_HEAD_LINE =
+  /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The head of the `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads
+ * it: of all lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and
+ * that candidate is the footer, with only blank lines after it up to the end of the comment or up to the first
+ * unfenced `#### Manager response to round <j>` heading. Undefined when the comment has no record.
+ */
+export function reviewedHead(body: string): string | undefined {
+  const lines = textLines(body);
+  const fenced = fencedLines(lines);
+  const candidates = lines.flatMap((line, index) => {
+    const match = fenced[index] ? null : REVIEWED_HEAD_LINE.exec(line);
+    const before = lines[index - 1];
+    const after = lines[index + 1];
+    return match &&
+      (before === undefined || isBlank(before)) &&
+      (after === undefined || isBlank(after))
+      ? [{ index, head: match[1] }]
+      : [];
+  });
+  if (candidates.length !== 1) return undefined;
+  const boundary = lines.findIndex(
+    (line, index) => index > 0 && !fenced[index] && MANAGER_RESPONSE_HEADING.test(line),
+  );
+  const end = boundary < 0 ? lines.length : boundary;
+  const [candidate] = candidates;
+  return candidate.index < end && lines.slice(candidate.index + 1, end).every(isBlank)
+    ? candidate.head
+    : undefined;
+}
+
+/**
+ * Whether the filing of a pass response is resolved before its record (contract, Follow-up issues): a trusted receipt
+ * comment of the window, after the response and before `record`, whose only lines are `Follow-up issue: <url>` and
+ * `For: <id>` with the `fullDatabaseId` of the response, or, as earlier versions wrote it, a `Follow-up issue: <url>`
+ * line in the response itself.
+ */
+export function filingResolved(
+  deciding: DecidingRecord,
+  response: IssueComment,
+  record: IssueComment,
+): boolean {
+  if (textLines(response.body).some((line) => FOLLOW_UP_FIELD.test(line))) return true;
+  const from = deciding.window.indexOf(response);
+  const to = deciding.window.indexOf(record);
+  return deciding.window.slice(from + 1, to < 0 ? undefined : to).some((comment) => {
+    const lines = textLines(comment.body);
+    while (lines.length > 0 && isBlank(lines[lines.length - 1])) lines.pop();
+    return (
+      lines.length === 2 &&
+      /^Follow-up issue: https:\/\/\S+$/.test(lines[0]) &&
+      lines[1] === `For: ${response.fullDatabaseId}`
+    );
+  });
+}
+
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive
 // rule finished the plan (E1). A reopen comment ends the record of the archive before it.
 export const parentRecord = (children: ReadonlyArray<{ readonly number: number }>): string =>
