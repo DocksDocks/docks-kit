@@ -2,7 +2,12 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
-import { DELEGATED_LINE, ULTRA_YOLO_DELEGATION_LINE, YOLO_DELEGATION_LINE } from "./records";
+import {
+  DELEGATED_LINE,
+  REPOSITORY_NAME,
+  ULTRA_YOLO_DELEGATION_LINE,
+  YOLO_DELEGATION_LINE,
+} from "./records";
 import type { IssueComment, ParentLink } from "./types";
 
 export type ReviewKind = "plan" | "code";
@@ -283,6 +288,355 @@ export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind,
     if (review) verdicts[review.kind] = review.verdict;
   }
   return verdicts;
+}
+
+// The record fields of a pass (contract, Disposition gate): whole lines at column 0 of plain values, so that no value
+// can hold a backtick or another Markdown character. They are read without Markdown parsing.
+export const RECEIPT_FIELD =
+  /^Reviewed export: plan-review round ([0-9]+) blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const PLAN_PASS_FIELD = /^Plan pass: item ([0-9]+), round ([0-9]+)$/;
+export const LANDING_FIELD =
+  /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
+// A `Follow-up issue:` field line, found by the field name alone at the start of the line, whatever follows, so that a
+// missing separator, a line break inside the value, or a malformed URL refuses and is never dropped: each caller
+// checks the line with `followUpUrl`.
+export const FOLLOW_UP_FIELD = /^Follow-up issue:/;
+const FOLLOW_UP_PREFIX = "Follow-up issue: ";
+
+/**
+ * The issue URL of a `Follow-up issue:` field line: the value after exactly one space, when it holds no U+2028 or
+ * U+2029 and `isIssueUrl` accepts it; undefined otherwise.
+ */
+export function followUpUrl(line: string): string | undefined {
+  if (!line.startsWith(FOLLOW_UP_PREFIX)) return undefined;
+  const value = line.slice(FOLLOW_UP_PREFIX.length);
+  return /[\u2028\u2029]/.test(value) || !isIssueUrl(value) ? undefined : value;
+}
+const ISSUE_PATH = new RegExp(String.raw`^\/${REPOSITORY_NAME}\/issues\/[1-9][0-9]*$`);
+
+/**
+ * Whether `value` is the URL of an issue, `https://<host>/<owner>/<repo>/issues/<n>`, as the URL Standard parser writes
+ * it back byte for byte: no user, password, port, query, or fragment, and no dot segment, default port, or case change.
+ * The one check of a filing URL for `plan follow-up`, a receipt, the inline evidence of a legacy response, and a
+ * record; it makes no network request.
+ */
+export function isIssueUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.port === "" &&
+    url.search === "" &&
+    url.hash === "" &&
+    url.href === value &&
+    value === `https://${url.hostname}${url.pathname}` &&
+    ISSUE_PATH.test(url.pathname)
+  );
+}
+const FIELDS = [
+  RECEIPT_FIELD,
+  PLAN_PASS_FIELD,
+  LANDING_FIELD,
+  REVIEWED_PLAN_FIELD,
+  REOPENED_FIELD,
+  FOLLOW_UP_FIELD,
+];
+// Whether `line` is a field line in its exact form.
+export const isField = (line: string): boolean => FIELDS.some((pattern) => pattern.test(line));
+/** The line that decides a pass: `Plan pass` for a plan review, `Landing` for a code review. */
+export type Decision = "Plan pass" | "Landing";
+
+const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
+// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
+export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
+// An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
+const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
+
+// A line start of a raw body is its start or the position after LF, CR, U+2028, U+2029, or U+0085, so that no line break
+// form can hide a field from discovery; the caller refuses every break other than LF or CRLF.
+const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
+// A manager response: its raw body starts with exactly `#### Manager response to round <n>`, `<n>` a positive decimal
+// with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
+// `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
+const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
+const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+
+/**
+ * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
+ * body a line start begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any
+ * split or trim, so no line break form or field value can hide a candidate; the caller checks its line breaks, that
+ * every line is a field, and that it holds the decision field of its phase.
+ */
+function recordCandidate(body: string): Array<string> | undefined {
+  return responseRound(body) === undefined && RECORD_DISCOVERY.test(body)
+    ? textLines(body).filter((line) => !isBlank(line))
+    : undefined;
+}
+
+/**
+ * The evidence lines of `text`, with their indexes: a line at column 0 that no top-level fence masks and that is the
+ * first line, follows a blank line, or directly follows an unmasked ATX heading line. GFM ends a quote, a list item,
+ * and a paragraph at a blank line, and no lazy continuation reaches past a heading, so an evidence line starts a
+ * block of its own.
+ */
+export function evidenceLines(
+  text: string,
+): Array<{ readonly index: number; readonly line: string }> {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  return lines.flatMap((line, index) => {
+    if (fenced[index] || /^[ \t]/.test(line)) return [];
+    const before = lines[index - 1];
+    const starts =
+      before === undefined || isBlank(before) || (!fenced[index - 1] && ATX_HEADING.test(before));
+    return starts ? [{ index, line }] : [];
+  });
+}
+
+/**
+ * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
+ * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
+ */
+export function unsafeMarkup(text: string): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  // An indented backtick run whose line holds another backtick is an inline code span, not a fence (GFM).
+  const indentedFence = (line: string): boolean => {
+    const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
+  };
+  const index = lines.findIndex(
+    (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
+  );
+  return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The index of the receipt of review round `round` in its comment `text`: the last non-blank line before the first
+ * unmasked heading line `#### Manager response to round <round - 1>` from round 2 on, else the last non-blank line.
+ * Undefined when that line is no evidence line or round 2 or later has no such heading.
+ */
+export function receiptIndex(text: string, round: number): number | undefined {
+  const lines = textLines(text);
+  const fenced = fencedLines(lines);
+  let end = lines.length;
+  if (round >= 2) {
+    end = lines.findIndex(
+      (line, index) => !fenced[index] && line === `#### Manager response to round ${round - 1}`,
+    );
+    if (end < 0) return undefined;
+  }
+  let last = end - 1;
+  while (last >= 0 && isBlank(lines[last])) last -= 1;
+  if (last < 0) return undefined;
+  return evidenceLines(text).some((entry) => entry.index === last) ? last : undefined;
+}
+
+/** The record comment that decides a review round, with the comments of its window. */
+export interface DecidingRecord {
+  readonly review: IssueComment;
+  readonly verdict: Verdict;
+  /** The first `round <k>` of the first non-blank line of the review comment. */
+  readonly round: number | undefined;
+  /** The trusted comments after the review, up to the next trusted review record of either kind. */
+  readonly window: ReadonlyArray<IssueComment>;
+  readonly record:
+    | { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }
+    | "none"
+    | "ambiguous";
+}
+
+/**
+ * The latest trusted review of `kind` and the one record candidate of its window, of either phase (`recordCandidate`);
+ * two candidates are ambiguous. Undefined when the plan has no such review.
+ */
+export function decidingRecord(issue: CommentSource, kind: ReviewKind): DecidingRecord | undefined {
+  const trusted = trustedComments(issue);
+  const reviews = trusted.map((comment) => parseReviewComment(comment.body));
+  const at = reviews.reduce(
+    (latest, review, index) => (review?.kind === kind ? index : latest),
+    -1,
+  );
+  const parsed = reviews[at];
+  if (parsed === undefined) return undefined;
+  const review = trusted[at];
+  const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
+  const window = trusted.slice(at + 1, next < 0 ? undefined : next);
+  const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
+  // The round number at its one position, right after `### Plan review round ` or `### Code review round ` of `kind`:
+  // a positive decimal with no leading zero, then the line end or a documented suffix such as `, delta`, `, full`, or
+  // `, lens <name>`. `round 3.5` names no round, also when a suffix names another.
+  const round = new RegExp(`^### ${kind} review round ([1-9][0-9]*)(?:,|[ \\t]*$)`, "i").exec(
+    firstLine,
+  )?.[1];
+  const records = window.flatMap((comment) => {
+    const lines = recordCandidate(comment.body);
+    return lines === undefined ? [] : [{ comment, lines }];
+  });
+  return {
+    review,
+    verdict: parsed.verdict,
+    round: round === undefined ? undefined : Number(round),
+    window,
+    record: records.length === 0 ? "none" : records.length === 1 ? records[0] : "ambiguous",
+  };
+}
+
+/**
+ * The completion response of a deciding record: among the comments of its window before the record whose first line is
+ * exactly `#### Manager response to round <round>`, the one with a decision evidence line of either kind. A pending
+ * response without such a line is skipped.
+ */
+export function completionResponse(
+  deciding: DecidingRecord,
+  record: IssueComment,
+  round: number,
+): IssueComment | "none" | "ambiguous" {
+  const end = deciding.window.indexOf(record);
+  const responses = deciding.window
+    .slice(0, end < 0 ? undefined : end)
+    .filter(
+      (comment) =>
+        responseRound(comment.body) === String(round) && decisionLines(comment.body).length > 0,
+    );
+  if (responses.length === 0) return "none";
+  return responses.length === 1 ? responses[0] : "ambiguous";
+}
+
+// A decision line of either kind, `Plan pass:` or `Landing:`, by the record field patterns: the one grammar of a pass
+// line for the completion response, the pending response, and the filing header.
+const isDecisionLine = (line: string): boolean =>
+  PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line);
+
+/** The evidence lines of `text` that match a decision field of either kind. */
+export const decisionLines = (text: string): Array<string> =>
+  evidenceLines(text)
+    .map((entry) => entry.line)
+    .filter(isDecisionLine);
+
+const REVIEWED_HEAD_LINE =
+  /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The head of the `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads
+ * it: of all lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and
+ * that candidate is the footer, with only blank lines after it up to the end of the comment or up to the first
+ * unfenced `#### Manager response to round <j>` heading. Undefined when the comment has no record.
+ */
+export function reviewedHead(body: string): string | undefined {
+  const lines = textLines(body);
+  const fenced = fencedLines(lines);
+  const candidates = lines.flatMap((line, index) => {
+    const match = fenced[index] ? null : REVIEWED_HEAD_LINE.exec(line);
+    const before = lines[index - 1];
+    const after = lines[index + 1];
+    return match &&
+      (before === undefined || isBlank(before)) &&
+      (after === undefined || isBlank(after))
+      ? [{ index, head: match[1] }]
+      : [];
+  });
+  if (candidates.length !== 1) return undefined;
+  const boundary = lines.findIndex(
+    (line, index) => index > 0 && !fenced[index] && MANAGER_RESPONSE_HEADING.test(line),
+  );
+  const end = boundary < 0 ? lines.length : boundary;
+  const [candidate] = candidates;
+  return candidate.index < end && lines.slice(candidate.index + 1, end).every(isBlank)
+    ? candidate.head
+    : undefined;
+}
+
+// A line break that the JavaScript line match and GitHub can read in different ways (contract, Disposition gate):
+// U+2028, U+2029, U+0085, or a CR that no LF follows. The gate refuses text that holds one.
+const LINE_BREAK_CHARACTER = /\r(?!\n)|[\u0085\u2028\u2029]/;
+
+/** The 1-based line, counted at LF, of the first line break character of `text` other than LF and CRLF. */
+export function lineBreakCharacter(text: string): number | undefined {
+  const index = text.search(LINE_BREAK_CHARACTER);
+  return index < 0 ? undefined : text.slice(0, index).split("\n").length;
+}
+
+/**
+ * The receipt candidates after a pass response (contract, Follow-up issues): the trusted comments of the window after
+ * `response` and before `record` whose raw body starts with `Follow-up issue:`, each with its lines: the raw body
+ * without at most one terminal line ending, split at LF or CRLF, with no line trimmed or dropped. The caller refuses a
+ * candidate whose line breaks, shape, binding, or field is not that of the receipt of `response`.
+ */
+export function filingReceipts(
+  deciding: DecidingRecord,
+  response: IssueComment,
+  record: IssueComment,
+): Array<{ readonly comment: IssueComment; readonly lines: ReadonlyArray<string> }> {
+  const from = deciding.window.indexOf(response);
+  const to = deciding.window.indexOf(record);
+  return deciding.window
+    .slice(from + 1, to < 0 ? undefined : to)
+    .flatMap((comment) =>
+      FOLLOW_UP_FIELD.test(comment.body)
+        ? [{ comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }]
+        : [],
+    );
+}
+
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+const PENDING_LINE = "Follow-up issue: pending";
+/** Where a pending response breaks its form: in the pending header, or with a later pass or pending line. */
+export interface PendingMismatch {
+  readonly kind: "header" | "extra";
+  /** The 1-based line. */
+  readonly line: number;
+}
+
+/**
+ * The one check of a pending response (D20), which `plan follow-up` and the disposition gate share. The comment starts
+ * with the pending header: line 1 the response heading of round `round`, line 3 the pass line of `phase` (for code with
+ * a 40- or 64-hex reviewed head), line 5 the pending line, and lines 2, 4, and 6 blank (or the comment ends after line
+ * 5); a header that starts the comment is in no list, quote, code block, or HTML block. After the header, no line holds
+ * another pass line or pending line. Lines end at CRLF, LF, or a bare CR, as `parseReviewComment` splits a comment.
+ */
+export function pendingResponseMismatch(
+  body: string,
+  phase: "plan" | "code",
+  round: string,
+): PendingMismatch | undefined {
+  const lines = body.split(/\r\n|\r|\n/);
+  // The filing pass line of `phase`, read by the record field pattern with its item checked on the parsed match.
+  const passLine = (line: string | undefined) => {
+    if (phase === "code") return LANDING_FIELD.exec(line ?? "")?.[1] === "4";
+    const pass = PLAN_PASS_FIELD.exec(line ?? "");
+    return pass?.[1] === "3" && pass[2] === round;
+  };
+  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
+    (line) => line === `#### Manager response to round ${round}`,
+    (line) => line === "",
+    passLine,
+    (line) => line === "",
+    (line) => line === PENDING_LINE,
+    (line) => line === undefined || line === "",
+  ];
+  const header = checks.findIndex((check, at) => !check(lines[at]));
+  if (header >= 0) return { kind: "header", line: header + 1 };
+  const extra = lines.findIndex(
+    (line, index) => index >= 5 && (isDecisionLine(line.trim()) || line.trim() === PENDING_LINE),
+  );
+  return extra < 0 ? undefined : { kind: "extra", line: extra + 1 };
+}
+
+/**
+ * The `Follow-up issue:` evidence lines of a response as earlier docks-kit versions wrote it, whatever their values,
+ * in a response that holds no `Follow-up issue: pending` line, so that no pending response counts. The caller checks
+ * that there is one and that its value is an issue URL.
+ */
+export function inlineFollowUps(response: IssueComment): Array<string> {
+  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return [];
+  return evidenceLines(response.body)
+    .map((entry) => entry.line)
+    .filter((line) => FOLLOW_UP_FIELD.test(line));
 }
 
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive

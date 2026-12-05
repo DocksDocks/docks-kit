@@ -195,6 +195,8 @@ export type StubState = {
   issueCreateErrorOnce?: string;
   /** The next `gh issue create` creates the issue and then fails with this message, as a lost response. */
   issueCreateLostOnce?: string;
+  /** The next `gh issue create` creates the issue and prints this text in place of its URL. */
+  issueCreatePrintsOnce?: string;
   /** What `gh auth token` prints; a fixed test token when unset. */
   authToken?: string;
   /** `gh auth token` fails with this message. */

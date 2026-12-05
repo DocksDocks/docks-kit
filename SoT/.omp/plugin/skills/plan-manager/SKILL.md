@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "02f22c431e1574eabaf2758d901b011a8941a765c7ad591cd15d17b09f929288"
+  content_hash: "23de9d171a254639b10036380079f0139e8bd3079a762b5f64f1ff5c228f080e"
 ---
 
 # Plan Manager
@@ -48,9 +48,14 @@ of that section holds.
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
 0.33.16 or later, which reads the plan-review verdict and the records that the
-contract's Follow-up issues check: before the first write of a run, run
-`docks-kit --version`, and when it is older, stop and tell the user to run
-`docks-kit update`. Never copy a helper into the
+contract's Follow-up issues check, and a gated plan (the contract's Disposition
+gate) needs 0.33.17 or later and Git 2.45 or later: before the first write of a
+run, run `docks-kit --version`, and for a gated plan also `git --version`.
+When docks-kit is older than the minimum of the plan, stop and tell the user to
+run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
+upgrade Git. A plan already known to be gated runs both checks before Draft;
+when Research first finds that a plan is gated, run both before the `edit`
+that publishes the gated Goal. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
@@ -91,6 +96,8 @@ Export the issue and edit the exported file. Follow the practices Research order
 Decisions and corrections, and Engineering standards. Bind research findings to
 repository paths and symbols or official URLs. Name the durable fix and the
 temporary approach it replaces. Make the Files cells cover the intended scope.
+When the Goal gains a closing reference to another issue, the plan becomes
+gated: run the gated check of Resolve the helper before `edit` publishes it.
 
 Fill acceptance with runnable proof, with each test row as the practices Test
 rows says, then use `edit` to publish the export.
@@ -125,7 +132,13 @@ implement, without a new instruction.
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
 plan review done for verified and current review evidence. On a resume, the
 filing check of the contract's Follow-up issues runs before any write; when it
-stops, the run stops.
+stops, the run stops. For a gated plan (the contract's Disposition gate), plan
+review is done, also on a resume, only once the record comment of that round
+follows its pass response and, for Plan pass item 3 filed through a pending
+response, the receipt of its follow-up issue; a legacy response that holds its
+follow-up URL needs only the record. When plan review is otherwise done, post
+the missing record comment of that round, with no new response and no new
+filing.
 
 ### 5. Implement
 
@@ -141,6 +154,8 @@ Run it through a flow of the project `verify` skill
 (`.agents/skills/verify/SKILL.md`) when a flow covers that row, and directly
 otherwise, as the practices Research order says. Run all acceptance commands and
 record real results in Verification Results through the export/edit flow.
+Skip the gate row of the contract's Disposition gate here and in each rerun
+before code review; that section says when it runs.
 Review plan edits after the pass as the contract's Phases and review comments
 says. Once work starts, put new work into a child plan, and act on split
 advice, as the contract's Status, ownership, and frozen state says.
@@ -320,14 +335,21 @@ the current head and the current base tip, the default-branch tip of a new
 fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
 that names another head or another base tip, needs a fresh round on the
 current head, also when an update from the default branch left the head
-unchanged.
+unchanged. For a gated plan, code review is done only once the record comment
+of the landing round follows its pass response and, for Code pass item 4 filed
+through a pending response, the receipt of its follow-up issue; a legacy
+response that holds its follow-up URL needs only the record. Before the gate,
+post a missing record comment of that round, with no new response and no new
+filing.
 
 ## Landing and reporting
 
 After the code pass lands, follow the contract's Landing and archive proof:
 commit and push the reviewed bytes, open or update the pull request, wait for
 checks, ask afresh for `Merge now` or `Leave pull request open`, and merge only
-on `Merge now`. Write the description from `references/run-summary.md`, as the
+on `Merge now`. Before the landing push, run the contract's Disposition gate
+as its Linked branch says. Write the description from
+`references/run-summary.md`, as the
 practices Run summary says. Build the `## Checklist` section and run the landing
 self-check as the contract's Checklist and Checks and merge say. After each push,
 rebuild the ticks and update the body before any wait for checks. The merge

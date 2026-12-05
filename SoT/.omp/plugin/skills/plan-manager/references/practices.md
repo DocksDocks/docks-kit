@@ -562,8 +562,9 @@ resources, as the template says. Under Delegated decisions, list each decision
 that a grant answered, as the template says, or write `none`. Fill its
 `## Checklist` section as the contract's Pull requests says: tick an item only
 with its evidence on the reviewed head, and end each unticked item with its
-reason. End the file with
-`Closes #<n>` on its own line. After the checks finish, write the pull request
+reason. End the file with the closing footer of the contract's Disposition
+gate: `Closes #<n>` on its own line, and for a gated plan one
+`Closes <identity>` line per closed issue after it. After the checks finish, write the pull request
 URL and the check result into the file, and update the body with
 `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. In an ultra-yolo
 run, the final report after the merge lists what the run removed, as

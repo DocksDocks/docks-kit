@@ -89,17 +89,21 @@ import {
   authorityEvents,
   cycleComments,
   formatGrant,
+  isIssueUrl,
   landingRecord,
-  parentAuthority,
   parentRecord,
+  pendingResponseMismatch,
   recorded,
-  resolveAuthority,
   reviewVerdicts,
   trustedComments,
   type Authority,
   type AuthorityEvent,
   type GrantState,
 } from "./reviews";
+import { dispositions } from "./dispositions";
+import { readGrantDecision, readGrantState, resolveGrant } from "./grant";
+import { printErrorLine, printLine, refuse, writeOut } from "./output";
+import { readPlanIssue, type PlanRead } from "./planRead";
 import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
 import {
   attempt,
@@ -108,7 +112,6 @@ import {
   GhError,
   GitError,
   GraphqlError,
-  PlanRefusal,
   UnknownCreateError,
   type Closer,
   type IssueSummary,
@@ -137,7 +140,7 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -147,32 +150,11 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--body-file",
   "--reviewed-blob",
 ]);
-// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
-const PENDING_LINE = "Follow-up issue: pending";
 // An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-// A pass line of either phase that files or not, as a manager response writes it; a code pass line names a reviewed
-// head of 40 or 64 lowercase hex digits, so a placeholder such as `<sha>` is no pass line.
-const PASS_LINE =
-  /^(?:Plan pass: item \d+, round \d+|Landing: Code pass item \d+, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64}))$/;
-// The pass line of a code pass that files (Code pass item 4).
-const CODE_FILING_LINE = /^Landing: Code pass item 4, reviewed head (?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
-
-/** Write domain output to stdout as is. */
-const writeOut = (text: string | Uint8Array): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stdout.write(text);
-  });
-const printLine = (line: string): Effect.Effect<void> => writeOut(`${line}\n`);
-const printErrorLine = (line: string): Effect.Effect<void> =>
-  Effect.sync(() => {
-    process.stderr.write(`${line}\n`);
-  });
-
-const refuse = (message: string): PlanRefusal => new PlanRefusal({ message });
 
 const printAdvice = Effect.fn("plan.printAdvice")(function* (
   text: string,
@@ -187,13 +169,6 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
   String(issue.state).toUpperCase() === "CLOSED";
 
-/** A plan issue with its parsed body and its derived status. */
-interface PlanRead {
-  readonly issue: PlanIssue;
-  readonly parsed: ParsedPlan;
-  readonly status: string;
-}
-
 /** A plan read for a write: the issue prepared for mutation and the plan label ids that the read looked up. */
 interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;
@@ -205,22 +180,6 @@ const hasPlanLabel = (issue: Pick<PlanIssue, "labels">): boolean =>
 
 const lacksPlanLabel = (number: number): string =>
   `plan #${number} lacks the plan label; add it with \`gh issue edit ${number} --add-label plan\``;
-
-const readPlanIssue = Effect.fn("plan.readPlanIssue")(function* (
-  value: string | undefined,
-  connections: SnapshotConnections = {},
-) {
-  const number = yield* attempt(() => parseIssueNumber(value));
-  const { issue } = yield* readSnapshot(number, connections);
-  if (!contractVersion(issue.body))
-    return yield* refuse(`unreadable plan contract: #${issue.number}`);
-  const read: PlanRead = {
-    issue,
-    parsed: yield* attempt(() => parsePlan(issue.body)),
-    status: statusFromIssueOf(issue),
-  };
-  return read;
-});
 
 // The read of a plan for a write: it refuses a foreign owner and an open plan without the base label, and prepares the
 // issue for the acting viewer.
@@ -399,54 +358,6 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   if (pendingParent !== undefined) yield* linkSubIssue(pendingParent, Number(number));
   yield* printLine(`plan created: #${number} ${url}`);
   yield* printAdvice(source, "drafting", [], { mode });
-});
-
-/** The authority of a plan's `events`, with one read of the parent when the grant rule needs it. */
-const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
-  issue: PlanIssue,
-  nameWithOwner: string,
-  events: ReadonlyArray<AuthorityEvent> = authorityEvents(issue),
-) {
-  const first = resolveAuthority(issue, nameWithOwner, events);
-  if (!("readParent" in first)) return first;
-  const parentRead = yield* Effect.result(
-    readSnapshot(first.readParent, { comments: true, parent: true }),
-  );
-  return parentAuthority(
-    first.event,
-    first.readParent,
-    parentRead._tag === "Failure"
-      ? { kind: "unreadable" }
-      : {
-          kind: "read",
-          events: authorityEvents(parentRead.success.issue),
-          hasParent: Boolean(parentRead.success.issue.parent),
-        },
-  );
-});
-
-/**
- * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it, the
- * authority events of the same pass, and the latest of them.
- */
-const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
-  issue: PlanIssue,
-  goal: string,
-) {
-  const { nameWithOwner } = yield* currentRepository();
-  const events = authorityEvents(issue);
-  const authority = yield* resolveGrant(issue, nameWithOwner, events);
-  return {
-    authority,
-    events,
-    latest: events.at(-1),
-    state: formatGrant(authority, liveDelegationLines(goal)),
-  };
-});
-
-/** The `grant:` state of a plan for the live delegation lines of `goal`. */
-const readGrantState = Effect.fn("plan.readGrantState")(function* (issue: PlanIssue, goal: string) {
-  return (yield* readGrantDecision(issue, goal)).state;
 });
 
 const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
@@ -1256,36 +1167,9 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   if (result.status !== 0)
     return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
   const url = result.stdout.trim();
-  if (!/^https:\/\/\S+\/issues\/[1-9]\d*$/.test(url)) return yield* unknown("printed no issue URL");
+  if (!isIssueUrl(url)) return yield* unknown("printed no issue URL");
   return url;
 });
-
-/**
- * The pending header of a filing (D20), the fixed start of its pending response: line 1 the response heading of round
- * `round`, line 3 the pass line of `phase` (for code with a 40- or 64-hex reviewed head), line 5 the pending line, and lines
- * 2, 4, and 6 blank (or the comment ends after line 5). Returns the number of the first line that differs, or
- * undefined. A header that starts the comment is in no list, quote, code block, or HTML block.
- */
-function headerMismatch(
-  lines: ReadonlyArray<string>,
-  phase: "plan" | "code",
-  round: string,
-): number | undefined {
-  const passLine = (line: string | undefined) =>
-    phase === "plan"
-      ? line === `Plan pass: item 3, round ${round}`
-      : CODE_FILING_LINE.test(line ?? "");
-  const checks: ReadonlyArray<(line: string | undefined) => boolean> = [
-    (line) => line === `#### Manager response to round ${round}`,
-    (line) => line === "",
-    passLine,
-    (line) => line === "",
-    (line) => line === PENDING_LINE,
-    (line) => line === undefined || line === "",
-  ];
-  const index = checks.findIndex((check, at) => !check(lines[at]));
-  return index < 0 ? undefined : index + 1;
-}
 
 /**
  * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
@@ -1354,19 +1238,14 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     );
   if (comment.lastEditedAt !== null)
     return yield* refuse(`comment ${pending} was edited; no issue created`);
-  // Markdown line endings, as `parseReviewComment` splits a comment: CRLF, LF, or a bare CR.
-  const lines = comment.body.split(/\r\n|\r|\n/);
-  const mismatch = headerMismatch(lines, phase, round);
-  if (mismatch !== undefined)
+  const mismatch = pendingResponseMismatch(comment.body, phase, round);
+  if (mismatch?.kind === "header")
     return yield* refuse(
-      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch}); no issue created`,
+      `comment ${pending} does not start with the pending header of ${phase} round ${round} (line ${mismatch.line}); no issue created`,
     );
-  const extra = lines.findIndex(
-    (line, index) => index >= 5 && (PASS_LINE.test(line.trim()) || line.trim() === PENDING_LINE),
-  );
-  if (extra >= 0)
+  if (mismatch?.kind === "extra")
     return yield* refuse(
-      `comment ${pending} holds another pass or pending line (line ${extra + 1}); no issue created`,
+      `comment ${pending} holds another pass or pending line (line ${mismatch.line}); no issue created`,
     );
   if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);
@@ -1769,6 +1648,7 @@ const COMMANDS: Readonly<
   retire: retirePlan,
   reopen: reopenPlan,
   "follow-up": fileFollowUp,
+  dispositions,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>

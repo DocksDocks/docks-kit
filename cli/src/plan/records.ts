@@ -64,43 +64,86 @@ const EMPHASIZED_MACHINE_PATH = new RegExp(
   String.raw`(?<=(?:^|[\s("'[{=:;,>|])(\*{1,3}))${MACHINE_PATH_BODY}(?=\1(?!\*))`,
   "gm",
 );
-// Code spans blanked to spaces, line by line (GFM): outside a span, a backslash escapes the next backtick; a backtick
-// run opens a span that the next run of the same length on the line closes, with no escape inside the span; a run
-// without a closer is literal. Other characters stay, so a path read on the result is the path of the text.
+
+/** A code span of one line: its bounds in the line and the text between its backtick runs. */
+export interface CodeSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+// The length of the backtick run that starts at `at`.
+function runLength(line: string, at: number): number {
+  let end = at;
+  while (line[end] === "`") end += 1;
+  return end - at;
+}
+
+// The start of the first run of exactly `run` backticks at or after `from`, or -1.
+function closingRun(line: string, from: number, run: number): number {
+  let index = line.indexOf("`", from);
+  while (index >= 0) {
+    const length = runLength(line, index);
+    if (length === run) return index;
+    index = line.indexOf("`", index + length);
+  }
+  return -1;
+}
+
+// Calls `visit` with the bounds and the backtick run length of each code span of one line (GFM): outside a span, a
+// backslash escapes the next backtick; a backtick run opens a span that the next run of the same length on the line
+// closes, with no escape inside the span; a run without a closer is literal. It reads offsets only.
+function forEachCodeSpan(
+  line: string,
+  visit: (start: number, end: number, run: number) => void,
+): void {
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
+      index += 2;
+      continue;
+    }
+    if (line[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    const run = runLength(line, index);
+    const close = closingRun(line, index + run, run);
+    if (close < 0) {
+      index += run;
+      continue;
+    }
+    visit(index, close + run, run);
+    index = close + run;
+  }
+}
+
+// The code spans of one line (`forEachCodeSpan`).
+export function codeSpans(line: string): Array<CodeSpan> {
+  const spans: Array<CodeSpan> = [];
+  forEachCodeSpan(line, (start, end, run) =>
+    spans.push({ start, end, text: line.slice(start + run, end - run) }),
+  );
+  return spans;
+}
+
+// Code spans blanked to spaces, line by line (`forEachCodeSpan`). Other characters stay, so a path read on the result
+// is the path of the text.
 function blankCodeSpans(text: string): string {
   if (!text.includes("`")) return text;
   // The result has the length of `text`, so an offset into it is an offset into `text`.
   let changed = false;
   const lines = text.split("\n").map((line) => {
     if (!line.includes("`")) return line;
-    let parts: Array<string> | undefined;
+    let blanked = "";
     let copied = 0;
-    let index = 0;
-    while (index < line.length) {
-      if (line[index] === "\\" && (line[index + 1] === "`" || line[index + 1] === "\\")) {
-        index += 2;
-        continue;
-      }
-      if (line[index] !== "`") {
-        index += 1;
-        continue;
-      }
-      const run = /^`+/.exec(line.slice(index))?.[0] ?? "`";
-      const close = new RegExp(`(?<!\`)${run}(?!\`)`).exec(line.slice(index + run.length));
-      if (!close) {
-        index += run.length;
-        continue;
-      }
-      const end = index + run.length + close.index + run.length;
-      parts ??= [];
-      parts.push(line.slice(copied, index), " ".repeat(end - index));
+    forEachCodeSpan(line, (start, end) => {
+      blanked += line.slice(copied, start) + " ".repeat(end - start);
       copied = end;
-      index = end;
-    }
-    if (parts === undefined) return line;
+    });
+    if (copied === 0) return line;
     changed = true;
-    parts.push(line.slice(copied));
-    return parts.join("");
+    return blanked + line.slice(copied);
   });
   return changed ? lines.join("\n") : text;
 }
@@ -170,17 +213,76 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-export function blankFencedRegions(text: string): string {
-  let fence: string | undefined;
-  return text
-    .split("\n")
+/** A fence that the strict scan holds open: its character, its run length, and its 1-based line. */
+export interface OpenFence {
+  readonly char: string;
+  readonly length: number;
+  readonly line: number;
+}
+
+/** The strict fence scan of the disposition gate, one line at a time. */
+export interface StrictFenceScan {
+  /** The fence that is open after the lines so far, if any. */
+  readonly open: () => OpenFence | undefined;
+  /** Reads line `index` (0-based); true when the line opens or closes a fence. */
+  readonly step: (line: string, index: number) => boolean;
+}
+
+const STRICT_FENCE = /^(`{3,}|~{3,})(.*)$/;
+const LEGACY_OPENER = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * The one fence grammar of the disposition gate (contract, Disposition gate): a fence opens only at column 0 with three
+ * or more backticks or tildes and an info string (a backtick opener holds no other backtick, GFM) and closes only at
+ * column 0 with a run of its character at least as long and only spaces and tabs after it. The gate checks, the Goal
+ * mask, and the section reader all read fences by this scan, so they agree.
+ */
+export function strictFenceScan(): StrictFenceScan {
+  let open: OpenFence | undefined;
+  return {
+    open: () => open,
+    step: (line, index) => {
+      const run = STRICT_FENCE.exec(line);
+      if (run === null) return false;
+      const [, marks, after] = run;
+      if (open === undefined) {
+        if (marks[0] === "`" && after.includes("`")) return false;
+        open = { char: marks[0], length: marks.length, line: index + 1 };
+        return true;
+      }
+      if (marks[0] !== open.char || marks.length < open.length || !/^[ \t]*$/.test(after))
+        return false;
+      open = undefined;
+      return true;
+    },
+  };
+}
+
+const blankLine = (line: string): string => line.replace(/[^\r]/g, " ");
+
+// With `strictInfo`, the reading of the disposition gate (`strictFenceScan`); the gate refuses every other fence-like
+// line before it reads a plan, so this mask and its checks agree. The plan commands keep the reading of their
+// contract: a fence after up to three spaces.
+export function blankFencedRegions(text: string, strictInfo = false): string {
+  const lines = text.split("\n");
+  if (strictInfo) {
+    const scan = strictFenceScan();
+    return lines
+      .map((line, index) => {
+        const inside = scan.open() !== undefined;
+        return scan.step(line, index) || inside ? blankLine(line) : line;
+      })
+      .join("\n");
+  }
+  let closer: RegExp | undefined;
+  return lines
     .map((line) => {
-      const openingFence = fence ? undefined : /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (openingFence) fence = openingFence[1];
-      else if (!fence) return line;
-      else if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`).test(line))
-        fence = undefined;
-      return line.replace(/[^\r]/g, " ");
+      if (closer === undefined) {
+        const opener = LEGACY_OPENER.exec(line);
+        if (opener === null) return line;
+        closer = new RegExp(`^ {0,3}${opener[1][0]}{${opener[1].length},}[ \\t]*$`);
+      } else if (closer.test(line)) closer = undefined;
+      return blankLine(line);
     })
     .join("\n");
 }
@@ -195,6 +297,9 @@ export const terminal = (status: string | undefined): boolean =>
   status === "done" || status === "skipped";
 const trimBlankLines = (text: string): string =>
   text.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+// The raw reader trims only blank lines (empty, or spaces and tabs), so a line of other white space stays as text.
+const trimBlankLinesOnly = (text: string): string =>
+  text.replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
 
 export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
   return (labels ?? []).map((label) => token(label.name));
@@ -203,8 +308,13 @@ export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array
 export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
-function sectionMap(body: string): Map<string, string> {
-  const headings = [...blankFencedRegions(body).matchAll(/^ {0,3}##[ \t]+([^\n]+)$/gm)];
+function sectionMap(body: string, strictInfo = false): Map<string, string> {
+  // The raw reader (`strictInfo`) takes a heading only at column 0 and ends lines only at LF, so U+2028 and U+2029 end
+  // no heading line.
+  const headingLine = strictInfo
+    ? /(?<=^|\n)##[ \t]+([^\n]+)(?=\n|$)/g
+    : /^ {0,3}##[ \t]+([^\n]+)$/gm;
+  const headings = [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
   const sections = new Map<string, string>();
   headings.forEach((heading, index) => {
     const title = heading[1].trim();
@@ -216,19 +326,22 @@ function sectionMap(body: string): Map<string, string> {
     const key = name ?? title;
     if (sections.has(key)) fail(`duplicate section heading: ${key}`);
     const start = (heading.index ?? 0) + heading[0].length;
-    sections.set(key, trimBlankLines(body.slice(start, headings[index + 1]?.index ?? body.length)));
+    const text = body.slice(start, headings[index + 1]?.index ?? body.length);
+    sections.set(key, strictInfo ? trimBlankLinesOnly(text) : trimBlankLines(text));
   });
   return sections;
 }
 
-// Split a table row on pipes that are not escaped; a pipe is escaped only when an odd
-// run of backslashes precedes it, so `\\|` is a literal backslash followed by a delimiter.
-function splitCells(row: string): Array<string> {
+// Split a table row on its delimiters. The legacy reading escapes a pipe only after an odd run of backslashes, so `\\|`
+// is a literal backslash followed by a delimiter. In the strict reading of the disposition gate (`strict`), every pipe
+// is a delimiter: the gate refuses a Steps or Acceptance table that holds a backslash right before a pipe, so it never
+// reads an escaped pipe (`delimiterOffsets`).
+function splitCells(row: string, strict = false): Array<string> {
   const cells: Array<string> = [];
   let cell = "";
   let backslashes = 0;
   for (const char of row) {
-    if (char === "|" && backslashes % 2 === 0) {
+    if (char === "|" && (strict || backslashes % 2 === 0)) {
       cells.push(cell);
       cell = "";
     } else cell += char;
@@ -247,12 +360,16 @@ interface Table {
   readonly rows: Array<Array<string>>;
 }
 
-function table(text: string, header: string): Table {
+function table(text: string, header: string, strictInfo = false): Table {
   const lines = text.split("\n");
-  const scan = blankFencedRegions(text)
+  const scan = blankFencedRegions(text, strictInfo)
     .split("\n")
     .map((line) => (indentedCodeLine(line) ? "" : line));
-  const cells = (line: string): Array<string> => splitCells(line.trim()).map((cell) => cell.trim());
+  // The strict reader trims only spaces and tabs, as the GFM table rule does, so a no-break space stays cell text.
+  const trimmed = strictInfo
+    ? (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, "")
+    : (value: string): string => value.trim();
+  const cells = (line: string): Array<string> => splitCells(trimmed(line), strictInfo).map(trimmed);
   const headerKey = cells(header).map(token).join("|");
   const start = scan.findIndex((line) => cells(line).map(token).join("|") === headerKey);
   if (start < 0) return { lines, start, end: start, rows: [] };
@@ -437,9 +554,21 @@ export function normalizePlan(
 }
 
 export function parsePlan(text: string): ParsedPlan {
-  const { body } = normalizePlan(text);
-  const sections = sectionMap(body);
-  const steps = table(sections.get("Steps") ?? "", STEPS_HEADER).rows;
+  return parsedSections(normalizePlan(text).body);
+}
+
+/**
+ * The sections, the Steps rows, and the Acceptance rows of `text` as it is written, without the normalization of a
+ * plan write: each cell keeps its text, trimmed at its ends.
+ */
+export function parseRawPlan(text: string): ParsedPlan {
+  // Lines end at LF or CRLF; the text of each line stays as written.
+  return parsedSections(text.replaceAll("\r\n", "\n"), true);
+}
+
+function parsedSections(body: string, strictInfo = false): ParsedPlan {
+  const sections = sectionMap(body, strictInfo);
+  const steps = table(sections.get("Steps") ?? "", STEPS_HEADER, strictInfo).rows;
   return {
     sections,
     malformedSteps: steps
@@ -457,7 +586,7 @@ export function parsePlan(text: string): ParsedPlan {
         status,
         doneWhen,
       })),
-    acceptance: table(sections.get("Acceptance") ?? "", ACCEPTANCE_HEADER).rows,
+    acceptance: table(sections.get("Acceptance") ?? "", ACCEPTANCE_HEADER, strictInfo).rows,
   };
 }
 
@@ -543,6 +672,47 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
       ? goalWork(was, (text) => text === fixed, false) !==
           goalWork(now, (text) => text === fixed, false)
       : was !== now;
+  });
+}
+
+// The offsets of the cell delimiters of a table row as the strict reading of `splitCells` reads them: each `|`.
+function delimiterOffsets(row: string): Array<number> {
+  const offsets: Array<number> = [];
+  for (let index = row.indexOf("|"); index >= 0; index = row.indexOf("|", index + 1))
+    offsets.push(index);
+  return offsets;
+}
+
+// The Steps section as written, with only the text of the Status cell of each eight-cell table row left out, so that a
+// step status edit is no change while every other character, the header and the delimiter row included, still counts.
+// The section is read as the disposition gate reads it (`parseRawPlan`).
+function stepsWithoutStatus(plan: ParsedPlan): string {
+  const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
+  if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
+  const first = parsed.end - parsed.rows.length;
+  return parsed.lines
+    .map((line, index) => {
+      if (index < first || index >= parsed.end || parsed.rows[index - first].length !== 8)
+        return line;
+      // A row line starts with `|` after its indent, so the Status cell, the seventh, ends at delimiter 7.
+      const offsets = delimiterOffsets(line);
+      return `${line.slice(0, offsets[6] + 1)}${line.slice(offsets[7])}`;
+    })
+    .join("\n");
+}
+
+/**
+ * The sections of reviewed work that differ from `before` to `after`: `plannedWorkChanges` with each Steps row compared
+ * without its Status cell, and without Goal when `goalExempt`.
+ */
+export function reviewedWorkChanges(
+  before: ParsedPlan,
+  after: ParsedPlan,
+  goalExempt: boolean,
+): Array<string> {
+  return plannedWorkChanges(before, after).filter((name) => {
+    if (name === "Steps") return stepsWithoutStatus(before) !== stepsWithoutStatus(after);
+    return !(goalExempt && name === "Goal");
   });
 }
 
@@ -730,10 +900,26 @@ export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined
   return named.length > 0 && named.every((child) => !Number.isNaN(child)) ? named : undefined;
 }
 
+// A repository `<owner>/<repo>` as a closing reference or a finding ID names it. The owner allows `_`, as the username of
+// a GitHub Enterprise managed user does (`<name>_<shortcode>`).
+export const REPOSITORY_NAME = String.raw`[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+`;
+// A closing reference: a keyword, an optional `:`, white space, then `#<x>` or `<owner>/<repo>#<x>`, in any case.
+const CLOSING_REFERENCE = new RegExp(
+  String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:(${REPOSITORY_NAME}))?#(\d+)(?![A-Za-z0-9_])`,
+  "gi",
+);
+
+/**
+ * The issues that the closing references of `text` name, as `<owner>/<repo>#<x>` with the owner and the repository in
+ * lowercase, in the order of their first reference. A bare `#<x>` names an issue of `nameWithOwner`.
+ */
+export function closingReferences(text: string, nameWithOwner: string): Set<string> {
+  const identities = new Set<string>();
+  for (const match of text.matchAll(CLOSING_REFERENCE))
+    identities.add(`${(match[1] ?? nameWithOwner).toLowerCase()}#${match[2]}`);
+  return identities;
+}
+
 export function hasClosingKeyword(body: string, number: number, nameWithOwner: string): boolean {
-  const repo = nameWithOwner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:#|${repo}#)${number}(?![A-Za-z0-9_])`,
-    "i",
-  ).test(body);
+  return closingReferences(body, nameWithOwner).has(`${nameWithOwner.toLowerCase()}#${number}`);
 }

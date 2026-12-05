@@ -56,14 +56,23 @@ export const UNICODE_PATHS_SKIP =
 
 export type PlanResult = SpawnSyncReturns<string>;
 
-/** Run `docks-kit plan <args>` through the CLI test entry. */
+/**
+ * Run `docks-kit plan <args>` through the CLI test entry. With `deadlineMs`, a child that still runs at the deadline
+ * gets SIGKILL, which also ends a process blocked in a system call.
+ */
 export function runPlanCommand(
   args: ReadonlyArray<string>,
-  options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv } = {},
+  options: {
+    readonly cwd?: string;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly deadlineMs?: number;
+  } = {},
 ): PlanResult {
+  const { deadlineMs, ...spawnOptions } = options;
   return spawnSync(BUN_RUNTIME, [cliEntry(), "plan", ...args], {
     encoding: "utf8",
-    ...options,
+    ...spawnOptions,
+    ...(deadlineMs === undefined ? {} : { timeout: deadlineMs, killSignal: "SIGKILL" as const }),
   });
 }
 
@@ -175,9 +184,36 @@ function pullRequestEntry(
   };
 }
 
-function git(cwd: string, args: ReadonlyArray<string>): void {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+// The environment of git for a case: no inherited `GIT_` variable (a template folder, a repository override, or a
+// configuration), no system configuration, the home folder `home` with an empty global configuration, and the C
+// locale, so that the host configuration changes no fixture and git prints its messages untranslated. The global
+// configuration comes from `HOME`, not `GIT_CONFIG_GLOBAL`, which the disposition gate refuses.
+function isolatedGitEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;
+  return {
+    ...env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    LC_ALL: "C",
+  };
+}
+
+// The identity of fixture commits, which the empty global configuration does not hold.
+const COMMIT_IDENTITY = [
+  "-c",
+  "user.name=Plan CLI test",
+  "-c",
+  "user.email=plan-cli@example.invalid",
+  "-c",
+  "commit.gpgsign=false",
+];
+
+function git(cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): string {
+  const result = spawnSync("git", [...COMMIT_IDENTITY, ...args], { cwd, encoding: "utf8", env });
   expect(result.status, result.stderr).toBe(0);
+  return result.stdout.trim();
 }
 
 export type LandedPlanOptions = {
@@ -211,6 +247,21 @@ export type PlanCliContext = {
   /** The scratch repository, the working directory of every plan command. */
   readonly scratch: string;
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
+  /**
+   * `run` with git isolated from the host configuration as for `git`, then the explicit `env` of the case added, so a
+   * case can set a `GIT_*` variable; `cwd` is the working folder, the scratch repository by default; `deadlineMs` is
+   * the child deadline of `runPlanCommand`.
+   */
+  readonly runWithEnv: (
+    options: {
+      readonly env?: NodeJS.ProcessEnv;
+      readonly cwd?: string;
+      readonly deadlineMs?: number;
+    },
+    ...args: ReadonlyArray<string>
+  ) => PlanResult;
+  /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
+  readonly git: (...args: ReadonlyArray<string>) => string;
   readonly runSkippingWaits: (...args: ReadonlyArray<string>) => PlanResult;
   readonly waits: () => Array<number>;
   readonly writes: () => Array<Array<string>>;
@@ -245,20 +296,12 @@ export function planCliContext(): PlanCliContext {
   });
   const statePath = join(scratch, "gh-state.json");
   const waitLog = join(scratch, "waits.log");
-  git(scratch, ["init", "--quiet"]);
-  git(scratch, [
-    "-c",
-    "user.name=Plan CLI test",
-    "-c",
-    "user.email=plan-cli@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "--quiet",
-    "--allow-empty",
-    "-m",
-    "fixture",
-  ]);
+  const gitHome = join(stateHome, "git-home");
+  mkdirSync(gitHome);
+  writeFileSync(join(gitHome, ".gitconfig"), "");
+  const gitEnv = isolatedGitEnv(process.env, gitHome);
+  git(scratch, ["init", "--quiet"], gitEnv);
+  git(scratch, ["commit", "--quiet", "--allow-empty", "-m", "fixture"], gitEnv);
   const initial: StubState = {
     repo: {
       nameWithOwner: "DocksDocks/fixture",
@@ -276,6 +319,11 @@ export function planCliContext(): PlanCliContext {
     calls: [],
   };
   writeFileSync(statePath, `${JSON.stringify(initial, null, 2)}\n`);
+  // The files of the fake gh are no changes of the checkout.
+  mkdirSync(join(scratch, ".git", "info"), { recursive: true });
+  writeFileSync(join(scratch, ".git", "info", "exclude"), "gh-state.json\nwaits.log\n", {
+    flag: "a",
+  });
   const childEnv = {
     ...process.env,
     PATH: `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`,
@@ -293,6 +341,25 @@ export function planCliContext(): PlanCliContext {
 
   function run(...args: ReadonlyArray<string>): PlanResult {
     return spawnPlan(args, false);
+  }
+
+  function runWithEnv(
+    options: {
+      readonly env?: NodeJS.ProcessEnv;
+      readonly cwd?: string;
+      readonly deadlineMs?: number;
+    },
+    ...args: ReadonlyArray<string>
+  ): PlanResult {
+    return runPlanCommand(args, {
+      cwd: options.cwd ?? scratch,
+      env: { ...isolatedGitEnv(childEnv, gitHome), ...options.env },
+      deadlineMs: options.deadlineMs,
+    });
+  }
+
+  function scratchGit(...args: ReadonlyArray<string>): string {
+    return git(scratch, args, gitEnv);
   }
 
   // The waits of `reopen` and `archive` return at once, and `waits()` lists their timeouts.
@@ -467,6 +534,8 @@ export function planCliContext(): PlanCliContext {
   return {
     scratch,
     run,
+    runWithEnv,
+    git: scratchGit,
     runSkippingWaits,
     waits,
     writes,
