@@ -363,21 +363,42 @@ const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/
 // with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
 // `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
 const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
-export const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 /**
- * The rounds of the heading lines `#### Manager response to round <n>` of `body` outside every top-level fence, in
- * order, with lines split at CRLF, LF, or a bare CR: the responses attached to a later review comment.
+ * The response sections that `body` attaches to a review comment: each starts at a heading line exactly
+ * `#### Manager response to round <n>` at column 0, after a blank line, outside every top-level fence, and runs to the
+ * next such heading or the end; lines split at CRLF, LF, or a bare CR.
  */
-export function responseHeadingRounds(body: string): Array<string> {
+export function responseSections(
+  body: string,
+): Array<{ readonly round: string; readonly text: string }> {
   const lines = textLines(body);
   const fenced = fencedLines(lines);
-  return lines.flatMap((line, index) => {
-    const round = fenced[index]
-      ? undefined
-      : /^#### Manager response to round ([1-9][0-9]*)$/.exec(line)?.[1];
-    return round === undefined ? [] : [round];
+  const starts = lines.flatMap((line, index) => {
+    const round =
+      index > 0 && isBlank(lines[index - 1]) && !fenced[index]
+        ? /^#### Manager response to round ([1-9][0-9]*)$/.exec(line)?.[1]
+        : undefined;
+    return round === undefined ? [] : [{ round, index }];
   });
+  return starts.map(({ round, index }, at) => ({
+    round,
+    text: lines.slice(index, starts[at + 1]?.index).join("\n"),
+  }));
+}
+
+/**
+ * The phases of the decision fields of `text`, from every line that starts with `Plan pass:` (plan) or `Landing:`
+ * (code), fenced or not, with lines split at CRLF, LF, or a bare CR.
+ */
+export function decisionPhases(text: string): Set<ReviewKind> {
+  const phases = new Set<ReviewKind>();
+  for (const line of textLines(text)) {
+    if (line.startsWith("Plan pass:")) phases.add("plan");
+    if (line.startsWith("Landing:")) phases.add("code");
+  }
+  return phases;
 }
 
 /**
@@ -427,6 +448,19 @@ export function unsafeMarkup(text: string): number | undefined {
   const index = lines.findIndex(
     (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
+  return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The 1-based number of the first line that can hold an example: a fence opener after zero to three spaces, at the
+ * first column too, or a line that starts an HTML block. A historical comment used as filing evidence holds none.
+ */
+export function exampleMarkup(text: string): number | undefined {
+  const opener = (line: string): boolean => {
+    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
+  };
+  const index = textLines(text).findIndex((line) => /^ {0,3}</.test(line) || opener(line));
   return index < 0 ? undefined : index + 1;
 }
 

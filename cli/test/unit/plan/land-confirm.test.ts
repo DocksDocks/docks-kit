@@ -111,7 +111,9 @@ function landConfirm(context: PlanCliContext, responses: Responses): PlanResult 
     }));
     state.recorded = recorded;
   });
-  return context.run(
+  // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
+  return context.runWithEnv(
+    {},
     "land-confirm",
     "--pr",
     String(PR),

@@ -1607,8 +1607,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     return `the head has a commit status ${CHECK.toLowerCase()}`;
   });
 
+  // GitHub's canonical casing in the job link, and the two bindings of `env` in the other order.
   it(
-    "passes a lowercase job link",
+    "passes a lowercase job link and reordered env",
     () => {
       const land = landing();
       land.evidence.checkRuns = json(
@@ -1617,6 +1618,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
           details_url: `https://${HOST}/${NWO.toLowerCase()}/actions/runs/${RUN}/job/${CHECK_JOB}`,
         }),
       );
+      const head = "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n";
+      const base = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
+      land.evidence.workflowFile = json(contents(workflowFile().replace(head + base, base + head)));
       const result = landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain(gateLines(land)[1][1]);
@@ -1634,26 +1638,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     return "plan review round 3 passes with findings and has no manager response";
   });
 
-  stopCase("stops at gate 6 on a fenced response", 6, NEITHER, (land) => {
-    land.history = [
-      historyComment(9101, PLAN_ROUND_3),
-      historyComment(
-        9102,
-        "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n```text\n#### Manager response to round 3\n```",
-      ),
-    ];
-    return "plan review round 3 passes with findings and has no manager response";
-  });
+  // A fence at the first column masks the attached heading; after one to three spaces it does not, so the comment
+  // that would answer the round stops gate 6 as markup.
+  it(
+    "stops at gate 6 on a fenced response",
+    () => {
+      for (const [indent, reason] of [
+        ["", "plan review round 3 passes with findings and has no manager response"],
+        ["   ", "comment 9102 holds markup that can hide an example: line 7"],
+      ] as const) {
+        const land = landing();
+        land.history = [
+          historyComment(9101, PLAN_ROUND_3),
+          historyComment(
+            9102,
+            `### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n${indent}\`\`\`text\n\n#### Manager response to round 3\n${indent}\`\`\``,
+          ),
+        ];
+        expectStop(land, landCheck(land), 6, reason, NEITHER);
+      }
+    },
+    2 * SPAWN_TIMEOUT_MS,
+  );
 
-  stopCase("stops at gate 6 on a fenced URL", 6, NEITHER, (land) => {
-    land.history = [
-      historyComment(
-        9101,
-        `${FILING_RESPONSE}\n\n\`\`\`text\nFollow-up issue: https://${HOST}/${NWO}/issues/9\n\`\`\``,
-      ),
-    ];
-    return "the filing response 9101 has no receipt and no Follow-up issue line";
-  });
+  // A filing response with a fence, at the first column or indented, is no evidence.
+  it(
+    "stops at gate 6 on a fenced URL",
+    () => {
+      for (const indent of ["", "   "]) {
+        const land = landing();
+        land.history = [
+          historyComment(
+            9101,
+            `${FILING_RESPONSE}\n\n${indent}\`\`\`text\nFollow-up issue: https://${HOST}/${NWO}/issues/9\n${indent}\`\`\``,
+          ),
+        ];
+        const reason = "comment 9101 holds markup that can hide an example: line 5";
+        expectStop(land, landCheck(land), 6, reason, NEITHER);
+      }
+    },
+    2 * SPAWN_TIMEOUT_MS,
+  );
 
   stopCase("stops at gate 6 on two receipts", 6, NEITHER, (land) => {
     land.history = [
@@ -1691,4 +1716,63 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     });
     return "the plan body changed after gate 6";
   });
+
+  // A standalone response to round 3 in the window of the plan round, with the decision field of a code pass.
+  stopCase("stops at gate 6 on a code response", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(
+        9102,
+        `#### Manager response to round 3\n\nLanding: Code pass item 1, reviewed head ${HEAD}`,
+      ),
+    ];
+    return "plan review round 3 passes with findings and has no manager response";
+  });
+
+  stopCase("stops at gate 6 on a bare-CR response with two receipts", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`.replaceAll("\n", "\r")),
+      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
+      historyComment(9103, `Follow-up issue: https://${HOST}/${NWO}/issues/10\nFor: 9101`),
+    ];
+    return "the filing response 9101 has receipts for 2 follow-up issues";
+  });
+
+  // Gate 8's first read gets a body without the contract marker, which no plan parse reads.
+  stopCase("stops at gate 8 on a removed contract marker", 8, NEITHER, (land) => {
+    const body = land.context.issue(PLAN).body;
+    land.context.updateState((state) => {
+      state.bodyAfterCall = {
+        contains: "latestClosure:timelineItems",
+        issue: PLAN,
+        body: body.replace("<!-- plan-contract: v5 -->\n", ""),
+      };
+    });
+    return "the plan body changed after gate 6";
+  });
+
+  stopCase("goes back to landing on DIRTY without a test merge", 2, BACK, (land) => {
+    land.evidence.prChecks = json({
+      ...prChecks({ mergeStateStatus: "DIRTY" }),
+      potentialMergeCommit: null,
+    });
+    return "mergeStateStatus is DIRTY";
+  });
+
+  stopCase("asks for a strict-only rule change", 4, ASK, (land) => {
+    land.evidence.rulesAgain = json(rules({ strict: false }));
+    return `the rules of ${DEFAULT} changed since gate 2`;
+  });
+
+  // The receipt directly follows a heading line, so it is an evidence line without the blank line before it.
+  it(
+    "stops at gate 6 on a receipt after a heading",
+    () => {
+      const land = landing(GOAL, "\n\n### Notes\n");
+      const reason =
+        "plan review round 1 holds its Reviewed export line without a blank line before it";
+      expectStop(land, landCheck(land), 6, reason, NEITHER);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

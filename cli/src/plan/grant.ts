@@ -8,8 +8,8 @@ import { Effect } from "effect";
 
 import { currentRepository, readSnapshot, type SnapshotConnections } from "./github";
 import { refuse } from "./output";
-import { readPlanIssue } from "./planRead";
-import { liveDelegationLines } from "./records";
+import { planReadOf, readPlanIssue, type PlanRead } from "./planRead";
+import { liveDelegationLines, parseIssueNumber } from "./records";
 import {
   authorityEvents,
   formatGrant,
@@ -19,7 +19,7 @@ import {
   type AuthorityEvent,
   type GrantState,
 } from "./reviews";
-import type { PlanIssue } from "./types";
+import { attempt, type PlanIssue } from "./types";
 
 /** The authority of a plan's `events`, with one read of the parent when the grant rule needs it. */
 export const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
@@ -77,6 +77,13 @@ export const readGrantState = Effect.fn("plan.readGrantState")(function* (
   return (yield* readGrantDecision(issue, goal)).state;
 });
 
+/** The plan read `plan`, the repository of that read, and its grant decision. */
+const withGrant = Effect.fn("plan.withGrant")(function* (plan: PlanRead) {
+  const repository = yield* currentRepository();
+  const grant = yield* readGrantDecision(plan.issue, plan.parsed.sections.get("Goal") ?? "");
+  return { plan, repository, grant };
+});
+
 /**
  * The plan `value` with its comments and parent link besides the `connections`, the repository of that read, from
  * before the parent read of the grant rule, and its grant decision.
@@ -85,10 +92,9 @@ export const readPlanGrant = Effect.fn("plan.readPlanGrant")(function* (
   value: string | undefined,
   connections: SnapshotConnections = {},
 ) {
-  const plan = yield* readPlanIssue(value, { ...connections, comments: true, parent: true });
-  const repository = yield* currentRepository();
-  const grant = yield* readGrantDecision(plan.issue, plan.parsed.sections.get("Goal") ?? "");
-  return { plan, repository, grant };
+  return yield* withGrant(
+    yield* readPlanIssue(value, { ...connections, comments: true, parent: true }),
+  );
 });
 
 export const inForce = (state: GrantState): boolean => state.line.startsWith("grant: in force ");
@@ -147,17 +153,22 @@ const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
 
 /** The connections of a `show` read. */
 export const SHOW_CONNECTIONS: SnapshotConnections = { closure: true, children: true };
+/** The connections of the first read of `show <n> --body`, which the grant decision needs too. */
+export const SHOWN_READ: SnapshotConnections = {
+  ...SHOW_CONNECTIONS,
+  comments: true,
+  parent: true,
+};
 
 /**
- * The reads and rechecks of `show <n> --body`: the plan and its grant decision, then, because the grant decision read
- * the parent and the comment pages after the plan issue, two more reads of the plan issue. Returns the read, the
- * `authority:` line, and what changed in between: its body, owners, parent link, or trusted authority events.
+ * The rechecks of `show <n> --body` after its first read `issue` (`SHOWN_READ`): the plan and its grant decision,
+ * then, because the grant decision read the parent and the comment pages after the plan issue, two more reads of the
+ * plan issue. Returns the read, the `authority:` line, and what changed in between: its body, owners, parent link, or
+ * trusted authority events.
  */
-export const readShownChanges = Effect.fn("plan.readShownChanges")(function* (
-  value: string | undefined,
-) {
-  const read = yield* readPlanGrant(value, SHOW_CONNECTIONS);
-  const changes = yield* changesSinceRead(read.plan.issue, read.grant.events);
+export const shownChangesOf = Effect.fn("plan.shownChangesOf")(function* (issue: PlanIssue) {
+  const read = yield* withGrant(yield* planReadOf(issue));
+  const changes = yield* changesSinceRead(issue, read.grant.events);
   return {
     ...read,
     changes,
@@ -169,9 +180,11 @@ export const readShownChanges = Effect.fn("plan.readShownChanges")(function* (
 export const changedWhileShown = (number: number, changes: ReadonlyArray<string>): string =>
   `plan #${number} changed while show read it (${changes.join(", ")}); nothing was printed; run show again`;
 
-/** `readShownChanges`, which refuses when anything changed. */
+/** The reads and rechecks of `show <n> --body`, which refuse when anything changed in between. */
 export const readShownPlan = Effect.fn("plan.readShownPlan")(function* (value: string | undefined) {
-  const read = yield* readShownChanges(value);
+  const number = yield* attempt(() => parseIssueNumber(value));
+  const { issue } = yield* readSnapshot(number, SHOWN_READ);
+  const read = yield* shownChangesOf(issue);
   if (read.changes.length)
     return yield* refuse(changedWhileShown(read.plan.issue.number, read.changes));
   return read;

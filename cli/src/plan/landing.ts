@@ -25,19 +25,21 @@ import {
 } from "./dispositions";
 import { DISPOSITIONS_REFUSED, escapeControls } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
-import { changedWhileShown, readPlanGrant, readShownChanges } from "./grant";
+import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
 import {
   decisionLines,
+  decisionPhases,
+  exampleMarkup,
   LANDING_FIELD,
   parseReviewComment,
   PLAN_PASS_FIELD,
   ratedPlanFinding,
   receiptCandidates,
-  responseHeadingRounds,
-  responseRound,
+  responseSections,
+  type ReviewKind,
 } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { attempt, field, type IssueComment, type PlanFailure } from "./types";
@@ -127,6 +129,8 @@ const ROUND_HEADING = /^#{1,6}[ \t]+(plan|code) review round ([1-9][0-9]*)/im;
 // A finding line of a review round: a rated line, after list or quote markers.
 const FINDING_LINE = /^[ \t>]*(?:[-*+]\s+)?\[(?:critical|high|medium|low)\]/im;
 const PENDING_LINE = "Follow-up issue: pending";
+// The first line of a standalone manager response.
+const RESPONSE_LINE = /^#### Manager response to round ([1-9][0-9]*)$/;
 // The most bytes of the `--checklist` file that gate 3 reads.
 const CHECKLIST_LIMIT = 65_536;
 
@@ -264,7 +268,7 @@ const ghRead = Effect.fn("plan.landing.ghRead")(function* (
   argv: ReadonlyArray<string>,
   what: string,
 ) {
-  const result = yield* ghResult(argv, { timeoutMs: LANDING_READ_DEADLINE_MS });
+  const result = yield* ghResult(argv);
   if (result.status !== 0)
     return yield* stop(`cannot read ${what}: ${result.stderr.trim() || `exit ${result.status}`}`);
   return result.stdout;
@@ -311,7 +315,7 @@ const gitCall = Effect.fn("plan.landing.gitCall")(function* (
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, { env, timeoutMs: LANDING_READ_DEADLINE_MS });
+  const result = yield* processes.run("git", args, { env });
   if (result.error !== undefined)
     return yield* stop(`git ${args.join(" ")} failed: ${result.error.message}`);
   return result;
@@ -1014,60 +1018,115 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   }
   const trusted = comments.filter((comment) => comment.author?.login === owner);
   const reviews = trusted.map((comment) => parseReviewComment(comment.body));
-  // The window of a trusted comment: the trusted comments after it, up to the next trusted review comment.
-  const windowOf = (index: number): Array<FilingComment> => {
-    const next = reviews.findIndex((review, position) => position > index && review !== undefined);
-    return trusted.slice(index + 1, next < 0 ? undefined : next);
-  };
-  for (const [index, comment] of trusted.entries()) {
-    const window = windowOf(index);
-    // A pending marker, found at every line break form that `plan follow-up` accepts, needs its strict receipt.
-    if (
-      comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE) &&
-      !window.some((receipt) => isBoundReceipt(receipt, comment.fullDatabaseId))
-    )
-      return yield* stop(`the pending response ${comment.fullDatabaseId} has no receipt`);
+  // One backward pass: the end of the window of each trusted comment (the next trusted review comment) and the next
+  // review comment of each phase after it.
+  const windowEnd: Array<number> = [];
+  const nextOfKind: Array<Partial<Record<ReviewKind, number>>> = [];
+  let end = trusted.length;
+  let following: Partial<Record<ReviewKind, number>> = {};
+  for (let index = trusted.length - 1; index >= 0; index -= 1) {
+    windowEnd[index] = end;
+    nextOfKind[index] = following;
     const review = reviews[index];
-    const heading = ROUND_HEADING.exec(bodyLines(comment.body).find((line) => line.trim()) ?? "");
-    if (review?.verdict === "pass" && heading !== null && Number(heading[2]) >= 3) {
-      const findings =
-        FINDING_LINE.test(comment.body) ||
-        bodyLines(comment.body).some((line) => ratedPlanFinding(line) !== undefined);
-      // Its response: a standalone one in this round's window, or one attached, outside every fence, to the next
-      // review comment of the same phase.
-      const nextRound = reviews.findIndex(
-        (entry, position) => position > index && entry?.kind === review.kind,
+    if (review !== undefined) {
+      end = index;
+      following = { ...following, [review.kind]: index };
+    }
+  }
+  const windowOf = (index: number): Array<FilingComment> =>
+    trusted.slice(index + 1, windowEnd[index]);
+  // A comment that the check uses as evidence holds no markup that can hide an example.
+  const markup = (comment: FilingComment): GateStop | undefined => {
+    const line = exampleMarkup(comment.body);
+    return line === undefined
+      ? undefined
+      : stop(
+          `comment ${comment.fullDatabaseId} holds markup that can hide an example: line ${line}`,
+        );
+  };
+  // The round of a standalone response: its first line, at any line break, is the response heading.
+  const standaloneRound = (body: string): string | undefined =>
+    RESPONSE_LINE.exec(body.split(/\r\n|\r|\n/, 1)[0] ?? "")?.[1];
+  // A response counts for a round of `kind` only when it holds no decision field of the other phase.
+  const samePhase = (response: string, kind: ReviewKind): boolean =>
+    [...decisionPhases(response)].every((phase) => phase === kind);
+  // The filing evidence of `response`, `phase` round `round`, with the receipt candidates of the window at `index`.
+  const filed = (response: FilingComment, phase: ReviewKind, round: string, index: number) =>
+    attempt(() =>
+      filingEvidence(
+        response,
+        receiptCandidates(windowOf(index)),
+        phase,
+        round,
+        `the filing response ${response.fullDatabaseId}`,
+      ),
+    );
+  for (const [index, comment] of trusted.entries()) {
+    const review = reviews[index];
+    const pending = comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE);
+    // The responses of this comment: the comment itself when its first line is a response heading, else, for a review
+    // comment, its attached response sections.
+    const round = standaloneRound(comment.body);
+    const responses =
+      round !== undefined
+        ? [{ round, response: comment }]
+        : review === undefined
+          ? []
+          : responseSections(comment.body).map((section) => ({
+              round: section.round,
+              response: { ...comment, body: section.text },
+            }));
+    for (const { round: answered, response } of responses) {
+      const filing = decisionLines(response.body).find(
+        (line) => PLAN_PASS_FIELD.exec(line)?.[1] === "3" || LANDING_FIELD.exec(line)?.[1] === "4",
       );
-      const answered =
-        window.some((entry) => responseRound(entry.body) === heading[2]) ||
-        (nextRound >= 0 && responseHeadingRounds(trusted[nextRound].body).includes(heading[2]));
-      if (findings && !answered)
+      if (filing === undefined && !pending) continue;
+      const found = markup(comment);
+      if (found !== undefined) return yield* found;
+      const phases = [...decisionPhases(response.body)];
+      const phase: ReviewKind = phases.length === 1 ? phases[0] : "plan";
+      const url = yield* filed(response, phase, answered, index);
+      if (url === undefined)
         return yield* stop(
-          `${review.kind} review round ${heading[2]} passes with findings and has no manager response`,
+          pending
+            ? `the pending response ${comment.fullDatabaseId} has no receipt`
+            : `the filing response ${comment.fullDatabaseId} has no receipt and no Follow-up issue line`,
         );
     }
-    // A filing response: a standalone response, or one attached to a review comment, whose decision evidence, outside
-    // every fence, files a follow-up issue.
-    const round =
-      responseRound(comment.body) ??
-      (review === undefined ? undefined : responseHeadingRounds(comment.body)[0]);
-    const filing = decisionLines(comment.body).find(
-      (line) => PLAN_PASS_FIELD.exec(line)?.[1] === "3" || LANDING_FIELD.exec(line)?.[1] === "4",
+    // A pending marker outside a response still needs its strict receipt.
+    if (
+      pending &&
+      responses.length === 0 &&
+      !windowOf(index).some((receipt) => isBoundReceipt(receipt, comment.fullDatabaseId))
+    )
+      return yield* stop(`the pending response ${comment.fullDatabaseId} has no receipt`);
+    const heading = ROUND_HEADING.exec(bodyLines(comment.body).find((line) => line.trim()) ?? "");
+    if (review?.verdict !== "pass" || heading === null || Number(heading[2]) < 3) continue;
+    const findings =
+      FINDING_LINE.test(comment.body) ||
+      bodyLines(comment.body).some((line) => ratedPlanFinding(line) !== undefined);
+    if (!findings) continue;
+    // Its response: a standalone one of this round and phase in this round's window, or an attached section of this
+    // round and phase in the next review comment of the same phase.
+    const standalone = windowOf(index).find(
+      (entry) => standaloneRound(entry.body) === heading[2] && samePhase(entry.body, review.kind),
     );
-    if (round !== undefined && filing !== undefined) {
-      const label = `the filing response ${comment.fullDatabaseId}`;
-      const url = yield* attempt(() =>
-        filingEvidence(
-          comment,
-          receiptCandidates(window),
-          PLAN_PASS_FIELD.test(filing) ? "plan" : "code",
-          round,
-          label,
-        ),
+    const next = nextOfKind[index][review.kind];
+    const attached =
+      standalone === undefined && next !== undefined
+        ? responseSections(trusted[next].body).some(
+            (section) => section.round === heading[2] && samePhase(section.text, review.kind),
+          )
+          ? trusted[next]
+          : undefined
+        : undefined;
+    const evidence = standalone ?? attached;
+    if (evidence === undefined)
+      return yield* stop(
+        `${review.kind} review round ${heading[2]} passes with findings and has no manager response`,
       );
-      if (url === undefined)
-        return yield* stop(`${label} has no receipt and no Follow-up issue line`);
-    }
+    const found = markup(evidence);
+    if (found !== undefined) return yield* found;
   }
 });
 
@@ -1212,13 +1271,14 @@ const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   options: LandCheckArguments,
   digest: string,
 ) {
-  const shown = yield* readShownChanges(String(options.number));
-  const { body, number } = shown.plan.issue;
-  // A body change, before or during the rechecks of `show`, merges on neither path; another change ends the grant.
-  if (
-    shown.changes.includes("the body") ||
-    createHash("sha256").update(body, "utf8").digest("hex") !== digest
-  )
+  // The raw body of the first read, before any parse or authority read: another body merges on neither path.
+  const { issue } = yield* readSnapshot(options.number, SHOWN_READ);
+  if (createHash("sha256").update(issue.body, "utf8").digest("hex") !== digest)
+    return yield* stop("the plan body changed after gate 6", NEITHER);
+  const shown = yield* shownChangesOf(issue);
+  const { body, number } = issue;
+  // A body change during the rechecks of `show` merges on neither path too; another change ends the grant.
+  if (shown.changes.includes("the body"))
     return yield* stop("the plan body changed after gate 6", NEITHER);
   if (shown.changes.length > 0) return yield* stop(changedWhileShown(number, shown.changes));
   const verified = bodyLines(body).filter((line) => line.startsWith("Verified grant:"));
@@ -1250,6 +1310,8 @@ const refusedArguments = (reason: string) =>
   refuse(`land-check: refused: ${escapeControls(reason)}; ${ASK}`);
 
 export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyArray<string>) {
+  // Every child of the landing commands, git of the record folder and of the replay included, has a deadline.
+  yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
   const options = landCheckArguments(args);
   if (typeof options === "string") return yield* refusedArguments(options);
   // The file options as bytes, so that a path that is not UTF-8 opens.
@@ -1398,6 +1460,7 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
   );
 
 export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: ReadonlyArray<string>) {
+  yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
   const flags = readFlags(args, LAND_CONFIRM_FLAGS);
   if (typeof flags === "string")
     return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${DEVIATION}`);

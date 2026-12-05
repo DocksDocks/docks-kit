@@ -25,8 +25,6 @@ export interface ProcessOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Pass the child's stderr through to this process, as a shell script does. */
   readonly inheritStderr?: boolean;
-  /** End the child after this many milliseconds; the result then carries the error code `ETIMEDOUT`. */
-  readonly timeoutMs?: number;
 }
 
 export interface ProcessResult {
@@ -57,11 +55,21 @@ export class PlanProcess extends Context.Service<
       args: ReadonlyArray<string>,
       options?: ProcessOptions,
     ) => Effect.Effect<ProcessResult, SpawnError>;
+    /**
+     * End every later child after `ms` milliseconds; its result then carries the error code `ETIMEDOUT`. The landing
+     * commands set it before their first child; the other commands run their children without a deadline.
+     */
+    readonly setDeadline: (ms: number) => Effect.Effect<void>;
   }
 >()("docks-kit/plan/PlanProcess") {
   static readonly layer = Layer.effect(
     PlanProcess,
     Effect.sync(() => {
+      let deadline: number | undefined;
+      const setDeadline = (ms: number) =>
+        Effect.sync(() => {
+          deadline = ms;
+        });
       const run = Effect.fn("PlanProcess.run")(function* (
         command: string,
         args: ReadonlyArray<string>,
@@ -75,7 +83,7 @@ export class PlanProcess extends Context.Service<
               cwd: options.cwd,
               input: options.input,
               env: options.env,
-              timeout: options.timeoutMs,
+              timeout: deadline,
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
             }),
           catch: (error) => new SpawnError({ message: errorMessage(error) }),
@@ -91,7 +99,7 @@ export class PlanProcess extends Context.Service<
         };
         return processResult;
       });
-      return PlanProcess.of({ run });
+      return PlanProcess.of({ run, setDeadline });
     }),
   );
 }
