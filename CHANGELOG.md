@@ -46,8 +46,9 @@
   resolves one token for the host, makes that read with it, and creates the
   issue in that repository with the same token, only for a plan issue whose
   comment `<c>` is the acting login's unedited pending response to round `<k>`
-  of that phase, which starts with a fixed header (the round heading, the pass
-  line, and `Follow-up issue: pending`, each followed by a blank line) and
+  of that phase, which starts with a fixed header (the round heading, a blank
+  line, the pass line, a blank line, `Follow-up issue: pending`, and a blank
+  line or the end of the comment; lines end at CRLF, LF, or a bare CR) and
   holds no other pass line or pending line. Every page of the read shows the
   same login, repository, issue, body, and owner, and a final read of those
   facts and that comment, which must be unchanged, authorizes the create; it

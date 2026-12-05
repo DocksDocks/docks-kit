@@ -18,14 +18,15 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 const FINDINGS = "DocksDocks/fixture#1\n\n- round 3 `src/parser.mjs:4` LOW\n";
 const TARGET = "github.com/DocksDocks/fixture";
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
+const HEAD_256 = `${HEAD}89abcdef01234567abcdef01`;
 const UNKNOWN = "the create result is unknown; do not retry";
 
 // The pass response of a plan pass that files (Plan pass item 3) and of a code pass that files (Code pass item 4): the
 // pending header (D20), then free text.
 const planPending = (round = 3): string =>
   `#### Manager response to round ${round}\n\nPlan pass: item 3, round ${round}\n\nFollow-up issue: pending\n\n- [LOW] research_gap - Research - LOW\n`;
-const codePending = (round = 5): string =>
-  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${HEAD}\n\nFollow-up issue: pending\n\n- [LOW] Bug - src/parser.mjs:4 - LOW\n`;
+const codePending = (round = 5, head = HEAD): string =>
+  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${head}\n\nFollow-up issue: pending\n\n- [LOW] Bug - src/parser.mjs:4 - LOW\n`;
 
 // The blob ID of the plan export, as the round's `Reviewed export:` line records it.
 function exportedBlob(context: PlanCliContext, number: number): string {
@@ -106,16 +107,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         body: FINDINGS,
       });
 
-      const codeResult = followUp(context, plan, {
-        pending: comment(context, plan, codePending()),
-        phase: "code",
-        blob: "-",
-      });
-      expectSuccess(codeResult, "follow-up of a code pass");
-      expect(context.loadState().issues.at(-1)).toMatchObject({
-        title: `Follow-up review findings (#${plan}, code pass round 5)`,
-      });
-      expect(issueCount(context)).toBe(3);
+      for (const head of [HEAD, HEAD_256]) {
+        const codeResult = followUp(context, plan, {
+          pending: comment(context, plan, codePending(5, head)),
+          phase: "code",
+          blob: "-",
+        });
+        expectSuccess(codeResult, `follow-up of a code pass, head of ${head.length}`);
+        expect(context.loadState().issues.at(-1)).toMatchObject({
+          title: `Follow-up review findings (#${plan}, code pass round 5)`,
+        });
+      }
+      expect(issueCount(context)).toBe(4);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -288,6 +291,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         [`${heading}\n\n- ${pass}\n\n  ${pendingLine}\n`, 3],
         [`${heading}\n\n> - ${pass}\n>\n> ${pendingLine}\n`, 3],
         [`${heading}\n\n<pre>\n${pass}\n\n${pendingLine}\n</pre>\n`, 3],
+        [`${heading}\n\nPlan pass: item 3, round 4\n\n${pendingLine}\n`, 3],
+        [`${heading}\n\n${pass}\n\n  ${pendingLine}\n`, 5],
+        [`${heading}\r\n\r${pass}\n\n${pendingLine}\rA note.\n`, 6],
       ];
       for (const [text, line] of cases) {
         const id = comment(context, plan, text);
@@ -296,10 +302,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
           `comment ${id} does not start with the pending header of plan round 3 (line ${line}); no issue created`,
         );
       }
+      const codeHeading = "#### Manager response to round 5";
+      for (const head of [
+        `  ${landing}`,
+        landing.slice(0, -1),
+        landing.replace(HEAD, HEAD.toUpperCase()),
+      ]) {
+        const id = comment(context, plan, `${codeHeading}\n\n${head}\n\n${pendingLine}\n`);
+        refuse(
+          followUp(context, plan, { pending: id, phase: "code", blob: "-" }),
+          `comment ${id} does not start with the pending header of code round 5 (line 3); no issue created`,
+        );
+      }
       for (const [extra, line] of [
         [landing, 9],
         [`   ${pass}`, 9],
         [`A note.\n\n  ${pendingLine}`, 11],
+        [`A note.\r${pendingLine}`, 10],
+        [`A note.\r\nLanding: Code pass item 4, reviewed head ${HEAD_256}`, 10],
       ] as const) {
         const id = comment(context, plan, `${planPending()}\n${extra}\n`);
         refuse(
@@ -308,7 +328,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         );
       }
       expect(issueCount(context)).toBe(1);
-      const free = `${planPending()}\n> A quoted note.\n\n\`\`\`text\nsome code\n\`\`\`\n\n<pre>\nraw text\n</pre>\n`;
+      const free = `${planPending()}\n> A quoted note.\n\n\`\`\`text\nsome code\nLanding: Code pass item 4, reviewed head <sha>\n\`\`\`\n\n<pre>\nraw text\n</pre>\n`;
       expectSuccess(
         followUp(context, plan, { pending: comment(context, plan, free), blob }),
         "header in order with free text",

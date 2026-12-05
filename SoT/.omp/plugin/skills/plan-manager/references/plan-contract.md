@@ -797,10 +797,11 @@ round, directly after Plan pass or Code pass decides that the pass files:
    is the sole assigned actor, comment `<c>` is an unedited comment of that
    login that starts with the pending header of item 1 for `<phase>` and `<k>`
    (line 3 is `Plan pass: item 3, round <k>` for `plan` or
-   `Landing: Code pass item 4, reviewed head <sha>` with a 40-hex `<sha>` for
-   `code`), no later line of it, after trimming, is a pass line of either
-   phase or `Follow-up issue: pending`, and, for a plan pass, the body bytes,
-   which are
+   `Landing: Code pass item 4, reviewed head <sha>` with a `<sha>` of 40 or 64
+   lowercase hex digits for `code`; line 6 is blank or the end of the comment),
+   split at CRLF, LF, or a bare CR, no later line of it, after trimming, is
+   `Follow-up issue: pending` or a pass line of either phase (a code pass line
+   with such a head), and, for a plan pass, the body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
    issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
    that it started the create and its result is unknown, so an issue may
