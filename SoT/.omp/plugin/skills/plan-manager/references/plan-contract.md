@@ -1008,8 +1008,8 @@ The status of that issue stays `unreadable`. `list` advises when it reaches 500
 plans. The scope advice of a started v5 plan is in Status, ownership, and
 frozen state. `show` and `edit` advise `split into child plans: <reason>` when
 the body passes 50,000 bytes, the Steps table passes 20 rows, or the issue holds
-more than 60 comments. GitHub refuses an issue body above 65,536 characters and
-a comment above 262,144 bytes. When a parent event ended a child's grant and the child's Goal
+more than 60 comments. GitHub refuses an issue body or a comment above 262,144
+characters. When a parent event ended a child's grant and the child's Goal
 still holds a delegation line, `show` advises
 `parent #<p> comment <id> ended the grant; remove the delegation line from Goal, with no new event`
 (Authority events). Advice is not approval.
@@ -1342,9 +1342,11 @@ trusted comment written to read otherwise than the records that this contract
 writes, in a form that its listed refusals do not name.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
-landing push. Research holds a `### Finding inventory`: after optional prose,
+landing push. Research holds a `### Finding inventory`: optional prose, whose
+lines are blank or start at column 0 with a letter, a backtick, or `(`, then
 one unindented `- ` item per requirement that starts with its ID in
-backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no other list item; each
+backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no line other than blank
+lines and those items; each
 closed issue has an ID. Then a `### Dispositions` list, with no line other
 than blank lines and its items, holds exactly one line
 per inventory ID: `` - `<id>` fixed: <row>, <row> `` names Acceptance rows,
@@ -1411,9 +1413,7 @@ folder that `git rev-parse --git-path docks-review` names in the checkout that
 implements the plan, and before each gate run check that
 `git hash-object --no-filters` of that file prints `<oid>`, the Git blob ID
 of the reviewed export, as Plan pass computes it. That file is a regular file
-of at most 262,144 bytes, which holds every issue body that GitHub accepts: a
-body is at most 65,536 characters, and each character is at most 4 bytes in
-UTF-8. Right after each pass
+of at most 262,144 bytes. Right after each pass
 response, or after its receipt when the pass files through a pending response, post its record comment: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for

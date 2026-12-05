@@ -56,14 +56,23 @@ export const UNICODE_PATHS_SKIP =
 
 export type PlanResult = SpawnSyncReturns<string>;
 
-/** Run `docks-kit plan <args>` through the CLI test entry. */
+/**
+ * Run `docks-kit plan <args>` through the CLI test entry. With `deadlineMs`, a child that still runs at the deadline
+ * gets SIGKILL, which also ends a process blocked in a system call.
+ */
 export function runPlanCommand(
   args: ReadonlyArray<string>,
-  options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv } = {},
+  options: {
+    readonly cwd?: string;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly deadlineMs?: number;
+  } = {},
 ): PlanResult {
+  const { deadlineMs, ...spawnOptions } = options;
   return spawnSync(BUN_RUNTIME, [cliEntry(), "plan", ...args], {
     encoding: "utf8",
-    ...options,
+    ...spawnOptions,
+    ...(deadlineMs === undefined ? {} : { timeout: deadlineMs, killSignal: "SIGKILL" as const }),
   });
 }
 
@@ -240,10 +249,15 @@ export type PlanCliContext = {
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
   /**
    * `run` with git isolated from the host configuration as for `git`, then the explicit `env` of the case added, so a
-   * case can set a `GIT_*` variable; `cwd` is the working folder, the scratch repository by default.
+   * case can set a `GIT_*` variable; `cwd` is the working folder, the scratch repository by default; `deadlineMs` is
+   * the child deadline of `runPlanCommand`.
    */
   readonly runWithEnv: (
-    options: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string },
+    options: {
+      readonly env?: NodeJS.ProcessEnv;
+      readonly cwd?: string;
+      readonly deadlineMs?: number;
+    },
     ...args: ReadonlyArray<string>
   ) => PlanResult;
   /** Run git in the scratch repository, isolated from the host configuration, and return its trimmed stdout. */
@@ -330,12 +344,17 @@ export function planCliContext(): PlanCliContext {
   }
 
   function runWithEnv(
-    options: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string },
+    options: {
+      readonly env?: NodeJS.ProcessEnv;
+      readonly cwd?: string;
+      readonly deadlineMs?: number;
+    },
     ...args: ReadonlyArray<string>
   ): PlanResult {
     return runPlanCommand(args, {
       cwd: options.cwd ?? scratch,
       env: { ...isolatedGitEnv(childEnv, gitHome), ...options.env },
+      deadlineMs: options.deadlineMs,
     });
   }
 

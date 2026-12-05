@@ -88,15 +88,11 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
 
-// The start of a list item as GFM reads it: up to three spaces, a bullet or an ordered marker of one to nine digits and
-// `.` or `)` (its number in group 1), then a space or a tab. Block quote prefixes come off first.
-const LIST_START = /^ {0,3}(?:[-*+]|([0-9]{1,9})[.)])[ \t]/;
-// A thematic break, which GFM reads before a list item: three or more of one of `-`, `*`, and `_`, with spaces and tabs.
-const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-const QUOTE_PREFIX = /^ {0,3}> ?/;
-// The largest export that the gate reads, in bytes: an issue body holds at most 65,536 characters of at most 4 bytes
-// each in UTF-8. Then the largest results file, in bytes.
+// A prose line of the Finding inventory, before the first finding: its first character, at column 0, is a letter, a
+// backtick, or `(`. Every other non-blank line, whatever its indentation or first character, is a finding item or
+// refuses; the grammar takes no Markdown context.
+const PROSE_LINE = /^[\p{L}`(]/u;
+// The largest export and the largest results file that the gate reads, in bytes.
 const EXPORT_LIMIT = 262_144;
 const RESULTS_LIMIT = 65_536;
 const INVENTORY_ITEM = /^- `([^`]+)` \S/;
@@ -715,30 +711,8 @@ function findingInventory(
   const seen = new Set<string>();
   const closing = new Set(closures);
   const covered = new Set<string>();
-  // Before the first finding, a line that starts a list item where GFM reads one is an item and must be a finding item;
-  // other lines are prose. An ordered item interrupts a paragraph only when its number is 1, and a paragraph continues
-  // only at the same block quote depth.
-  let paragraphDepth: number | undefined;
   subsection(research, "### Finding inventory").forEach((line, index) => {
-    let rest = line;
-    let depth = 0;
-    for (let prefix = QUOTE_PREFIX.exec(rest); prefix !== null; prefix = QUOTE_PREFIX.exec(rest)) {
-      rest = rest.slice(prefix[0].length);
-      depth += 1;
-    }
-    if (isBlank(line)) {
-      paragraphDepth = undefined;
-      return;
-    }
-    const marker = THEMATIC_BREAK.test(rest) ? null : LIST_START.exec(rest);
-    const item =
-      marker !== null &&
-      (paragraphDepth !== depth || marker[1] === undefined || Number(marker[1]) === 1);
-    if (ids.length === 0 && !item) {
-      paragraphDepth =
-        isBlank(rest) || THEMATIC_BREAK.test(rest) || ATX_HEADING.test(rest) ? undefined : depth;
-      return;
-    }
+    if (isBlank(line) || (ids.length === 0 && PROSE_LINE.test(line))) return;
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
@@ -912,9 +886,17 @@ function readFile(file: string, bytes: string, limit: number): Buffer {
     if (!stats.isFile()) refused(`${file} is not a regular file`);
     if (stats.size > limit)
       refused(`${file} holds ${stats.size} bytes, more than the ${limit} that the gate reads`);
-    const data = Buffer.alloc(limit + 1);
+    // The first buffer takes the reported size and one more byte; it grows only when more bytes arrive, and never past
+    // one byte after the limit.
+    let data = Buffer.allocUnsafe(stats.size + 1);
     let length = 0;
-    while (length < data.length) {
+    for (;;) {
+      if (length === data.length) {
+        if (length > limit) break;
+        const grown = Buffer.allocUnsafe(Math.min(length * 2, limit + 1));
+        data.copy(grown, 0, 0, length);
+        data = grown;
+      }
       const read = fs.readSync(fd, data, length, data.length - length, null);
       if (read === 0) break;
       length += read;

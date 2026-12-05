@@ -303,11 +303,13 @@ interface Overrides {
   /** The working folder of the run; the default is the scratch repository root. */
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** The child deadline, after which the run gets SIGKILL. */
+  readonly deadlineMs?: number;
 }
 
 function dispositions(g: Gate, mode: ReadonlyArray<string>, overrides: Overrides = {}): PlanResult {
   return g.context.runWithEnv(
-    { cwd: overrides.cwd, env: overrides.env },
+    { cwd: overrides.cwd, env: overrides.env, deadlineMs: overrides.deadlineMs },
     "dispositions",
     String(g.number),
     "--export",
@@ -1513,43 +1515,43 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(space), "inventory line 5 is not a finding item: \u00a0");
-      // Before the first item, a line that GFM reads as a list item start must be a finding item; other lines are
-      // prose: a ten-digit number, a no-break space after the marker, a wrapped `2026.` line, which no ordered item
-      // other than 1 can interrupt, also with a code span, and a `- - -` thematic break.
-      for (const prose of [
-        "1234567890. Export batch of #41.",
-        "-\u00a0Export batch of #41.",
-        "The oldest export is from\n2026. It is the first batch.",
-        "The oldest export is from\n2026. `plan export` wrote it first.",
-        "The first note.\n\n- - -\n\nThe second note.",
-      ]) {
-        const text = gate(planCliContext(), {
-          text: (number) =>
-            planText(number, {
-              research: RESEARCH.replace("Run `git status` to see the findings of #41.", prose),
-            }),
-        });
-        listed(list(text));
-      }
-      // A leading bullet without the ID backticks and an ordered item after a blank line are list items that are no
-      // finding items.
-      for (const [prose, reason] of [
+      // Before the first item, a line is prose only when it starts at column 0 with a letter, a backtick, or `(`.
+      const prose = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            research: RESEARCH.replace(
+              "Run `git status` to see the findings of #41.",
+              "Export notes.\n`git status` lists them\n(as of #41).\n\nÉtat des lieux.",
+            ),
+          }),
+      });
+      listed(list(prose));
+      // Every other non-blank line before the first item must be a finding item, whatever its Markdown context.
+      for (const [lines, line] of [
+        ["1234567890. Export batch of #41.", "1234567890. Export batch of #41."],
+        ["-\u00a0Export batch of #41.", "-\u00a0Export batch of #41."],
+        ["The oldest export is from\n2026. It is the first batch.", "2026. It is the first batch."],
         [
-          "- #41-1 The parser keeps the case.",
-          "inventory line 2 is not a finding item: - #41-1 The parser keeps the case.",
+          "The oldest export is from\n2026. `plan export` wrote it first.",
+          "2026. `plan export` wrote it first.",
         ],
-        [
-          "Export notes.\n\n1. Export batch of #41.",
-          "inventory line 4 is not a finding item: 1. Export batch of #41.",
-        ],
+        ["The first note.\n\n- - -\n\nThe second note.", "- - -"],
+        ["- #41-1 The parser keeps the case.", "- #41-1 The parser keeps the case."],
+        ["Export notes.\n\n1. Export batch of #41.", "1. Export batch of #41."],
+        ["Export notes.\n1. Export batch of #41.", "1. Export batch of #41."],
+        [">\t- #41-1 The parser keeps the case.", ">\t- #41-1 The parser keeps the case."],
+        ["Export notes.\n\n    git status\n2. Export batch of #41.", "    git status"],
       ] as const) {
         const text = gate(planCliContext(), {
           text: (number) =>
             planText(number, {
-              research: RESEARCH.replace("Run `git status` to see the findings of #41.", prose),
+              research: RESEARCH.replace("Run `git status` to see the findings of #41.", lines),
             }),
         });
-        refused(list(text), reason);
+        const at = lines.split("\n").indexOf(line) + 2;
+        // The refusal prints a tab as `\x09`.
+        const printed = line.replaceAll("\t", String.raw`\x09`);
+        refused(list(text), `inventory line ${at} is not a finding item: ${printed}`);
       }
       // HTML anywhere in the export refuses before any section is read, also after container prefixes: a block in
       // Research, a comment around the Goal and Research headings, a `<pre>` block around the Acceptance heading and
@@ -1898,13 +1900,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
           "/proc/self/environ holds more than the 65536 bytes that the gate reads",
         );
-      // A named pipe without a writer refuses at once as no regular file.
+      // A named pipe without a writer refuses at once as no regular file. A run that blocks in `open` gets SIGKILL at
+      // its deadline, so the case fails instead of waiting.
       unlinkSync(g.resultsFile);
       expect(spawnSync("mkfifo", [g.resultsFile]).status).toBe(0);
-      refused(
-        dispositions(g, ["--results", g.resultsFile]),
-        `${g.resultsFile} is not a regular file`,
-      );
+      const pipe = dispositions(g, ["--results", g.resultsFile], { deadlineMs: 20_000 });
+      expect(pipe.signal, "the run blocked on the named pipe").toBeNull();
+      refused(pipe, `${g.resultsFile} is not a regular file`);
       writeFileSync(g.exportFile, " ".repeat(262_145));
       refused(
         list(g),
