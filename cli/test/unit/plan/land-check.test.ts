@@ -706,8 +706,9 @@ const historyComment = (id: number, body: string): unknown => ({
   body,
 });
 
+// Its finding quotes a decision field: review block text is no evidence, so the cases that answer it still pass.
 const PLAN_ROUND_3 =
-  "### Plan review round 3\n\nPlan-review: pass\n\n- [LOW] goal_fit - The Goal names no owner.";
+  "### Plan review round 3\n\nPlan-review: pass\n\n- [LOW] goal_fit - The response quotes `Plan pass: item 3, round 3`.";
 const FILING_RESPONSE = "#### Manager response to round 3\n\nPlan pass: item 3, round 3";
 
 // Plan #1 whose Goal is `goal`, gated by default, with a grant and the verified record of that grant in Verification
@@ -1646,7 +1647,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     () => {
       for (const [indent, reason, action] of [
         ["", "plan review round 3 passes with findings and has no manager response", NEITHER],
-        ["   ", "comment 9102 holds markup that can hide an example: line 7", MANUAL],
+        ["   ", "comment 9102 holds markup that can hide an example: line 10", MANUAL],
       ] as const) {
         const land = landing();
         land.history = [
@@ -1675,7 +1676,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
             `${FILING_RESPONSE}\n\n${opener}\nFollow-up issue: https://${HOST}/${NWO}/issues/9`,
           ),
         ];
-        const reason = "comment 9101 holds markup that can hide an example: line 5";
+        const reason =
+          "comment 9101 holds a decision or filing word outside a canonical field: line 6";
         expectStop(land, landCheck(land), 6, reason, MANUAL);
       }
     },
@@ -1847,7 +1849,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         "#### Manager response to round 3\n\nAccepted.\nPlan pass: item 3, round 3",
       ),
     ];
-    return "the response in comment 9101 holds a decision line that is no field: line 4";
+    return "comment 9101 holds a decision or filing word outside a canonical field: line 4";
   });
 
   stopCase("stops at gate 6 on an attached stale round", 6, MANUAL, (land) => {
@@ -1870,5 +1872,81 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       historyComment(9104, "#### Manager response to round 3\n\nAccepted."),
     ];
     return "the response 9104 to round 3 names no phase, and both phases have a round 3";
+  });
+
+  // The words of decision fields, anywhere in evidence text and in any case, start canonical fields only: not after
+  // quote and list markers, not after U+2028, not with a leading zero in the item, and not quoted in an attached
+  // response section.
+  it(
+    "stops at gate 6 on a stray decision",
+    () => {
+      const standalone = (line: string) => [
+        historyComment(9101, `#### Manager response to round 3\n\n${line}`),
+      ];
+      for (const [history, reason] of [
+        [standalone("- > Plan pass: item 3, round 3"), "comment 9101 [...]: line 3"],
+        [standalone("Accepted.\u2028Plan pass: item 3, round 3"), "comment 9101 [...]: line 3"],
+        [standalone("Plan pass: item 03, round 3"), "comment 9101 [...]: line 3"],
+        [
+          [
+            historyComment(9101, PLAN_ROUND_3),
+            historyComment(
+              9102,
+              "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n#### Manager response to round 3\n\nAccepted: `Plan pass: item 3, round 3`.",
+            ),
+          ],
+          "comment 9102 [...]: line 9",
+        ],
+      ] as const) {
+        const land = landing();
+        land.history = [...history];
+        const full = reason.replace(
+          " [...]",
+          " holds a decision or filing word outside a canonical field",
+        );
+        expectStop(land, landCheck(land), 6, full, MANUAL);
+      }
+    },
+    4 * SPAWN_TIMEOUT_MS,
+  );
+
+  // An attached response answers the phase of its review only.
+  stopCase("stops at gate 6 on plan attached to code", 6, MANUAL, (land) => {
+    land.history = [
+      historyComment(
+        9101,
+        "### Code review round 2\n\nCode-review: pass\n\nNone.\n\n#### Manager response to round 1\n\nPlan pass: item 1, round 1",
+      ),
+    ];
+    return "the response attached to code review comment 9101 names the other phase";
+  });
+
+  // A review round heading without a verdict sets the ownership cutoff.
+  stopCase("stops at gate 6 on a bare-heading cutoff", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, "### **Plan review round 3**"),
+      { __typename: "AssignedEvent", createdAt: "2026-01-02T00:00:00Z" },
+    ];
+    return "the owner changed at 2026-01-02T00:00:00Z, not before the first review round comment";
+  });
+
+  // A pending marker in the review part needs its receipt, although the attached section holds an inline URL.
+  stopCase("stops at gate 6 on a pending review", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, PLAN_ROUND_3),
+      historyComment(
+        9102,
+        `### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\nFollow-up issue: pending\n\n#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: https://${HOST}/${NWO}/issues/9`,
+      ),
+    ];
+    return "the pending response 9102 has no receipt";
+  });
+
+  stopCase("stops at gate 6 on a nonfiling receipt", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
+      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
+    ];
+    return "the receipt 9102 follows the nonfiling pass response 9101";
   });
 });

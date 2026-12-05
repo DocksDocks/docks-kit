@@ -32,11 +32,13 @@ import { reviewDirectory } from "./repository";
 import {
   decisionFields,
   exampleMarkup,
+  holdsRoundHeading,
   parseReviewComment,
   ratedPlanFinding,
   receiptCandidates,
   responseSections,
   reviewRound,
+  strayEvidenceWord,
   type ReviewKind,
 } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
@@ -130,8 +132,6 @@ const FILING_QUERY =
 const MERGED_EVENT_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
-// A review round heading of either phase, which marks the first review round comment of the filing check.
-const ROUND_HEADING = /^#{1,6}[ \t]+(plan|code) review round ([1-9][0-9]*)/im;
 // A finding line of a review round: a rated line, after list or quote markers.
 const FINDING_LINE = /^[ \t>]*(?:[-*+]\s+)?\[(?:critical|high|medium|low)\]/im;
 const PENDING_LINE = "Follow-up issue: pending";
@@ -1009,10 +1009,9 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       `comment ${edited.fullDatabaseId} was edited (its lastEditedAt is not null)`,
     );
   // An owner change at or after the first review round comment, of any author, can hide an earlier owner's filing.
-  // A review that `parseReviewComment` recognizes, or a review round heading on any line, marks that comment.
-  const firstRound = comments.find(
-    (comment) => parseReviewComment(comment.body) !== undefined || ROUND_HEADING.test(comment.body),
-  );
+  // A review round heading on any line, in the grammar of `parseReviewComment` and with or without a verdict, marks
+  // that comment.
+  const firstRound = comments.find((comment) => holdsRoundHeading(comment.body));
   if (firstRound !== undefined) {
     const changed = nodes.find(
       (node) =>
@@ -1028,11 +1027,36 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   const trusted = comments.filter((comment) => comment.author?.login === owner);
   const reviews = trusted.map((comment) => parseReviewComment(comment.body));
   const lines = (body: string): Array<string> => body.split(/\r\n|\r|\n/);
-  // The round of each review comment, read with the heading grammar of `parseReviewComment`; a review whose round
-  // cannot be read leaves the rounds of its phase unknown.
+  // The evidence text of a trusted comment, with the 0-based line where it starts: all of a standalone response (its
+  // first line, at any line break, is the response heading) or of a receipt or record (its body starts with
+  // `Follow-up issue:` or a decision field), and, for a review comment, its attached response sections to its end.
+  // Review block text before the response heading is no evidence.
+  const evidenceText = (
+    index: number,
+  ): { readonly text: string; readonly start: number } | undefined => {
+    const { body } = trusted[index];
+    if (
+      RESPONSE_LINE.test(lines(body)[0] ?? "") ||
+      /^(?:plan pass|landing|follow-up issue):/i.test(body)
+    )
+      return { text: body, start: 0 };
+    const [first] = reviews[index] === undefined ? [] : responseSections(body);
+    return first === undefined
+      ? undefined
+      : { text: lines(body).slice(first.start).join("\n"), start: first.start };
+  };
+  // In evidence text, the words of decision and filing fields start canonical fields only; each review comment has a
+  // round that the heading grammar of `parseReviewComment` reads.
   const reviewRounds: Array<string | undefined> = [];
   const roundsOf: Record<ReviewKind, Set<string>> = { plan: new Set(), code: new Set() };
   for (const [index, comment] of trusted.entries()) {
+    const evidence = evidenceText(index);
+    const stray = evidence === undefined ? undefined : strayEvidenceWord(evidence.text);
+    if (evidence !== undefined && stray !== undefined)
+      return yield* stop(
+        `comment ${comment.fullDatabaseId} holds a decision or filing word outside a canonical field: line ${stray + evidence.start}`,
+        MANUAL,
+      );
     const review = reviews[index];
     if (review === undefined) continue;
     const round = reviewRound(comment.body);
@@ -1061,26 +1085,28 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   }
   const windowOf = (index: number): Array<FilingComment> =>
     trusted.slice(index + 1, windowEnd[index]);
-  // A comment that the check uses as evidence holds no fence opener and no HTML line.
-  const markup = (comment: FilingComment): GateStop | undefined => {
-    const line = exampleMarkup(comment.body);
-    return line === undefined
+  // The evidence text of a comment that the check uses holds no fence opener and no HTML line.
+  const markup = (index: number): GateStop | undefined => {
+    const evidence = evidenceText(index);
+    const line = evidence === undefined ? undefined : exampleMarkup(evidence.text);
+    return evidence === undefined || line === undefined
       ? undefined
       : stop(
-          `comment ${comment.fullDatabaseId} holds markup that can hide an example: line ${line}`,
+          `comment ${trusted[index].fullDatabaseId} holds markup that can hide an example: line ${line + evidence.start}`,
           MANUAL,
         );
   };
   // Every response, indexed before any counts: a standalone response (its first line, at any line break, is the
   // response heading) and each attached section of a review comment. One parse of its decision fields gives its phase
-  // and its filing; a decision-like line that is no field, fields of both phases, another round in a `Plan pass:`
-  // field, an attached field of another phase than its review, or a standalone response without a field to a round
-  // that both phases have stops the check.
+  // and its filing; fields of both phases, another round in a `Plan pass:` field, an attached field of another phase
+  // than its review, or a standalone response without a field to a round that both phases have stops the check.
   interface Indexed {
     readonly round: string;
     readonly response: FilingComment;
     readonly phase: ReviewKind | undefined;
     readonly filing: ReviewKind | undefined;
+    /** Whether a decision field makes it a pass response. */
+    readonly decided: boolean;
   }
   const indexed: Array<ReadonlyArray<Indexed>> = [];
   for (const [index, comment] of trusted.entries()) {
@@ -1099,11 +1125,6 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     for (const { round, response } of found) {
       const id = comment.fullDatabaseId;
       const fields = decisionFields(response.body);
-      if (fields.stray !== undefined)
-        return yield* stop(
-          `the response in comment ${id} holds a decision line that is no field: line ${fields.stray}`,
-          MANUAL,
-        );
       if (fields.plan.length > 0 && fields.code.length > 0)
         return yield* stop(
           `the response in comment ${id} holds decision fields of both phases`,
@@ -1140,44 +1161,44 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
         : fields.code.includes("4")
           ? "code"
           : undefined;
-      entries.push({ round, response, phase, filing });
+      entries.push({ round, response, phase, filing, decided: named !== undefined });
     }
     indexed[index] = entries;
   }
-  // The filing evidence of `response`, `phase` round `round`, with the receipt candidates of the window at `index`.
-  const filed = (response: FilingComment, phase: ReviewKind, round: string, index: number) =>
-    attempt(() =>
-      filingEvidence(
-        response,
-        receiptCandidates(windowOf(index)),
-        phase,
-        round,
-        `the filing response ${response.fullDatabaseId}`,
-      ),
-    );
+  // The receipt candidates of the response at `index`: those after it and before its record (a comment that starts
+  // with a decision field) or the next review.
+  const candidatesOf = (index: number) => {
+    const window = windowOf(index);
+    const record = window.findIndex((entry) => /^(?:Plan pass|Landing):/.test(entry.body));
+    return receiptCandidates(record < 0 ? window : window.slice(0, record));
+  };
   for (const [index, comment] of trusted.entries()) {
     const review = reviews[index];
-    const pending = lines(comment.body).some((line) => line.trim() === PENDING_LINE);
-    const responses = indexed[index];
-    for (const { round, response, phase, filing } of responses) {
-      if (filing === undefined && !pending) continue;
-      const found = markup(comment);
-      if (found !== undefined) return yield* found;
-      const url = yield* filed(response, filing ?? phase ?? "plan", round, index);
-      if (url === undefined)
-        return yield* stop(
-          pending
-            ? `the pending response ${comment.fullDatabaseId} has no receipt`
-            : `the filing response ${comment.fullDatabaseId} has no receipt and no Follow-up issue line`,
-        );
-    }
-    // A pending marker outside a response still needs its strict receipt.
+    const id = comment.fullDatabaseId;
+    // A pending marker anywhere in a comment needs its strict receipt, whatever inline URL the comment holds.
     if (
-      pending &&
-      responses.length === 0 &&
-      !windowOf(index).some((receipt) => isBoundReceipt(receipt, comment.fullDatabaseId))
+      lines(comment.body).some((line) => line.trim() === PENDING_LINE) &&
+      !candidatesOf(index).some((receipt) => isBoundReceipt(receipt.comment, id))
     )
-      return yield* stop(`the pending response ${comment.fullDatabaseId} has no receipt`);
+      return yield* stop(`the pending response ${id} has no receipt`);
+    for (const { round, response, filing, decided } of indexed[index]) {
+      const candidates = candidatesOf(index);
+      // After a pass response that files nothing, no receipt candidate comes before its record.
+      if (filing === undefined) {
+        if (decided && candidates.length > 0)
+          return yield* stop(
+            `the receipt ${candidates[0].comment.fullDatabaseId} follows the nonfiling pass response ${id}`,
+          );
+        continue;
+      }
+      const found = markup(index);
+      if (found !== undefined) return yield* found;
+      const url = yield* attempt(() =>
+        filingEvidence(response, candidates, filing, round, `the filing response ${id}`),
+      );
+      if (url === undefined)
+        return yield* stop(`the filing response ${id} has no receipt and no Follow-up issue line`);
+    }
     const reviewed = reviewRounds[index];
     if (review?.verdict !== "pass" || reviewed === undefined || Number(reviewed) < 3) continue;
     const findings =
@@ -1189,11 +1210,15 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     const next = nextOfKind[index][review.kind];
     const answers = (entry: Indexed): boolean =>
       entry.round === reviewed && entry.phase === review.kind;
-    let evidence: FilingComment | undefined;
-    for (let entry = index + 1; entry < (next ?? trusted.length) && !evidence; entry += 1)
-      if (reviews[entry] === undefined && indexed[entry].some(answers)) evidence = trusted[entry];
+    let evidence: number | undefined;
+    for (
+      let entry = index + 1;
+      entry < (next ?? trusted.length) && evidence === undefined;
+      entry += 1
+    )
+      if (reviews[entry] === undefined && indexed[entry].some(answers)) evidence = entry;
     if (evidence === undefined && next !== undefined && indexed[next].some(answers))
-      evidence = trusted[next];
+      evidence = next;
     if (evidence === undefined)
       return yield* stop(
         `${review.kind} review round ${reviewed} passes with findings and has no manager response`,

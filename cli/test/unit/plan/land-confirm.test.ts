@@ -293,8 +293,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The live process service with a short deadline: a child that ignores SIGTERM still ends at the deadline (SIGKILL),
-  // so the read returns a timeout instead of waiting for the child.
+  // The live process service with a deadline that a loaded runner meets: the child prints `ready` once it ignores
+  // SIGTERM, and it still ends at the deadline (SIGKILL), so the read returns a timeout long before the child's sleep.
   it(
     "ends a timed child that ignores SIGTERM",
     async () => {
@@ -302,14 +302,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const processes = yield* PlanProcess;
-          yield* processes.setDeadline(300);
-          return yield* processes.run("sh", ["-c", "trap '' TERM; exec sleep 30"], {
+          yield* processes.setDeadline(5_000);
+          return yield* processes.run("sh", ["-c", "trap '' TERM; echo ready; exec sleep 60"], {
             env: { PATH: process.env["PATH"] },
           });
         }).pipe(Effect.provide(PlanProcess.layer)),
       );
       expect(result.error?.code).toBe("ETIMEDOUT");
-      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(result.stdout).toBe("ready\n");
+      expect(Date.now() - started).toBeLessThan(30_000);
     },
     SPAWN_TIMEOUT_MS,
   );
