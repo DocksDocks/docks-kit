@@ -17,7 +17,6 @@ import {
   checkReceipt,
   goalClosures,
   readBoundedFile,
-  receiptBinding,
   replayDispositions,
   reviewedExport,
   strictPlan,
@@ -29,7 +28,7 @@ import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
-import { holdsRoundHeading, receiptCandidates } from "./reviews";
+import { holdsRoundHeading, receiptCandidates, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { attempt, field, type IssueComment, type PlanFailure } from "./types";
 
@@ -913,8 +912,9 @@ const isTimelineNode = (node: unknown): boolean =>
   typeof node === "object" && node !== null && typeof field(node, "__typename") === "string";
 
 /**
- * The filing check of Follow-up issues on its one paginated read: the stops of the contract, in its words, from the
- * plan URL, the assigned actors, and the timeline. Trusted comments are those of the sole assigned actor.
+ * The partial filing check of gate 6 on its one paginated read: the stops of Follow-up issues that need no response
+ * prose, in the contract's words, from the plan URL, the assigned actors, and the timeline. Trusted comments are those
+ * of the sole assigned actor. The manager runs the full filing check before `land-check`.
  */
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
@@ -1002,16 +1002,30 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       );
   }
   // Each trusted comment with a `Follow-up issue: pending` line, found at CRLF, LF, or a bare CR and compared after
-  // trimming, has a receipt bound to it among the later trusted comments, and each such receipt passes the receipt
-  // check of the replay. The response prose of older rounds is the manager's filing check
+  // trimming, has a receipt bound to it among the later trusted comments; each such receipt passes the receipt check of
+  // the replay, and all of them name one issue. The response prose of older rounds is the manager's filing check
   // (#353/historical-response-scan).
   const trusted = comments.filter((comment) => comment.author?.login === owner);
+  // The receipt candidates by the ID that a `For: <id>` line of theirs names, with their timeline positions, indexed once.
+  const bound = new Map<
+    string,
+    Array<{ readonly position: number; readonly receipt: ReceiptCandidate }>
+  >();
+  for (const [position, comment] of trusted.entries())
+    for (const receipt of receiptCandidates([comment]))
+      for (const line of receipt.lines) {
+        const id = /^For: (.+)$/.exec(line)?.[1];
+        if (id === undefined) continue;
+        const entries = bound.get(id) ?? [];
+        entries.push({ position, receipt });
+        bound.set(id, entries);
+      }
   for (const [index, comment] of trusted.entries()) {
     const id = comment.fullDatabaseId;
     if (!comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE)) continue;
-    const receipts = receiptCandidates(trusted.slice(index + 1)).filter((receipt) =>
-      receipt.lines.includes(receiptBinding(id)),
-    );
+    const receipts = (bound.get(id) ?? [])
+      .filter((entry) => entry.position > index)
+      .map((entry) => entry.receipt);
     if (receipts.length === 0) return yield* stop(`the pending response ${id} has no receipt`);
     yield* attempt(() => {
       for (const receipt of receipts)
@@ -1021,6 +1035,11 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
           `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
         );
     });
+    const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
+    if (urls.size > 1)
+      return yield* stop(
+        `the pending response ${id} has receipts for ${urls.size} follow-up issues`,
+      );
   }
 });
 
@@ -1029,8 +1048,8 @@ const identity = (node: unknown): string =>
   `${String(at(node, "repository", "nameWithOwner")).toLowerCase()}#${String(at(node, "number"))}`;
 
 /**
- * Gate 6, `dispositions`: the reviewed export and its receipt decide gatedness; a gated plan runs the filing check and
- * the replay of its gate row; both shapes end with the linked-issue read.
+ * Gate 6, `dispositions`: the reviewed export and its receipt decide gatedness; a gated plan runs the partial filing
+ * check and the replay of its gate row; both shapes end with the linked-issue read.
  */
 const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   options: LandCheckArguments,

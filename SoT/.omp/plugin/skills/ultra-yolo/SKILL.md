@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-05"
-  content_hash: "27e54b9fae9c1c2bd4b8404a933b0541fa5903bd3a3f30897c9070d789680c44"
+  content_hash: "06b6b32e8236435f764ae65e7eeb39b2ac9db24ae6a2737c0895f5ca63727498"
 ---
 
 # Ultra-yolo
@@ -199,10 +199,12 @@ phase only on a pass that lands under Code pass.
 
 Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
 
-1. Print the run summary. Write the Checklist items that you rebuild from the
-   template and the plan, one per line, to `checklist-<n>.md` in the review
-   scratch directory. `<reviewed-base>` is the base that this session recorded
-   for the code-review round that passed, the merge base of its full diff.
+1. Before `land-check`, run the full filing check of Follow-up issues, its
+   historical condition included. Print the run summary. Write the Checklist
+   items that you rebuild from the template and the plan, one per line, to
+   `checklist-<n>.md` in the review scratch directory. `<reviewed-base>` is the
+   base that this session recorded for the code-review round that passed, the
+   merge base of its full diff.
    `<workflow>` is the full workflow path that the repository instructions
    name for the required check. `<run>` is the run ID in the `link` of the one
    required check from `gh pr checks <pr-url> --required --json name,link`,
@@ -216,11 +218,9 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `--parent-grant` with the parent's binding, and for a gated plan
    `--round` and `--results` with the values of its gate row and a results
    file of the row statuses that Verification Results recorded. At its gate
-   6, only a gated plan runs the filing check and the replay; both shapes
-   run the linked-issue read. Before `land-check`, run the contract's filing
-   check of Follow-up issues, its historical condition included, which gate 6
-   does not read. Its gate 8, the Verified-grant check, stays the last read
-   before the merge.
+   6, only a gated plan runs the partial filing check and the replay; both
+   shapes run the linked-issue read. Its gate 8, the Verified-grant check,
+   stays the last read before the merge.
 2. When it exits 0 after `land-check: all gates hold`, send the REST merge
    of the contract's Merge without the question with `sha=<reviewed-head>`
    and `--include`. Read the status line, and act as its status table says.

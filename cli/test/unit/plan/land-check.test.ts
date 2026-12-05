@@ -1758,4 +1758,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     land.assignees = [{ login: ACTOR }, { login: "other-agent" }];
     return `plan #${PLAN} has no single assigned actor`;
   });
+
+  // Two well-formed receipts bound to one pending marker name different issues.
+  stopCase("stops at gate 6 on two receipts", 6, NEITHER, (land) => {
+    land.history = [
+      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`),
+      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
+      historyComment(9103, `Follow-up issue: https://${HOST}/${NWO}/issues/10\nFor: 9101`),
+    ];
+    return "the pending response 9101 has receipts for 2 follow-up issues";
+  });
 });
