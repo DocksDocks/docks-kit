@@ -898,7 +898,10 @@ and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
 The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
 checks need docks-kit 0.33.16 or later: a plan-manager, yolo, or ultra-yolo run
 checks `docks-kit --version` before its first write and stops when it is older.
-The dispositions command needs docks-kit 0.33.17 or later.
+The dispositions command needs docks-kit 0.33.17 or later. A run on a gated
+plan (Disposition gate) checks that minimum with `docks-kit --version` before
+its first write and stops when it is older; an ungated run keeps the 0.33.16
+minimum.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -1267,14 +1270,19 @@ A closing reference is `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
 `resolve`, `resolves`, or `resolved`, in any case, with an optional `:`, then
 `#<x>` or `OWNER/REPO#<x>`, the form that `archive` reads. A plan is gated when
 its Goal, outside fences, holds a closing reference to an issue other than
-the plan. A fence in the Goal of a gated plan opens at column 0 outside every
-list and quote and closes at column 0; the helper refuses any other fence
-line in the Goal (after `>` or a list marker, indented, or unclosed) and any
-fence line in the two Research lists. A gated plan proves each requirement of those issues before the
+the plan. In the Goal of a gated plan, each line that holds a run of three or
+more backticks or tildes opens a fence at column 0 or closes the open fence at
+column 0 with only spaces and tabs after the run; the helper refuses any other
+such line (after `>` or a list marker, indented, inside a line, or in an
+unclosed fence) and any fence line in the two Research lists. It also refuses
+U+2028, U+2029, U+0085, and a carriage return that no line feed follows in the
+Goal, in the two Research lists, and in the deciding round comment, the pass
+response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
 one unindented `- ` item per requirement that starts with its ID in
 backticks, `#<x>-<k>` or `OWNER/REPO#<x>-<k>`, and no other list item; each
-closed issue has an ID. Then a `### Dispositions` list holds exactly one line
+closed issue has an ID. Then a `### Dispositions` list, with no line other
+than blank lines and its items, holds exactly one line
 per inventory ID: `` - `<id>` fixed: <row>, <row> `` names Acceptance rows,
 each the only row with its ID and named in the Done when of a Steps row with
 Effect `local`; `` - `<id>` rejected: <evidence> `` names the record that
@@ -1309,9 +1317,11 @@ that completed the pass, 1 or 3; the helper accepts no other item. A pass
 that files a follow-up issue (Plan pass item 3, Code pass item 4) keeps this
 order: the pass response that starts with the pending header of Follow-up
 issues item 1, whose pass line counts, then `plan follow-up`, then the receipt
-`For: <c>` of that response, then the record comment. For those two items the
-helper refuses unless that receipt, or a `Follow-up issue: <url>` line in the
-response itself, comes before the record. For a gated plan, a plan pass ends
+`For: <c>` of that response, then the record comment. These two items count
+only from round 3. For them the helper refuses unless that receipt, or, in a
+response without a `Follow-up issue: pending` line, one `Follow-up issue: <url>`
+evidence line, comes before the record, and the record names that same URL.
+For a gated plan, a plan pass ends
 the review loop (item 3) only once all three records exist.
 
 The helper reads the identity of the reviewed export from the one
@@ -1342,7 +1352,8 @@ its passing review that holds a `Plan pass:` or `Landing:` evidence line,
 must hold the record's line and no other such line; pending responses without
 one are skipped. A deciding round comment, plan or code, or a completion
 response refuses when a line outside a fence starts with `<` after at most
-three spaces (an HTML block or an autolink) or is an indented fence, because
+three spaces (an HTML block or an autolink) or opens a fence after one to
+three spaces, because
 such text can hide an example. The deciding code round comment must hold the
 `Reviewed head:` record of Code-review rounds, read by its one rule, with the
 head `--head`. It checks each value against the
@@ -1357,7 +1368,8 @@ skip it. Right after the code pass lands, on the reviewed head and before
 the landing push, run the gate row with `--list` in place of
 `--results "$D/dispositions-<n>-results.txt"`.
 The helper runs no row: it checks the records, the head, and a clean
-checkout, then prints the closure set, each mapped row with its command, and
+checkout (with the index flags of the checkout and of each populated
+submodule), then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
@@ -1365,7 +1377,12 @@ per row, and run the gate row. It refuses a file whose header names other
 values. Record its result in Verification Results before you build the
 Checklist. Exit 0 means every ID is fixed or rejected as planned. An open ID
 blocks the landing, whatever the
-code pass says. A reopened rejection needs a fix and a new code round.
+code pass says. A reopened rejection needs a fix and a new code round. Both
+merge paths, also when no push is needed, as on a resume of an open pull
+request, need a successful `--results` run of the gate row for the current
+head, export blob, and code round, recorded in Verification Results, before
+the merge question or the merge; without one, run the gate as this section
+says first.
 
 The landing description of every plan ends with one closing footer:
 `Closes #<n>` on its own line. For a gated plan, the footer goes on after

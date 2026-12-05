@@ -179,10 +179,10 @@ const passedThread = ({ S, R }: Values): Array<Entry> => [
 
 const FOLLOW_UP = "Follow-up issue: https://github.com/DocksDocks/fixture/issues/50";
 
-// A plan pass of item 3 in round 3 and a code pass of item 4, each of which files a follow-up issue: the pass
-// response starts with the pending header (contract, Follow-up issues item 1), the receipt that names the ID of that
-// response follows, and the record comes last. `bind` gives the ID that a receipt names; entry 1 is the plan response
-// and entry 5 is the code response.
+// A plan pass of item 3 and a code pass of item 4, each in round 3, the first round in which a pass files a follow-up
+// issue: the pass response starts with the pending header (contract, Follow-up issues item 1), the receipt that names
+// the ID of that response follows, and the record, which names the same URL, comes last. `bind` gives the ID that a
+// receipt names; entry 1 is the plan response and entry 5 is the code response. The gate runs with `--round 3`.
 const filingThread = (
   { S, R }: Values,
   bind = (posted: ReadonlyArray<string>, response: number): string => posted[response],
@@ -203,11 +203,20 @@ const filingThread = (
   "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nThe open finding stays LOW.",
   (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 1)}`,
   `Plan pass: item 3, round 3\n${FOLLOW_UP}`,
-  codeReview(R),
-  `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+  codeReview(R, 3),
+  `#### Manager response to round 3\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
   (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 5)}`,
   `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
 ];
+
+const ROUND_3 = { round: "3" };
+
+// The default plan pass, then a code review of round 3 with `response` and `record`.
+const codeRound3 = (
+  { S, R }: Values,
+  response: string,
+  record = `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+): Array<Entry> => [...passedThread({ S, R }).slice(0, 3), codeReview(R, 3), response, record];
 
 interface GateOptions {
   /** A plan created before, such as a child plan; the default creates the plan. */
@@ -489,15 +498,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       listed(list(g));
       // A pass that files a follow-up issue completes with its pending response, its bound receipt, then its record.
-      listed(list(gate(planCliContext(), { thread: filingThread })));
+      listed(list(gate(planCliContext(), { thread: filingThread }), ROUND_3));
       // A response that holds the URL itself, as earlier docks-kit versions wrote it, needs no receipt.
       const inline = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
-          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
-        ]),
+        thread: (values) =>
+          codeRound3(
+            values,
+            `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${FOLLOW_UP}`,
+          ),
       });
-      listed(list(inline));
+      listed(list(inline, ROUND_3));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -678,13 +688,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
       expect(nested.git("status", "--porcelain=v1"), "the configuration hides the change").toBe("");
       refused(list(withSubmodule), "the checkout has changes: sub");
-      // A flag in the index of a submodule refuses too.
-      writeFileSync(join(nested.scratch, "sub", "f.txt"), "one\n");
-      nested.git("-C", join(nested.scratch, "sub"), "update-index", "--assume-unchanged", "f.txt");
-      writeFileSync(join(nested.scratch, "sub", "f.txt"), "two\n");
+      // A flag in the index of a populated submodule refuses, also when the submodule is inactive.
+      const sub = join(nested.scratch, "sub");
+      writeFileSync(join(sub, "f.txt"), "one\n");
+      nested.git("config", "submodule.sub.active", "false");
+      nested.git("-C", sub, "update-index", "--assume-unchanged", "f.txt");
+      writeFileSync(join(sub, "f.txt"), "two\n");
       refused(
         list(withSubmodule),
         "the index marks sub/f.txt assume-unchanged or skip-worktree; clear the flag first",
+      );
+      // A flag on the gitlink of the submodule refuses too.
+      nested.git("-C", sub, "update-index", "--no-assume-unchanged", "f.txt");
+      writeFileSync(join(sub, "f.txt"), "one\n");
+      nested.git("update-index", "--assume-unchanged", "sub");
+      refused(
+        list(withSubmodule),
+        "the index marks sub assume-unchanged or skip-worktree; clear the flag first",
       );
       // A path that the index marks assume-unchanged refuses, because git status does not check it.
       const flagged = planCliContext();
@@ -758,6 +778,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\nNone."),
       });
       refused(list(bare), "code review round 1 holds no Reviewed head record");
+      // A fence whose info string holds U+2028 cannot hide a footer example: the comment refuses, also with no real
+      // footer.
+      const separator = gate(planCliContext(), {
+        thread: (values) =>
+          replaced(
+            3,
+            `### Code review round 1\n\nCode-review: pass\n\nNone.\n\n   \`\`\`text\u2028x\nReviewed head: ${values.R} base tip ${values.R}`,
+          )(values),
+      });
+      refused(
+        list(separator),
+        "code review round 1 holds a line break other than LF or CRLF: line 7",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -769,6 +802,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeResponse(R, 6), codeRecord(R, S, REOPENED, 6)]),
       });
       refused(list(g), "the Landing line reads item 6, which does not land");
+      // A pass that files a follow-up issue counts only from round 3, in both phases.
+      const early = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
+          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+        ]),
+      });
+      refused(list(early), "Code pass item 4 counts only from round 3, not round 1");
+      const earlyPlan = gate(planCliContext(), {
+        thread: (values) => [
+          planReview(values.S),
+          `#### Manager response to round 1\n\nPlan pass: item 3, round 1\n\n${FOLLOW_UP}`,
+          `Plan pass: item 3, round 1\n${FOLLOW_UP}`,
+          ...passedThread(values).slice(3),
+        ],
+      });
+      refused(list(earlyPlan), "Plan pass item 3 counts only from round 3, not round 1");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -827,19 +877,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         text: (number) => planText(number, { goal: `Fix the parser.\n\nCloses #${number}` }),
       });
       refused(list(g), "plan #1 closes no other issue in its Goal, so it has no disposition gate");
-      // A Goal fence that is not a closed top-level fence at column 0 refuses: quoted, in a list item, indented, or
-      // unclosed.
+      // A Goal line with a run of three or more backticks or tildes must open or close a top-level fence at column 0:
+      // a quoted, listed, indented, or unclosed fence, a run inside a line, and a closing run with text after it
+      // refuse; a line break other than LF or CRLF refuses first.
       const context = planCliContext();
-      for (const example of [
-        "> ```text\n> Closes #42\n> ```",
-        "- ```text\n  Closes #42\n  ```",
-        "   ```text\n   Closes #42\n   ```",
-        "```text\nCloses #42",
+      const unsupported = (line: number): string =>
+        `the reviewed export holds an unsupported fence in Goal: line ${line}`;
+      const separator =
+        "the Goal of the reviewed export holds a line break other than LF or CRLF: line 3";
+      for (const [example, reason] of [
+        ["> ```text\n> Closes #42\n> ```", unsupported(3)],
+        ["- ```text\n  Closes #42\n  ```", unsupported(3)],
+        ["   ```text\n   Closes #42\n   ```", unsupported(3)],
+        // An unclosed fence hides the later headings, so the Goal runs on to the inline span of the inventory.
+        ["```text\nCloses #42", unsupported(14)],
+        ["Use ```a``` here.", unsupported(3)],
+        ["```text\nCloses #42\n``` x", unsupported(5)],
+        ["> ```text\u2028x\n> Closes #42", separator],
+        ["Done.\rCloses #42", separator],
+        ["Done.\u0085Closes #42", separator],
       ]) {
         const fenced = gate(context, {
           text: (number) => planText(number, { goal: `${GOAL}\n\n${example}` }),
         });
-        refused(list(fenced), "the reviewed export holds an unsupported fence in Goal: line 3");
+        refused(list(fenced), reason);
       }
     },
     SPAWN_TIMEOUT_MS,
@@ -860,7 +921,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
               "",
               "```text",
               "Closes #42",
-              "```",
+              "```\t",
             ].join("\n"),
             research: [
               "### Finding inventory",
@@ -994,7 +1055,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       });
       refused(list(g), "Dispositions line 4 is not a disposition: - `#41-3` dropped: D2");
       // Each list item counts, whatever its marker or indent, so that no rejected part drops out of the gate.
-      for (const line of ["* `#41/extra` rejected: D3", "  - `#41/extra` rejected: D3"]) {
+      for (const line of [
+        "* `#41/extra` rejected: D3",
+        "  - `#41/extra` rejected: D3",
+        "`#41/extra` rejected: D3",
+      ]) {
         const marker = gate(planCliContext(), {
           text: (number) =>
             planText(number, {
@@ -1043,6 +1108,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(quoted), "the reviewed export holds a fence in ### Finding inventory: line 8");
+      // A line break other than LF or CRLF in a Research list refuses.
+      const separator = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            research: RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"),
+          }),
+      });
+      refused(
+        list(separator),
+        "### Finding inventory of the reviewed export holds a line break other than LF or CRLF: line 6",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1262,15 +1338,67 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: (values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6),
       });
       refused(
-        list(unfiled),
+        list(unfiled, ROUND_3),
         `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${unfiled.posted[1]} comes before its record`,
       );
       const unbound = gate(planCliContext(), {
         thread: (values) => filingThread(values, (posted) => posted[1]),
       });
       refused(
-        list(unbound),
-        `the pass response to code round 1 files a follow-up issue, and no receipt For: ${unbound.posted[5]} comes before its record`,
+        list(unbound, ROUND_3),
+        `the pass response to code round 3 files a follow-up issue, and no receipt For: ${unbound.posted[5]} comes before its record`,
+      );
+      // A URL only in a fenced example, or in a response that is pending, is no filing evidence.
+      for (const tail of [
+        `\`\`\`text\n${FOLLOW_UP}\n\`\`\``,
+        `Follow-up issue: pending\n\n${FOLLOW_UP}`,
+      ]) {
+        const example = gate(planCliContext(), {
+          thread: (values) =>
+            codeRound3(
+              values,
+              `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${tail}`,
+            ),
+        });
+        refused(
+          list(example, ROUND_3),
+          `the pass response to code round 3 files a follow-up issue, and no receipt For: ${example.posted[4]} comes before its record`,
+        );
+      }
+      // The record of a filing pass names the URL of its receipt.
+      const other = FOLLOW_UP.replace("/50", "/51");
+      const noUrl = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 3 ? "Plan pass: item 3, round 3" : entry,
+          ),
+      });
+      refused(
+        list(noUrl, ROUND_3),
+        `the record of plan round 3 names no Follow-up issue line, not ${FOLLOW_UP}`,
+      );
+      const otherUrl = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 7 ? `${codeRecord(values.R, values.S, REOPENED, 4)}\n${other}` : entry,
+          ),
+      });
+      refused(
+        list(otherUrl, ROUND_3),
+        `the record of code round 3 names ${other}, not ${FOLLOW_UP}`,
+      );
+      // A receipt with a line break other than LF or CRLF refuses.
+      const broken = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 2
+              ? (posted: ReadonlyArray<string>) => `${FOLLOW_UP}\nFor: ${posted[1]}\r`
+              : entry,
+          ),
+      });
+      refused(
+        list(broken, ROUND_3),
+        `the receipt For: ${broken.posted[1]} holds a line break other than LF or CRLF: line 2`,
       );
     },
     SPAWN_TIMEOUT_MS,
@@ -1379,6 +1507,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           )(values),
       });
       listed(list(inline));
+      // A round comment, a pass response, or a record with a line break other than LF or CRLF refuses.
+      const review = gate(planCliContext(), {
+        thread: (values) =>
+          replaced(PLAN_REVIEW, planReview(values.S).replace("None.", "None.\u2029"))(values),
+      });
+      refused(list(review), "plan review round 1 holds a line break other than LF or CRLF: line 5");
+      const response = gate(planCliContext(), {
+        thread: replaced(PLAN_RESPONSE, `${planResponse()}\rDone.`),
+      });
+      refused(
+        list(response),
+        "the pass response to plan round 1 holds a line break other than LF or CRLF: line 3",
+      );
+      const record = gate(planCliContext(), { thread: replaced(2, `${planPassLine()}\r`) });
+      refused(
+        list(record),
+        "the record of plan round 1 holds a line break other than LF or CRLF: line 1",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

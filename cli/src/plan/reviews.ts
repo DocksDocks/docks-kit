@@ -495,29 +495,51 @@ export function reviewedHead(body: string): string | undefined {
     : undefined;
 }
 
+// A line break that the JavaScript line match and GitHub can read in different ways (contract, Disposition gate):
+// U+2028, U+2029, U+0085, or a CR that no LF follows. The gate refuses text that holds one.
+const LINE_BREAK_CHARACTER = /\r(?!\n)|[\u0085\u2028\u2029]/;
+
+/** The 1-based line, counted at LF, of the first line break character of `text` other than LF and CRLF. */
+export function lineBreakCharacter(text: string): number | undefined {
+  const index = text.search(LINE_BREAK_CHARACTER);
+  return index < 0 ? undefined : text.slice(0, index).split("\n").length;
+}
+
 /**
- * Whether the filing of a pass response is resolved before its record (contract, Follow-up issues): a trusted receipt
- * comment of the window, after the response and before `record`, whose only lines are `Follow-up issue: <url>` and
- * `For: <id>` with the `fullDatabaseId` of the response, or, as earlier versions wrote it, a `Follow-up issue: <url>`
- * line in the response itself.
+ * The receipts of a filing (contract, Follow-up issues): the trusted comments of the window after `response` and
+ * before `record` whose only lines are `Follow-up issue: <url>` and `For: <id>` with the `fullDatabaseId` of the
+ * response, each with its `Follow-up issue:` line.
  */
-export function filingResolved(
+export function filingReceipts(
   deciding: DecidingRecord,
   response: IssueComment,
   record: IssueComment,
-): boolean {
-  if (textLines(response.body).some((line) => FOLLOW_UP_FIELD.test(line))) return true;
+): Array<{ readonly comment: IssueComment; readonly line: string }> {
   const from = deciding.window.indexOf(response);
   const to = deciding.window.indexOf(record);
-  return deciding.window.slice(from + 1, to < 0 ? undefined : to).some((comment) => {
+  return deciding.window.slice(from + 1, to < 0 ? undefined : to).flatMap((comment) => {
     const lines = textLines(comment.body);
     while (lines.length > 0 && isBlank(lines[lines.length - 1])) lines.pop();
-    return (
-      lines.length === 2 &&
-      /^Follow-up issue: https:\/\/\S+$/.test(lines[0]) &&
+    return lines.length === 2 &&
+      FOLLOW_UP_FIELD.test(lines[0]) &&
       lines[1] === `For: ${response.fullDatabaseId}`
-    );
+      ? [{ comment, line: lines[0] }]
+      : [];
   });
+}
+
+/**
+ * The `Follow-up issue: <url>` line of a response as earlier docks-kit versions wrote it: the one evidence line of the
+ * field, in a response that holds no `Follow-up issue: pending` line, so that neither an example nor a pending
+ * response counts. Undefined otherwise.
+ */
+export function inlineFollowUp(response: IssueComment): string | undefined {
+  if (textLines(response.body).some((line) => line.trim() === "Follow-up issue: pending"))
+    return undefined;
+  const lines = evidenceLines(response.body)
+    .map((entry) => entry.line)
+    .filter((line) => FOLLOW_UP_FIELD.test(line));
+  return lines.length === 1 ? lines[0] : undefined;
 }
 
 // The archive record that `archive` posts with each successful archive, so that a later recovery knows which archive

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "e2f855c83bcba025e3980ac2e5f7f466c108b8e56e1de2914a649a0e6043994d"
+  content_hash: "d7383c5bff155dd1b40494446ebdee4ac19eed87d60dcde30854093e870b9a23"
 ---
 
 # Plan Manager
@@ -48,9 +48,10 @@ of that section holds.
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
 0.33.16 or later, which reads the plan-review verdict and the records that the
-contract's Follow-up issues check: before the first write of a run, run
-`docks-kit --version`, and when it is older, stop and tell the user to run
-`docks-kit update`. Never copy a helper into the
+contract's Follow-up issues check, and a gated plan (the contract's Disposition
+gate) needs 0.33.17 or later: before the first write of a run, run
+`docks-kit --version`, and when it is older than the minimum of the plan, stop
+and tell the user to run `docks-kit update`. Never copy a helper into the
 project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 

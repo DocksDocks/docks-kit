@@ -32,9 +32,11 @@ import {
   decidingRecord,
   decisionLines,
   evidenceLines,
-  filingResolved,
+  filingReceipts,
   FOLLOW_UP_FIELD,
+  inlineFollowUp,
   LANDING_FIELD,
+  lineBreakCharacter,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
   receiptIndex,
@@ -114,48 +116,57 @@ const CONTAINER_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t]))[ \t]*)*[ \t
 // tree that the checkout check compares with.
 const GIT_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
 
-/** A fence marker of a line: a run of three or more backticks or tildes after its container prefix. */
-interface FenceMarker {
-  readonly char: string;
-  readonly length: number;
-  readonly rest: string;
-  /** Whether the run starts the line at column 0, outside every container. */
-  readonly topLevel: boolean;
-}
-
-// The fence marker of `line`, or undefined. A backtick run whose line holds another backtick later is an inline code
-// span (GFM), not a fence marker.
-function fenceMarker(line: string): FenceMarker | undefined {
+// A fence line of a Research list: after any indent, blockquote markers, and list markers, a run of three or more
+// backticks or tildes. A backtick run whose line holds another backtick later is an inline code span (GFM).
+function holdsFence(line: string): boolean {
   const prefix = CONTAINER_PREFIX.exec(line)?.[0] ?? "";
   const run = /^(`{3,}|~{3,})(.*)$/.exec(line.slice(prefix.length));
-  if (run === null || (run[1][0] === "`" && run[2].includes("`"))) return undefined;
-  return { char: run[1][0], length: run[1].length, rest: run[2], topLevel: prefix === "" };
+  return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
 }
 
+// A Goal line that holds a run of three or more backticks or tildes anywhere.
+const FENCE_RUN = /`{3,}|~{3,}/;
+// The one matcher of a Goal fence line: a run at column 0 and the rest of the line.
+const TOP_FENCE = /^(`{3,}|~{3,})(.*)$/;
+
 /**
- * Refuses `text` (the Goal) unless each fence in it is a top-level fence: it opens at column 0, outside every
- * container, and closes at column 0 with a run of its character at least as long and nothing after it. A fence after
- * `>` or a list marker, an indented fence, an unclosed fence, and a marker of the open fence's character that does not
- * close it at column 0 refuse, so the closure set needs no model of Markdown containers.
+ * The Goal with each fence blanked, by one matcher for the check and the mask (contract, Disposition gate): each line
+ * that holds a run of three or more backticks or tildes must open a fence at column 0 (a backtick opener holds no
+ * other backtick) or, inside it, close it at column 0 with a run of its character at least as long and only spaces
+ * and tabs after it. Any other such line, and an unclosed fence, refuses, so no Markdown container can hide or show
+ * a closure.
  */
-function checkFences(text: string, label: string): void {
-  let open: (FenceMarker & { readonly line: number }) | undefined;
-  text.split("\n").forEach((line, index) => {
-    const marker = fenceMarker(line);
-    if (marker === undefined) return;
-    const unsupported = `the reviewed export holds an unsupported fence in ${label}: line ${index + 1}`;
-    if (open !== undefined) {
-      if (marker.char !== open.char) return;
-      if (marker.topLevel && marker.length >= open.length && marker.rest.trim() === "")
-        open = undefined;
-      else refused(unsupported);
-      return;
+function goalText(goal: string): string {
+  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  const masked = goal.split("\n").map((line, index) => {
+    if (!FENCE_RUN.test(line)) return open === undefined ? line : "";
+    const fence = TOP_FENCE.exec(line);
+    if (fence !== null && open === undefined && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      open = { char: fence[1][0], length: fence[1].length, line: index + 1 };
+      return "";
     }
-    if (!marker.topLevel) refused(unsupported);
-    open = { ...marker, line: index + 1 };
+    if (
+      fence !== null &&
+      open !== undefined &&
+      fence[1][0] === open.char &&
+      fence[1].length >= open.length &&
+      /^[ \t]*$/.test(fence[2])
+    ) {
+      open = undefined;
+      return "";
+    }
+    return refused(`the reviewed export holds an unsupported fence in Goal: line ${index + 1}`);
   });
   if (open !== undefined)
-    refused(`the reviewed export holds an unsupported fence in ${label}: line ${open.line}`);
+    refused(`the reviewed export holds an unsupported fence in Goal: line ${open.line}`);
+  return masked.join("\n");
+}
+
+/** Refuses `text` when it holds a line break other than LF or CRLF (contract, Disposition gate). */
+function checkBreaks(text: string, label: string): void {
+  const line = lineBreakCharacter(text);
+  if (line !== undefined)
+    refused(`${label} holds a line break other than LF or CRLF: line ${line}`);
 }
 
 // A control character of a file name or of a results line, printed as `\xNN` so that it cannot drive the terminal.
@@ -269,8 +280,8 @@ function gateClosures(
 ): { readonly closures: Array<string>; readonly launcher: string } {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
   const goal = exported.sections.get("Goal") ?? "";
-  checkFences(goal, "Goal");
-  const closures = [...closingReferences(blankFencedRegions(goal, true), nameWithOwner)].filter(
+  checkBreaks(goal, "the Goal of the reviewed export");
+  const closures = [...closingReferences(goalText(goal), nameWithOwner)].filter(
     (identity) => identity !== self,
   );
   if (closures.length === 0)
@@ -309,8 +320,9 @@ function oneField(lines: ReadonlyArray<string>, pattern: RegExp, name: string): 
   return matches[0];
 }
 
-/** A review round comment may hold no markup that can hide an example. */
+/** A review round comment holds only LF or CRLF line breaks and no markup that can hide an example. */
 function checkMarkup(body: string, label: string, round: number): void {
+  checkBreaks(body, `${label} round ${round}`);
   const markup = unsafeMarkup(body);
   if (markup !== undefined)
     refused(`${label} round ${round} holds markup that can hide an example: line ${markup}`);
@@ -318,28 +330,48 @@ function checkMarkup(body: string, label: string, round: number): void {
 
 /**
  * The completion response must hold the record's decision line as its only decision evidence line. A pass that files a
- * follow-up issue (Plan pass item 3, Code pass item 4) also needs its bound receipt before the record.
+ * follow-up issue (Plan pass item 3, Code pass item 4) also needs its receipt before the record, or the URL line of an
+ * earlier docks-kit response, and the record must name that URL.
  */
 function checkResponse(
   deciding: DecidingRecord,
-  record: IssueComment,
+  record: { readonly comment: IssueComment; readonly lines: ReadonlyArray<string> },
   round: number,
   decision: Decision,
   line: string,
   label: string,
   files: boolean,
 ): void {
-  const response = completionResponse(deciding, record, round, decision);
+  const phase = label.replace(" review", "");
+  checkBreaks(record.comment.body, `the record of ${phase} round ${round}`);
+  const response = completionResponse(deciding, record.comment, round, decision);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response before its record`);
-  const phase = label.replace(" review", "");
+  checkBreaks(response.body, `the pass response to ${phase} round ${round}`);
   const disagree = `the pass response to ${phase} round ${round} does not agree with its record`;
   if (unsafeMarkup(response.body) !== undefined) refused(disagree);
   const lines = decisionLines(response.body, decision);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
-  if (files && !filingResolved(deciding, response, record))
+  if (!files) return;
+  const receipts = filingReceipts(deciding, response, record.comment);
+  for (const receipt of receipts)
+    checkBreaks(receipt.comment.body, `the receipt For: ${response.fullDatabaseId}`);
+  const urls = new Set(receipts.map((receipt) => receipt.line));
+  const inline = inlineFollowUp(response);
+  if (inline !== undefined) urls.add(inline);
+  if (urls.size === 0)
     refused(
       `the pass response to ${phase} round ${round} files a follow-up issue, and no receipt For: ${response.fullDatabaseId} comes before its record`,
+    );
+  if (urls.size > 1)
+    refused(
+      `the pass response to ${phase} round ${round} has receipts for ${urls.size} follow-up issues`,
+    );
+  const [url] = urls;
+  const named = record.lines.find((entry) => FOLLOW_UP_FIELD.test(entry));
+  if (named !== url)
+    refused(
+      `the record of ${phase} round ${round} names ${named ?? "no Follow-up issue line"}, not ${url}`,
     );
 }
 
@@ -374,9 +406,12 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
   const pass = oneField(record.lines, PLAN_PASS_FIELD, "Plan pass");
   if (!COMPLETING_PLAN_ITEMS.has(Number(pass[1])) || Number(pass[2]) !== round)
     refused(`the Plan pass line reads item ${pass[1]}, round ${pass[2]}`);
+  // A filing pass counts only from round 3 (contract, Plan pass item 3).
+  if (Number(pass[1]) === 3 && round < 3)
+    refused(`Plan pass item 3 counts only from round 3, not round ${round}`);
   checkResponse(
     deciding,
-    record.comment,
+    record,
     round,
     "Plan pass",
     pass[0],
@@ -411,12 +446,15 @@ function checkCodeRecord(
   const reviewedPlan = oneField(record.lines, REVIEWED_PLAN_FIELD, "Reviewed plan");
   if (!LANDING_CODE_ITEMS.has(Number(landing[1])))
     refused(`the Landing line reads item ${landing[1]}, which does not land`);
+  // A filing pass counts only from round 3 (contract, Code pass item 4).
+  if (Number(landing[1]) === 4 && round < 3)
+    refused(`Code pass item 4 counts only from round 3, not round ${round}`);
   if (landing[2] !== head) refused(`the Landing line names ${landing[2]}, not ${head}`);
   if (reviewedPlan[1] !== blob)
     refused(`code round ${round} evaluated reviewed plan ${reviewedPlan[1]}, not ${blob}`);
   checkResponse(
     deciding,
-    record.comment,
+    record,
     round,
     "Landing",
     landing[0],
@@ -436,11 +474,9 @@ function subsection(research: string, heading: string): Array<string> {
   const first = starts[0] + 1;
   const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
   const lines = raw.slice(first, end < 0 ? undefined : end);
+  checkBreaks(lines.join("\n"), `${heading} of the reviewed export`);
   lines.forEach((line, index) => {
-    if (
-      fenceMarker(line) !== undefined ||
-      (line.trim() !== "" && scan[first + index].trim() === "")
-    )
+    if (holdsFence(line) || (line.trim() !== "" && scan[first + index].trim() === ""))
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
   });
   return lines;
@@ -480,8 +516,8 @@ type Disposition =
   | { readonly id: string; readonly kind: "rejected"; readonly evidence: string };
 
 /**
- * The Dispositions list: one line per inventory ID, then the rejected parts, in list order. Each list item, at any
- * indent and with any marker, must be a disposition line, so that no disposition drops out of the gate.
+ * The Dispositions list: one line per inventory ID, then the rejected parts, in list order. Each line that is not
+ * blank must be a disposition line, so that no disposition drops out of the gate.
  */
 function dispositionList(
   research: string,
@@ -491,7 +527,7 @@ function dispositionList(
 ): Array<Disposition> {
   const entries: Array<Disposition> = [];
   subsection(research, "### Dispositions").forEach((line, index) => {
-    if (!LIST_ITEM.test(line)) return;
+    if (line.trim() === "") return;
     const match = DISPOSITION.exec(line);
     if (match === null)
       return refused(`Dispositions line ${index + 1} is not a disposition: ${line}`);
@@ -650,8 +686,9 @@ const pathList = (paths: ReadonlyArray<string>): string =>
 
 /**
  * The reviewed head is HEAD, and the checkout has no change, an untracked file and a change inside a submodule that
- * its configuration ignores included. A path that the index marks assume-unchanged or skip-worktree refuses, because
- * `git status` does not compare it with the reviewed tree.
+ * its configuration ignores included. A path that an index marks assume-unchanged or skip-worktree refuses, because
+ * `git status` does not compare it with the reviewed tree: the index of the checkout, its gitlink entries included,
+ * and the index of each populated submodule, found from the gitlinks whatever its active setting, nested ones too.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
@@ -665,12 +702,23 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
   }
   if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // `ls-files -v` tags an assume-unchanged path with a lowercase letter and a skip-worktree path with `S`, also in each
-  // initialized submodule; a submodule index that git cannot read fails the call, which refuses.
-  const flagged = (yield* runGit(["ls-files", "-v", "-z", "--recurse-submodules"]))
-    .split("\0")
-    .filter((entry) => /^(?:[a-z]|S) /.test(entry))
-    .map((entry) => entry.slice(2));
+  // Each repository: `dir` for `git -C`, relative to the working folder, and `shown`, its path from the checkout root.
+  const root = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
+  const repositories = [{ dir: root === "" ? "." : root, shown: "" }];
+  const flagged: Array<string> = [];
+  for (let next = repositories.shift(); next !== undefined; next = repositories.shift()) {
+    const { dir, shown } = next;
+    // `ls-files -v` tags an assume-unchanged entry with a lowercase letter and a skip-worktree entry with `S`. A
+    // populated index that git cannot read fails the call, which refuses.
+    for (const entry of (yield* runGit(["-C", dir, "ls-files", "-v", "-z"])).split("\0"))
+      if (/^(?:[a-z]|S) /.test(entry)) flagged.push(`${shown}${entry.slice(2)}`);
+    for (const entry of (yield* runGit(["-C", dir, "ls-files", "-s", "-z"])).split("\0")) {
+      if (!entry.startsWith("160000 ")) continue;
+      const link = entry.slice(entry.indexOf("\t") + 1);
+      const populated = yield* Effect.sync(() => fs.existsSync(`${dir}/${link}/.git`));
+      if (populated) repositories.push({ dir: `${dir}/${link}`, shown: `${shown}${link}/` });
+    }
+  }
   if (flagged.length > 0)
     return yield* refusal(
       `the index marks ${pathList(flagged)} assume-unchanged or skip-worktree; clear the flag first`,
