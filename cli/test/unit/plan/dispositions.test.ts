@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -351,7 +359,7 @@ const PLAN_RESPONSE = 1;
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   it(
-    "lists each mapped row with its decoded command",
+    "lists each mapped row with its command as written",
     () => {
       // The Acceptance rows come in another order than the Dispositions list names them, and the list follows
       // Acceptance.
@@ -735,6 +743,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
+      // A switch to a commit with other content refuses by content, before HEAD is read again.
+      writeFileSync(join(context.scratch, "switched.txt"), "switched\n");
+      context.git("add", "switched.txt");
+      context.git("commit", "--quiet", "-m", "switched");
+      refused(list(g), `the checkout differs from ${g.R}: switched.txt`);
       // A configured work tree refuses, because `git -C` could then read another repository than `git status`; a
       // `GIT_CONFIG` file without the key cannot hide it, and a blank value counts as set (the blank folder exists
       // under `.git`, so git can start and reads the key).
@@ -760,11 +773,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const context = planCliContext();
       const g = gate(context);
       writeFileSync(join(context.scratch, "stray.txt"), "stray\n");
-      refused(list(g), "the checkout has changes: stray.txt");
+      refused(list(g), `the checkout differs from ${g.R}: stray.txt`);
       // A control character of a path is printed escaped.
       context.git("clean", "--quiet", "-f");
       writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
-      refused(list(g), "the checkout has changes: stray\\x1b[31m.txt");
+      refused(list(g), `the checkout differs from ${g.R}: stray\\x1b[31m.txt`);
       // A checkout whose reviewed commit tree holds a gitlink refuses, because the gate supports no submodule; the path
       // prints escaped.
       const nested = planCliContext();
@@ -776,7 +789,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(withSubmodule),
         "the checkout holds the submodule sub\\x1b[31m; the disposition gate supports no submodule",
       );
-      // A path that the index marks assume-unchanged refuses, because git status does not check it.
+      // A path that the index marks assume-unchanged refuses, because the content proof reads no flag of the index.
       const flagged = planCliContext();
       writeFileSync(join(flagged.scratch, "tracked.txt"), "one\n");
       flagged.git("add", "tracked.txt");
@@ -785,21 +798,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       flagged.git("update-index", "--assume-unchanged", "tracked.txt");
       writeFileSync(join(flagged.scratch, "tracked.txt"), "two\n");
       expect(flagged.git("status", "--porcelain=v1"), "the flag hides the change").toBe("");
-      refused(
-        list(withFlag),
-        "the index marks tracked.txt assume-unchanged or skip-worktree; clear the flag first",
-      );
-      // The scan reads the whole index: from a child folder with the flagged file outside it, and with an inherited
-      // literal pathspec mode.
+      refused(list(withFlag), `the checkout differs from ${withFlag.R}: tracked.txt`);
+      // The proof covers the whole work tree: from a child folder with the edited file outside it, and with an
+      // inherited literal pathspec mode.
       mkdirSync(join(flagged.scratch, "child"));
       for (const overrides of [
         { cwd: join(flagged.scratch, "child") },
         { env: { GIT_LITERAL_PATHSPECS: "1" } },
       ])
-        refused(
-          list(withFlag, overrides),
-          "the index marks tracked.txt assume-unchanged or skip-worktree; clear the flag first",
-        );
+        refused(list(withFlag, overrides), `the checkout differs from ${withFlag.R}: tracked.txt`);
       // A replacement object for the reviewed head cannot make a change look clean.
       const swapped = planCliContext();
       writeFileSync(join(swapped.scratch, "tracked.txt"), "one\n");
@@ -812,7 +819,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const other = swapped.git("commit-tree", tree, "-p", withReplacement.R, "-m", "other");
       swapped.git("replace", withReplacement.R, other);
       expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
-      refused(list(withReplacement), "the checkout has changes: tracked.txt");
+      refused(list(withReplacement), `the checkout differs from ${withReplacement.R}: tracked.txt`);
       // A filesystem monitor that reports no change cannot hide a tracked edit, because the scan reads the files.
       const monitored = planCliContext();
       writeFileSync(join(monitored.scratch, "tracked.txt"), "one\n");
@@ -826,22 +833,53 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       monitored.git("status", "--porcelain=v1");
       writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
       expect(monitored.git("status", "--porcelain=v1"), "the monitor hides the change").toBe("");
-      refused(list(withMonitor), "the checkout has changes: tracked.txt");
+      refused(list(withMonitor), `the checkout differs from ${withMonitor.R}: tracked.txt`);
+      // Under `core.trustctime=false`, a same-size edit that keeps an old modification time stays hidden from git
+      // status, and under `core.fileMode=false` an executable-bit change does; the proof hashes each file again and
+      // reads the executable bit.
+      const stat = planCliContext();
+      const old = new Date("2000-01-01T00:00:00Z");
+      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
+      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
+      writeFileSync(join(stat.scratch, "tool.sh"), "#!/bin/sh\n");
+      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
+      stat.git("add", "tracked.txt", "tool.sh");
+      stat.git("commit", "--quiet", "-m", "tracked");
+      const withStat = gate(stat);
+      stat.git("config", "core.trustctime", "false");
+      writeFileSync(join(stat.scratch, "tracked.txt"), "two\n");
+      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
+      expect(stat.git("status", "--porcelain=v1"), "the stat data hides the change").toBe("");
+      refused(list(withStat), `the checkout differs from ${withStat.R}: tracked.txt`);
+      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
+      stat.git("config", "core.fileMode", "false");
+      chmodSync(join(stat.scratch, "tool.sh"), 0o755);
+      expect(stat.git("status", "--porcelain=v1"), "the mode setting hides the change").toBe("");
+      refused(list(withStat), `the checkout differs from ${withStat.R}: tool.sh`);
+      // The same checkout passes once its content is the reviewed tree again.
+      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
+      listed(list(withStat));
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
-    "refuses when git status fails",
+    "refuses when a git call of the content proof fails",
     () => {
+      // A required clean filter that fails makes `add -A` fail, so the proof cannot hash the work tree.
       const context = planCliContext();
+      writeFileSync(join(context.scratch, "tracked.txt"), "one\n");
+      context.git("add", "tracked.txt");
+      context.git("commit", "--quiet", "-m", "tracked");
       const g = gate(context);
-      writeFileSync(join(context.scratch, ".git", "index"), "damaged");
+      context.git("config", "filter.broken.clean", "false");
+      context.git("config", "filter.broken.required", "true");
+      writeFileSync(join(context.scratch, ".git", "info", "attributes"), "*.txt filter=broken\n");
       refused(
         list(g),
-        "git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none failed: fatal: .git/index: index file smaller than expected",
+        "git -c core.fileMode=true -c core.fsmonitor=false -c core.untrackedCache=false add -A failed: fatal: tracked.txt: clean filter 'broken' failed",
       );
-      // A folder that git cannot open leaves the scan incomplete though git exits 0, so its warning refuses. A
+      // A folder that git cannot open leaves the proof incomplete though git can exit 0, so its warning refuses. A
       // privileged runner can still read a mode-000 folder, so this subcase runs only where the folder is unreadable.
       const locked = planCliContext();
       const lockedGate = gate(locked);
@@ -859,7 +897,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         if (!readable)
           refused(
             list(lockedGate),
-            "git status could not scan the whole checkout: warning: could not open directory 'locked/': Permission denied",
+            "git -c core.fileMode=true -c core.fsmonitor=false -c core.untrackedCache=false add -A reported: warning: could not open directory 'locked/': Permission denied",
           );
       } finally {
         chmodSync(folder, 0o755);
@@ -1325,6 +1363,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(g), "row pass_a appears 2 times in Acceptance");
+      // A no-break space before the Command code span is cell text in GitHub's table, so the cell is no single span.
+      const spaced = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [ROWS[0], "| pass_b | \u00a0`echo b` | Exit 0 |", ROWS[2], gateRow(number)],
+          }),
+      });
+      refused(list(spaced), "row pass_b holds no single code span");
       // Acceptance is one canonical table: a second table without leading pipes and a pipe-prefixed line inside a fence
       // refuse, so no row count covers only part of the rows.
       for (const [extra, line] of [
@@ -1431,6 +1477,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           `the reviewed export holds Steps line 2, which is not a row of its one table: ${delimiter === "" ? STEPS[0] : "|---|---|---|"}`,
         );
       }
+      // A `<` outside a code span can open inline HTML, in whose attribute GitHub shows no code span, so a Done when
+      // reference inside it refuses before it can prove a local effect.
+      const markup = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            steps: [
+              STEPS[0],
+              '| 2 | check_comments | Check the comments | - | 1 | local | planned | <span title="`fail_c`">x</span> |',
+            ],
+          }),
+      });
+      refused(list(markup), "the reviewed export holds inline markup in Steps row 2");
     },
     SPAWN_TIMEOUT_MS,
   );

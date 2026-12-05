@@ -365,8 +365,11 @@ function table(text: string, header: string, strictInfo = false): Table {
   const scan = blankFencedRegions(text, strictInfo)
     .split("\n")
     .map((line) => (indentedCodeLine(line) ? "" : line));
-  const cells = (line: string): Array<string> =>
-    splitCells(line.trim(), strictInfo).map((cell) => cell.trim());
+  // The strict reader trims only spaces and tabs, as the GFM table rule does, so a no-break space stays cell text.
+  const trimmed = strictInfo
+    ? (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, "")
+    : (value: string): string => value.trim();
+  const cells = (line: string): Array<string> => splitCells(trimmed(line), strictInfo).map(trimmed);
   const headerKey = cells(header).map(token).join("|");
   const start = scan.findIndex((line) => cells(line).map(token).join("|") === headerKey);
   if (start < 0) return { lines, start, end: start, rows: [] };

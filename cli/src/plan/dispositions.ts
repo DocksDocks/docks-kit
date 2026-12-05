@@ -6,6 +6,8 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { Effect } from "effect";
 
@@ -84,17 +86,6 @@ const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 const RUN_INSTRUCTION =
   "run these rows with the Bash tool and write the results file: the header line, then one <row> <status> line per row";
-// The checkout scans read the files themselves: no filesystem monitor and no untracked cache can report a path as
-// unchanged that changed.
-const NO_SCAN_CACHE = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
-const STATUS_ARGS = [
-  ...NO_SCAN_CACHE,
-  "status",
-  "--porcelain=v1",
-  "-z",
-  "--untracked-files=all",
-  "--ignore-submodules=none",
-];
 
 // A list item line in GFM: a bullet or an ordered marker, then white space or the line end, at any indent.
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
@@ -142,8 +133,9 @@ const PATHSPEC_ENV = [
   "GIT_NOGLOB_PATHSPECS",
   "GIT_ICASE_PATHSPECS",
 ];
+// Git takes no optional lock and so writes no index refresh or cache update for a read of the gate.
 const GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
-  Object.entries({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }).filter(
+  Object.entries({ ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" }).filter(
     ([name]) => !PATHSPEC_ENV.includes(name),
   ),
 );
@@ -272,16 +264,28 @@ const gateLauncher = (row: ReadonlyArray<string>, number: number): string | unde
   return GATE_LAUNCHERS.find((launcher) => command === gateCommand(number, launcher));
 };
 
-const rowId = (row: ReadonlyArray<string>): string => unquoteCode((row[0] ?? "").trim());
+// The strict reader trims a cell only of spaces and tabs, so an ID keeps every other character.
+const rowId = (row: ReadonlyArray<string>): string => unquoteCode(row[0] ?? "");
 
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
+
+/** Whether `cell` holds a `<` outside its code spans, which can open inline HTML that shows no code span. */
+function markupOutsideSpans(cell: string): boolean {
+  let from = 0;
+  for (const span of codeSpans(cell)) {
+    if (cell.slice(from, span.start).includes("<")) return true;
+    from = span.end;
+  }
+  return cell.slice(from).includes("<");
+}
 
 /**
  * A strict table section (contract, Disposition gate): exactly the canonical `header`, a delimiter row of `width` cells,
  * then rows, each a line that starts with `|` and ends with `|` and only spaces or tabs, with `width` cells, and no other
  * line, so the rows that the gate reads are every row that GitHub shows. No row holds a backslash right before a pipe,
- * so every pipe is a delimiter. `rows` is the number of rows that the table reader read.
+ * so every pipe is a delimiter, and no cell holds a `<` outside its code spans, so each code span of a cell is one that
+ * GitHub shows. `rows` is the number of rows that the table reader read.
  */
 function checkTable(
   text: string,
@@ -307,9 +311,13 @@ function checkTable(
       refused(
         `${label} holds ${name} line ${index + 1}, which is not a row of its one table: ${escapeControls(line)}`,
       );
-    const cells = closed.split("|").length - 2;
-    if (index > 1 && cells !== width)
-      refused(`${label} holds ${name} row ${index - 1} with ${cells} cells, not ${width}`);
+    const cells = closed.split("|");
+    if (index > 1 && cells.length - 2 !== width)
+      refused(
+        `${label} holds ${name} row ${index - 1} with ${cells.length - 2} cells, not ${width}`,
+      );
+    if (index > 1 && cells.some(markupOutsideSpans))
+      refused(`${label} holds inline markup in ${name} row ${index - 1}`);
   });
   if (lines.length - 2 !== rows)
     refused(`${label} holds ${lines.length - 2} ${name} rows, and the table reader read ${rows}`);
@@ -647,25 +655,24 @@ function findingInventory(
   nameWithOwner: string,
 ): Array<string> {
   const ids: Array<string> = [];
+  const seen = new Set<string>();
+  const closing = new Set(closures);
+  const covered = new Set<string>();
   subsection(research, "### Finding inventory").forEach((line, index) => {
     if (isBlank(line) || (ids.length === 0 && !LIST_ITEM.test(line))) return;
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
       return refused(`inventory line ${index + 1} is not a finding item: ${line}`);
-    if (ids.includes(id)) refused(`ID ${id} appears twice`);
-    if (!closures.includes(issueIdentity(finding[1], finding[2], nameWithOwner)))
-      refused(`ID ${id} names an issue that the Goal does not close`);
+    if (seen.has(id)) refused(`ID ${id} appears twice`);
+    const identity = issueIdentity(finding[1], finding[2], nameWithOwner);
+    if (!closing.has(identity)) refused(`ID ${id} names an issue that the Goal does not close`);
+    seen.add(id);
+    covered.add(identity);
     ids.push(id);
   });
   for (const closure of closures)
-    if (
-      !ids.some((id) => {
-        const finding = FINDING_ID.exec(id);
-        return finding !== null && issueIdentity(finding[1], finding[2], nameWithOwner) === closure;
-      })
-    )
-      refused(`closure ${closure} has no inventory ID`);
+    if (!covered.has(closure)) refused(`closure ${closure} has no inventory ID`);
   return ids;
 }
 
@@ -684,6 +691,9 @@ function dispositionList(
   nameWithOwner: string,
 ): Array<Disposition> {
   const entries: Array<Disposition> = [];
+  const listed = new Set<string>();
+  const known = new Set(inventory);
+  const closing = new Set(closures);
   subsection(research, "### Dispositions").forEach((line, index) => {
     if (isBlank(line)) return;
     const match = DISPOSITION.exec(line);
@@ -691,21 +701,24 @@ function dispositionList(
       return refused(`Dispositions line ${index + 1} is not a disposition: ${line}`);
     const [, id, rows, evidence] = match;
     const part = REJECTED_PART.exec(id);
-    const known =
-      inventory.includes(id) ||
-      (evidence !== undefined &&
+    if (
+      !known.has(id) &&
+      !(
+        evidence !== undefined &&
         part !== null &&
-        closures.includes(issueIdentity(part[1], part[2], nameWithOwner)));
-    if (!known) refused(`ID ${id} is not in the inventory`);
-    if (entries.some((entry) => entry.id === id)) refused(`ID ${id} appears twice`);
+        closing.has(issueIdentity(part[1], part[2], nameWithOwner))
+      )
+    )
+      refused(`ID ${id} is not in the inventory`);
+    if (listed.has(id)) refused(`ID ${id} appears twice`);
+    listed.add(id);
     entries.push(
       evidence === undefined
         ? { id, kind: "fixed", rows: rows.split(", ") }
         : { id, kind: "rejected", evidence },
     );
   });
-  for (const id of inventory)
-    if (!entries.some((entry) => entry.id === id)) refused(`inventory ID ${id} has no disposition`);
+  for (const id of inventory) if (!listed.has(id)) refused(`inventory ID ${id} has no disposition`);
   return entries;
 }
 
@@ -761,14 +774,21 @@ function checkReopened(
   recordLines: ReadonlyArray<string>,
   entries: ReadonlyArray<Disposition>,
 ): void {
-  const reopened = recordLines.flatMap((line) => REOPENED_FIELD.exec(line)?.[1] ?? []);
-  const rejected = entries.flatMap((entry) => (entry.kind === "rejected" ? [entry.id] : []));
+  // One pass counts the Reopened lines of each ID.
+  const counts = new Map<string, number>();
+  for (const line of recordLines) {
+    const id = REOPENED_FIELD.exec(line)?.[1];
+    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const rejected = new Set(
+    entries.flatMap((entry) => (entry.kind === "rejected" ? [entry.id] : [])),
+  );
   for (const id of rejected) {
-    const count = reopened.filter((entry) => entry === id).length;
+    const count = counts.get(id) ?? 0;
     if (count !== 1) refused(`the code record has ${count} lines Reopened: none (${id})`);
   }
-  for (const id of reopened)
-    if (!rejected.includes(id))
+  for (const id of counts.keys())
+    if (!rejected.has(id))
       refused(`the code record reopens nothing for ${id}, which the map does not reject`);
 }
 
@@ -781,14 +801,14 @@ function readResults(
   const lines = text.split(/\r?\n/);
   if (lines[0] !== header) refused(`the results file is for ${lines[0]}, not ${header}`);
   const statuses = new Map<string, number>();
+  const mapped = new Set(rows.map((entry) => entry.id));
   lines.forEach((line, index) => {
     if (index === 0 || line.trim() === "") return;
     const match = RESULT_LINE.exec(line);
     if (match === null || Number(match[2]) > 255)
       return refused(`results line ${index + 1} is not <row> <status>: ${line}`);
     const [, row, status] = match;
-    if (!rows.some((entry) => entry.id === row))
-      refused(`results name row ${row}, which the map lacks`);
+    if (!mapped.has(row)) refused(`results name row ${row}, which the map lacks`);
     if (statuses.has(row)) refused(`results name row ${row} twice`);
     statuses.set(row, Number(status));
   });
@@ -811,14 +831,18 @@ function readFile(file: string, bytes: string): Buffer {
   }
 }
 
-/** A git call whose exit status is one of `accepted`, or a refusal that names the call and its last error line. */
+/**
+ * A git call whose exit status is one of `accepted`, or a refusal that names the call and its last error line. `env`
+ * is the environment of the child; the gate never changes its own.
+ */
 const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
   args: ReadonlyArray<string>,
   encoding: "utf8" | "latin1",
   accepted: ReadonlyArray<number>,
+  env: NodeJS.ProcessEnv = GIT_ENV,
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, { env: GIT_ENV, encoding });
+  const result = yield* processes.run("git", args, { env, encoding });
   if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
     const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
     const detail =
@@ -866,22 +890,74 @@ const pathList = (paths: ReadonlyArray<string>): string =>
   `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
 
 /**
- * The reviewed head is HEAD, the tree of that commit holds no gitlink (the gate supports no submodule; contract,
- * Disposition gate), and the checkout has no change, an untracked file included. A path that the index marks
- * assume-unchanged or skip-worktree refuses, because `git status` does not compare it with the reviewed tree.
+ * The checkout holds exactly the tree of the reviewed commit `head` (contract, Disposition gate; D15). A private index
+ * in a new 0700 folder starts as that tree (`read-tree`); `add -A` then puts the whole work tree into it, hashing every
+ * file again, with the executable bit read from the file system where it has one, and without the filesystem monitor
+ * or the untracked cache; `write-tree` must give the tree of `head`. The index carries no flag, no stat data, and no
+ * cache of the user's index, so no setting that makes `git status` trust stat data can hide a change; an untracked
+ * file that is not ignored changes the tree. A failed call or any output on stderr refuses. Only the children of the
+ * gate get `GIT_INDEX_FILE`, and the folder is removed after the check.
+ */
+const checkContent = Effect.fn("plan.dispositions.checkContent")(function* (head: string) {
+  const folder = yield* Effect.sync(() =>
+    fs.mkdtempSync(path.join(os.tmpdir(), "docks-kit-gate-")),
+  );
+  const env = { ...GIT_ENV, GIT_INDEX_FILE: path.join(folder, "index") };
+  const quiet = Effect.fn("plan.dispositions.quietGit")(function* (args: ReadonlyArray<string>) {
+    const result = yield* gitResult(args, "utf8", [0], env);
+    const diagnostic = result.stderr.split("\n").find((line) => line.trim() !== "");
+    if (diagnostic !== undefined)
+      return yield* refusal(`git ${args.join(" ")} reported: ${escapeControls(diagnostic.trim())}`);
+    return result.stdout;
+  });
+  const compare = Effect.gen(function* () {
+    yield* quiet(["read-tree", head]);
+    const fileMode = process.platform === "win32" ? [] : ["-c", "core.fileMode=true"];
+    yield* quiet([
+      ...fileMode,
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.untrackedCache=false",
+      "add",
+      "-A",
+    ]);
+    const tree = (yield* quiet(["write-tree"])).trim();
+    const reviewed = (yield* runGit(["rev-parse", `${head}^{tree}`])).trim();
+    if (tree === reviewed) return;
+    // The first differing path, when git can name it.
+    const processes = yield* PlanProcess;
+    const diff = yield* processes.run(
+      "git",
+      ["diff", "--cached", "--name-only", "--no-renames", "-z", head],
+      { env, encoding: "utf8" },
+    );
+    const first =
+      diff.status === 0 ? diff.stdout.split("\0").find((entry) => entry !== "") : undefined;
+    return yield* refusal(
+      `the checkout differs from ${head}${first === undefined ? "" : `: ${escapeControls(first)}`}`,
+    );
+  });
+  return yield* compare.pipe(
+    Effect.ensuring(Effect.sync(() => fs.rmSync(folder, { recursive: true, force: true }))),
+  );
+});
+
+/**
+ * The checkout of the reviewed head (contract, Disposition gate): no `core.worktree`, a reviewed commit tree without a
+ * gitlink (the gate supports no submodule), a work tree whose content is that tree (`checkContent`), and, read after
+ * the content check, HEAD at the reviewed head.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
-  // A configured work tree can make `git -C` find another repository than `git status` reads, so the key refuses when
-  // it is present at all, an empty or blank value included: `git config --get-all` exits 0 when it is set and 1 when
-  // it is not. The gate has refused every variable that points git at other configuration.
+  // A configured work tree can make `git -C` find another repository than the gate reads, so the key refuses when it
+  // is present at all, an empty or blank value included: `git config --get-all` exits 0 when it is set and 1 when it
+  // is not. The gate has refused every variable that points git at other configuration.
   const lookup = yield* gitResult(["config", "--get-all", "core.worktree"], "utf8", [0, 1]);
   if (lookup.status === 0)
     return yield* refusal(
       "the repository sets core.worktree; run the gate in a checkout without it",
     );
-  const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
-  if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
-  // The tree of the reviewed commit holds no gitlink; a gitlink added after it is a change that `git status` shows.
+  // The tree of the reviewed commit holds no gitlink; a repository added after it changes the tree of the content check.
   const gitlinks = (yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head]))
     .split("\0")
     .filter((entry) => entry.startsWith("160000 "))
@@ -890,44 +966,10 @@ const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (he
     return yield* refusal(
       `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
     );
-  // Git can exit 0 after a scan that skipped part of the checkout (an unreadable folder); it then writes a warning, so
-  // any diagnostic of the status scan refuses.
-  const scan = yield* gitResult(STATUS_ARGS, "utf8", [0]);
-  const diagnostic = scan.stderr
-    .split("\n")
-    .find((line) => line.trim() !== "")
-    ?.trim();
-  if (diagnostic !== undefined)
-    return yield* refusal(
-      `git status could not scan the whole checkout: ${escapeControls(diagnostic)}`,
-    );
-  const status = scan.stdout;
-  const fields = status.split("\0").filter((entry) => entry !== "");
-  const paths: Array<string> = [];
-  for (let index = 0; index < fields.length; index += 1) {
-    paths.push(fields[index].slice(3));
-    // A rename or a copy names its source path in the next field.
-    if (/^[RC]|^.[RC]/.test(fields[index])) index += 1;
-  }
-  if (paths.length > 0) return yield* refusal(`the checkout has changes: ${pathList(paths)}`);
-  // `ls-files -v`, run at the top folder with no pathspec, lists the whole index; it tags an assume-unchanged path with
-  // a lowercase letter and a skip-worktree path with `S`.
-  const top = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
-  const flagged = (yield* runGit([
-    ...NO_SCAN_CACHE,
-    "-C",
-    top === "" ? "." : top,
-    "ls-files",
-    "-v",
-    "-z",
-  ]))
-    .split("\0")
-    .filter((entry) => /^(?:[a-z]|S) /.test(entry))
-    .map((entry) => entry.slice(2));
-  if (flagged.length > 0)
-    return yield* refusal(
-      `the index marks ${pathList(flagged)} assume-unchanged or skip-worktree; clear the flag first`,
-    );
+  yield* checkContent(head);
+  // HEAD is read after the content check, so a switch during the check refuses too.
+  const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
+  if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
 });
 
 export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {

@@ -1297,7 +1297,9 @@ of three cells, then rows, each a line that starts with `|` and ends with `|`
 and only spaces or tabs, with three cells, and no other line. The Steps
 section is one such table too, with the canonical Steps header, a delimiter
 row of eight cells, and rows of eight cells. Neither table holds a backslash
-right before a pipe, so no row command holds a pipe.
+right before a pipe, so no row command holds a pipe, or a `<` outside a code
+span, so no inline markup hides a code span; a cell is trimmed only of spaces
+and tabs, as GitHub trims it.
 It trims only blank lines at the end of a section. It also refuses those line breaks in the deciding
 round comment, the pass response, the receipt, and the record. A gated plan proves each requirement of those issues before the
 landing push. Research holds a `### Finding inventory`: after optional prose,
@@ -1394,14 +1396,16 @@ skip it. Right after the code pass lands, on the reviewed head and before
 the landing push, run the gate row with `--list` in place of
 `--results "$D/dispositions-<n>-results.txt"`.
 The helper runs no row: it checks the records, the head, and a clean
-checkout (with the index flags of the checkout; the gate supports no
-submodule, so a checkout whose reviewed commit tree holds a gitlink
-refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
-`GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
-`GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and while the Git
-configuration holds the `core.worktree` key, a blank value included, and when
-`git status` writes any diagnostic, such as a folder that it cannot open; it
-scans with `core.fsmonitor` and `core.untrackedCache` off), then prints the closure set, each mapped row with its command, and
+checkout (the gate supports no submodule, so a checkout whose reviewed commit
+tree holds a gitlink refuses; it also refuses while `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`,
+`GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`, or `GIT_CONFIG_PARAMETERS` is set, and
+while the Git configuration holds the `core.worktree` key, a blank value
+included). The clean checkout is a content proof: in a private index that
+starts as the tree of the reviewed head, `git add -A` takes the whole work
+tree, with the executable bit on file systems that hold one, and
+`git write-tree` must give that tree; a difference, a failed call, or any Git
+diagnostic refuses, and HEAD is read after the proof. It then prints the closure set, each mapped row with its command, and
 a results header that names the head, the blob ID, and the code round. Run
 each listed row with the Bash tool, as phase 5 runs Acceptance, write a file
 that starts with that header and then holds one line `<row> <exit status>`
