@@ -628,11 +628,15 @@ then applies to each of them.
 Apply this rule to every plan-review pass, with or without a grant. An open
 finding is a finding of the pass that the manager does not reject with
 evidence. Before round 3, the helper reads a pass with a finding record as
-`repair`, as the verdict rules in Phases and review comments say. Items 1 and
-3 apply only when, right before the pass response, a fresh export has the
-reviewed bytes: `git --no-replace-objects hash-object --no-filters <fresh file>`
-prints the `<oid>` of the round's `Reviewed export:` line. Otherwise post no
-pass response and file nothing, and run a fresh round on the current export.
+`repair`, as the verdict rules in Phases and review comments say. Item 1
+applies only when, right before the pass response, the review evidence of the
+round is verified and current (below): a fresh export has the reviewed bytes
+or differs only by edits that need no round. Item 3 applies only when, right
+before the pass response, a fresh export has the reviewed bytes:
+`git --no-replace-objects hash-object --no-filters <fresh file>` prints the
+`<oid>` of the round's `Reviewed export:` line, and `follow-up` checks the
+same bytes again before it creates the issue. Otherwise post no pass response
+and file nothing, and run a fresh round on the current export.
 
 1. A pass with no open finding completes.
 2. Before a pass with open findings completes, reproduce each open finding and
@@ -767,7 +771,7 @@ round, directly after Plan pass or Code pass decides that the pass files:
    prints its URL; `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
-   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
+   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
    where `<host>/<owner>/<repo>` is the plan repository that Plan target
    verified, on the host of its issue URL, `<phase>` is `plan` or `code`, `<k>`
    is the round of the pass, and `<oid>` is the blob ID of the round's
@@ -775,12 +779,17 @@ round, directly after Plan pass or Code pass decides that the pass files:
    links the plan issue as `<owner>/<repo>#<n>` and lists each open finding
    with its round, its locator, and its rating. The command resolves the token
    of `<host>` once with `gh auth token` and gives it to its read and its
-   create as their only credential, in their environment only. Its one read on
-   `<host>` returns the acting login, the plan body, every assigned actor with
-   their count, and every comment, and refuses a repository that GitHub names
-   otherwise. It creates the issue in `<host>/<owner>/<repo>` only when the
-   body holds the plan marker, the login is the sole assigned actor, comment
-   `<c>` is an unedited comment of that login with the line
+   create as their only credential, in their environment only. Its one
+   paginated read on `<host>` returns on every page the acting login, the
+   repository, the issue URL, the plan body, and every assigned actor with
+   their count, and the pages return every comment; it refuses a page that
+   names another repository or issue URL, or whose login, body, or actors
+   differ from the first page. It creates the issue in
+   `<host>/<owner>/<repo>` only when the body holds the plan marker, the login
+   is the sole assigned actor, comment `<c>` is an unedited comment of that
+   login whose first line is `#### Manager response to round <k>` and that
+   holds the line `Plan pass: item 3, round <k>` for `plan` or
+   `Landing: Code pass item 4, reviewed head <sha>` for `code`, and the line
    `Follow-up issue: pending`, and, for a plan pass, the body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
    issue URL and exits 0. Exit 1 means that it created nothing; exit 3 means
@@ -811,11 +820,12 @@ the parent archive). A child path runs the check on the parent before its
 first parent write, also when the run reached the parent only through the
 child. The
 check decides only from the records of one paginated read of the plan
-issue's assigned actors and timeline, with `-f` for the owner and the
-repository and `-F` for the issue number:
+issue's URL, assigned actors, and timeline on the host `<host>` that Plan
+target verified, with `--hostname` for the host, `-f` for the owner and the
+repository, and `-F` for the issue number:
 
 ```sh
-gh api graphql --paginate -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }'
+gh api graphql --paginate --hostname <host> -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }'
 ```
 
 The issue's `assignedActors`, users and bots as the comment check reads them,
@@ -828,7 +838,8 @@ with no other read. The check stops the reader, with no post, no edit, and no
 issue, and reports the plan so that the user can check whether an issue
 exists, when:
 
-- the read fails or does not reach its last page; ownership cannot be
+- the read fails or does not reach its last page; a page whose issue `url` is
+  not `https://<host>/<owner>/<repo>/issues/<n>`; ownership cannot be
   established: a page whose `assignedActors` has a `totalCount` other than 1
   or no login, or pages that name different actors; the timeline holds an
   `AssignedEvent` or `UnassignedEvent` later than the first review round
@@ -879,7 +890,7 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for both calls, one read of the acting login, the body, every assigned actor with their count, and every comment, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for both calls, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.

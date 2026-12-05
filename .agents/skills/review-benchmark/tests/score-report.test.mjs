@@ -206,6 +206,32 @@ test('parseLocator reads paths, line ranges, and snapshot paths, and skips plan 
     { file: 'src/A - B.ts', start: 9, end: 9 },
     { file: 'src/C - D.ts', start: 10, end: 10 },
   ]);
+  // A backslash-escaped mark is literal, so it neither opens nor closes the list wrapper.
+  for (const locator of [
+    '**`src/A - B.ts:9`, `src/C - D.ts:10`, note\\***',
+    '`src/A - B.ts:9`, `src/C - D.ts:10`, note\\*',
+  ]) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/C - D.ts', start: 10, end: 10 },
+    ]);
+  }
+  for (const locator of [
+    '**`src/A - B.ts:9`, \\*note src/cache_key.ts:10**',
+    '`src/A - B.ts:9`, \\*note src/cache_key.ts:10',
+  ]) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/cache_key.ts', start: 10, end: 10 },
+    ]);
+  }
+  // An item that loses its emphasis is read as one unquoted path before it is read word by word.
+  for (const locator of ['`src/A - B.ts:9`, __src/cache.ts:10__', '`src/A - B.ts:9`, src/cache.ts:10']) {
+    assert.deepEqual(parseLocator(locator), [
+      { file: 'src/A - B.ts', start: 9, end: 9 },
+      { file: 'src/cache.ts', start: 10, end: 10 },
+    ]);
+  }
   // Separately emphasized items enclose no list, and each keeps its quoted path.
   assert.deepEqual(parseLocator('**`src/x - y.ts`**, **`src/z.ts`**'), [
     { file: 'src/x - y.ts', start: null, end: null },

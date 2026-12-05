@@ -141,14 +141,22 @@ const USAGE =
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
+  "--phase",
+  "--round",
   "--title",
   "--body-file",
   "--reviewed-blob",
 ]);
 // The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
 const PENDING_LINE = "Follow-up issue: pending";
-// A blob ID of a SHA-1 or a SHA-256 repository.
+// An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
 const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// The pass line of a pending response that files, by phase: Plan pass item 3 names its round, Code pass item 4 the
+// reviewed head of its round.
+const FILING_LINE = {
+  plan: (round: number) => `Plan pass: item 3, round ${round}`,
+  code: () => "Landing: Code pass item 4, reviewed head <sha>",
+} as const;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1252,14 +1260,20 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   return url;
 });
 
+/** The lines of a comment body without their trailing white space. */
+const bodyLines = (body: string): ReadonlyArray<string> =>
+  body.split("\n").map((line) => line.replace(/\s+$/, ""));
+
 /**
- * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title <t> --body-file <f> --reviewed-blob <oid|->`: the
- * follow-up issue of a passing review round. It resolves the token of `<host>` once and gives it to both GitHub calls
- * as their only credential, in the child environment. One read on that host and repository gives the acting login, the
- * plan body, every assigned actor with their count, and every comment. The issue is created in `<owner>/<repo>` only
- * when the body holds the plan marker, the login is the sole assigned actor, comment `<c>` is that login's unedited
- * pending response, and, for a plan pass (`<oid>`, not `-`), the body has the blob ID of the reviewed export. A
- * refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
+ * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
+ * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` once and
+ * gives it to both GitHub calls as their only credential, in the child environment. One paginated read on that host
+ * and repository gives, on every page, the acting login, the issue URL and body, and every assigned actor with their
+ * count, and the pages give every comment. The issue is created in `<owner>/<repo>` only when every page showed the
+ * same facts, the body holds the plan marker, the login is the sole assigned actor, comment `<c>` is that login's
+ * unedited manager response to round `<k>` with the pass line of its phase and the pending line, and, for a plan pass,
+ * the body has the blob ID `<oid>` of the reviewed export; a code pass passes `-`. A refusal creates nothing and exits
+ * 1; a create that started and failed exits 3 (UnknownCreateError).
  */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -1267,18 +1281,35 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
   const repo = options.get("--repo");
   const pending = options.get("--pending");
+  const phase = options.get("--phase");
+  const roundValue = options.get("--round");
   const title = options.get("--title");
   const bodyFile = options.get("--body-file");
   const reviewedBlob = options.get("--reviewed-blob");
-  if (!repo || !pending || !title?.trim() || !bodyFile || reviewedBlob === undefined)
+  if (
+    !repo ||
+    !pending ||
+    !phase ||
+    !roundValue ||
+    !title?.trim() ||
+    !bodyFile ||
+    reviewedBlob === undefined
+  )
     return yield* refuse(
-      "follow-up requires --repo, --pending, --title, --body-file, and --reviewed-blob",
+      "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, and --reviewed-blob",
     );
   const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(repo);
   if (!target) return yield* refuse(`invalid --repo: ${repo} (use <host>/<owner>/<repo>)`);
   if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
-  if (reviewedBlob !== "-" && !BLOB_ID.test(reviewedBlob))
-    return yield* refuse(`invalid --reviewed-blob: ${reviewedBlob}`);
+  if (phase !== "plan" && phase !== "code")
+    return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
+  const round = /^[1-9]\d*$/.test(roundValue) ? Number(roundValue) : 0;
+  if (round < 3)
+    return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
+  if (phase === "plan" && !BLOB_ID.test(reviewedBlob))
+    return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
+  if (phase === "code" && reviewedBlob !== "-")
+    return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
   const [, host, owner, name] = target;
   const credential = (yield* runGh(["auth", "token", "--hostname", host])).trim();
   if (!credential)
@@ -1301,9 +1332,25 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     );
   if (comment.lastEditedAt !== null)
     return yield* refuse(`comment ${pending} was edited; no issue created`);
-  if (!comment.body.split("\n").some((line) => line.trim() === PENDING_LINE))
+  const lines = bodyLines(comment.body);
+  if (lines[0] !== `#### Manager response to round ${round}`)
+    return yield* refuse(
+      `comment ${pending} is no manager response to round ${round}; no issue created`,
+    );
+  const passLine =
+    phase === "plan"
+      ? lines.includes(FILING_LINE.plan(round))
+      : lines.some((line) => {
+          const head = /^Landing: Code pass item 4, reviewed head ([0-9a-f]+)$/.exec(line)?.[1];
+          return head !== undefined && BLOB_ID.test(head);
+        });
+  if (!passLine)
+    return yield* refuse(
+      `comment ${pending} holds no \`${FILING_LINE[phase](round)}\` line; no issue created`,
+    );
+  if (!lines.includes(PENDING_LINE))
     return yield* refuse(`comment ${pending} holds no \`${PENDING_LINE}\` line; no issue created`);
-  if (reviewedBlob !== "-") {
+  if (phase === "plan") {
     const current = yield* bodyBlobId(read.body);
     if (current !== reviewedBlob)
       return yield* refuse(

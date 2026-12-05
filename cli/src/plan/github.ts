@@ -346,22 +346,6 @@ const pinnedGraphql = (
     { env: target.env },
   );
 
-/** Every node of an issue connection of `target`, from the first page in `initial` on. */
-const pinnedIssueNodes = (
-  target: PinnedRepository,
-  number: number,
-  initial: unknown,
-  connection: string,
-  nodeFields: string,
-) => {
-  const query = `query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection(connection, nodeFields, "", true)}}}}`;
-  return connectionNodes(initial, connection, (after) =>
-    pinnedGraphql(target, query, { number, after }).pipe(
-      Effect.map((data) => field(field(field(data, "repository"), "issue"), connection)),
-    ),
-  );
-};
-
 const FOLLOW_UP_COMMENT_FIELDS = "fullDatabaseId body author{login} lastEditedAt";
 const FollowUpComment = Schema.Struct({
   fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
@@ -372,69 +356,94 @@ const FollowUpComment = Schema.Struct({
 export type FollowUpComment = typeof FollowUpComment.Type;
 const decodeFollowUpRepository = malformed(RepositoryName, "repository");
 const decodeFollowUpIssue = malformed(
-  Schema.Struct({ number: Schema.Finite, body: Schema.String }),
+  Schema.Struct({ number: Schema.Finite, url: Schema.String, body: Schema.String }),
   "plan issue",
 );
-const decodeActorCount = malformed(
-  Schema.Struct({ totalCount: Schema.Int }),
+const decodeFollowUpActors = malformed(
+  Schema.Struct({ totalCount: Schema.Int, nodes: Schema.Array(Assignee) }),
   "plan issue labels or assignees",
 );
-const decodeFollowUpComments = malformed(Schema.Array(FollowUpComment), "issue comments");
+const decodeFollowUpComments = malformed(
+  Schema.Struct({ nodes: Schema.Array(FollowUpComment), pageInfo: PageInfo }),
+  "issue comments",
+);
+// Every page of the `follow-up` read selects the viewer, the repository, the issue URL and body, and the assigned
+// actors with their count beside one page of comments, so each page shows the facts that decide the filing.
+const FOLLOW_UP_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}} comments(first:100,after:$after){nodes{${FOLLOW_UP_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
 
-/** What `follow-up` reads of the plan issue in one paginated read. */
+/** What `follow-up` reads of the plan issue in one paginated read; every page showed the same values. */
 export interface FollowUpRead {
   readonly login: string;
   readonly body: string;
-  /** The `totalCount` of the assigned actors, beside the logins that their pages list. */
+  /** The `totalCount` of the assigned actors, beside the logins that the page lists. */
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
   readonly comments: ReadonlyArray<FollowUpComment>;
 }
 
 /**
- * The one read of `follow-up`, on the host and repository of `target`: the viewer login, then the plan issue's body,
- * every assigned actor with their count, and every comment with its author and edit state. Refuses a repository that
- * GitHub names other than `target`, such as the new name of a renamed repository.
+ * The one read of `follow-up`, on the host and repository of `target`, page by page: each page gives the viewer login,
+ * the repository name, the plan issue's URL and body, every assigned actor with their count, and one page of comments
+ * with their author and edit state. Refuses a page whose repository or issue URL names another target than `target`,
+ * such as a renamed repository, and a page whose login, body, or actors differ from the first page.
  */
 export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
   target: PinnedRepository,
   number: number,
 ) {
-  const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}} ${PAGE_INFO}} ${issueConnectionSelection("comments", FOLLOW_UP_COMMENT_FIELDS)}}}}`;
-  const data = yield* pinnedGraphql(target, query, { number });
-  const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
-  const repo = field(data, "repository");
-  const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
   const expected = `${target.owner}/${target.name}`;
-  if (nameWithOwner.toLowerCase() !== expected.toLowerCase())
-    return yield* new PlanRefusal({
-      message: `${target.host}/${expected} resolves to ${nameWithOwner}; no issue created`,
-    });
-  const rawIssue = field(repo, "issue");
-  const issue = yield* decodeFollowUpIssue(rawIssue);
-  if (issue.number !== number)
-    return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
-  const rawActors = field(rawIssue, "assignedActors");
-  const { totalCount } = yield* decodeActorCount(rawActors);
-  const actors = yield* decodeAssignees(
-    yield* pinnedIssueNodes(target, number, rawActors, "assignedActors", ASSIGNEE_FIELDS),
-  );
-  const comments = yield* decodeFollowUpComments(
-    yield* pinnedIssueNodes(
+  const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
+  const refuse = (message: string) => new PlanRefusal({ message: `${message}; no issue created` });
+  const readPage = Effect.fn("plan.readFollowUpPage")(function* (after: string | undefined) {
+    const data = yield* pinnedGraphql(
       target,
-      number,
-      field(rawIssue, "comments"),
-      "comments",
-      FOLLOW_UP_COMMENT_FIELDS,
-    ),
-  );
-  const read: FollowUpRead = {
-    login,
-    body: issue.body,
-    actorCount: totalCount,
-    actors: actors.map((actor) => actor.login),
-    comments,
-  };
+      FOLLOW_UP_QUERY,
+      after === undefined ? { number } : { number, after },
+    );
+    const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
+    const repo = field(data, "repository");
+    const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
+    if (nameWithOwner.toLowerCase() !== expected.toLowerCase())
+      return yield* refuse(`${target.host}/${expected} resolves to ${nameWithOwner}`);
+    const rawIssue = field(repo, "issue");
+    const issue = yield* decodeFollowUpIssue(rawIssue);
+    if (issue.number !== number)
+      return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
+    if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
+      return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
+    const actors = yield* decodeFollowUpActors(field(rawIssue, "assignedActors"));
+    const facts: Omit<FollowUpRead, "comments"> = {
+      login,
+      body: issue.body,
+      actorCount: actors.totalCount,
+      actors: actors.nodes.map((actor) => actor.login),
+    };
+    return { facts, comments: yield* decodeFollowUpComments(field(rawIssue, "comments")) };
+  });
+  const first = yield* readPage(undefined);
+  const comments: Array<FollowUpComment> = [...first.comments.nodes];
+  const seen = new Set<string>();
+  for (let { pageInfo } = first.comments; pageInfo.hasNextPage;) {
+    const cursor = pageInfo.endCursor;
+    if (!cursor || seen.has(cursor))
+      return yield* new GraphqlError({
+        message: "gh api graphql returned malformed comments cursor",
+      });
+    seen.add(cursor);
+    const page = yield* readPage(cursor);
+    const changed = [
+      first.facts.login !== page.facts.login && "viewer",
+      first.facts.body !== page.facts.body && "body",
+      (first.facts.actorCount !== page.facts.actorCount ||
+        first.facts.actors.join("\n") !== page.facts.actors.join("\n")) &&
+        "assigned actors",
+    ].filter(Boolean);
+    if (changed.length)
+      return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
+    comments.push(...page.comments.nodes);
+    pageInfo = page.comments.pageInfo;
+  }
+  const read: FollowUpRead = { ...first.facts, comments };
   return read;
 });
 

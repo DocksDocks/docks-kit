@@ -41,13 +41,16 @@
 - A pass creates its follow-up issue only after one read right before it
   shows the acting login as the sole assigned actor and, for a plan-review
   pass, a body with the blob ID of the reviewed export; a plan-review pass
-  also posts its pass response only for that blob ID. The new
-  `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --title <t> --body-file <f> --reviewed-blob <oid|->`
+  that files also posts its pass response only for that blob ID. The new
+  `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid|->`
   resolves one token for the host, makes that read with it, and creates the
   issue in that repository with the same token, only for a plan issue whose
-  comment `<c>` is the unedited pending response of the acting login; it
-  prints the issue URL. A refusal creates nothing and exits 1; a create that
-  started and failed exits 3, and the run does not retry it.
+  comment `<c>` is the acting login's unedited pending response to round `<k>`
+  of that phase, and only when every page of the read shows the same login,
+  repository, issue, body, and owner; it prints the issue URL. A refusal
+  creates nothing and exits 1; a create that started and failed exits 3, and
+  the run does not retry it. The filing check reads the verified host and
+  checks the issue URL on every page.
 - The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.16 or
   later and stop before their first write when `docks-kit --version` is older.
 - A plan-only run reports its open findings with the follow-up issue URL, and

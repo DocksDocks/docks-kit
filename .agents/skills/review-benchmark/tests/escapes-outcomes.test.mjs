@@ -1398,6 +1398,32 @@ test('escape draw keys a mixed quoted and unquoted list in enclosing emphasis li
   assert.deepEqual(units(), []);
   assert.deepEqual(units(round(6)), [[1, [2]]]);
 });
+// A backslash-escaped mark is literal, and an item that loses its emphasis is read as one path, so each wrapped form
+// keys like its plain form.
+test('escape draw keys escaped marks and an emphasized item path like the plain form', () => {
+  for (const [plain, wrapped] of [
+    ['`A - B.ts:9`, `C - D.ts:10`, note\\*', '**`A - B.ts:9`, `C - D.ts:10`, note\\***'],
+    ['`A - B.ts:9`, \\*note cache_key.ts:10', '**`A - B.ts:9`, \\*note cache_key.ts:10**'],
+    ['`A - B.ts:9`, cache.ts:10', '`A - B.ts:9`, __cache.ts:10__'],
+  ]) {
+    const fixture = escapeFixture();
+    fixture.repository.issues = [];
+    const round = (id, locator) => ({
+      id,
+      createdAt: `2026-01-0${id}T00:00:00Z`,
+      body: `### Code review round ${id}\n${locator ? `- [HIGH] Bug - ${locator} - listed - fix it.` : 'None.'}`,
+    });
+    const units = (...later) => {
+      fixture.comments[10] = [round(1), round(2, plain), round(3, wrapped), round(4, plain), ...later];
+      return escapes
+        .buildDraw(fixture, 'test', DRAW_OPTIONS)
+        .record.frozen.units.filter((unit) => unit.issue === 10)
+        .map((unit) => [unit.missed_round, unit.findings.map((item) => item.found_round)]);
+    };
+    assert.deepEqual(units(), [], wrapped);
+    assert.deepEqual(units(round(5)), [[1, [2]]], wrapped);
+  }
+});
 // A bare severity bullet is no finding, for the draw as for scoring, so its absence in a later old-format round
 // confirms no fix.
 test('escape draw reads no finding from a severity bullet without text', () => {
