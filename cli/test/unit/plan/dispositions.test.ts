@@ -2005,6 +2005,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         list(badRecord, ROUND_3),
         `the record of plan round 3 holds ${page}, which names no issue URL`,
       );
+      // The field name alone makes a candidate: a bare `Follow-up issue:` line, with no separator and no value, refuses
+      // next to a valid URL, as the first line of a bound receipt, and in a competing record.
+      const bare = "Follow-up issue:";
+      refused(
+        list(legacy(`${FOLLOW_UP}\n\n${bare}`), ROUND_3),
+        `the pass response to code round 3 holds ${bare}, which names no issue URL`,
+      );
+      const bareReceipt = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 2 ? (posted: ReadonlyArray<string>) => `${bare}\nFor: ${posted[1]}` : entry,
+          ),
+      });
+      refused(
+        list(bareReceipt, ROUND_3),
+        `the receipt For: ${bareReceipt.posted[1]} holds ${bare}, which names no issue URL`,
+      );
+      // A U+2028 inside the value of a bound receipt keeps the receipt a candidate, so its line break refuses.
+      const brokenValue = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 2
+              ? (posted: ReadonlyArray<string>) => `${FOLLOW_UP}\u2028x\nFor: ${posted[1]}`
+              : entry,
+          ),
+      });
+      refused(
+        list(brokenValue, ROUND_3),
+        `the receipt For: ${brokenValue.posted[1]} holds a line break other than LF or CRLF: line 1`,
+      );
+      const bareRecord = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
+            (entry, index): Array<Entry> =>
+              index === 3 ? [entry, `Plan pass: item 3, round 3\n${bare}`] : [entry],
+          ),
+      });
+      refused(
+        list(bareRecord, ROUND_3),
+        "plan review round 3 has no single record comment with a Plan pass line",
+      );
       // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
       const glued = gate(planCliContext(), {
         thread: codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)]),

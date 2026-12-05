@@ -819,15 +819,17 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Follow-up issue: pending` or a pass line of either phase (a code pass line
    with such a head), and, for a plan pass, the body bytes, which are
    the bytes that `export` writes, have the blob ID `<oid>`. It prints the
-   issue URL and exits 0; output that is not an issue URL exits 3. Exit 1
-   means that it created nothing; exit 3 means
+   issue URL and exits 0; from docks-kit 0.33.17, output that is not an issue
+   URL (below) exits 3. Exit 1 means that it created nothing; exit 3 means
    that it started the create and its result is unknown, so an issue may
    exist. After any exit other than 0, never run it again: stop, report the
    plan and the exit, and leave the pending response for the filing check,
    which stops every later reader.
 3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
-   `follow-up` printed, and whose second line is `For: <c>`. For a gated plan,
+   `follow-up` printed, and whose second line is `For: <c>`. Before docks-kit
+   0.33.17, first check that the printed URL is an issue URL (below); when it
+   is not, post nothing, stop as after exit 3, and never run it again. For a gated plan,
    post the record comment of the pass after this receipt (Disposition gate).
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
@@ -838,8 +840,10 @@ is resolved too. An issue URL is `https://<host>/<owner>/<repo>/issues/<n>`
 exactly as the URL Standard parser writes it back: no user, password, port,
 query, or fragment, and no dot segment or case change. The output of
 `follow-up`, a receipt, the inline URL of an earlier response, and a record
-each hold one, checked with no network request; a `Follow-up issue:` line
-with another value refuses.
+each hold one, checked with no network request. In a receipt, the inline
+evidence of an earlier response, or a record, a line that starts with
+`Follow-up issue:` is such a field whatever follows; one without exactly one
+space and then an issue URL, or with U+2028 or U+2029 in it, refuses.
 
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a

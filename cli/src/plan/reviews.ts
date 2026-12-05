@@ -299,9 +299,21 @@ export const LANDING_FIELD =
   /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
-// A `Follow-up issue:` field line, found by its name whatever its value, so that a malformed value refuses and is
-// never dropped: each caller checks the value with `isIssueUrl`.
-export const FOLLOW_UP_FIELD = /^Follow-up issue: (.*)$/;
+// A `Follow-up issue:` field line, found by the field name alone at the start of the line, whatever follows, so that a
+// missing separator, a line break inside the value, or a malformed URL refuses and is never dropped: each caller
+// checks the line with `followUpUrl`.
+export const FOLLOW_UP_FIELD = /^Follow-up issue:/;
+const FOLLOW_UP_PREFIX = "Follow-up issue: ";
+
+/**
+ * The issue URL of a `Follow-up issue:` field line: the value after exactly one space, when it holds no U+2028 or
+ * U+2029 and `isIssueUrl` accepts it; undefined otherwise.
+ */
+export function followUpUrl(line: string): string | undefined {
+  if (!line.startsWith(FOLLOW_UP_PREFIX)) return undefined;
+  const value = line.slice(FOLLOW_UP_PREFIX.length);
+  return /[\u2028\u2029]/.test(value) || !isIssueUrl(value) ? undefined : value;
+}
 const ISSUE_PATH = new RegExp(String.raw`^\/${REPOSITORY_NAME}\/issues\/[1-9][0-9]*$`);
 
 /**

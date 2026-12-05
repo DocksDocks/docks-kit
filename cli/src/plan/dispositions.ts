@@ -41,9 +41,9 @@ import {
   evidenceLines,
   filingReceipts,
   FOLLOW_UP_FIELD,
+  followUpUrl,
   inlineFollowUps,
   isBlank,
-  isIssueUrl,
   LANDING_FIELD,
   lineBreakCharacter,
   pendingResponseMismatch,
@@ -531,10 +531,10 @@ function checkResponse(
       );
     return;
   }
-  // Each `Follow-up issue:` candidate, found by its field name and position, must hold an issue URL; a malformed one
-  // refuses, so that it is never dropped before the count.
+  // Each `Follow-up issue:` candidate, found by its field name alone and its position, must hold one space and an issue
+  // URL; a malformed one refuses, so that it is never dropped before the count.
   const issueUrl = (candidate: string, where: string): string => {
-    if (!isIssueUrl(FOLLOW_UP_FIELD.exec(candidate)?.[1] ?? ""))
+    if (followUpUrl(candidate) === undefined)
       refused(`${where} holds ${escapeControls(candidate)}, which names no issue URL`);
     return candidate;
   };
