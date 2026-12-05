@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-05 - docks-kit 0.33.19: fewer review rounds per plan
+
+### Changed
+
+- A code repair that adds no decision edits only paths that a Files cell
+  lists and is recorded only in the manager response and Verification
+  Results. It adds no plan step and no Research text, and it needs no
+  plan-review round; plan repairs keep theirs.
+- Text rows check phrases in place of a SHA-256 pin of each whole paragraph.
+- Code review round 1 is a three-lens panel whatever the size of the diff,
+  when the runtime can run three reviewers at the same time.
+- Each plan records a threat model, and the reviewers apply it.
+
 ## 2026-12-05 - docks-kit 0.33.18: plan helpers for the ultra-yolo landing
 
 ### Added

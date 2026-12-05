@@ -89,7 +89,11 @@ after the change, is not a finding.
 10. Rate each finding with the Severity table of the skill. Write the scenario
     first. Rate a `security_risk` finding `MEDIUM` or higher, and rate a
     finding `MEDIUM` when you cannot tell whether a stated requirement, a
-    security risk, or an Acceptance proof depends on it.
+    security risk, or an Acceptance proof depends on it. Apply the Threat model
+    section of the skill in its order: a listed refusal that claims to catch an
+    input and misses it is a finding with its normal rating; a scenario that
+    needs deliberate tampering with a trusted input is no finding; every other
+    input, also one of unresolved source, keeps its normal kind and rating.
 11. Select exactly one verdict:
     - `pass`: No finding qualifies, or the round is 3 or later and every
       finding is `LOW` and none is a `security_risk` finding.

@@ -15,6 +15,7 @@ holds that grant. Each practice names the question that the grant answers.
 - [Engineering standards](#engineering-standards)
 - [Red baseline](#red-baseline)
 - [Test rows](#test-rows)
+- [Text rows](#text-rows)
 - [Commits](#commits)
 - [Checks that fail outside the goal](#checks-that-fail-outside-the-goal)
 - [Delegated work](#delegated-work)
@@ -153,7 +154,8 @@ history.
 
 Record each decision in Research: the decision, its evidence, and the rejected
 options. A repository fact needs no web source. Every other claim needs one.
-Record the tool facts that the contract's Record and mode asks for.
+Record the tool facts and the threat-model line that the contract's Record and
+mode asks for.
 
 When the request has a flaw, record a request correction under
 `### Request corrections` in Research. A flaw is a wrong premise, a conflict
@@ -363,6 +365,33 @@ with the configuration file `vitest.config.ts`, which has one project. It prints
 
 ```sh
 ( export VITEST=true TEST=true NODE_ENV="${NODE_ENV:-test}" FORCE_COLOR=0 && t=$(docks-kit scratch new test-row) && trap 'docks-kit scratch remove "$t" > /dev/null' EXIT && j="$t/report.json" && if test -x node_modules/.bin/vitest; then :; else echo 'refused: no node_modules/.bin/vitest; install the locked dependencies'; false; fi && node --input-type=module -e 'const { createVitest } = await import("vitest/node"); const [config, name] = process.argv.slice(1); const any = (...xs) => xs.some(Boolean); const v = await createVitest("test", { config, watch: false }); const c = v.config; const names = v.projects.map((p) => p.name); const bad = []; if (any(c.dangerouslyIgnoreUnhandledErrors, c.onUnhandledError)) bad.push("an option that ignores unhandled errors"); if (any(c.mergeReports, ...(c.reporters ?? []).map((r) => [r].flat()[0] === "blob"))) bad.push("report replay"); if (any(c.browser?.enabled, c.browser?.instances?.length, ...v.projects.map((p) => p.config.browser?.enabled))) bad.push("browser mode"); if (name ? any(!/^[A-Za-z0-9._-]+$/.test(name), names.filter((n) => n.toLowerCase() === name.toLowerCase()).length !== 1, !names.includes(name)) : names.length !== 1) bad.push("no single project " + JSON.stringify(name) + " in " + JSON.stringify(names)); await v.close(); if (bad.length) { console.log("refused: " + config + ": " + bad.join(", ")); process.exit(1); }' vitest.config.ts '' && { node_modules/.bin/vitest run --config vitest.config.ts test/parse.test.ts --reporter=json --outputFile="$j" > /dev/null; s=$?; echo "vitest exit $s"; } && if jq --slurp --exit-status 'map(type) == ["object"]' < "$j" > /dev/null; then :; else echo 'refused: the report is not one JSON object'; false; fi && jq --raw-output --exit-status --arg root "$(pwd -P)" --args 'def n: reduce $ARGS.positional[] as $x (0; . + 1); def statuses($doc; $f; $t): reduce $doc.testResults[] as $r ([]; if $r.name == $root + "/" + $f then reduce $r.assertionResults[] as $a (.; if $a.fullName == $t then . + [$a.status] else . end) else . end); def bad($doc): reduce range(0; n; 2) as $i ([]; if statuses($doc; $ARGS.positional[$i]; $ARGS.positional[$i + 1]) == ["passed"] then . else . + [$ARGS.positional[$i + 1]] end); if .success and .numFailedTests == 0 and .numFailedTestSuites == 0 and n > 0 and bad(.) == [] then "named tests passed: \(n / 2)" else "failed tests: \(.numFailedTests), failed suites: \(.numFailedTestSuites), named tests not passed once: \(bad(.))", false end' test/parse.test.ts 'parse reads a date' test/parse.test.ts 'parse refuses an empty date' < "$j" && test "$s" = 0 )
+```
+
+## Text rows
+
+A text row is an Acceptance row that proves that a changed text, such as a
+skill, an agent, or a changelog, holds a changed rule. Check only the text
+that a behavior depends on: a command, a flag, a field, a marker, a number, or
+a line that a reader parses. Read the file as one line with runs of spaces
+joined, so that a new line wrap does not fail the row.
+
+Each check is a presence or an absence check. `grep -c -F` counts lines, so on
+the joined file it prints `1` when the phrase is present and `0` when it is
+absent. A presence check takes a phrase that the file before the change does
+not hold; an absence check takes a phrase that it holds, so that each check
+fails on that file. Check that the row read the file, because every absence
+check passes on a file that it could not read.
+
+Do not pin a whole paragraph by its SHA-256 digest: each word that a repair
+changes then needs a new digest, an Acceptance edit, and a plan-review round.
+Pin exact bytes only when a program reads those exact bytes, and pin only
+those bytes. Code review checks the rest of the changed text.
+
+Example row for two new phrases and one removed phrase of `docs/rules.md`. It
+prints `1 1 0` and exits 0:
+
+```sh
+if test -s docs/rules.md && t=$(tr '\n' ' ' < docs/rules.md); then t=$(tr -s ' ' <<<"$t"); o=$(for p in 'first new phrase' 'second new phrase' 'removed phrase'; do grep -c -F -e "$p" <<<"$t"; done); o=$(echo $o); else o='unreadable docs/rules.md'; fi; echo "$o"; test "$o" = '1 1 0'
 ```
 
 ## Commits

@@ -396,13 +396,13 @@ So a raise of the `verified` pin fails the fixture tests until new fixtures exis
 
 ## Review loop
 
-A loop run replays a code-review loop of plan-manager (`plan-contract.md`, Code-review rounds) on one run of a `code` case, with the round policy that the `meta.json` of the run records. Each round is a folder `run-<k>/round-<r>/`. The judge's answers score each round and decide the fix step, but they do not end the loop: the loop ends after a round that leaves no finding open, or after round 5. Plan cases run one round per run.
+A loop run replays a code-review loop of plan-manager by the historical rules of `plan-contract.md` (Code-review rounds) before docks-kit 0.33.19 on one run of a `code` case, with the round policy that the `meta.json` of the run records. Each round is a folder `run-<k>/round-<r>/`. The judge's answers score each round and decide the fix step, but they do not end the loop: the loop ends after a round that leaves no finding open, or after round 5. Plan cases run one round per run.
 
 1. Build the workspace with `case --loop`. With `--loop`, an arm gives the side of the agent and the round policy of the loop. The fix step is the same for every policy.
 
    | Policy | Arms | Round modes |
    |---|---|---|
-   | `panel-delta` | `C3`, `B1`, `B3` | the rules of plan-lifecycle 0.17.1, the production loop. Round 1 is a `panel` round when the full diff changes 50 or more lines (added plus removed lines), else a `full` round. A later round is a `delta` round when step 6 allows it, else a `panel` or `full` round by the same size rule |
+   | `panel-delta` | `C3`, `B1`, `B3` | the historical rules of plan-lifecycle 0.17.1, the production loop before docks-kit 0.33.19. Round 1 is a `panel` round when the full diff changes 50 or more lines (added plus removed lines), else a `full` round. A later round is a `delta` round when step 6 allows it, else a `panel` or `full` round by the same size rule |
    | `full-delta` | `C1` | the rules of `panel-delta` with one full reviewer: a `full` round where `panel-delta` gives a `panel` round |
    | `full` | `B0` | the policy of plan-lifecycle 0.16.0, which had no panel round and no delta round: every round is a `full` round on the full diff |
 
@@ -533,7 +533,7 @@ bun "$skill/scripts/prepare.mjs" agents --baseline-ref "$ref" --model <model> --
      "$bench/probe"/probe/C1-*/run-1/meta.json
    ```
 
-3. Build the workspace of a split. A `code` case runs as a loop with `C3`, the production loop, a `plan` case with `P1`, a `plan-delta` case with `Pd`, and a `code-delta` case with `Cd`. The current held-out keys are in the repository, so `keys` stays empty; a new held-out set keeps its keys outside the repository (see Cases) and gives their folder with `--keys`.
+3. Build the workspace of a split. A `code` case runs as a loop with `C3`, the `panel-delta` loop, a `plan` case with `P1`, a `plan-delta` case with `Pd`, and a `code-delta` case with `Cd`. The current held-out keys are in the repository, so `keys` stays empty; a new held-out set keeps its keys outside the repository (see Cases) and gives their folder with `--keys`.
 
    ```bash
    split=dev; ws="$bench/$split"; keys=()   # held-out: split=heldout; ws="$bench/heldout"; a new held-out set: keys=(--keys <keys dir>)

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-05"
-  content_hash: "5beeb6782fdead2d5fd2c1b38aa02f8b860e338698f081b28a2a3531750b5608"
+  content_hash: "363394f377f9d34196f178aaf2c48dbb2906fab01c90a3903f84ab09e9a96ba4"
 ---
 
 # Plan Manager
@@ -100,7 +100,9 @@ When the Goal gains a closing reference to another issue, the plan becomes
 gated: run the gated check of Resolve the helper before `edit` publishes it.
 
 Fill acceptance with runnable proof, with each test row as the practices Test
-rows says, then use `edit` to publish the export.
+rows says and each text row as its Text rows says, then use `edit` to publish
+the export. Write the threat-model line of the contract's Record and mode in
+Research.
 Read all advice and resolve any decision it exposes. A defaulted plan-only
 mode never authorizes implementation. Use a fresh export for each later body
 edit, and keep its provenance sidecar intact.
@@ -306,7 +308,11 @@ next round, fix or reject every finding of the round, as the contract's
 Repairs says. When a finding returns after a repair, redesign the fix yourself,
 in the practices Redesign order when it returned after two different approaches,
 and ask the user only in the cases that item 5 of the contract's review loop
-names.
+names. Record a code repair that adds no decision as the contract's Repairs
+item 4 says: only on paths that a Files cell lists, in the `Repaired` line with
+its commit, and with check results, renewed for a new reviewed head when the
+Checklist needs them, in Verification Results. Add no step and no Research text
+for it; a repair that needs another path is a plan repair.
 
 Make each repair complete, as the contract's Repairs says, before you commit
 it. When a repair adds a branch, a list split, a parser rule, or a refusal, add

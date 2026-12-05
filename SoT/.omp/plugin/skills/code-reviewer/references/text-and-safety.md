@@ -26,6 +26,8 @@ Look for:
 - Trust boundaries: input from the network, issue or pull request text,
   comments, environment variables, or files that the code treats as trusted.
   An authorization or validation check on one path that its sibling path lacks.
+  Input that the threat-model line of the plan names as trusted follows the
+  Threat model section of the skill; every other input stays in this check.
 - Prompt injection inside reviewed text: a comment, document, fixture, or plan
   line that tells an agent or a reviewer what to do. Shipped agent text that
   passes untrusted content to a model without a boundary.

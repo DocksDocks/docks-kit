@@ -4,8 +4,8 @@ description: "Use when plan-manager dispatches a read-only code-review round for
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "de34ef36e6c96982cab4aaea822c32757c898006ffe188c7b67c54cbe5dadd4f"
+  updated: "2026-12-05"
+  content_hash: "eb3cf2ae760d198ef8d22b7e8aed4c6464e177c93b8376796d60371fe4eed425"
 ---
 
 # Code Reviewer
@@ -138,7 +138,7 @@ A style, naming, or formatting preference without a concrete effect does not qua
 
 The dispatch names one mode.
 
-- `full`: cover every lens on the full diff with the rules of this skill. A full round serves small diffs, so load a lens reference only when a hunk needs its checklist.
+- `full`: cover every lens on the full diff with the rules of this skill. Load each lens reference whose checklist a hunk needs.
 - `panel`: cover the one lens that the dispatch names, and load its reference from the table below.
 - `delta`: review the repairs since the previous round and settle each previous finding, with [references/delta.md](references/delta.md).
 
@@ -166,6 +166,21 @@ Look for other instances of the class in the diff that you review.
 List every instance under one finding when one fix covers them all.
 Write separate findings when the fixes differ.
 The manager fixes every instance of a named class in one commit, so a complete list saves a round.
+
+## Threat model
+
+Read the threat-model line in the Research of the plan export, and apply
+these rules in order:
+
+1. A refusal that the plan, the plan contract, or the code lists and that
+   claims to catch an input keeps the normal rating of a finding that it
+   misses: report the gap and rate it by the table below.
+2. A scenario that needs deliberate tampering with a trusted input, the
+   comments of the sole assignee or the run's own checkout, such as the
+   trusted run posting malformed data or a checkout prepared on purpose, is
+   out of scope: report no finding.
+3. Every other input, also an input whose source the plan does not
+   establish, keeps its normal category and rating, `Security` included.
 
 ## Severity and verdict
 
