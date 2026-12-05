@@ -2725,12 +2725,15 @@ passed, the binding of the run, and the export and blob of the deciding
 plan-review round, and, for a gated plan, the code round and the results file
 of its gate row (Disposition gate). It checks the gates below in this order in
 one call; at gate 6 only a gated plan runs the filing check and the replay, and
-both shapes run the linked-issue read. It stops at the first gate that fails
-and prints the action that Gates that differ gives. A refused call waives no
-gate: for a gated plan, the fallback question and the merge still need gate 6
-as the Disposition gate says. Try the merge without the merge question only
-when it exits 0 after `land-check: all gates hold`. It sends no merge: the REST
-merge below stays a separate, explicit request. The gates:
+both shapes run the linked-issue read. Before `land-check`, run the filing
+check of Follow-up issues yourself, its historical condition included: gate 6
+checks only a complete read, the one owner and the assignment cutoff, no edited
+or deleted comment, and a bound receipt for each pending line. It stops at the
+first gate that fails and prints the action that Gates that differ gives. A
+refused call waives no gate: for a gated plan, the fallback question and the
+merge still need gate 6 as the Disposition gate says. Try the merge without the
+merge question only when it exits 0 after `land-check: all gates hold`. It sends
+no merge: the REST merge below stays a separate, explicit request. The gates:
 
 1. The Branch check of Linked branch passes, and
    `gh pr view <verified-pr-url> --json headRefOid,baseRefName,baseRefOid`

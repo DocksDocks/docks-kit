@@ -64,7 +64,6 @@ const BACK = "back to landing";
 const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
 const NEITHER = "merge on neither path";
-const MANUAL = "merge on neither path; run the filing check of Follow-up issues by hand";
 // The gates of land-check by their numbers in the contract's Merge without the question.
 const GATES: Readonly<Record<number, string>> = {
   1: "branch",
@@ -692,6 +691,7 @@ type Landing = {
   readonly checklistFile: string;
   edited: string | undefined;
   history: Array<unknown>;
+  assignees: Array<unknown>;
   evidence: Evidence;
   checklist: string;
 };
@@ -782,6 +782,7 @@ function landing(goal: string = GOAL, before = "\n\n"): Landing {
     checklistFile: join(context.scratch, ".git", "checklist.md"),
     edited: undefined,
     history: [],
+    assignees: [{ login: ACTOR }],
     evidence,
     checklist: `${CHECKLIST_ITEMS.join("\n")}\n`,
   };
@@ -803,7 +804,7 @@ function filingReply(land: Landing): Reply {
       repository: {
         issue: {
           url: `https://${HOST}/${NWO}/issues/${PLAN}`,
-          assignedActors: { totalCount: 1, nodes: [{ login: ACTOR }] },
+          assignedActors: { totalCount: land.assignees.length, nodes: land.assignees },
           timelineItems: {
             pageInfo: { hasNextPage: false, endCursor: null },
             nodes: [...land.history, ...nodes],
@@ -1630,69 +1631,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A plan round 3 that passed with a finding and a code round 3; the response to round 3 names no phase.
-  stopCase("stops at gate 6 on a cross-phase response", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, PLAN_ROUND_3),
-      historyComment(9102, "### Code review round 3\n\nCode-review: pass\n\nNone."),
-      historyComment(9103, "#### Manager response to round 3\n\nAccepted."),
-    ];
-    return "the response 9103 to round 3 names no phase, and both phases have a round 3";
-  });
-
-  // A fence at the first column masks the attached heading; after one to three spaces it does not, so the comment
-  // that would answer the round stops gate 6 for the manual check.
-  it(
-    "stops at gate 6 on a fenced response",
-    () => {
-      for (const [indent, reason, action] of [
-        ["", "plan review round 3 passes with findings and has no manager response", NEITHER],
-        ["   ", "comment 9102 holds markup that can hide an example: line 10", MANUAL],
-      ] as const) {
-        const land = landing();
-        land.history = [
-          historyComment(9101, PLAN_ROUND_3),
-          historyComment(
-            9102,
-            `### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n${indent}\`\`\`text\n\n#### Manager response to round 3\n${indent}\`\`\``,
-          ),
-        ];
-        expectStop(land, landCheck(land), 6, reason, action);
-      }
-    },
-    2 * SPAWN_TIMEOUT_MS,
-  );
-
-  // A filing response with a fence opener is no evidence: at the first column, indented, and with U+2028 or U+2029,
-  // which GFM keeps in the info string.
-  it(
-    "stops at gate 6 on a fenced URL",
-    () => {
-      for (const opener of ["```text", "   ```text", "   ```te\u2028xt", "   ```te\u2029xt"]) {
-        const land = landing();
-        land.history = [
-          historyComment(
-            9101,
-            `${FILING_RESPONSE}\n\n${opener}\nFollow-up issue: https://${HOST}/${NWO}/issues/9`,
-          ),
-        ];
-        const reason =
-          "comment 9101 holds a decision or filing word outside a canonical field: line 6";
-        expectStop(land, landCheck(land), 6, reason, MANUAL);
-      }
-    },
-    4 * SPAWN_TIMEOUT_MS,
-  );
-
-  stopCase("stops at gate 6 on two receipts", 6, NEITHER, (land) => {
-    land.history = [
-      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`),
-      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
-      historyComment(9103, `Follow-up issue: https://${HOST}/${NWO}/issues/10\nFor: 9101`),
-    ];
-    return "the filing response 9101 has receipts for 2 follow-up issues";
-  });
-
   // `plan follow-up` accepts a pending header whose lines end at a bare CR.
   stopCase("stops at gate 6 on a bare-CR pending response", 6, NEITHER, (land) => {
     land.history = [
@@ -1719,27 +1657,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       };
     });
     return "the plan body changed after gate 6";
-  });
-
-  // A standalone response to round 3 in the window of the plan round, with the decision field of a code pass.
-  stopCase("stops at gate 6 on a code response", 6, NEITHER, (land) => {
-    land.history = [
-      historyComment(9101, PLAN_ROUND_3),
-      historyComment(
-        9102,
-        `#### Manager response to round 3\n\nLanding: Code pass item 1, reviewed head ${HEAD}`,
-      ),
-    ];
-    return "plan review round 3 passes with findings and has no manager response";
-  });
-
-  stopCase("stops at gate 6 on a bare-CR response with two receipts", 6, NEITHER, (land) => {
-    land.history = [
-      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`.replaceAll("\n", "\r")),
-      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
-      historyComment(9103, `Follow-up issue: https://${HOST}/${NWO}/issues/10\nFor: 9101`),
-    ];
-    return "the filing response 9101 has receipts for 2 follow-up issues";
   });
 
   // Gate 8's first read gets a body without the contract marker, which no plan parse reads.
@@ -1780,147 +1697,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A history that the closed rule reads: each case lands.
-  const passCase = (title: string, history: ReadonlyArray<unknown>): void => {
-    it(
-      title,
-      () => {
-        const land = landing();
-        land.history = [...history];
-        const result = landCheck(land);
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain(gateLines(land)[5][1]);
-      },
-      SPAWN_TIMEOUT_MS,
-    );
-  };
-
-  // Only the plan phase has a round 3, so a response that names no phase answers it.
-  passCase("passes an unbound one-phase response", [
-    historyComment(9101, PLAN_ROUND_3),
-    historyComment(9102, "#### Manager response to round 3\n\nAccepted."),
-  ]);
-
-  stopCase("stops at gate 6 on a mismatched round", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, "#### Manager response to round 3\n\nPlan pass: item 1, round 2"),
-    ];
-    return "the decision field of the response in comment 9101 names another round than 3";
-  });
-
-  // The attached heading directly follows the last line of the next plan review.
-  passCase("passes a tight attached heading", [
-    historyComment(9101, PLAN_ROUND_3),
-    historyComment(
-      9102,
-      "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n#### Manager response to round 3\n\nAccepted.",
-    ),
-  ]);
-
-  // A code review between the plan round and its phase-bound response does not hide the response.
-  passCase("passes a plan response after code", [
-    historyComment(9101, PLAN_ROUND_3),
-    historyComment(9102, "### Code review round 2\n\nCode-review: pass\n\nNone."),
-    historyComment(9103, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
-  ]);
-
-  // `parseReviewComment` reads an emphasized title as a review, so its round counts: both phases have round 3.
-  stopCase("stops at gate 6 on an emphasized code round", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, PLAN_ROUND_3),
-      historyComment(9102, "**Code review round 3**\n\nCode-review: pass\n\nNone."),
-      historyComment(9103, "#### Manager response to round 3\n\nAccepted."),
-    ];
-    return "the response 9103 to round 3 names no phase, and both phases have a round 3";
-  });
-
-  stopCase("stops at gate 6 on an unreadable review round", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, "### Code review round 3.5\n\nCode-review: pass\n\nNone."),
-    ];
-    return "review comment 9101 names no round that the check can read";
-  });
-
-  // `Plan pass:` right after prose is no evidence line, so it is no field.
-  stopCase("stops at gate 6 on a decision line after prose", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(
-        9101,
-        "#### Manager response to round 3\n\nAccepted.\nPlan pass: item 3, round 3",
-      ),
-    ];
-    return "comment 9101 holds a decision or filing word outside a canonical field: line 4";
-  });
-
-  stopCase("stops at gate 6 on an attached stale round", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, PLAN_ROUND_3),
-      historyComment(
-        9102,
-        "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n#### Manager response to round 3\n\nPlan pass: item 1, round 2",
-      ),
-    ];
-    return "the decision field of the response in comment 9102 names another round than 3";
-  });
-
-  // Neither round 3 has findings, and the unbound response follows a bound one: indexing still refuses it.
-  stopCase("stops at gate 6 on a second unbound response", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(9101, "### Plan review round 3\n\nPlan-review: pass\n\nNone."),
-      historyComment(9102, "### Code review round 3\n\nCode-review: pass\n\nNone."),
-      historyComment(9103, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
-      historyComment(9104, "#### Manager response to round 3\n\nAccepted."),
-    ];
-    return "the response 9104 to round 3 names no phase, and both phases have a round 3";
-  });
-
-  // The words of decision fields, anywhere in evidence text and in any case, start canonical fields only: not after
-  // quote and list markers, not after U+2028, not with a leading zero in the item, and not quoted in an attached
-  // response section.
-  it(
-    "stops at gate 6 on a stray decision",
-    () => {
-      const standalone = (line: string) => [
-        historyComment(9101, `#### Manager response to round 3\n\n${line}`),
-      ];
-      for (const [history, reason] of [
-        [standalone("- > Plan pass: item 3, round 3"), "comment 9101 [...]: line 3"],
-        [standalone("Accepted.\u2028Plan pass: item 3, round 3"), "comment 9101 [...]: line 3"],
-        [standalone("Plan pass: item 03, round 3"), "comment 9101 [...]: line 3"],
-        [
-          [
-            historyComment(9101, PLAN_ROUND_3),
-            historyComment(
-              9102,
-              "### Plan review round 4\n\nPlan-review: pass\n\nNone.\n\n#### Manager response to round 3\n\nAccepted: `Plan pass: item 3, round 3`.",
-            ),
-          ],
-          "comment 9102 [...]: line 9",
-        ],
-      ] as const) {
-        const land = landing();
-        land.history = [...history];
-        const full = reason.replace(
-          " [...]",
-          " holds a decision or filing word outside a canonical field",
-        );
-        expectStop(land, landCheck(land), 6, full, MANUAL);
-      }
-    },
-    4 * SPAWN_TIMEOUT_MS,
-  );
-
-  // An attached response answers the phase of its review only.
-  stopCase("stops at gate 6 on plan attached to code", 6, MANUAL, (land) => {
-    land.history = [
-      historyComment(
-        9101,
-        "### Code review round 2\n\nCode-review: pass\n\nNone.\n\n#### Manager response to round 1\n\nPlan pass: item 1, round 1",
-      ),
-    ];
-    return "the response attached to code review comment 9101 names the other phase";
-  });
-
   // A review round heading without a verdict sets the ownership cutoff.
   stopCase("stops at gate 6 on a bare-heading cutoff", 6, NEITHER, (land) => {
     land.history = [
@@ -1942,11 +1718,44 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     return "the pending response 9102 has no receipt";
   });
 
-  stopCase("stops at gate 6 on a nonfiling receipt", 6, NEITHER, (land) => {
+  // A filing in the record format of the replay: the pending response, its receipt, then the record, whose
+  // `Follow-up issue:` line directly follows its decision field.
+  it(
+    "passes a filing record",
+    () => {
+      const land = landing();
+      const url = `https://${HOST}/${NWO}/issues/9`;
+      land.history = [
+        historyComment(
+          9101,
+          `${FILING_RESPONSE}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+        ),
+        historyComment(9102, `Follow-up issue: ${url}\nFor: 9101`),
+        historyComment(9103, `Plan pass: item 3, round 3\nFollow-up issue: ${url}`),
+      ];
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(gateLines(land)[5][1]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The receipt of a pending response passes the receipt check of the replay.
+  stopCase("stops at gate 6 on a malformed receipt", 6, NEITHER, (land) => {
     land.history = [
-      historyComment(9101, "#### Manager response to round 3\n\nPlan pass: item 1, round 3"),
-      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101`),
+      historyComment(9101, `${FILING_RESPONSE}\n\nFollow-up issue: pending`),
+      historyComment(9102, `Follow-up issue: https://${HOST}/${NWO}/issues/9\nFor: 9101\nThanks.`),
     ];
-    return "the receipt 9102 follows the nonfiling pass response 9101";
+    return "the receipt 9102 of the pending response 9101 is not exactly its Follow-up issue line and the line For: 9101";
+  });
+
+  stopCase("stops at gate 6 on a deleted comment", 6, NEITHER, (land) => {
+    land.history = [{ __typename: "CommentDeletedEvent", createdAt: "2026-01-01T00:00:00Z" }];
+    return "the timeline holds a deleted comment";
+  });
+
+  stopCase("stops at gate 6 on two assignees", 6, NEITHER, (land) => {
+    land.assignees = [{ login: ACTOR }, { login: "other-agent" }];
+    return `plan #${PLAN} has no single assigned actor`;
   });
 });

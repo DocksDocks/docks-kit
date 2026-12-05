@@ -569,27 +569,21 @@ const issueUrl = (candidate: string, where: string): string => {
 /**
  * The one follow-up issue URL of the filing pass response `response` (`label` in reasons) of `phase` round `round`,
  * or undefined when it names none: its receipt candidates `receipts` and its inline evidence, the URL line of an
- * earlier docks-kit response outside every fence. The disposition replay and the filing check of `land-check` share it.
+ * earlier docks-kit response outside every fence.
  */
-export function filingEvidence(
+function filingEvidence(
   response: IssueComment,
   receipts: ReadonlyArray<ReceiptCandidate>,
   phase: "plan" | "code",
   round: string,
   label: string,
 ): string | undefined {
-  const receiptLabel = (receipt: ReceiptCandidate): string =>
-    `the receipt ${receipt.comment.fullDatabaseId} after ${label}`;
-  // Each receipt candidate, found by the start of its raw body alone, must be exactly the `Follow-up issue:` line and
-  // the line `For: <c>` of this response, with LF or CRLF line breaks only; a malformed one refuses, never dropped.
-  const bound = receiptBinding(response.fullDatabaseId);
-  for (const receipt of receipts) {
-    const where = receiptLabel(receipt);
-    checkBreaks(receipt.comment.body, where);
-    if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
-      refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
-    issueUrl(receipt.lines[0], where);
-  }
+  for (const receipt of receipts)
+    checkReceipt(
+      receipt,
+      response.fullDatabaseId,
+      `the receipt ${receipt.comment.fullDatabaseId} after ${label}`,
+    );
   // A receipt-backed filing ran `plan follow-up`, so its response passes the same check; the inline URL line of an
   // earlier docks-kit response is the only other route.
   if (receipts.length > 0) {
@@ -612,14 +606,17 @@ export function filingEvidence(
 export const receiptBinding = (id: string): string => `For: ${id}`;
 
 /**
- * Whether `comment` is a receipt bound to the pass response `id`: exactly its `Follow-up issue:` line with an issue URL
- * and the line `For: <id>`, as `checkResponse` reads a receipt.
+ * The receipt check of the replay: a receipt candidate, found by the start of its raw body alone, must be exactly the
+ * `Follow-up issue:` line with an issue URL and the line `For: <id>` of the response `id`, with LF or CRLF line breaks
+ * only; a malformed one refuses (`where` in the reason), never dropped. `land-check` checks the receipts of pending
+ * responses with it too.
  */
-export function isBoundReceipt(comment: IssueComment, id: string): boolean {
-  const lines = comment.body.replace(/\r?\n$/, "").split(/\r?\n/);
-  return (
-    lines.length === 2 && lines[1] === receiptBinding(id) && followUpUrl(lines[0]) !== undefined
-  );
+export function checkReceipt(receipt: ReceiptCandidate, id: string, where: string): void {
+  const bound = receiptBinding(id);
+  checkBreaks(receipt.comment.body, where);
+  if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
+    refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
+  issueUrl(receipt.lines[0], where);
 }
 
 /**

@@ -366,100 +366,6 @@ const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|
 const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 /**
- * The response sections that `body` attaches to a review comment: each starts at a heading line exactly
- * `#### Manager response to round <n>` at column 0 after the first line, with or without a blank line before it,
- * outside every top-level fence, and runs to the next such heading or the end; lines split at CRLF, LF, or a bare CR.
- * `start` is the 0-based line of its heading.
- */
-export function responseSections(
-  body: string,
-): Array<{ readonly round: string; readonly text: string; readonly start: number }> {
-  const lines = textLines(body);
-  const fenced = fencedLines(lines);
-  const starts = lines.flatMap((line, index) => {
-    const round =
-      index > 0 && !fenced[index]
-        ? /^#### Manager response to round ([1-9][0-9]*)$/.exec(line)?.[1]
-        : undefined;
-    return round === undefined ? [] : [{ round, index }];
-  });
-  return starts.map(({ round, index }, at) => ({
-    round,
-    text: lines.slice(index, starts[at + 1]?.index).join("\n"),
-    start: index,
-  }));
-}
-
-// The words of decision and filing fields, found anywhere in a raw body, in any case, with no line or prefix grammar.
-const EVIDENCE_TOKEN = /plan pass|landing:|follow-up issue/gi;
-// An item or round number in canonical form: no leading zero.
-const CANONICAL_NUMBER = /^[1-9][0-9]*$/;
-
-/** Whether `line` is a canonical evidence field: a decision field with canonical numbers, or a follow-up field. */
-function canonicalField(line: string): boolean {
-  const pass = PLAN_PASS_FIELD.exec(line);
-  if (pass) return CANONICAL_NUMBER.test(pass[1]) && CANONICAL_NUMBER.test(pass[2]);
-  const landing = LANDING_FIELD.exec(line);
-  if (landing) return CANONICAL_NUMBER.test(landing[1]);
-  return line === PENDING_LINE || followUpUrl(line) !== undefined;
-}
-
-/**
- * The 1-based line (at CRLF, LF, or a bare CR) of the first occurrence of `Plan pass`, `Landing:`, or `Follow-up issue`
- * in the raw `body`, in any case, that does not start a canonical evidence field: an evidence line (`evidenceLines`:
- * column 0, after a blank line, a heading, or the body start, outside fences) in the exact field form with canonical
- * numbers. Undefined when every occurrence starts one.
- */
-export function strayEvidenceWord(body: string): number | undefined {
-  const starts = [0];
-  for (const lineBreak of body.matchAll(/\r\n|\r|\n/g))
-    starts.push(lineBreak.index + lineBreak[0].length);
-  const allowed = new Set(
-    evidenceLines(body)
-      .filter((entry) => canonicalField(entry.line))
-      .map((entry) => starts[entry.index]),
-  );
-  for (const word of body.matchAll(EVIDENCE_TOKEN)) {
-    if (allowed.has(word.index)) continue;
-    return starts.filter((start) => start <= word.index).length;
-  }
-  return undefined;
-}
-
-/** The decision fields of a response. */
-export interface DecisionFields {
-  /** The `Plan pass: item <i>, round <k>` fields, each with its item and round. */
-  readonly plan: ReadonlyArray<{ readonly item: string; readonly round: string }>;
-  /** The items of the `Landing: Code pass item <i>, reviewed head <R>` fields. */
-  readonly code: ReadonlyArray<string>;
-}
-
-/**
- * The decision fields of a response `text`, for its phase and for the filing check: its evidence lines in the exact
- * form of `PLAN_PASS_FIELD` or `LANDING_FIELD`. `strayEvidenceWord` refuses every other occurrence of their words.
- */
-export function decisionFields(text: string): DecisionFields {
-  const plan: Array<{ readonly item: string; readonly round: string }> = [];
-  const code: Array<string> = [];
-  for (const { line } of evidenceLines(text)) {
-    const pass = PLAN_PASS_FIELD.exec(line);
-    const landing = LANDING_FIELD.exec(line);
-    if (pass) plan.push({ item: pass[1], round: pass[2] });
-    else if (landing) code.push(landing[1]);
-  }
-  return { plan, code };
-}
-
-// The round of a review heading: the grammar of `parseReviewComment` (optional `#` markers, emphasis and code marks
-// dropped, any case), then `round <k>` and a comma or the line end, as `decidingRecord` reads it.
-const REVIEW_ROUND = /^(?:#+\s*)?(?:plan|code) review round ([1-9][0-9]*)(?:,|[ \t]*$)/i;
-
-/** The round of the review comment `body`, read on its first line as `parseReviewComment` reads it, or undefined. */
-export function reviewRound(body: string): string | undefined {
-  return REVIEW_ROUND.exec(reviewText(body.trim().split(/\r\n|\r|\n/)[0] ?? ""))?.[1];
-}
-
-/**
  * Whether a line of `body` (at CRLF, LF, or a bare CR) is a review round heading in the grammar of `parseReviewComment`,
  * with or without a verdict: the comment that marks the ownership cutoff of the filing check.
  */
@@ -515,17 +421,6 @@ export function unsafeMarkup(text: string): number | undefined {
   const index = lines.findIndex(
     (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
-  return index < 0 ? undefined : index + 1;
-}
-
-/**
- * The 1-based number of the first line that can hold an example: a fence opener, three or more backticks or tildes
- * after zero to three spaces, with nothing after the marker tested, or a line that starts with `<` after zero to three
- * spaces. Lines split at CRLF, LF, or a bare CR, as `plan follow-up` splits a response. A historical comment used as
- * filing evidence holds none.
- */
-export function exampleMarkup(text: string): number | undefined {
-  const index = textLines(text).findIndex((line) => /^ {0,3}(?:`{3,}|~{3,}|<)/.test(line));
   return index < 0 ? undefined : index + 1;
 }
 
