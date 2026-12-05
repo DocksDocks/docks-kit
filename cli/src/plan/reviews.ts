@@ -363,17 +363,20 @@ const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 // A line start of a raw body is its start or the position after LF, CR, U+2028, U+2029, or U+0085, so that no line break
 // form can hide a field from discovery; the caller refuses every break other than LF or CRLF.
 const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
-// A manager response starts with its heading; its pass line is evidence, not a record.
-const RESPONSE_HEADING = /^#### Manager response to round [0-9]+/;
+// A manager response: its first line is exactly `#### Manager response to round <n>`, with no other text. Its round, or
+// undefined for another comment; `completionResponse` and record discovery use this one matcher.
+const RESPONSE_HEADING = /^#### Manager response to round ([0-9]+)$/;
+const responseRound = (body: string): string | undefined =>
+  RESPONSE_HEADING.exec(textLines(body)[0])?.[1];
 
 /**
- * The non-blank lines of a record candidate: a comment that is no manager response and in whose raw body a line start
- * begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any split or trim, so no
- * line break form or field value can hide a candidate; the caller checks its line breaks, that every line is a field,
- * and that it holds the decision field of its phase.
+ * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
+ * body a line start begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any
+ * split or trim, so no line break form or field value can hide a candidate; the caller checks its line breaks, that
+ * every line is a field, and that it holds the decision field of its phase.
  */
 function recordCandidate(body: string): Array<string> | undefined {
-  return !RESPONSE_HEADING.test(body) && RECORD_DISCOVERY.test(body)
+  return responseRound(body) === undefined && RECORD_DISCOVERY.test(body)
     ? textLines(body).filter((line) => !isBlank(line))
     : undefined;
 }
@@ -498,7 +501,7 @@ export function completionResponse(
     .slice(0, end < 0 ? undefined : end)
     .filter(
       (comment) =>
-        textLines(comment.body)[0] === `#### Manager response to round ${round}` &&
+        responseRound(comment.body) === String(round) &&
         decisionLines(comment.body, decision).length > 0,
     );
   if (responses.length === 0) return "none";

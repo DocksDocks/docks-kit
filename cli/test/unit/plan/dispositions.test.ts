@@ -544,6 +544,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       listed(list(g));
       // A pass that files a follow-up issue completes with its pending response, its bound receipt, then its record.
       listed(list(gate(planCliContext(), { thread: filingThread }), ROUND_3));
+      // A receipt may end in one line ending, CRLF included.
+      const crlf = gate(planCliContext(), {
+        thread: (values) =>
+          filingThread(values).map((entry, index) =>
+            index === 2
+              ? (posted: ReadonlyArray<string>) => `${FOLLOW_UP}\r\nFor: ${posted[1]}\r\n`
+              : entry,
+          ),
+      });
+      listed(list(crlf, ROUND_3));
       // A response that holds the URL itself, as earlier docks-kit versions wrote it, needs no receipt.
       const inline = gate(planCliContext(), {
         thread: (values) =>
@@ -2124,6 +2134,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       refused(
         list(strayPass),
         "code review round 1 has no single record comment with a Landing line",
+      );
+      // Only an exact response heading exempts a comment: a heading with more words is a record candidate.
+      const notes = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          codeResponse(R),
+          codeRecord(R, S),
+          `#### Manager response to round 1 notes\n\n${landingLine(R)}`,
+        ]),
+      });
+      refused(list(notes), "code review round 1 has no single record comment with a Landing line");
+      // A receipt ends in at most one line ending: two refuse.
+      const twoEndings = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`);
+      refused(
+        list(twoEndings, ROUND_3),
+        `${receiptOf(twoEndings, 3)} is not exactly its Follow-up issue line and the line For: ${twoEndings.posted[1]}`,
       );
       // A receipt candidate after a pass that files nothing refuses.
       const strayReceipt = gate(planCliContext(), {

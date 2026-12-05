@@ -1405,8 +1405,9 @@ the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,
 code round ran), and `Reopened: none (<id>)` for exactly the rejected IDs and
 parts that no finding reopened; and `Follow-up issue: <url>` when the pass
 made one. The helper reads completion fields only from the one record comment
-of the deciding round, before the next review. A comment of that window that is
-no manager response is a record candidate when a line in it starts with
+of the deciding round, before the next review. A comment of that window whose
+first line is not exactly `#### Manager response to round <n>`, with no other
+text, is a record candidate when a line in it starts with
 `Plan pass:` or `Landing:`, of either phase; a line starts at the body start or
 after LF, CR, U+2028, U+2029, or U+0085. Two candidates refuse; the one record
 refuses a line break other than LF or CRLF, a non-blank line that is not a field
