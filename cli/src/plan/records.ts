@@ -900,9 +900,14 @@ export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined
   return named.length > 0 && named.every((child) => !Number.isNaN(child)) ? named : undefined;
 }
 
+// A repository `<owner>/<repo>` as a closing reference or a finding ID names it. The owner allows `_`, as the username of
+// a GitHub Enterprise managed user does (`<name>_<shortcode>`).
+export const REPOSITORY_NAME = String.raw`[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+`;
 // A closing reference: a keyword, an optional `:`, white space, then `#<x>` or `<owner>/<repo>#<x>`, in any case.
-const CLOSING_REFERENCE =
-  /\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:([A-Za-z0-9-]+\/[A-Za-z0-9._-]+))?#(\d+)(?![A-Za-z0-9_])/gi;
+const CLOSING_REFERENCE = new RegExp(
+  String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:(${REPOSITORY_NAME}))?#(\d+)(?![A-Za-z0-9_])`,
+  "gi",
+);
 
 /**
  * The issues that the closing references of `text` name, as `<owner>/<repo>#<x>` with the owner and the repository in

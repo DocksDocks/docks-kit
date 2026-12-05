@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
@@ -26,11 +26,11 @@ import {
   MARKER,
   parseIssueNumber,
   parseRawPlan,
+  REPOSITORY_NAME,
   reviewedWorkChanges,
   STEPS_HEADER,
   strictFenceScan,
   token,
-  unquoteCode,
   type CodeSpan,
   type ParsedPlan,
 } from "./records";
@@ -90,10 +90,12 @@ const RUN_INSTRUCTION =
 // A list item line in GFM: a bullet or an ordered marker, then white space or the line end, at any indent.
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
 const INVENTORY_ITEM = /^- `([^`]+)` \S/;
-const ISSUE = String.raw`(?:([A-Za-z0-9-]+/[A-Za-z0-9._-]+))?#(\d+)`;
+const ISSUE = String.raw`(?:(${REPOSITORY_NAME}))?#(\d+)`;
 const FINDING_ID = new RegExp(String.raw`^${ISSUE}-[A-Za-z0-9._/-]+$`);
 const REJECTED_PART = new RegExp(String.raw`^${ISSUE}/[A-Za-z0-9._-]+$`);
-const ROW = "[A-Za-z0-9_.-]+";
+// A row ID: an Acceptance ID cell holds exactly one, and a Done when reference is one in a single-backtick code span.
+const ROW = "[A-Za-z0-9_-]+";
+const PLAIN_ID = new RegExp(`^${ROW}$`);
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
 );
@@ -264,28 +266,32 @@ const gateLauncher = (row: ReadonlyArray<string>, number: number): string | unde
   return GATE_LAUNCHERS.find((launcher) => command === gateCommand(number, launcher));
 };
 
-// The strict reader trims a cell only of spaces and tabs, so an ID keeps every other character.
-const rowId = (row: ReadonlyArray<string>): string => unquoteCode(row[0] ?? "");
+// An Acceptance ID cell is a plain ID (`rawPlan`), so the ID is the cell.
+const rowId = (row: ReadonlyArray<string>): string => row[0] ?? "";
 
 const issueIdentity = (owner: string | undefined, number: string, nameWithOwner: string): string =>
   `${(owner ?? nameWithOwner).toLowerCase()}#${number}`;
 
-/** Whether `cell` holds a `<` outside its code spans, which can open inline HTML that shows no code span. */
+// The characters that can open inline markup outside a code span: an HTML tag, a link, an image, or an escape. In a
+// strict table cell, each is outside the closed grammar, so only code spans can carry a reference.
+const MARKUP_OPENERS = /[<[\]!\\]/;
+
+/** Whether `cell` holds a markup opener outside its code spans. */
 function markupOutsideSpans(cell: string): boolean {
   let from = 0;
   for (const span of codeSpans(cell)) {
-    if (cell.slice(from, span.start).includes("<")) return true;
+    if (MARKUP_OPENERS.test(cell.slice(from, span.start))) return true;
     from = span.end;
   }
-  return cell.slice(from).includes("<");
+  return MARKUP_OPENERS.test(cell.slice(from));
 }
 
 /**
  * A strict table section (contract, Disposition gate): exactly the canonical `header`, a delimiter row of `width` cells,
  * then rows, each a line that starts with `|` and ends with `|` and only spaces or tabs, with `width` cells, and no other
  * line, so the rows that the gate reads are every row that GitHub shows. No row holds a backslash right before a pipe,
- * so every pipe is a delimiter, and no cell holds a `<` outside its code spans, so each code span of a cell is one that
- * GitHub shows. `rows` is the number of rows that the table reader read.
+ * so every pipe is a delimiter, and no cell holds `<`, `[`, `]`, `!`, or `\` outside its code spans, so each code span
+ * of a cell is one that GitHub shows. `rows` is the number of rows that the table reader read.
  */
 function checkTable(
   text: string,
@@ -343,6 +349,21 @@ function rawPlan(text: string, label: string): ParsedPlan {
     plan.acceptance.length,
     label,
   );
+  // Each Acceptance ID is a plain ID, and each code span of a Done when is a single-backtick span of exactly one ID, so
+  // two spellings of one ID cannot be two keys.
+  plan.acceptance.forEach((row, index) => {
+    if (!PLAIN_ID.test(rowId(row)))
+      refused(
+        `${label} holds Acceptance row ${index + 1}, whose ID is not a plain ID: ${rowId(row)}`,
+      );
+  });
+  plan.steps.forEach((step, index) => {
+    for (const span of codeSpans(step.doneWhen))
+      if (span.end - span.start !== span.text.length + 2 || !PLAIN_ID.test(span.text))
+        refused(
+          `${label} holds Steps row ${index + 1}, whose Done when holds a code span that is no row ID: ${step.doneWhen.slice(span.start, span.end)}`,
+        );
+  });
   return plan;
 }
 
@@ -831,9 +852,19 @@ function readFile(file: string, bytes: string): Buffer {
   }
 }
 
+// The settings of every git call of the gate: no filesystem monitor and no hook runs, so the gate starts no program
+// of the repository (D16).
+const NO_PROGRAMS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+];
+
 /**
- * A git call whose exit status is one of `accepted`, or a refusal that names the call and its last error line. `env`
- * is the environment of the child; the gate never changes its own.
+ * A git call whose exit status is one of `accepted` and whose stderr is empty, or a refusal that names the call and its
+ * last error line or its diagnostic. Every call runs with `NO_PROGRAMS`; `env` is the environment of the child, and the
+ * gate never changes its own.
  */
 const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
   args: ReadonlyArray<string>,
@@ -842,9 +873,9 @@ const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
   env: NodeJS.ProcessEnv = GIT_ENV,
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, { env, encoding });
+  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], { env, encoding });
+  const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
   if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
-    const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
     const detail =
       result.error?.message ??
       stderr
@@ -853,6 +884,15 @@ const gitResult = Effect.fn("plan.dispositions.gitResult")(function* (
         .at(-1) ??
       `exit ${result.status}`;
     return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
+  }
+  // Any stderr byte, a lone line break included, is a diagnostic, so no warning passes with a result.
+  if (stderr.length > 0) {
+    const line =
+      stderr
+        .split("\n")
+        .find((entry) => entry.trim() !== "")
+        ?.trim() ?? stderr;
+    return yield* refusal(`git ${args.join(" ")} reported: ${line}`);
   }
   return result;
 });
@@ -889,85 +929,171 @@ const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () 
 const pathList = (paths: ReadonlyArray<string>): string =>
   `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ""}`;
 
-/**
- * The checkout holds exactly the tree of the reviewed commit `head` (contract, Disposition gate; D15). A private index
- * in a new 0700 folder starts as that tree (`read-tree`); `add -A` then puts the whole work tree into it, hashing every
- * file again, with the executable bit read from the file system where it has one, and without the filesystem monitor
- * or the untracked cache; `write-tree` must give the tree of `head`. The index carries no flag, no stat data, and no
- * cache of the user's index, so no setting that makes `git status` trust stat data can hide a change; an untracked
- * file that is not ignored changes the tree. A failed call or any output on stderr refuses. Only the children of the
- * gate get `GIT_INDEX_FILE`, and the folder is removed after the check.
- */
-const checkContent = Effect.fn("plan.dispositions.checkContent")(function* (head: string) {
-  const folder = yield* Effect.sync(() =>
-    fs.mkdtempSync(path.join(os.tmpdir(), "docks-kit-gate-")),
-  );
-  const env = { ...GIT_ENV, GIT_INDEX_FILE: path.join(folder, "index") };
-  const quiet = Effect.fn("plan.dispositions.quietGit")(function* (args: ReadonlyArray<string>) {
-    const result = yield* gitResult(args, "utf8", [0], env);
-    const diagnostic = result.stderr.split("\n").find((line) => line.trim() !== "");
-    if (diagnostic !== undefined)
-      return yield* refusal(`git ${args.join(" ")} reported: ${escapeControls(diagnostic.trim())}`);
-    return result.stdout;
-  });
-  const compare = Effect.gen(function* () {
-    yield* quiet(["read-tree", head]);
-    const fileMode = process.platform === "win32" ? [] : ["-c", "core.fileMode=true"];
-    yield* quiet([
-      ...fileMode,
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "core.untrackedCache=false",
-      "add",
-      "-A",
-    ]);
-    const tree = (yield* quiet(["write-tree"])).trim();
-    const reviewed = (yield* runGit(["rev-parse", `${head}^{tree}`])).trim();
-    if (tree === reviewed) return;
-    // The first differing path, when git can name it.
-    const processes = yield* PlanProcess;
-    const diff = yield* processes.run(
-      "git",
-      ["diff", "--cached", "--name-only", "--no-renames", "-z", head],
-      { env, encoding: "utf8" },
-    );
-    const first =
-      diff.status === 0 ? diff.stdout.split("\0").find((entry) => entry !== "") : undefined;
-    return yield* refusal(
-      `the checkout differs from ${head}${first === undefined ? "" : `: ${escapeControls(first)}`}`,
-    );
-  });
-  return yield* compare.pipe(
-    Effect.ensuring(Effect.sync(() => fs.rmSync(folder, { recursive: true, force: true }))),
-  );
-});
+/** A path as git printed it with one character per byte, as text for a refusal. */
+const shownPath = (bytes: string): string => Buffer.from(bytes, "latin1").toString("utf8");
+
+/** The mode and object ID of one tree or index entry. */
+interface Entry {
+  readonly mode: string;
+  readonly oid: string;
+}
+
+/** The NUL-separated `<fields>\t<path>` records of a git listing, with the fields split at spaces. */
+function listingEntries(
+  listing: string,
+): Array<{ readonly fields: Array<string>; readonly file: string }> {
+  return listing
+    .split("\0")
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      const tab = entry.indexOf("\t");
+      return { fields: entry.slice(0, tab).split(" "), file: entry.slice(tab + 1) };
+    });
+}
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 /**
- * The checkout of the reviewed head (contract, Disposition gate): no `core.worktree`, a reviewed commit tree without a
- * gitlink (the gate supports no submodule), a work tree whose content is that tree (`checkContent`), and, read after
- * the content check, HEAD at the reviewed head.
+ * Each reviewed path holds its reviewed bytes, read in process (D16): its folders are folders, not links; a regular
+ * file holds the blob bytes, with the executable bit of its mode on hosts other than Windows; a symbolic link holds the
+ * blob bytes as its target. `format` is the object format of the repository, `top` the work tree as bytes.
+ */
+function checkWorkTree(
+  top: Buffer,
+  reviewed: ReadonlyMap<string, Entry>,
+  format: "sha1" | "sha256",
+  head: string,
+): void {
+  const at = (file: string): Buffer =>
+    Buffer.concat([top, Buffer.from("/"), Buffer.from(file, "latin1")]);
+  const differs = (file: string): never =>
+    refused(`the checkout differs from ${head}: ${shownPath(file)}`);
+  const folders = new Set<string>();
+  for (const [file, entry] of reviewed) {
+    try {
+      for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) {
+        const folder = file.slice(0, slash);
+        if (folders.has(folder)) continue;
+        if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory() !== true)
+          differs(folder);
+        folders.add(folder);
+      }
+      const stat = fs.lstatSync(at(file), { throwIfNoEntry: false });
+      if (stat === undefined) return differs(file);
+      let bytes: Buffer;
+      if (entry.mode === "120000") {
+        if (!stat.isSymbolicLink()) differs(file);
+        bytes = fs.readlinkSync(at(file), { encoding: "buffer" });
+      } else if (entry.mode === "100644" || entry.mode === "100755") {
+        if (!stat.isFile()) differs(file);
+        if (
+          process.platform !== "win32" &&
+          ((stat.mode & 0o100) !== 0) !== (entry.mode === "100755")
+        )
+          differs(file);
+        bytes = fs.readFileSync(at(file));
+      } else return differs(file);
+      const oid = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      if (oid !== entry.oid) differs(file);
+    } catch (error) {
+      if (error instanceof PlanRefusal) throw error;
+      refused(`cannot read ${shownPath(file)} of the checkout: ${errorText(error)}`);
+    }
+  }
+}
+
+/**
+ * The checkout is the reviewed commit `head`, proven read-only (contract, Disposition gate; D16). It refuses a
+ * `core.worktree` key and a sparse checkout (`core.sparseCheckout`, any value). The index (`ls-files -s`, stage 0 only)
+ * lists exactly the entries of the tree of `head` (`ls-tree -r`), so a staged change or an unmerged entry refuses; each
+ * reviewed path holds its reviewed bytes (`checkWorkTree`); the files that are not ignored, listed against an empty
+ * index in a new private folder, are reviewed paths, with the exact spelling. No call writes an index or an object or
+ * runs a filter, a hook, or a monitor, and every call's stderr is empty. HEAD is read last.
  */
 const checkCheckout = Effect.fn("plan.dispositions.checkCheckout")(function* (head: string) {
-  // A configured work tree can make `git -C` find another repository than the gate reads, so the key refuses when it
-  // is present at all, an empty or blank value included: `git config --get-all` exits 0 when it is set and 1 when it
-  // is not. The gate has refused every variable that points git at other configuration.
-  const lookup = yield* gitResult(["config", "--get-all", "core.worktree"], "utf8", [0, 1]);
-  if (lookup.status === 0)
+  // A configured work tree can make `git -C` find another repository than the gate reads, and a sparse checkout leaves
+  // reviewed paths out of the work tree, so each key refuses when it is present at all: `git config --get-all` exits 0
+  // when it is set and 1 when it is not. The gate has refused every variable that points git at other configuration.
+  for (const [key, advice] of [
+    ["core.worktree", "run the gate in a checkout without it"],
+    ["core.sparseCheckout", "run the gate in a full checkout"],
+  ] as const) {
+    const lookup = yield* gitResult(["config", "--get-all", key], "utf8", [0, 1]);
+    if (lookup.status === 0) return yield* refusal(`the repository sets ${key}; ${advice}`);
+  }
+  const format = (yield* runGit(["rev-parse", "--show-object-format"])).trim();
+  if (format !== "sha1" && format !== "sha256")
     return yield* refusal(
-      "the repository sets core.worktree; run the gate in a checkout without it",
+      `the repository uses the object format ${format}, which the gate does not read`,
     );
-  // The tree of the reviewed commit holds no gitlink; a repository added after it changes the tree of the content check.
-  const gitlinks = (yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head]))
-    .split("\0")
-    .filter((entry) => entry.startsWith("160000 "))
-    .map((entry) => escapeControls(entry.slice(entry.indexOf("\t") + 1)));
+  const reviewed = new Map<string, Entry>();
+  const gitlinks: Array<string> = [];
+  for (const { fields, file } of listingEntries(
+    yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head], "latin1"),
+  )) {
+    if (fields[0] === "160000") gitlinks.push(escapeControls(shownPath(file)));
+    reviewed.set(file, { mode: fields[0], oid: fields[2] });
+  }
   if (gitlinks.length > 0)
     return yield* refusal(
       `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
     );
-  yield* checkContent(head);
-  // HEAD is read after the content check, so a switch during the check refuses too.
+  const cdup = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
+  const atTop = ["-C", cdup === "" ? "." : cdup];
+  // The real index: stage 0 only, and exactly the reviewed entries.
+  const indexed = new Map<string, Entry>();
+  for (const { fields, file } of listingEntries(
+    yield* runGit([...atTop, "ls-files", "-s", "-z"], "latin1"),
+  )) {
+    if (fields[2] !== "0")
+      return yield* refusal(`the index holds an unmerged entry: ${shownPath(file)}`);
+    indexed.set(file, { mode: fields[0], oid: fields[1] });
+  }
+  const indexDiffers = (file: string) =>
+    refusal(`the index differs from ${head}: ${shownPath(file)}`);
+  for (const [file, entry] of indexed) {
+    const tree = reviewed.get(file);
+    if (tree === undefined || tree.mode !== entry.mode || tree.oid !== entry.oid)
+      return yield* indexDiffers(file);
+  }
+  for (const file of reviewed.keys()) if (!indexed.has(file)) return yield* indexDiffers(file);
+  // The work tree bytes.
+  const top = Buffer.from(
+    (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
+    "latin1",
+  );
+  yield* attempt(() => checkWorkTree(top, reviewed, format, head));
+  // The files that are not ignored, listed against a missing index file in a new 0700 folder, so no user index state
+  // hides one; the folder is removed after the listing, and a failure to remove it refuses after the listing result.
+  const folder = yield* attempt(() => {
+    try {
+      return fs.mkdtempSync(path.join(os.tmpdir(), "docks-kit-gate-"));
+    } catch (error) {
+      return refused(`cannot create the private folder of the checkout proof: ${errorText(error)}`);
+    }
+  });
+  const listing = yield* Effect.exit(
+    gitResult([...atTop, "ls-files", "--others", "--exclude-standard", "-z"], "latin1", [0], {
+      ...GIT_ENV,
+      GIT_INDEX_FILE: path.join(folder, "index"),
+    }),
+  );
+  const removal = yield* Effect.exit(
+    attempt(() => {
+      try {
+        fs.rmdirSync(folder);
+      } catch (error) {
+        refused(`cannot remove the private folder ${folder}: ${errorText(error)}`);
+      }
+    }),
+  );
+  if (Exit.isFailure(listing)) return yield* Effect.failCause(listing.cause);
+  if (Exit.isFailure(removal)) return yield* Effect.failCause(removal.cause);
+  for (const other of listing.value.stdout.split("\0"))
+    if (other !== "" && !reviewed.has(other))
+      return yield* refusal(`the checkout differs from ${head}: ${shownPath(other)}`);
+  // HEAD is read after the proof, so a switch during the proof refuses too.
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
 });

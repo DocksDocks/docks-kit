@@ -187,6 +187,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive closer", () => {
         prBody: "fIxEs: dOcKsDoCkS/FiXtUrE#ISSUE",
       });
       expectSuccess(archive(context, plan), "archive qualified mixed-case keyword");
+      // The owner of a GitHub Enterprise managed user holds `_`, and the qualified reference still names the repository.
+      const managed = planCliContext();
+      const managedPlan = managed.closedPlan("managed owner closing keyword", {
+        prBody: "Fixes docks_SHORTCODE/fixture#ISSUE",
+      });
+      managed.updateState((state) => {
+        const renamed: unknown = JSON.parse(
+          JSON.stringify(state).replaceAll("DocksDocks/fixture", "Docks_shortcode/fixture"),
+        );
+        Object.assign(state, renamed);
+      });
+      expectSuccess(archive(managed, managedPlan), "archive a qualified managed-owner keyword");
     },
     SPAWN_TIMEOUT_MS,
   );

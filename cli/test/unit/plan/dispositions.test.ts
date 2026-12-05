@@ -5,6 +5,9 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -743,11 +746,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           list(g, { env: { [name]: join(context.scratch, ".git") } }),
           `the environment sets ${name}; run the gate without it, in the reviewed checkout`,
         );
-      // A switch to a commit with other content refuses by content, before HEAD is read again.
+      // A switch to a commit with other content refuses: its index differs from the reviewed tree, and HEAD is read
+      // again after the proof.
       writeFileSync(join(context.scratch, "switched.txt"), "switched\n");
       context.git("add", "switched.txt");
       context.git("commit", "--quiet", "-m", "switched");
-      refused(list(g), `the checkout differs from ${g.R}: switched.txt`);
+      refused(list(g), `the index differs from ${g.R}: switched.txt`);
       // A configured work tree refuses, because `git -C` could then read another repository than `git status`; a
       // `GIT_CONFIG` file without the key cannot hide it, and a blank value counts as set (the blank folder exists
       // under `.git`, so git can start and reads the key).
@@ -819,7 +823,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       const other = swapped.git("commit-tree", tree, "-p", withReplacement.R, "-m", "other");
       swapped.git("replace", withReplacement.R, other);
       expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
-      refused(list(withReplacement), `the checkout differs from ${withReplacement.R}: tracked.txt`);
+      refused(list(withReplacement), `the index differs from ${withReplacement.R}: tracked.txt`);
       // A filesystem monitor that reports no change cannot hide a tracked edit, because the scan reads the files.
       const monitored = planCliContext();
       writeFileSync(join(monitored.scratch, "tracked.txt"), "one\n");
@@ -859,27 +863,75 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       // The same checkout passes once its content is the reviewed tree again.
       chmodSync(join(stat.scratch, "tool.sh"), 0o644);
       listed(list(withStat));
+      // A staged change whose work file holds the reviewed bytes again refuses, because the index must equal the tree.
+      const staged = planCliContext();
+      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
+      staged.git("add", "tracked.txt");
+      staged.git("commit", "--quiet", "-m", "tracked");
+      const withStaged = gate(staged);
+      writeFileSync(join(staged.scratch, "tracked.txt"), "two\n");
+      staged.git("add", "tracked.txt");
+      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
+      refused(list(withStaged), `the index differs from ${withStaged.R}: tracked.txt`);
+      // A sparse checkout, here with the reviewed file missing from the work tree, refuses before the scan.
+      const sparse = planCliContext();
+      writeFileSync(join(sparse.scratch, "tracked.txt"), "one\n");
+      sparse.git("add", "tracked.txt");
+      sparse.git("commit", "--quiet", "-m", "tracked");
+      const withSparse = gate(sparse);
+      sparse.git("sparse-checkout", "set", "--no-cone", "/nothing/");
+      expect(existsSync(join(sparse.scratch, "tracked.txt")), "the sparse checkout").toBe(false);
+      refused(
+        list(withSparse),
+        "the repository sets core.sparseCheckout; run the gate in a full checkout",
+      );
+      // Under `core.symlinks=false`, a regular file with the target text in place of a reviewed link refuses, and so
+      // does a case-only rename under `core.ignoreCase=true` on a case-sensitive file system.
+      const linked = planCliContext();
+      writeFileSync(join(linked.scratch, "Readme.txt"), "one\n");
+      symlinkSync("Readme.txt", join(linked.scratch, "link"));
+      linked.git("add", "Readme.txt", "link");
+      linked.git("commit", "--quiet", "-m", "linked");
+      const withLink = gate(linked);
+      linked.git("config", "core.symlinks", "false");
+      unlinkSync(join(linked.scratch, "link"));
+      writeFileSync(join(linked.scratch, "link"), "Readme.txt");
+      refused(list(withLink), `the checkout differs from ${withLink.R}: link`);
+      unlinkSync(join(linked.scratch, "link"));
+      symlinkSync("Readme.txt", join(linked.scratch, "link"));
+      listed(list(withLink));
+      linked.git("config", "core.ignoreCase", "true");
+      renameSync(join(linked.scratch, "Readme.txt"), join(linked.scratch, "README.txt"));
+      refused(list(withLink), `the checkout differs from ${withLink.R}: Readme.txt`);
+      // A clean filter that would give the reviewed blob for other bytes does not run: the bytes refuse, and the
+      // marker that the filter would create stays absent.
+      const filtered = planCliContext();
+      writeFileSync(join(filtered.scratch, "tracked.txt"), "one\n");
+      filtered.git("add", "tracked.txt");
+      filtered.git("commit", "--quiet", "-m", "tracked");
+      const withFilter = gate(filtered);
+      const marker = join(filtered.scratch, ".git", "filter-ran");
+      filtered.git("config", "filter.lower.clean", `touch '${marker}' && tr A-Z a-z`);
+      writeFileSync(join(filtered.scratch, ".git", "info", "attributes"), "*.txt filter=lower\n");
+      writeFileSync(join(filtered.scratch, "tracked.txt"), "ONE\n");
+      refused(list(withFilter), `the checkout differs from ${withFilter.R}: tracked.txt`);
+      expect(existsSync(marker), "the gate runs no filter").toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
-    "refuses when a git call of the content proof fails",
+    "refuses when a git call of the checkout proof fails",
     () => {
-      // A required clean filter that fails makes `add -A` fail, so the proof cannot hash the work tree.
+      // A damaged index makes the index listing fail.
       const context = planCliContext();
-      writeFileSync(join(context.scratch, "tracked.txt"), "one\n");
-      context.git("add", "tracked.txt");
-      context.git("commit", "--quiet", "-m", "tracked");
       const g = gate(context);
-      context.git("config", "filter.broken.clean", "false");
-      context.git("config", "filter.broken.required", "true");
-      writeFileSync(join(context.scratch, ".git", "info", "attributes"), "*.txt filter=broken\n");
+      writeFileSync(join(context.scratch, ".git", "index"), "damaged");
       refused(
         list(g),
-        "git -c core.fileMode=true -c core.fsmonitor=false -c core.untrackedCache=false add -A failed: fatal: tracked.txt: clean filter 'broken' failed",
+        "git -C . ls-files -s -z failed: fatal: .git/index: index file smaller than expected",
       );
-      // A folder that git cannot open leaves the proof incomplete though git can exit 0, so its warning refuses. A
+      // A folder that git cannot open leaves the listing incomplete though git exits 0, so its warning refuses. A
       // privileged runner can still read a mode-000 folder, so this subcase runs only where the folder is unreadable.
       const locked = planCliContext();
       const lockedGate = gate(locked);
@@ -897,7 +949,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         if (!readable)
           refused(
             list(lockedGate),
-            "git -c core.fileMode=true -c core.fsmonitor=false -c core.untrackedCache=false add -A reported: warning: could not open directory 'locked/': Permission denied",
+            "git -C . ls-files --others --exclude-standard -z reported: warning: could not open directory 'locked/': Permission denied",
           );
       } finally {
         chmodSync(folder, 0o755);
@@ -1371,6 +1423,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(spaced), "row pass_b holds no single code span");
+      // An Acceptance ID is a plain ID, and a Done when reference is a single-backtick span of exactly one ID, so two
+      // spellings of one rendered ID cannot be two keys.
+      const quoted = gate(planCliContext(), {
+        text: (number) =>
+          planText(number, {
+            acceptance: [ROWS[0], "| `pass_b` | `echo b` | Exit 0 |", ROWS[2], gateRow(number)],
+          }),
+      });
+      refused(
+        list(quoted),
+        "the reviewed export holds Acceptance row 2, whose ID is not a plain ID: `pass_b`",
+      );
+      for (const span of ["``pass_b``", "` pass_b `"]) {
+        const spelled = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              steps: [
+                STEPS[0],
+                `| 2 | check_comments | Check the comments | - | 1 | local | planned | ${span} passes |`,
+              ],
+            }),
+        });
+        refused(
+          list(spelled),
+          `the reviewed export holds Steps row 2, whose Done when holds a code span that is no row ID: ${span}`,
+        );
+      }
       // Acceptance is one canonical table: a second table without leading pipes and a pipe-prefixed line inside a fence
       // refuse, so no row count covers only part of the rows.
       for (const [extra, line] of [
@@ -1436,7 +1515,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             steps: [
               "| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | planned | `pass_a` passes |",
               STEPS[1],
-              "| 3 | probe_pipe | Probe the pipe | - | 1 | probe | planned | A literal \\` mark, then `pass_b` passes |",
+              "| 3 | probe_pipe | Probe the pipe | - | 1 | probe | planned | `pass_b` passes |",
             ],
           }),
       });
@@ -1489,6 +1568,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
           }),
       });
       refused(list(markup), "the reviewed export holds inline markup in Steps row 2");
+      // A link title or destination and image text can show backticks as text, so `[`, `]`, `!`, and `\` outside a
+      // code span refuse too.
+      for (const doneWhen of ['[x](y "`fail_c`")', "![`fail_c`](y)", "\\`fail_c` passes"]) {
+        const link = gate(planCliContext(), {
+          text: (number) =>
+            planText(number, {
+              steps: [
+                STEPS[0],
+                `| 2 | check_comments | Check the comments | - | 1 | local | planned | ${doneWhen} |`,
+              ],
+            }),
+        });
+        refused(list(link), "the reviewed export holds inline markup in Steps row 2");
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
