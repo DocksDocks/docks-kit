@@ -187,7 +187,19 @@ describe("source map check", () => {
 
   it("passes the map of the bundle with the cli/src text and no dependency text", () => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
-    expect(sourceMapFindings(BUNDLE_MAP, BUNDLE_ID)).toEqual([]);
+    // One row per install layout: hoisted, and Bun's isolated `node_modules/.bun/<scope>+<name>@<version>/`.
+    const layouts = [
+      BUNDLE_MAP,
+      {
+        ...BUNDLE_MAP,
+        sources: [
+          MAIN,
+          SCAN,
+          "../../node_modules/.bun/@babel+parser@8.1.5/node_modules/@babel/parser/lib/index.js",
+        ],
+      },
+    ];
+    expect(layouts.map((map) => sourceMapFindings(map, BUNDLE_ID))).toEqual([[], []]);
   });
 
   it.each([
@@ -296,18 +308,6 @@ describe("source map check", () => {
       "lists a path with a query string",
       { ...BUNDLE_MAP, sources: [MAIN, `${SCAN}?raw`, PARSER] },
       ["1 source path(s) outside the build:bundle path format"],
-    ],
-    [
-      "lists an isolated install parser path",
-      {
-        ...BUNDLE_MAP,
-        sources: [
-          MAIN,
-          SCAN,
-          "../../node_modules/.bun/@babel+parser@8.1.5/node_modules/@babel/parser/lib/index.js",
-        ],
-      },
-      [],
     ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
