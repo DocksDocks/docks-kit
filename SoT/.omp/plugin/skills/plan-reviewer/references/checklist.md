@@ -1,5 +1,12 @@
 # Plan review checklist
 
+## Contents
+
+- [Steps](#steps)
+- [Acceptance](#acceptance)
+- [Research](#research)
+- [Whole plan](#whole-plan)
+
 These checks direct your attention to plan defects that reviews often miss.
 They do not limit the review. Report any defect that meets the finding bar in
 `SKILL.md`, also when no check below names it. Report a failed check only when

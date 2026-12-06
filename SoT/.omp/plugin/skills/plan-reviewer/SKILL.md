@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-05"
-  content_hash: "b85409acd0a146c346d43e2d9e1a3b184d757345b0dc0bf8eedc8702990620f8"
+  updated: "2026-12-06"
+  content_hash: "28a4c9164a03beb02295f9f498ad4d048ab813a685156bb0de0ec67d93468ad3"
 ---
 
 # Plan Reviewer
