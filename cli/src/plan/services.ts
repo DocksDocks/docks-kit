@@ -10,7 +10,7 @@ import { Clock, Context, Duration, Effect, FileSystem, Layer, Predicate } from "
 import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
 import { createScratchDir, scratchRoot } from "../engine-native/scratch";
-import { FileError, SpawnError, type RepositoryInfo } from "./types";
+import { FileError, LateStartError, SpawnError, type RepositoryInfo } from "./types";
 
 // plan.mjs reads gh output up to this size; a larger output is a refusal, not a cut.
 export const MAX_OUTPUT_MIB = 256;
@@ -20,11 +20,13 @@ export const LANDING_READ_DEADLINE_MS = 120_000;
 // finish in this time fails.
 const ROUND_CHILD_DEADLINE_MS = 120_000;
 // The publication window of `round-comment` (D19): the checks after the final read that authorizes the post, both stop
-// checks and the HEAD and tip comparison, and the start of the mutation fit in it, counted from the end of that read.
-// GitHub's addComment checks neither the assignee nor the checkout, so no order of calls makes the read and the post
-// atomic; a short window bounds how old the authorization can be. 15 s holds four local git calls on a slow disk and
-// stays far below the child deadline, so a stalled git call refuses instead of posting minutes later.
+// checks and the HEAD and tip comparison, and the start of the mutation fit in it, counted from the end of that read on
+// the monotonic clock, which no change of the system time moves. GitHub's addComment checks neither the assignee nor
+// the checkout, so no order of calls makes the read and the post atomic; a short window bounds how old the
+// authorization can be. 15 s holds four local git calls on a slow disk and stays far below the child deadline, so a
+// stalled git call refuses instead of posting minutes later.
 const ROUND_PUBLICATION_WINDOW_MS = 15_000;
+const NANOS_PER_MILLI = 1_000_000n;
 // Test hooks: `PLAN_CLI_ROUND_DEADLINE_MS` replaces the child deadline and `PLAN_CLI_ROUND_WINDOW_MS` the publication
 // window of the round commands, so that a case need not wait for them. No other command reads them.
 const ROUND_DEADLINE_HOOK = "PLAN_CLI_ROUND_DEADLINE_MS";
@@ -48,6 +50,14 @@ export const roundPublicationWindow: Effect.Effect<number> = hookedMilliseconds(
   ROUND_WINDOW_HOOK,
   ROUND_PUBLICATION_WINDOW_MS,
 );
+
+/** The monotonic time (`Clock.monotonicTimeNanos`) `milliseconds` from now, as the window and start bounds count it. */
+export const monotonicAfter = (milliseconds: number): Effect.Effect<bigint> =>
+  Effect.map(Clock.monotonicTimeNanos, (now) => now + BigInt(milliseconds) * NANOS_PER_MILLI);
+
+/** Whether the monotonic clock has reached `at`. */
+export const monotonicReached = (at: bigint): Effect.Effect<boolean> =>
+  Effect.map(Clock.monotonicTimeNanos, (now) => now >= at);
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -93,52 +103,45 @@ export class PlanProcess extends Context.Service<
      */
     readonly setDeadline: (ms: number) => Effect.Effect<void>;
     /**
-     * End every later child by the clock time `at` (epoch milliseconds) too: a child gets the shorter of its deadline
-     * and the time left, and a child with no time left does not start; either result carries the error code
-     * `ETIMEDOUT`. Undefined lifts the bound. `round-comment` sets it for the checks of its publication window.
+     * End every later child by the monotonic time `at` (`Clock.monotonicTimeNanos`) too: a child gets the shorter of
+     * its deadline and the time left, and a child with no time left does not start; either result carries the error
+     * code `ETIMEDOUT`. Undefined lifts the bound. `round-comment` sets it for the checks of its publication window.
      */
-    readonly setEndTime: (at: number | undefined) => Effect.Effect<void>;
+    readonly setEndTime: (at: bigint | undefined) => Effect.Effect<void>;
+    /**
+     * `run` with the deadline only, when the monotonic clock has not reached `startBy` right before the spawn; a later
+     * call starts nothing and fails with `LateStartError`. A started child runs to its deadline, past `startBy` too.
+     */
+    readonly runStartingBy: (
+      startBy: bigint,
+      command: string,
+      args: ReadonlyArray<string>,
+      options?: ProcessOptions,
+    ) => Effect.Effect<ProcessResult, SpawnError | LateStartError>;
   }
 >()("docks-kit/plan/PlanProcess") {
   static readonly layer = Layer.effect(
     PlanProcess,
     Effect.sync(() => {
       let deadline: number | undefined;
-      let endTime: number | undefined;
+      let endTime: bigint | undefined;
       const setDeadline = (ms: number) =>
         Effect.sync(() => {
           deadline = ms;
         });
-      const setEndTime = (at: number | undefined) =>
+      const setEndTime = (at: bigint | undefined) =>
         Effect.sync(() => {
           endTime = at;
         });
-      const run = Effect.fn("PlanProcess.run")(function* (
+      const spawn = (
         command: string,
         args: ReadonlyArray<string>,
-        options: ProcessOptions = {},
-      ) {
-        const left = endTime === undefined ? undefined : endTime - (yield* Clock.currentTimeMillis);
-        if (left !== undefined && left <= 0) {
-          const expired: ProcessResult = {
-            status: null,
-            stdout: "",
-            stderr: "",
-            error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
-          };
-          return expired;
-        }
-        // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child that
-        // the end time bounds gets one more: when it ends, the clock has reached the end time.
-        const timeout =
-          left === undefined
-            ? deadline
-            : deadline === undefined || left < deadline
-              ? left + 1
-              : deadline;
-        const result = yield* Effect.try({
-          try: () =>
-            spawnSync(command, [...args], {
+        options: ProcessOptions,
+        timeout: number | undefined,
+      ): Effect.Effect<ProcessResult, SpawnError> =>
+        Effect.try({
+          try: () => {
+            const result = spawnSync(command, [...args], {
               encoding: options.encoding ?? "utf8",
               maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024,
               cwd: options.cwd,
@@ -148,21 +151,58 @@ export class PlanProcess extends Context.Service<
               // A child that handles SIGTERM still ends at the deadline; an untimed child keeps the defaults.
               ...(timeout === undefined ? {} : { killSignal: "SIGKILL" as const }),
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
-            }),
+            });
+            const processResult: ProcessResult = {
+              status: result.status,
+              stdout: result.stdout ?? "",
+              stderr: result.stderr ?? "",
+              error:
+                result.error === undefined
+                  ? undefined
+                  : { code: errorCode(result.error), message: result.error.message },
+            };
+            return processResult;
+          },
           catch: (error) => new SpawnError({ message: errorMessage(error) }),
         });
-        const processResult: ProcessResult = {
-          status: result.status,
-          stdout: result.stdout ?? "",
-          stderr: result.stderr ?? "",
-          error:
-            result.error === undefined
-              ? undefined
-              : { code: errorCode(result.error), message: result.error.message },
-        };
-        return processResult;
+      const run = Effect.fn("PlanProcess.run")(function* (
+        command: string,
+        args: ReadonlyArray<string>,
+        options: ProcessOptions = {},
+      ) {
+        if (endTime === undefined) return yield* spawn(command, args, options, deadline);
+        const left = endTime - (yield* Clock.monotonicTimeNanos);
+        if (left <= 0n) {
+          const expired: ProcessResult = {
+            status: null,
+            stdout: "",
+            stderr: "",
+            error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
+          };
+          return expired;
+        }
+        // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child that
+        // the end time bounds gets the time left rounded up and one millisecond more: when it ends, the end time has
+        // passed.
+        const leftMs = Number((left + NANOS_PER_MILLI - 1n) / NANOS_PER_MILLI) + 1;
+        return yield* spawn(
+          command,
+          args,
+          options,
+          deadline === undefined || leftMs < deadline ? leftMs : deadline,
+        );
       });
-      return PlanProcess.of({ run, setDeadline, setEndTime });
+      const runStartingBy = Effect.fn("PlanProcess.runStartingBy")(function* (
+        startBy: bigint,
+        command: string,
+        args: ReadonlyArray<string>,
+        options: ProcessOptions = {},
+      ) {
+        if (yield* monotonicReached(startBy))
+          return yield* new LateStartError({ message: `${command} did not start by its bound` });
+        return yield* spawn(command, args, options, deadline);
+      });
+      return PlanProcess.of({ run, runStartingBy, setDeadline, setEndTime });
     }),
   );
 }
@@ -216,6 +256,47 @@ const unlessMissing = <A>(operation: () => A): Effect.Effect<A | undefined, File
     }
   });
 
+// The error codes of a path that is gone or of another kind than a kind-checked read expects: no entry, a file in the
+// path, a link that the open does not follow, a folder, or a socket, which no open reads.
+const OTHER_KIND_CODES: ReadonlySet<string> = new Set([
+  "ENOENT",
+  "ENOTDIR",
+  "ELOOP",
+  "EISDIR",
+  "ENXIO",
+]);
+
+/** A kind-checked read whose path that is gone or of another kind gives undefined; other failures stay. */
+const unlessOtherKind = <A>(
+  operation: () => A | undefined,
+): Effect.Effect<A | undefined, FileError> =>
+  fileOperation(() => {
+    try {
+      return operation();
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== undefined && OTHER_KIND_CODES.has(code)) return undefined;
+      throw error;
+    }
+  });
+
+// A regular file opens without following a final link and, outside Windows, without blocking on a named pipe. Windows
+// has neither flag, so there the lstat before the open refuses a link.
+const REGULAR_FILE_FLAGS =
+  fs.constants.O_RDONLY |
+  (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+
+function regularFileBytes(path: FilePath): Buffer | undefined {
+  if (!fs.lstatSync(path).isFile()) return undefined;
+  const descriptor = fs.openSync(path, REGULAR_FILE_FLAGS);
+  try {
+    // The entry can change between the lstat and the open; the open entry is the one read.
+    return fs.fstatSync(descriptor).isFile() ? fs.readFileSync(descriptor) : undefined;
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
 /** File access. A failure carries the Node error message and code. */
 export class PlanFiles extends Context.Service<
   PlanFiles,
@@ -226,6 +307,16 @@ export class PlanFiles extends Context.Service<
     readonly entry: (path: Buffer) => Effect.Effect<CheckoutEntry, FileError>;
     /** The bytes of a file, or undefined when it does not exist. */
     readonly readBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
+    /**
+     * The bytes of the regular file `path`, or undefined when it is gone or of another kind: a link, which is not
+     * followed, a folder, or a named pipe or another special file, which is not read. Other failures stay.
+     */
+    readonly regularFileBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
+    /**
+     * The number of entries of the real folder `path`, or undefined when it is gone or of another kind, a link to a
+     * folder included. Other failures stay.
+     */
+    readonly folderEntryCount: (path: FilePath) => Effect.Effect<number | undefined, FileError>;
     /** The target bytes of a symbolic link, or undefined when the link does not exist. */
     readonly linkTarget: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
     /** Create the symbolic link `path` to `target`. */
@@ -268,6 +359,11 @@ export class PlanFiles extends Context.Service<
       PlanFiles.of({
         entry: (path) => fileOperation(() => checkoutEntry(path)),
         readBytes: (path) => unlessMissing(() => fs.readFileSync(path)),
+        regularFileBytes: (path) => unlessOtherKind(() => regularFileBytes(path)),
+        folderEntryCount: (path) =>
+          unlessOtherKind(() =>
+            fs.lstatSync(path).isDirectory() ? fs.readdirSync(path).length : undefined,
+          ),
         linkTarget: (path) => unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),
         symlink: (target, path) => fileOperation(() => fs.symlinkSync(target, path)),
         // The folder is made through the Effect `FileSystem`; each failure keeps its message and its errno code.

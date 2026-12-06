@@ -15,7 +15,7 @@ import type { RepoTarget } from "./records";
 import { reviewPath } from "./repository";
 import type { ReviewKind } from "./reviews";
 import { roundGit, type InputFile } from "./roundGit";
-import { PlanFiles, type FilePath } from "./services";
+import { PlanFiles } from "./services";
 import { attempt } from "./types";
 
 const RECORD_VERSION = "review-inputs 1";
@@ -25,25 +25,15 @@ export const RECORD_FILE = "inputs.txt";
 export const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-// The error codes of an entry that is gone or is of another kind than the folder recorded: a file that is missing, a
-// folder that became a file, or a file that became a folder. They mean that the inputs changed, not that I/O failed.
+// The error codes of an entry of a base-instructions folder that is gone or is of another kind than the walk read: a
+// file that is missing, a folder that became a file, or a file that became a folder. They mean that the folder
+// changed, not that I/O failed.
 const CHANGED_ENTRY_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 
 const changedEntry = (error: unknown): boolean =>
   Predicate.hasProperty(error, "code") &&
   Predicate.isString(error.code) &&
   CHANGED_ENTRY_CODES.has(error.code);
-
-/** The bytes of a file of an inputs folder, or undefined when it is gone or is no file; other I/O failures stay. */
-const readArtifact = Effect.fn("plan.roundRecord.readArtifact")(function* (file: FilePath) {
-  return yield* (yield* PlanFiles)
-    .readBytes(file)
-    .pipe(
-      Effect.catchTag("FileError", (error) =>
-        changedEntry(error) ? Effect.undefined : Effect.fail(error),
-      ),
-    );
-});
 
 /** The round that a record names: its target, issue, kind, and number. */
 export interface RecordedRound {
@@ -160,7 +150,10 @@ export const fileLine = (file: InputFile): string =>
 /**
  * Write the inputs folder `<phase>-<n>-round-<k>-inputs-<sha256>` of the review folder `reviews` (D8), named by the
  * SHA-256 of its record: an identical folder stays as it is; otherwise the folder is written again through a `.part`
- * folder, which a failed write or rename removes, keeping the failure. Returns the folder, as one character per byte.
+ * folder, which a failed write or rename removes, keeping the failure. Identical takes the kind rule that
+ * `readInputs` checks before a post: a real folder that holds exactly the files, each a regular file with the recorded
+ * bytes, so a link, a pipe, or a folder in place of a file is replaced; other I/O failures stay. Returns the folder,
+ * as one character per byte.
  */
 export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   reviews: string,
@@ -180,17 +173,11 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   const folder = path.join(reviews, `${phase}-${number}-round-${round}-inputs-${sha256(record)}`);
   const all: ReadonlyArray<InputFile> = [...inputs, { name: RECORD_FILE, bytes: record }];
   const at = (base: string, name: string): Buffer => Buffer.from(path.join(base, name), "latin1");
-  const held = yield* attempt(() => {
-    try {
-      return fs.readdirSync(Buffer.from(folder, "latin1"), { encoding: "buffer" }).map(String);
-    } catch {
-      return undefined;
-    }
-  });
-  let same = held !== undefined && held.length === all.length;
+  const held = yield* files.folderEntryCount(Buffer.from(folder, "latin1"));
+  let same = held === all.length;
   for (const file of all) {
     if (!same) break;
-    const bytes = yield* files.readBytes(at(folder, file.name));
+    const bytes = yield* files.regularFileBytes(at(folder, file.name));
     same = bytes !== undefined && bytes.equals(file.bytes);
   }
   if (same) return folder;
@@ -216,9 +203,11 @@ export interface InputsRecord {
 /**
  * The checks of the inputs folder `inputs` (bytes, one character per byte) of `phase` (T5.2) that need no commit: its
  * name is the SHA-256 of its record, the record names the target, the issue, the kind, and the round, and the folder
- * holds exactly the recorded files with their digests. Returns the record, the names of its files, and the bytes of
- * the dispatched export (`export.md` of a plan round, `plan.md` of a code round); no other file is kept after its
- * digest. Undefined when anything differs, a file or the folder that is gone or of another kind included.
+ * holds exactly the recorded files with their digests. The kind rule is that of `writeInputs`: the folder is a real
+ * folder and each file a regular file, neither a link nor a pipe. Returns the record, the names of its files, and the
+ * bytes of the dispatched export (`export.md` of a plan round, `plan.md` of a code round); no other file is kept
+ * after its digest. Undefined when anything differs, a file or the folder that is gone or of another kind included;
+ * other I/O failures stay.
  */
 export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   prefix: string,
@@ -226,14 +215,19 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   inputs: string,
   phase: string,
 ) {
+  const files = yield* PlanFiles;
   const working = yield* workingFolderBytes();
   if (!working.ok) return yield* refusal(working.cause, prefix);
   const folder = path.resolve(working.value, inputs);
   const named = new RegExp(
     `^${phase}-${recorded.number}-round-${recorded.round}-inputs-([0-9a-f]{64})$`,
   ).exec(path.basename(folder));
-  const record = yield* readArtifact(Buffer.from(path.join(folder, RECORD_FILE), "latin1"));
-  if (named === null || record === undefined || sha256(record) !== named[1]) return undefined;
+  const held = yield* files.folderEntryCount(Buffer.from(folder, "latin1"));
+  if (named === null || held === undefined) return undefined;
+  const record = yield* files.regularFileBytes(
+    Buffer.from(path.join(folder, RECORD_FILE), "latin1"),
+  );
+  if (record === undefined || sha256(record) !== named[1]) return undefined;
   const lines = record.toString("utf8").replace(/\n$/, "").split("\n");
   const expected = recordHeader(recorded);
   if (
@@ -251,21 +245,15 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
     if (key === "instruction") instructions.push(line);
     else if (key === "file") {
       const [digest, file] = rest;
-      const bytes = yield* readArtifact(Buffer.from(path.join(folder, file ?? ""), "latin1"));
+      const bytes = yield* files.regularFileBytes(
+        Buffer.from(path.join(folder, file ?? ""), "latin1"),
+      );
       if (file === undefined || bytes === undefined || sha256(bytes) !== digest) return undefined;
       fileLines.push(line);
       names.add(file);
       if (file === exportName) exported = bytes;
     } else fields.set(key, rest.join(" "));
   }
-  const held = yield* attempt(() => {
-    try {
-      return fs.readdirSync(Buffer.from(folder, "latin1"), { encoding: "buffer" }).length;
-    } catch (error) {
-      if (changedEntry(error)) return undefined;
-      throw error;
-    }
-  });
   if (held !== names.size + 1) return undefined;
   const read: InputsRecord = { fields, files: fileLines, instructions };
   return { record: read, names, exported };

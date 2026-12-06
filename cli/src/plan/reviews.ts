@@ -190,19 +190,38 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 // A line that can open a raw HTML block in GFM: `<` at the first four columns, then a tag name, `/`, `!`, or `?`.
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
-function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
-  let open: { readonly char: string; readonly length: number } | undefined;
-  return rawLines.map((line) => {
+/** The fence mask of `rawLines`, and the index of the opening line of a fence that is still open after the last line. */
+function scanFences(rawLines: ReadonlyArray<string>): {
+  readonly fenced: Array<boolean>;
+  readonly open: number | undefined;
+} {
+  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  const fenced: Array<boolean> = [];
+  for (const [index, line] of rawLines.entries()) {
     if (open !== undefined) {
       const close = FENCE_CLOSE.exec(line);
       if (close && close[1][0] === open.char && close[1].length >= open.length) open = undefined;
-      return true;
+      fenced.push(true);
+      continue;
     }
     const fence = FENCE_OPEN.exec(line);
-    if (!fence || (fence[1][0] === "`" && fence[2].includes("`"))) return false;
-    open = { char: fence[1][0], length: fence[1].length };
-    return true;
-  });
+    const opens = fence !== null && !(fence[1][0] === "`" && fence[2].includes("`"));
+    if (opens) open = { char: fence[1][0], length: fence[1].length, line: index };
+    fenced.push(opens);
+  }
+  return { fenced, open: open?.line };
+}
+
+const fencedLines = (rawLines: ReadonlyArray<string>): Array<boolean> =>
+  scanFences(rawLines).fenced;
+
+/**
+ * The 1-based line of the first-column fence that `text` leaves open at its end, as `fencedLines` reads it, or
+ * undefined when every fence closes. Joined with the text after it, an open fence would hide that text as an example.
+ */
+export function unclosedFence(text: string): number | undefined {
+  const open = scanFences(textLines(text)).open;
+  return open === undefined ? undefined : open + 1;
 }
 
 export function parseReviewComment(

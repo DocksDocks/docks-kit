@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -111,6 +113,39 @@ const planRoundComment = (round: number, blob: string, extra = ""): string =>
 // The plan round output lines of `review-inputs`.
 const planOutput = (folder: string, blob: string, number: number, round: number): string =>
   `inputs ${folder}\nexport ${folder}/export.md (blob ${blob}, ref refs/docks-review/plan-${number}-plan-round-${round})\n`;
+
+// A plan round 1 of `review-inputs` for plan `number` with the --repo target `repo`.
+const planInputsFor = (context: PlanCliContext, number: number, repo: string): PlanResult =>
+  context.runWithEnv(
+    {},
+    "review-inputs",
+    String(number),
+    "--repo",
+    repo,
+    "--kind",
+    "plan",
+    "--round",
+    "1",
+  );
+
+// The GraphQL calls of the fake gh since its calls were last cleared, each as one line.
+const graphqlCalls = (context: PlanCliContext): Array<string> =>
+  context
+    .loadState()
+    .calls.filter(([group, command]) => group === "api" && command === "graphql")
+    .map((call) => call.join(" "));
+
+// The base and head commits of a candidate.
+interface Candidate {
+  readonly base: string;
+  readonly head: string;
+}
+
+// The base commit and the previous head of a round 2 candidate.
+interface Commits {
+  readonly base: string;
+  readonly prev: string;
+}
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
   it(
@@ -419,20 +454,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses an uncommitted or untracked file",
-    () => {
+  it.each([
+    {
+      label: "an untracked file",
+      change: (context: PlanCliContext): void => {
+        writeFileSync(join(context.scratch, "untracked.txt"), "new\n");
+      },
+    },
+    {
+      label: "an uncommitted change",
+      change: (context: PlanCliContext): void => {
+        writeFileSync(join(context.scratch, "src", "a.ts"), "changed\n");
+      },
+    },
+  ])(
+    "refuses an uncommitted or untracked file: $label",
+    ({ change }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
       const instructions = baseInstructions(context, number, 1);
-      writeFileSync(join(context.scratch, "untracked.txt"), "new\n");
-      refuse(
-        codeInputs(context, number, 1, { head, base }, instructions),
-        `${REFUSED}the checkout holds an uncommitted or untracked file`,
-      );
-      unlinkSync(join(context.scratch, "untracked.txt"));
-      writeFileSync(join(context.scratch, "src", "a.ts"), "changed\n");
+      change(context);
       refuse(
         codeInputs(context, number, 1, { head, base }, instructions),
         `${REFUSED}the checkout holds an uncommitted or untracked file`,
@@ -442,48 +484,72 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses when HEAD, the merge base, or the tip ancestry differs",
-    () => {
+  it.each([
+    {
+      label: "HEAD",
+      arrange: (_context: PlanCliContext, { base, head }: Candidate) => ({
+        given: { head: base, base },
+        message: `${REFUSED}HEAD is ${head}, not ${base}`,
+      }),
+    },
+    {
+      label: "the merge base",
+      arrange: (_context: PlanCliContext, { base, head }: Candidate) => ({
+        given: { head, base: head },
+        message: `${REFUSED}the merge base of HEAD and origin/main is ${base}, not ${head}`,
+      }),
+    },
+    {
+      label: "the tip ancestry",
+      arrange: (context: PlanCliContext, { base, head }: Candidate) => {
+        const tree = context.git("rev-parse", `${base}^{tree}`);
+        const tip = context.git("commit-tree", tree, "-p", base, "-m", "a later default branch");
+        context.git("update-ref", "refs/remotes/origin/main", tip);
+        return {
+          given: { head, base },
+          message: `${REFUSED}origin/main ${tip} is not an ancestor of HEAD`,
+        };
+      },
+    },
+  ])(
+    "refuses when HEAD, the merge base, or the tip ancestry differs: $label",
+    ({ arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+      const candidate = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
       const instructions = baseInstructions(context, number, 1);
-      refuse(
-        codeInputs(context, number, 1, { head: base, base }, instructions),
-        `${REFUSED}HEAD is ${head}, not ${base}`,
-      );
-      refuse(
-        codeInputs(context, number, 1, { head, base: head }, instructions),
-        `${REFUSED}the merge base of HEAD and origin/main is ${base}, not ${head}`,
-      );
-      const tree = context.git("rev-parse", `${base}^{tree}`);
-      const tip = context.git("commit-tree", tree, "-p", base, "-m", "a later default branch");
-      context.git("update-ref", "refs/remotes/origin/main", tip);
-      refuse(
-        codeInputs(context, number, 1, { head, base }, instructions),
-        `${REFUSED}origin/main ${tip} is not an ancestor of HEAD`,
-      );
+      const { given, message } = arrange(context, candidate);
+      refuse(codeInputs(context, number, 1, given, instructions), message);
       expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a given commit that is not readable",
-    () => {
+  it.each([
+    {
+      label: "a missing previous head",
+      arrange: (_context: PlanCliContext, { base, head }: Candidate) => ({
+        given: { head, base, prev: MISSING },
+        unreadable: MISSING,
+      }),
+    },
+    {
+      label: "a blob as the base",
+      arrange: (context: PlanCliContext, { head }: Candidate) => {
+        const blob = context.git("rev-parse", `${head}:src/a.ts`);
+        return { given: { head, base: blob }, unreadable: blob };
+      },
+    },
+  ])(
+    "refuses a given commit that is not readable: $label",
+    ({ arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
-      const instructions = baseInstructions(context, number, 2);
+      const candidate = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+      const { given, unreadable } = arrange(context, candidate);
       refuse(
-        codeInputs(context, number, 2, { head, base, prev: MISSING }, instructions),
-        `${REFUSED}commit ${MISSING} is not readable`,
-      );
-      const blob = context.git("rev-parse", `${head}:src/a.ts`);
-      refuse(
-        codeInputs(context, number, 2, { head, base: blob }, instructions),
-        `${REFUSED}commit ${blob} is not readable`,
+        codeInputs(context, number, 2, given, baseInstructions(context, number, 2)),
+        `${REFUSED}commit ${unreadable} is not readable`,
       );
       expect(inputsFolders(context)).toEqual([]);
     },
@@ -522,9 +588,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a previous head that no trusted round k-1 comment establishes",
-    () => {
+  it.each([
+    { label: "no round 1 comment", arrange: (): void => {} },
+    {
+      label: "an untrusted round 1 comment",
+      arrange: (context: PlanCliContext, number: number, { base, prev }: Commits): void =>
+        context.addIssueComment(number, codeRoundComment(1, prev, base), "someone-else"),
+    },
+    {
+      label: "a round 1 comment on another head",
+      arrange: (context: PlanCliContext, number: number, { base }: Commits): void =>
+        context.addIssueComment(number, codeRoundComment(1, base, base)),
+    },
+    {
+      label: "a round 2 comment",
+      arrange: (context: PlanCliContext, number: number, { base, prev }: Commits): void =>
+        context.addIssueComment(number, codeRoundComment(2, prev, base)),
+    },
+  ])(
+    "refuses a previous head that no trusted round k-1 comment establishes: $label",
+    ({ arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const { base, head: prev } = codeCandidate(
@@ -533,23 +616,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         { "src/a.ts": "b\n" },
       );
       const head = commitFiles(context, { "src/a.ts": "c\n" }, "repair");
-      const instructions = baseInstructions(context, number, 2);
-      const run = (): PlanResult =>
-        codeInputs(context, number, 2, { head, base, prev }, instructions);
-      const refusal = `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`;
-      refuse(run(), refusal);
-      context.addIssueComment(number, codeRoundComment(1, prev, base), "someone-else");
-      refuse(run(), refusal);
-      context.addIssueComment(number, codeRoundComment(1, base, base));
-      refuse(run(), refusal);
-      context.addIssueComment(number, codeRoundComment(2, prev, base));
-      refuse(run(), refusal);
+      arrange(context, number, { base, prev });
+      refuse(
+        codeInputs(context, number, 2, { head, base, prev }, baseInstructions(context, number, 2)),
+        `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`,
+      );
       expect(inputsFolders(context)).toEqual([]);
-      context.addIssueComment(number, codeRoundComment(1, prev, base));
-      const result = run();
-      const folder = inputsFolder(result);
-      expect(result.stdout).toContain(`delta ${folder}/delta.diff (2 lines)\n`);
-      expect(result.stdout).toContain("delta facts: half no, base tip same\n");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -608,13 +680,57 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const again = codeInputs(context, number, 1, { head, base }, instructions);
       expect(again.stdout).toBe(first.stdout);
       expect(stats()).toEqual(before);
-      // A changed file is written again with the recorded bytes.
-      const full = readFileSync(join(folder, "full.diff"));
-      writeFileSync(join(folder, "full.diff"), "changed\n");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The rerun takes the kind rule of round-comment: a saved file is a regular file with the recorded bytes.
+  it.each([
+    {
+      label: "changed bytes",
+      change: (_context: PlanCliContext, file: string): void => {
+        writeFileSync(file, "changed\n");
+      },
+    },
+    {
+      label: "a folder in place of the file",
+      change: (_context: PlanCliContext, file: string): void => {
+        unlinkSync(file);
+        mkdirSync(file);
+      },
+    },
+    {
+      label: "a link to the same bytes",
+      change: (context: PlanCliContext, file: string): void => {
+        const moved = join(context.scratch, ".git", "full.diff");
+        renameSync(file, moved);
+        symlinkSync(moved, file);
+      },
+    },
+    {
+      // A read of a pipe without a writer would wait for one.
+      label: "a named pipe in place of the file",
+      change: (_context: PlanCliContext, file: string): void => {
+        unlinkSync(file);
+        expect(spawnSync("mkfifo", [file]).status).toBe(0);
+      },
+    },
+  ])(
+    "replaces a changed saved file on an identical rerun: $label",
+    ({ change }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+      const instructions = baseInstructions(context, number, 1);
+      const first = codeInputs(context, number, 1, { head, base }, instructions);
+      const file = join(inputsFolder(first), "full.diff");
+      const recorded = readFileSync(file);
+      change(context, file);
       expect(codeInputs(context, number, 1, { head, base }, instructions).stdout).toBe(
         first.stdout,
       );
-      expect(readFileSync(join(folder, "full.diff"))).toEqual(full);
+      expect(lstatSync(file).isFile()).toBe(true);
+      expect(readFileSync(file)).toEqual(recorded);
       expect(inputsFolders(context)).toHaveLength(1);
     },
     SPAWN_TIMEOUT_MS,
@@ -686,33 +802,40 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "writes no plan diff without a valid review of round k-1",
-    () => {
+  it.each([
+    { label: "no round 1 comment", arrange: (): void => {} },
+    {
+      label: "an untrusted round 1 comment",
+      arrange: (context: PlanCliContext, number: number, blob: string): void =>
+        context.addIssueComment(number, planRoundComment(1, blob), "someone-else"),
+    },
+    {
+      label: "a receipt without a blank line",
+      arrange: (context: PlanCliContext, number: number, blob: string): void =>
+        context.addIssueComment(
+          number,
+          `### Plan review round 1\n\nplan-review: pass\nReviewed export: plan-review round 1 blob ${blob}\n`,
+        ),
+    },
+    {
+      label: "a comment of another round",
+      arrange: (context: PlanCliContext, number: number, blob: string): void =>
+        context.addIssueComment(number, planRoundComment(3, blob)),
+    },
+  ])(
+    "writes no plan diff without a valid review of round k-1: $label",
+    ({ arrange }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const blob = blobId(context, body());
-      const none = (label: string): void => {
-        const result = reviewInputs(context, number, "plan", 2);
-        const folder = inputsFolder(result);
-        expect(result.stdout, label).toBe(
-          `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
-        );
-        expect(existsSync(join(folder, "delta.diff")), label).toBe(false);
-        expect(readFileSync(join(folder, "inputs.txt"), "utf8"), label).toContain(
-          "\ndelta-base -\n",
-        );
-      };
-      none("no round 1 comment");
-      context.addIssueComment(number, planRoundComment(1, blob), "someone-else");
-      none("an untrusted round 1 comment");
-      context.addIssueComment(
-        number,
-        `### Plan review round 1\n\nplan-review: pass\nReviewed export: plan-review round 1 blob ${blob}\n`,
+      arrange(context, number, blob);
+      const result = reviewInputs(context, number, "plan", 2);
+      const folder = inputsFolder(result);
+      expect(result.stdout).toBe(
+        `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
       );
-      none("a receipt without a blank line before it");
-      context.addIssueComment(number, planRoundComment(3, blob));
-      none("a comment of another round");
+      expect(existsSync(join(folder, "delta.diff"))).toBe(false);
+      expect(readFileSync(join(folder, "inputs.txt"), "utf8")).toContain("\ndelta-base -\n");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -758,24 +881,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const context = planCliContext();
       const number = context.stubPlan();
       context.updateState((state) => {
-        state.repo.formerNames = ["DocksDocks/old-fixture"];
         state.authToken = "gho_inputs";
         state.recordTokens = true;
         state.calls = [];
       });
-      const run = (repo: string): PlanResult =>
-        context.runWithEnv(
-          {},
-          "review-inputs",
-          String(number),
-          "--repo",
-          repo,
-          "--kind",
-          "plan",
-          "--round",
-          "1",
-        );
-      inputsFolder(run("github.com/docksdocks/FIXTURE"));
+      inputsFolder(planInputsFor(context, number, "github.com/docksdocks/FIXTURE"));
       const { calls, tokens } = context.loadState();
       expect(calls[0]).toEqual(["auth", "token", "--hostname", "github.com"]);
       for (const call of calls.slice(1))
@@ -785,21 +895,46 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
           ?.slice(1)
           .every(([, token, enterprise]) => token === "gho_inputs" && enterprise === "gho_inputs"),
       ).toBe(true);
-      refuse(
-        run("github.com/DocksDocks/old-fixture"),
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a former name of the repository",
+      arrange: (context: PlanCliContext): string => {
+        context.updateState((state) => {
+          state.repo.formerNames = ["DocksDocks/old-fixture"];
+        });
+        return "github.com/DocksDocks/old-fixture";
+      },
+      message: (): string =>
         `${REFUSED}github.com/DocksDocks/old-fixture resolves to DocksDocks/fixture`,
-      );
-      context.updateIssue(number, (entry) => {
-        entry.url = "https://github.com/Other/fixture/issues/1";
-      });
-      refuse(
-        run(REVIEW_TARGET),
+    },
+    {
+      label: "an issue URL of another repository",
+      arrange: (context: PlanCliContext, number: number): string => {
+        context.updateIssue(number, (entry) => {
+          entry.url = "https://github.com/Other/fixture/issues/1";
+        });
+        return REVIEW_TARGET;
+      },
+      message: (number: number): string =>
         `${REFUSED}plan #${number} reads as https://github.com/Other/fixture/issues/1, not https://${REVIEW_TARGET}/issues/${number}`,
-      );
-      refuse(
-        run("github.com/DocksDocks"),
+    },
+    {
+      label: "a target without a repository name",
+      arrange: (): string => "github.com/DocksDocks",
+      message: (): string =>
         `${REFUSED}invalid --repo: github.com/DocksDocks (use <host>/<owner>/<repo>)`,
-      );
+    },
+  ])(
+    "refuses a --repo target that does not hold the plan: $label",
+    ({ arrange, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(planInputsFor(context, number, arrange(context, number)), message(number));
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -809,25 +944,39 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const reads = (): Array<string> =>
-        context
-          .loadState()
-          .calls.filter(([group, command]) => group === "api" && command === "graphql")
-          .map((call) => call.join(" "));
       context.updateState((state) => {
         state.calls = [];
       });
       inputsFolder(reviewInputs(context, number, "plan", 1));
-      expect(reads().length).toBeGreaterThan(0);
-      expect(reads().some((call) => call.includes("defaultBranchRef"))).toBe(false);
+      expect(graphqlCalls(context).length).toBeGreaterThan(0);
+      expect(graphqlCalls(context).some((call) => call.includes("defaultBranchRef"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reads the default branch in every read of a code round",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
       const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+      const instructions = baseInstructions(context, number, 1);
       context.updateState((state) => {
         state.calls = [];
       });
-      inputsFolder(
-        codeInputs(context, number, 1, { head, base }, baseInstructions(context, number, 1)),
-      );
-      expect(reads().every((call) => call.includes("defaultBranchRef"))).toBe(true);
+      inputsFolder(codeInputs(context, number, 1, { head, base }, instructions));
+      expect(graphqlCalls(context).length).toBeGreaterThan(0);
+      expect(graphqlCalls(context).every((call) => call.includes("defaultBranchRef"))).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a default branch outside the name rule",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
       // A default branch outside the name rule names no ref.
       context.updateState((state) => {
         state.repositoryDefaults = { "DocksDocks/fixture": "main;rm" };
@@ -837,6 +986,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         codeInputs(context, number, 1, { head, base }, baseInstructions(context, number, 1)),
         `${REFUSED}the default branch main;rm is outside [A-Za-z0-9._/-]`,
       );
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -314,39 +314,47 @@ export const codePatches = Effect.fn("plan.roundGit.codePatches")(function* (
   });
   const fullLines = yield* lineCount(base);
   const focus = new Map<Lens, number | "full">();
-  // Each changed path is read and classified once: its literal pathspec and the lenses whose focus patch holds it.
-  const classified = changed.map((name) => {
+  // Each changed path is read and classified once, into the pathspec calls of each lens whose focus patch holds it:
+  // literal pathspecs in path order, in calls of at most PATHSPEC_BYTES, where a longer path gets a call of its own.
+  const focusCalls = new Map<
+    Lens,
+    { readonly chunks: Array<Array<string>>; size: number; paths: number }
+  >();
+  for (const name of changed) {
     const text = pathText(name);
-    return { spec: `:(literal)${text}`, lenses: pathLenses(text) };
-  });
+    const spec = `:(literal)${text}`;
+    const bytes = Buffer.byteLength(spec) + 1;
+    for (const lens of pathLenses(text)) {
+      let calls = focusCalls.get(lens);
+      if (calls === undefined) {
+        calls = { chunks: [], size: 0, paths: 0 };
+        focusCalls.set(lens, calls);
+      }
+      const chunk = calls.chunks.at(-1);
+      if (chunk === undefined || calls.size + bytes > PATHSPEC_BYTES) {
+        calls.chunks.push([spec]);
+        calls.size = bytes;
+      } else {
+        chunk.push(spec);
+        calls.size += bytes;
+      }
+      calls.paths += 1;
+    }
+  }
   // The full patch and the focus patches; the full patch is held only until the last lens that reuses it.
   const fullAndFocus = Effect.fn("plan.roundGit.fullAndFocus")(function* () {
     const full = yield* patch(base);
     take({ name: "full.diff", bytes: full, lines: fullLines });
     for (const lens of LENS_ORDER) {
-      const specs = classified.filter((entry) => entry.lenses.has(lens)).map((entry) => entry.spec);
-      if (specs.length === 0) {
+      const calls = focusCalls.get(lens);
+      if (calls === undefined) {
         focus.set(lens, "full");
         take({ name: `${lens}.diff`, bytes: full });
         continue;
       }
-      // Pathspecs in path order, in calls of at most PATHSPEC_BYTES; a longer path gets a call of its own.
-      const chunks: Array<Array<string>> = [[]];
-      let size = 0;
-      for (const spec of specs) {
-        const bytes = Buffer.byteLength(spec) + 1;
-        const chunk = chunks[chunks.length - 1];
-        if (chunk.length > 0 && size + bytes > PATHSPEC_BYTES) {
-          chunks.push([spec]);
-          size = bytes;
-        } else {
-          chunk.push(spec);
-          size += bytes;
-        }
-      }
       const parts: Array<Buffer> = [];
-      for (const chunk of chunks) parts.push(yield* patch(base, chunk));
-      focus.set(lens, specs.length);
+      for (const chunk of calls.chunks) parts.push(yield* patch(base, chunk));
+      focus.set(lens, calls.paths);
       // A focus patch of one call is that call's buffer, with no copy.
       take({ name: `${lens}.diff`, bytes: parts.length === 1 ? parts[0] : Buffer.concat(parts) });
     }

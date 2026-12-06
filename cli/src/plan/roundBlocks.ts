@@ -18,6 +18,7 @@ import {
   reviewGrammarLine,
   reviewPart,
   reviewRound,
+  unclosedFence,
   unsafeMarkup,
   VERDICT_SEVERITY,
   type ReviewKind,
@@ -44,7 +45,10 @@ export const readText = Effect.fn("plan.roundBlocks.readText")(function* (
   return text;
 });
 
-/** The checks of one block (T5.1), with its round suffix. */
+/**
+ * The checks of one block (T5.1), with its round suffix. A block leaves no fence open: the round comment joins it with
+ * the next block or the evidence line, which an open fence would read as an example.
+ */
 export function checkBlock(text: string, index: number, kind: ReviewKind, round: number): string {
   const label = `block ${index}`;
   const breaks = lineBreakCharacter(text);
@@ -52,6 +56,8 @@ export function checkBlock(text: string, index: number, kind: ReviewKind, round:
     fail(`${label} holds a line break other than LF or CRLF: line ${breaks}`);
   const markup = unsafeMarkup(text);
   if (markup !== undefined) fail(`${label} holds markup that can hide an example: line ${markup}`);
+  const fence = unclosedFence(text);
+  if (fence !== undefined) fail(`${label} leaves the fence of line ${fence} open`);
   if (parseReviewComment(text)?.kind !== kind) fail(`${label} is no ${kind} review block`);
   const named = reviewRound(text, kind);
   if (named?.round !== round) return fail(`${label} names no ${kind} review round ${round}`);

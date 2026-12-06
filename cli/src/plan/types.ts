@@ -53,6 +53,14 @@ export class SpawnError extends Schema.TaggedError<SpawnError, { readonly brand:
   },
 ) {}
 
+/** A child that `PlanProcess.runStartingBy` did not start, as the monotonic clock had reached its start bound. */
+export class LateStartError extends Schema.TaggedError<
+  LateStartError,
+  { readonly brand: unique symbol }
+>()("LateStartError", {
+  message: Schema.String,
+}) {}
+
 /**
  * `follow-up` started `gh issue create`, and it failed or printed no issue URL, so the issue may exist. The command edge
  * exits 3, so that a caller does not retry it as a failure that created nothing.

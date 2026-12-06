@@ -4,7 +4,7 @@
  * evidence line, reads the result with the grammar of the disposition gate, runs the comment check on the last read of
  * the plan, and posts once. It prints refused (exit 1), posted (exit 0), or unknown (exit 3).
  */
-import { Clock, Effect } from "effect";
+import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { refusal, requireGit } from "./gateGit";
@@ -38,7 +38,13 @@ import {
   readInputs,
   type InputsRecord,
 } from "./roundRecord";
-import { PlanProcess, roundChildDeadline, roundPublicationWindow } from "./services";
+import {
+  monotonicAfter,
+  monotonicReached,
+  PlanProcess,
+  roundChildDeadline,
+  roundPublicationWindow,
+} from "./services";
 import { attempt, fail, UnknownPostError } from "./types";
 
 const PREFIX = "round-comment: refused: ";
@@ -240,12 +246,13 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           );
     const pinned = yield* pinRepository(options.target, refused);
     const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined, recheck);
-    // The publication window opens at the end of the final read (D19): the checks below and the start of the mutation
-    // fit in it, or the command refuses and posts nothing, as the read cannot be made atomic with the post.
+    // The publication window opens at the end of the final read (D19), on the monotonic clock: the checks below and the
+    // start of the mutation fit in it, or the command refuses and posts nothing, as the read cannot be made atomic
+    // with the post.
     const processes = yield* PlanProcess;
     const window = yield* roundPublicationWindow;
-    const closes = (yield* Clock.currentTimeMillis) + window;
-    const late = Effect.map(Clock.currentTimeMillis, (now) => now >= closes);
+    const closes = yield* monotonicAfter(window);
+    const closed = refused(expired(window));
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
       return yield* refused(
@@ -268,25 +275,37 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
       );
     // 6. In the window, a code round runs both stop checks and compares HEAD and the tracking ref again; every git
-    // child ends when the window closes, and a check that fails once it has closed is the expiry, not a diagnostic.
+    // child ends when the window closes. Once it has closed, the result of the checks, a mismatch or a failure, is the
+    // expiry: a mismatch would ask for a rebuild that a closed window does not allow.
     if (reviewed !== undefined) {
       yield* processes.setEndTime(closes);
       const matches = yield* publicationStateMatches(PREFIX, reviewed).pipe(
         Effect.catch((error) =>
-          Effect.flatMap(late, (expiredNow) =>
-            Effect.fail(expiredNow ? refused(expired(window)) : error),
+          Effect.flatMap(monotonicReached(closes), (expiredNow) =>
+            Effect.fail(expiredNow ? closed : error),
           ),
         ),
       );
+      if (yield* monotonicReached(closes)) return yield* closed;
       if (!matches) return yield* refused(CHANGED);
+      yield* processes.setEndTime(undefined);
     }
-    if (yield* late) return yield* refused(expired(window));
-    // 7. The post, confirmed or reconciled once (D9), with the child deadline only: the window bounds its start.
-    yield* processes.setEndTime(undefined);
+    // 7. The post, confirmed or reconciled once (D9): the mutation starts while the window is open, checked at its
+    // spawn, and then runs to the child deadline.
     const unknown = new UnknownPostError({
       message: `round-comment: unknown: round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });
-    yield* posted(yield* postRoundComment(PREFIX, pinned, read, number, body, unknown));
+    yield* posted(
+      yield* postRoundComment(
+        PREFIX,
+        pinned,
+        read,
+        number,
+        body,
+        { closes, expired: closed },
+        unknown,
+      ),
+    );
   });
   return yield* run.pipe(Effect.mapError(asRoundRefusal(PREFIX)));
 });
