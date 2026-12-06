@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "25c731e3a16771517f27cfa2e5b9d7ab31e8db0237f3c64cc7f11bd4c41e6387"
+  content_hash: "58365fa08be94b0ef7889386178b56a96f4927b14d5ec00951557aa1e99b426e"
 ---
 
 # Plan Manager
@@ -322,8 +322,8 @@ finding, post nothing and follow its Ask boundaries. Then post with
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
 round, and from round 2 `--response <file>`. After the contract's Code pass
 item 5, that file is the manager response to the item 5 round, written after
-the repair commit with its `Repaired` and `Deferred` lists; the item 5
-selection record that precedes the commit is no response. It sends only those bytes and
+the repair commit with its `Repaired` and `Deferred` lists, and posted only
+with that round. It sends only those bytes and
 prints one outcome. `refused` wrote nothing to the issue. Only on
 `the inputs changed`, a correctable input failure, update the branch from the
 default branch when it moved, commit, set the commits again, and run the round
@@ -374,7 +374,9 @@ When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before
 you request a verdict. If you block after implementation, run the contract's
 Work preservation before you record the blocker, so repairs are not stranded.
-Post the pending manager response first, as the contract's review loop says.
+Post the pending manager response first, as the contract's review loop says,
+except after a code pass that entered Code pass item 5 and before the next
+round, which posts nothing more for that pass.
 Then run the contract's Teardown for an exit without a merge.
 
 Done when: the contract's Code pass finds code review done for the current

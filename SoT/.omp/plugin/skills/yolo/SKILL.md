@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "3f4e35da2953e36c6f531223f7696e51db85e437caf6186fc660031f549a146d"
+  content_hash: "45612a8eb8e46e61178c557adc65ef6e1025adbb3364fb900e9fbf558e2e7068"
 ---
 
 # Yolo
@@ -232,7 +232,7 @@ comments says. The helper advises when an edit needs that round.
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
 | Code `pass` with no open finding and an empty deferred set (contract Code pass item 5) | Go to Landing |
-| Code `pass` with an open or deferred finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no open finding that Code pass item 5 selected | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first such pass and holds reproduced MEDIUM Bug findings in product code, post its selection record, fix the selected findings in one commit, and run a fresh round with the manager response to that pass, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
+| Code `pass` with an open or deferred finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no open finding that Code pass item 5 selected | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first such pass and holds reproduced MEDIUM Bug findings in product code, fix the selected findings in one commit, then run a fresh round with the manager response to that pass, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
 | Code `pass` with an open `Security` finding, a confirmed HIGH or CRITICAL finding, or an open finding that Code pass item 5 selected | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
