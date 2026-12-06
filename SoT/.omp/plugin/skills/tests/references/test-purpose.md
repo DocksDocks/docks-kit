@@ -50,52 +50,44 @@ reads the code as written and refuses four forms:
   (`skipIf(true)`, `runIf(false)`, `if(false)`, `todoIf(true)`).
 - A focus mark: an `only` member in a test registration.
 
-The four forms above need a code change. It reports `modifier option` for an
-options object of a registration that holds a `skip`, `only`, or `todo` key, a
-spread, or a computed key, and `unclear member` for a computed member whose key
-is not one string literal; these two need a manual review: read the object or
-the key, and change the code only when it skips or focuses a test. The
-`modifier option` check reads each object literal argument of any runner chain
-call outside `extend`, `scoped`, `each`, and `for`, fixture overrides
-included, so a valid override such as `test.override({ ["config"]: 2 })` can
-need a review too. Each of these findings exits 1 when no exit-2 condition
-below occurs in the run. A combination that still runs, such as
-`test.skip.skipIf(false)`, is reported too: drop the member. A condition that
-reads the code or the environment gives no finding. The guard reports
-`unsupported test API` for the module specifiers, globals, and declarations
-that it knows, and exits 2: a value import (not `import type`) of exactly
-`node:test`, `@jest/globals`, `jest`, `mocha`, `chai`, `ava`, `tap`, `uvu`,
-`@playwright/test`, or `jasmine`; a default import of `vitest` or `bun:test`,
-as `import v from "vitest"` or `import { default as v } from "vitest"`; a
-value `import x = require("...")` whose module is a string literal; a
-`require()` or a dynamic `import()` whose module argument is a string literal
-or a template without substitutions; each of those three naming a test or
-assert module; a call of the Jest and Jasmine globals `xit`, `xtest`,
-`xdescribe`, `fit`, and `fdescribe`, bare or as a `globalThis` member with an
-identifier or a quoted key; and a `var` whose initializer is a test runner, or
-an alias of one, and that is not a direct statement of a function body, the
-program, a static block, or a namespace body, reported as
-`var <name> outside the direct body of its var scope`; the author restructures
-that code so that the guard can read it. Check those files in review. A clean
-result does not cover another module specifier, a subpath such as
-`chai/register-expect.js` included, a computed module argument, or another
-access form: review a file that uses one. A type-only declaration (a type
-alias or an interface), an erased ambient declaration (`declare`), or a
-namespace of only types, interfaces, and such namespaces hides no test global.
-A value declaration (a variable, parameter, function, class, enum, `import`,
-or other namespace, one with an `import` alias included) hides the global in
-the scope that declares it; a function declared inside a block hides it only
-inside that block. The guard then reads that name only when the declaration
-binds a recognized test API, as `const test = base.extend({})` does when
-`base` is the `vitest` `test`. It also exits 2 when an operand is empty, when
-an operand or a folder on its path is a symbolic link (a link inside a named
-folder is skipped, not refused), when an operand names a file before a `/`,
-when a file cannot be read or parsed, or when the whole invocation finds no
-test file. It does not follow a runner through another module, a wrapper
-function, or a runtime value. Review checks those, a skip call inside a test
-body, an options object passed through a variable, and the same forms in
-other languages: `assert True`, `@pytest.mark.skip` without a condition,
-`t.Skip()` without a condition, `#[ignore]`, `@Disabled`.
+The four forms above need a code change. It reports `modifier option` for an options object of a
+registration that holds a `skip`, `only`, or `todo` key, a spread, or a computed key, and
+`unclear member` for a computed member whose key is not one string literal; these two need a manual
+review: read the object or the key, and change the code only when it skips or focuses a test. The
+`modifier option` check reads each object literal argument of any runner chain call outside
+`extend`, `scoped`, `each`, and `for`, fixture overrides included, so a valid override such as
+`test.override({ ["config"]: 2 })` can need a review too. Each of these findings exits 1 when no
+exit-2 condition below occurs in the run. A combination that still runs, such as
+`test.skip.skipIf(false)`, is reported too: drop the member. A condition that reads the code or the
+environment gives no finding. The guard reports `unsupported test API` for the module specifiers,
+globals, and declarations that it knows, and exits 2: a value import (not `import type`) of exactly
+`node:test`, `@jest/globals`, `jest`, `mocha`, `chai`, `ava`, `tap`, `uvu`, `@playwright/test`, or
+`jasmine`; a default import of `vitest` or `bun:test`, as `import v from "vitest"` or
+`import { default as v } from "vitest"`; a value `import x = require("...")` whose module is a
+string literal; a `require()` or a dynamic `import()` whose module argument is a string literal or a
+template without substitutions; each of those three naming a test or assert module; a call of the
+Jest and Jasmine globals `xit`, `xtest`, `xdescribe`, `fit`, and `fdescribe`, bare or as a
+`globalThis` member with an identifier or a quoted key; and a `var` whose initializer is a test
+runner, or an alias of one, and that is not a direct statement of a function body, the program, a
+static block, or a namespace body, a destructuring pattern included, reported as
+`var <name> outside the direct body of its var scope`; the author restructures that code so that the
+guard can read it. Check those files in review. A clean result does not cover another module
+specifier, a subpath such as `chai/register-expect.js` included, a computed module argument, or
+another access form: review a file that uses one. A type-only declaration (a type alias or an
+interface), an `import type x = require("...")` alias, an erased ambient declaration (`declare`, or
+a `module "name"` declaration), or a namespace of only types, interfaces, and such namespaces hides
+no test global. A value declaration (a variable, parameter, function, class, enum, `import`, or
+other namespace, one with an `import` alias included; `namespace a.b` declares `a`) hides the
+global in the scope that declares it; a function declared inside a block hides it only inside that
+block. The guard then reads that name only when the declaration binds a recognized test API, as
+`const test = base.extend({})` does when `base` is the `vitest` `test`. It also exits 2 when an
+operand is empty, when an operand or a folder on its path is a symbolic link (a link inside a named
+folder is skipped, not refused), when an operand names a file before a `/`, when a file cannot be
+read or parsed, or when the whole invocation finds no test file. It does not follow a runner through
+another module, a wrapper function, or a runtime value. Review checks those, a skip call inside a
+test body, an options object passed through a variable, and the same forms in other languages:
+`assert True`, `@pytest.mark.skip` without a condition, `t.Skip()` without a condition, `#[ignore]`,
+`@Disabled`.
 
 ## In review
 

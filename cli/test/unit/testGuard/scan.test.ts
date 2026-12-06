@@ -309,6 +309,20 @@ it("lets no erased ambient declaration hide a test global", () => {
       found(1, 46, literal),
     ],
     [{ lines: ["namespace expect { export const x = 1; }", "expect(1).toBe(1);"] }, NONE],
+    [{ lines: ['module "fixture";', "expect(1).toBe(1);"] }, found(2, 1, literal)],
+    [
+      { lines: ['import type expect = require("node:assert");', "expect(1).toBe(1);"] },
+      found(2, 1, literal),
+    ],
+    [
+      {
+        lines: [
+          "namespace expect.assert { export function ok(value: boolean) { return value; } }",
+          "expect.assert.ok(true);",
+        ],
+      },
+      NONE,
+    ],
   ];
   expect(scanWritten(table)).toEqual(expectedRows(table));
 });
@@ -359,6 +373,20 @@ it("names a var with a test runner initializer off the top of its function as un
     ],
     [{ lines: ["{ var n = 1; }"] }, NONE],
     [
+      { lines: ['if (enabled) { var { describe: suite } = test; } suite?.only("group", f);'] },
+      found(3, 20, offScopeVar("suite")),
+    ],
+    [
+      { lines: ["if (enabled) var { only: focused } = test;"] },
+      found(3, 18, offScopeVar("focused")),
+    ],
+    [
+      { lines: ["{ const local = test; var { skip: register } = local; }"] },
+      found(3, 27, offScopeVar("register")),
+    ],
+    [{ lines: ["if (debug) { var description = test.toString(); }"] }, NONE],
+    [{ lines: ["if (enabled) var label = test.name;"] }, NONE],
+    [
       { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
       found(3, 49, offScopeVar("custom")),
     ],
@@ -370,6 +398,8 @@ it("reports a todo suite whose result registers a child", () => {
   const table: ReadonlyArray<readonly [Row, Expected]> = [
     [{ lines: ['describe("group").test("case", f)'] }, found(3, 1, "unconditional skip")],
     [{ lines: ['describe("group", f).test("case", f)'] }, NONE],
+    [{ lines: ['describe("group", null, () => {}).test("case", f)'] }, NONE],
+    [{ lines: ['describe("group", null, f).test("case", f)'] }, NONE],
   ];
   expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
 });

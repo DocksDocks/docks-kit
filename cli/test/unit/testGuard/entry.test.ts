@@ -229,19 +229,18 @@ it("a folder operand of a root with a final /. walks the root", async () => {
   const { TestFiles } = await import("../../../src/testGuard/files");
   const { collectTestFiles } = await import("../../../src/testGuard/commands");
   const windows = process.platform === "win32";
-  // Only the root lists a test file, so a walk of the operand as written finds none.
+  // Each operand and its root list the same entries, as on disk; the walked path must name the root.
   const cases: ReadonlyArray<readonly [string, string, string]> = [
     ["/.", "/", "/a.test.ts"],
     ...(windows ? ([["C:\\.", "C:\\", "C:\\a.test.ts"]] as const) : []),
   ];
   const folders = new Set(cases.flatMap(([operand, root]) => [operand, root]));
-  const listed = new Set(cases.map(([, root]) => root));
   const layer = Layer.succeed(
     TestFiles,
     TestFiles.of({
       entryType: (path) => Effect.succeed(folders.has(path) ? "folder" : "missing"),
       readFolder: (folder) =>
-        Effect.succeed(listed.has(folder) ? [{ name: "a.test.ts", type: "file" as const }] : []),
+        Effect.succeed(folders.has(folder) ? [{ name: "a.test.ts", type: "file" as const }] : []),
       readFile: () => Effect.succeed(`${IMPORT}\n`),
     }),
   );

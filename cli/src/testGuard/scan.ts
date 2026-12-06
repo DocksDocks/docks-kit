@@ -92,6 +92,12 @@ const JASMINE_GLOBALS: ReadonlySet<string> = new Set([
 const MODIFIER_KEYS: ReadonlySet<string> = new Set(["skip", "only", "todo"]);
 
 /**
+ * Members of a runner function that give no runner: its `name` and `length`, and `toString`, whose call gives text.
+ * A chain through one gives a value, so a variable that it initializes binds no runner.
+ */
+const VALUE_MEMBERS: ReadonlySet<string> = new Set(["name", "length", "toString"]);
+
+/**
  * A runner API that the guard reads. The APIs and their calls come from the type definitions of Vitest 5.1.2
  * (`vitest/dist/chunks/config.d.*.d.ts`: `TestAPI`, `ChainableTestContextMap`, `ExtendedAPI`, `Hooks` and the hook
  * listeners, `TestCollectorCallable`, `TestEachFunction`, `EachFunctionReturn`, `TestForFunction`, `SuiteAPI`,
@@ -125,14 +131,13 @@ type ParameterRole =
 /**
  * Where a registration takes its callback, by the overloads of its runner. An inline function expression at
  * argument 2, else at argument 3, is the callback whatever the options argument is (Bun `describe(fn)`: the only
- * argument). Whether a registration with no spread argument shows a callback reads one position:
- * - `name first` (Vitest): `(name, fn?, timeout?)` or `(name, options, fn?)`: argument 2, or argument 3 when a third
- *   argument follows an object literal or the unbound `undefined` at argument 2.
- * - `bun test`: `(label, fn, options?)` or `(label, options, fn)`, where the options are an object or a timeout:
- *   argument 2, or argument 3 when a third argument follows an argument 2 that shows no callback.
+ * argument), and a registration with one shows a callback. Otherwise, with no spread argument, one position decides:
+ * - `name first`: Vitest `(name, fn?, timeout?)` or `(name, options, fn?)`, and Bun `(label, fn, options?)` or
+ *   `(label, options, fn)`: argument 2, or argument 3 when a third argument follows an argument 2 that shows no
+ *   callback, as Vitest 5.1.2 `parseArguments` takes argument 3 when argument 2 is no function.
  * - `bun describe`: `(fn)` or `(label, fn)`: the only argument, else argument 2.
  */
-type CallbackPlace = "name first" | "bun test" | "bun describe";
+type CallbackPlace = "name first" | "bun describe";
 
 /**
  * A call of a runner API: a registration of a test or a suite; a condition, whose literal value can skip; data
@@ -196,7 +201,7 @@ const other = (parameters: ParameterRole, returns?: RunnerApi): MemberEntry => (
 
 /** Bun `Test<T>`: each member gives the same API; `each` gives row data to the callback. */
 const bunTest = (self: "bun test" | "bun test.each", parameters: ParameterRole): ApiEntry => ({
-  call: registration("test", "bun test", parameters),
+  call: registration("test", "name first", parameters),
   members: {
     ...properties(self, ["only", "skip", "todo", "failing", "concurrent", "serial"]),
     if: condition(self, "falsy"),
@@ -512,22 +517,34 @@ function declarationOf(statement: Statement): Node {
     : statement;
 }
 
-/** A namespace that holds only type aliases, interfaces, and namespaces of the same kind. */
-function isTypeOnlyNamespace(namespace: TSModuleDeclaration): boolean {
-  return namespace.body.body.every((statement) => {
+/** The erasure of each namespace that a scan has read: an outer namespace reads each nested one. */
+const ERASED_MODULES = new WeakMap<TSModuleDeclaration, boolean>();
+
+/**
+ * A namespace or module that TypeScript erases: an ambient one (`declare`, or a module with a string name, which
+ * Babel gives no body in `module "pkg";`), or a namespace that holds only type aliases, interfaces, and namespaces of
+ * the same kind.
+ */
+function isErasedModule(module: TSModuleDeclaration): boolean {
+  if (module.declare === true || module.id.type === "StringLiteral") return true;
+  const known = ERASED_MODULES.get(module);
+  if (known !== undefined) return known;
+  const erased = module.body.body.every((statement) => {
     const declaration = declarationOf(statement);
     return (
       declaration.type === "TSTypeAliasDeclaration" ||
       declaration.type === "TSInterfaceDeclaration" ||
-      (declaration.type === "TSModuleDeclaration" && isTypeOnlyNamespace(declaration))
+      (declaration.type === "TSModuleDeclaration" && isErasedModule(declaration))
     );
   });
+  ERASED_MODULES.set(module, erased);
+  return erased;
 }
 
 /**
  * A declaration that TypeScript erases, so that it hides no global: an ambient (`declare`) variable, class, enum, or
- * namespace, a function without a body, or a namespace of only types. A namespace with any other statement, an
- * `import` alias of a type included, is not read as erased.
+ * namespace, a function without a body, an `import type` alias, or an erased namespace (`isErasedModule`). A
+ * namespace with any other statement, an `import` alias of a type included, is not read as erased.
  */
 function isErased(declaration: Node): boolean {
   switch (declaration.type) {
@@ -537,8 +554,10 @@ function isErased(declaration: Node): boolean {
       return declaration.declare === true;
     case "TSDeclareFunction":
       return true;
+    case "TSImportEqualsDeclaration":
+      return declaration.importKind === "type";
     case "TSModuleDeclaration":
-      return declaration.declare === true || isTypeOnlyNamespace(declaration);
+      return isErasedModule(declaration);
     default:
       return false;
   }
@@ -567,9 +586,13 @@ function blockNames(statements: ReadonlyArray<Statement>): ReadonlyArray<string>
         if (declaration.id !== null && declaration.id !== undefined)
           names.push(declaration.id.name);
         break;
-      case "TSModuleDeclaration":
-        if (declaration.id.type === "Identifier") names.push(declaration.id.name);
+      case "TSModuleDeclaration": {
+        // `namespace a.b {}` declares `a`.
+        let id = declaration.id;
+        while (id.type === "TSQualifiedName") id = id.left;
+        if (id.type === "Identifier") names.push(id.name);
         break;
+      }
       default:
         break;
     }
@@ -878,7 +901,7 @@ class TestScan {
     }
     if (state.kind === "method" || link.name === undefined) return UNRESOLVED;
     const entry = memberEntry(state.api, link.name);
-    if (entry === undefined) return UNRESOLVED;
+    if (entry === undefined) return VALUE_MEMBERS.has(link.name) ? VALUE : UNRESOLVED;
     return "property" in entry
       ? { kind: "api", api: entry.property }
       : { kind: "method", call: entry.method };
@@ -949,7 +972,10 @@ class TestScan {
       case "registration": {
         const spread = args.findIndex((arg) => arg.type === "SpreadElement");
         const callback = TestScan.inlineCallback(entry.callbacks, args, spread);
-        if (callback !== undefined) this.roles.set(callback, entry.parameters);
+        if (callback !== undefined) {
+          this.roles.set(callback, entry.parameters);
+          return;
+        }
         // A spread argument hides the callback position, so the registration is left to review.
         if (
           spread === -1 &&
@@ -998,19 +1024,12 @@ class TestScan {
   }
 
   /**
-   * The callback position of a registration with no spread argument, for the bodyless check, by the overloads of
-   * its runner (`CallbackPlace`).
+   * The callback position of a registration with no spread argument and no inline callback, for the bodyless check,
+   * by the overloads of its runner (`CallbackPlace`).
    */
   private callbackIndex(place: CallbackPlace, args: ReadonlyArray<Node>): number {
-    const second = args[1];
     if (place === "bun describe") return args.length === 1 ? 0 : 1;
-    if (second === undefined || args.length < 3) return 1;
-    if (place === "bun test") return this.showsNoCallback(second) ? 2 : 1;
-    const unboundUndefined =
-      second.type === "Identifier" &&
-      second.name === "undefined" &&
-      this.lookup("undefined") === undefined;
-    return second.type === "ObjectExpression" || unboundUndefined ? 2 : 1;
+    return args.length >= 3 && this.showsNoCallback(args[1]) ? 2 : 1;
   }
 
   /** The findings of the chain that ends at `node`. */
@@ -1045,15 +1064,16 @@ class TestScan {
    * identifier or a string key. A template key is left to review.
    */
   private jasmineGlobalCalled(root: Node, links: ReadonlyArray<Link>): string | undefined {
-    if (root.type !== "Identifier" || this.lookup(root.name) !== undefined) return undefined;
+    if (root.type !== "Identifier") return undefined;
     const [first, second] = links;
-    if (first?.kind === "call") return JASMINE_GLOBALS.has(root.name) ? root.name : undefined;
-    return root.name === "globalThis" &&
-      first?.kind === "member" &&
-      first.name !== undefined &&
-      JASMINE_GLOBALS.has(first.name) &&
-      second?.kind === "call"
-      ? first.name
+    const name =
+      first?.kind === "call"
+        ? root.name
+        : root.name === "globalThis" && first?.kind === "member" && second?.kind === "call"
+          ? first.name
+          : undefined;
+    return name !== undefined && JASMINE_GLOBALS.has(name) && this.lookup(root.name) === undefined
+      ? name
       : undefined;
   }
 
@@ -1101,20 +1121,18 @@ class TestScan {
 
   /**
    * Bind a variable whose initializer is a runner chain. A `var` that is no direct statement of its `var` scope
-   * (`offScope`) binds no runner and is named instead: which calls its binding reaches depends on the order in which
-   * the code runs, which the guard does not model.
+   * (`offScope`) binds no runner and is named instead, a destructuring pattern included: which calls its binding
+   * reaches depends on the order in which the code runs, which the guard does not model.
    */
   private declarator(node: VariableDeclarator, offScope: boolean): void {
-    if (node.id.type === "Identifier" && node.init) {
-      const binding = this.runnerBinding(node.init);
-      if (binding !== undefined && offScope) {
-        this.report(
-          node,
-          `unsupported test API: var ${node.id.name} outside the direct body of its var scope`,
-        );
-      } else if (binding !== undefined) {
-        this.rebind(node.id.name, binding);
-      }
+    const binding = node.init ? this.runnerBinding(node.init) : undefined;
+    if (binding !== undefined && offScope) {
+      this.report(
+        node,
+        `unsupported test API: var ${patternNames(node.id).join(", ")} outside the direct body of its var scope`,
+      );
+    } else if (binding !== undefined && node.id.type === "Identifier") {
+      this.rebind(node.id.name, binding);
     }
     this.walkChildren(node);
   }
@@ -1265,6 +1283,10 @@ class TestScan {
         for (const declarator of node.declarations) this.declarator(declarator, offScope);
         return;
       }
+      case "TSModuleDeclaration":
+        // An erased namespace or module holds no code that runs.
+        if (!isErasedModule(node)) this.walkChildren(node);
+        return;
       case "TSImportEqualsDeclaration": {
         const reference = node.moduleReference;
         if (node.importKind !== "type" && reference.type === "TSExternalModuleReference") {

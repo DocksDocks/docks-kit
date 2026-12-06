@@ -23,7 +23,8 @@ export const DEPENDENCY_SOURCE = /(?:^|\/)node_modules\//;
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
-const DEBUG_ID_LINE = /^\/\/# debugId=[0-9A-Fa-f]+$/;
+/** The last line of a bundle that build:bundle writes: its debug id, which the map repeats. */
+export const DEBUG_ID_LINE = /^\/\/# debugId=[0-9A-Fa-f]+$/;
 const SOURCE_MAPPING_URL_LINE = /^\/\/# sourceMappingURL=/m;
 const STRAY_OUTPUT = /\.js(\.map)?$/;
 

@@ -219,7 +219,49 @@ describe("source map check", () => {
     [
       "holds a source entry that is not a string or null",
       { ...BUNDLE_MAP, sources: [[MAIN], SCAN, PARSER] },
-      ["1 source entries that are neither a string nor null", "no ../src/main.ts source"],
+      [
+        "1 source entries that are neither a string nor null",
+        "1 source text(s) at an entry that names no source",
+        "no ../src/main.ts source",
+      ],
+    ],
+    [
+      "lists no sources",
+      { debugId: BUNDLE_ID, sourcesContent: BUNDLE_MAP.sourcesContent },
+      ["the map is not an object with a sources array"],
+    ],
+    [
+      "holds an object as its sources",
+      { ...BUNDLE_MAP, sources: { 0: MAIN } },
+      ["the map is not an object with a sources array"],
+    ],
+    [
+      "truncates its sourcesContent",
+      { ...BUNDLE_MAP, sourcesContent: ["main text", "scan text"] },
+      ["sourcesContent holds 2 entries for 3 sources"],
+    ],
+    [
+      "holds an object in a content slot",
+      { ...BUNDLE_MAP, sourcesContent: ["main text", "scan text", {}] },
+      ["1 sourcesContent entries that are neither a string nor null"],
+    ],
+    [
+      "holds text at an entry with no source",
+      {
+        ...BUNDLE_MAP,
+        sources: [MAIN, SCAN, PARSER, null],
+        sourcesContent: ["main text", "scan text", null, "stray text"],
+      },
+      ["1 source text(s) at an entry that names no source"],
+    ],
+    [
+      "lists a lookalike parser path",
+      {
+        ...BUNDLE_MAP,
+        sources: [MAIN, SCAN, "../src/fake_node_modules/@babel/parser/index.js"],
+        sourcesContent: ["main text", "scan text", "fake parser text"],
+      },
+      ["no source under node_modules/@babel/parser/"],
     ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");

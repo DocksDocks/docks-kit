@@ -46,7 +46,7 @@ These run in order. Each phase has an explicit yield point — do not silently s
    - **Missing module or export** — the test imports the module or the export that this step adds → expected at this phase
    - **Assertion failure** — function exists but returns wrong value → expected at this phase
    - **Any other failure** — a wrong path, a misspelled name, a `TypeError` from code that exists, or a setup or syntax error → no baseline: fix the test and run again.
-3. Report the failure shape to the user: "All N tests failing: K missing import, M assertion. Ready for implementation."
+3. Report the failure shape to the user. A file that fails before its tests are collected, as a missing module does, ran no test: report the file and the missing module or symbol. Count only the tests that ran: "All N tests failing: K missing import, M assertion. Ready for implementation."
 4. **Do not proceed to Phase 3 until tests fail for the right reason.** A test that passes prematurely is broken — fix the test, then re-run.
 
 ### Phase 3 — Implementation (production code only, tests are READ-ONLY)
@@ -114,14 +114,14 @@ describe("parseDuration", () => {
 });
 ```
 
-Phase 2 baseline output: `Cannot find module './parse-duration'` — perfect failing baseline. Phase 3 implements the module.
+Phase 2 baseline output: `Cannot find module './parse-duration'` — perfect failing baseline. No test in the file ran, so report the file and the missing module, not test counts: "`src/parse-duration.test.ts`: missing module `./parse-duration`." Phase 3 implements the module.
 
 ## Phase Transitions — Explicit Reporting
 
 Each phase boundary should produce a brief status line so the user knows where you are without reading every tool call:
 
 - End of Phase 1: "Spec phase done. {N} tests written in `path/to/file.test.ts`. Running them now."
-- End of Phase 2: "Failing baseline confirmed. {K} missing import / {M} assertion failures. Starting implementation."
+- End of Phase 2: "Failing baseline confirmed. {K} missing import / {M} assertion failures. Starting implementation." For a file that failed before collection, name the file and its missing module or symbol in place of the counts.
 - End of Phase 3 (first impl pass): "Initial implementation written. Running tests."
 - End of Phase 4 (all green): "All {N} tests passing. Ready to refactor or finish."
 - End of Phase 5 / done: "Implementation complete. Tests still green after refactor."
