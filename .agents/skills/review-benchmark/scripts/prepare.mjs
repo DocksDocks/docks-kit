@@ -2624,7 +2624,11 @@ function extractPlugin(repo, { role, sha, dir, pluginPath }) {
 function projectDir(options, repo) {
   if (!options.project) return repo;
   const dir = path.resolve(options.project);
-  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) fail(`--project ${dir} is not a folder`);
+  const entry = fs.statSync(dir, { throwIfNoEntry: false });
+  if (entry === undefined) {
+    fail(`--project ${dir} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`);
+  }
+  if (!entry.isDirectory()) fail(`--project ${dir} is not a folder; name the folder of the project that dispatches the reviewers`);
   return dir;
 }
 
@@ -3048,13 +3052,19 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
 // The longest time that one omp command of the preflight may take: none needs a model call.
 const OMP_PREFLIGHT_TIMEOUT_MS = 30_000;
 
-// Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd`, and gives its exit status and
-// output. It stops when omp does not end within `timeout` milliseconds, when `cwd` does not exist, and when omp does
-// not start. A test can give the preflight another runner, or put a fake `omp` first on PATH.
+// Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd` (see projectDir), and gives its
+// exit status and output. It stops when omp does not start, and when omp does not end within `timeout` milliseconds:
+// then SIGKILL ends it, which also ends an omp or a version manager wrapper that keeps running on SIGTERM. A test can
+// give the preflight another runner, or put a fake `omp` first on PATH.
 export function runOmp(args, { cwd, timeout = OMP_PREFLIGHT_TIMEOUT_MS } = {}) {
   const command = `${OMP_COMMAND} ${args.join(' ')}${cwd ? ` in ${cwd}` : ''}`;
-  if (cwd && !fs.existsSync(cwd)) fail(`${command} cannot run: the folder ${cwd} does not exist; make the project folder`);
-  const result = spawnSync(OMP_COMMAND, args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT, timeout });
+  const result = spawnSync(OMP_COMMAND, args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: MAX_OUTPUT,
+    timeout,
+    killSignal: 'SIGKILL',
+  });
   if (result.error?.code === 'ETIMEDOUT') {
     fail(
       `${command} did not end within ${timeout / 1000} s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again`,
@@ -3064,12 +3074,13 @@ export function runOmp(args, { cwd, timeout = OMP_PREFLIGHT_TIMEOUT_MS } = {}) {
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
-// The stdout of `omp <args>`, or a stop when omp exits with an error.
+// The stdout of `omp <args>`, or a stop when omp exits with an error. The stop shows the stderr of omp as a
+// refusalField, so no control character of it reaches the terminal.
 function ompOutput(run, args, cwd) {
   const result = run(args, { cwd });
   if (result.status !== 0) {
     const where = cwd ? ` in ${cwd}` : '';
-    fail(`${OMP_COMMAND} ${args.join(' ')}${where} failed with status ${result.status}: ${result.stderr.trim()}`);
+    fail(`${OMP_COMMAND} ${args.join(' ')}${where} failed with status ${result.status}: ${refusalField(result.stderr.trim())}`);
   }
   return result.stdout;
 }
@@ -3080,7 +3091,7 @@ function ompJson(run, args, cwd) {
   try {
     return JSON.parse(output);
   } catch {
-    fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${output.trim().slice(0, 200)}`);
+    fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${refusalField(output.trim().slice(0, 200))}`);
   }
 }
 
@@ -3091,7 +3102,7 @@ function ompJson(run, args, cwd) {
 export function ompVersionCheck({ run = runOmp, pins = ompPins(), cwd } = {}) {
   const output = ompOutput(run, ['--version'], cwd).trim();
   const version = OMP_VERSION_OUTPUT.exec(output)?.[1];
-  if (!version) fail(`${OMP_COMMAND} --version printed ${JSON.stringify(output)}, not omp/<version>`);
+  if (!version) fail(`${OMP_COMMAND} --version printed ${refusalField(output)}, not omp/<version>`);
   if (belowFloor(version, pins.floor)) {
     fail(
       `omp ${refusalField(version)} is below the omp floor ${pins.floor} of SoT/toolchain.json; install omp ${pins.verified}, the verified pin`,
@@ -3229,8 +3240,9 @@ function prepareBundledAgents(options, repo, { run }) {
   }
   const ompVersion = ompVersionCheck({ run, cwd: project });
   if (ompVersion !== BUNDLED_OMP_VERSION) {
+    const installed = refusalField(ompVersion);
     fail(
-      `omp ${ompVersion} is installed, but ${BUNDLED_DIR} holds the bundled agents of omp ${BUNDLED_OMP_VERSION}; run agents --bundled with omp ${BUNDLED_OMP_VERSION}, or vendor the agents of omp ${ompVersion} as SOURCE.md in that folder tells`,
+      `omp ${installed} is installed, but ${BUNDLED_DIR} holds the bundled agents of omp ${BUNDLED_OMP_VERSION}; run agents --bundled with omp ${BUNDLED_OMP_VERSION}, or vendor the agents of omp ${installed} as SOURCE.md in that folder tells`,
     );
   }
   checkModelEfforts(configs, { run, cwd: project });

@@ -109,9 +109,9 @@ import {
   movedPaths,
   pathParts,
   publishCopies,
-  unsearchableFolder,
   untrustedFolder,
   untrustedPart,
+  unverifiedFolder,
 } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
@@ -347,7 +347,8 @@ function captureSeams(stage, redacted, outDir, options) {
  */
 function outputPath(out) {
   const folder = untrustedFolder(out);
-  if (folder?.unsearchable) fail(`${unsearchableFolder(folder.part)} for --out ${out}`);
+  const unverified = unverifiedFolder(folder);
+  if (unverified !== undefined) fail(`${unverified} for --out ${out}`);
   if (folder !== undefined) {
     fail(
       `another user can change the folder ${folder.part} of --out ${out}, or it is no folder; name an --out path whose ` +
@@ -381,7 +382,8 @@ async function parent(values) {
   const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home }, moved);
   if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
   const { base, bad } = scratchBase(home);
-  if (bad?.unsearchable) fail(`the scratch base ${base} cannot be checked: ${unsearchableFolder(bad.part)}`);
+  const unverifiedBase = unverifiedFolder(bad);
+  if (unverifiedBase !== undefined) fail(`the scratch base ${base} cannot be checked: ${unverifiedBase}`);
   if (bad !== undefined) {
     fail(
       `the scratch base ${base} has the part ${bad.part}, which is a symbolic link, no folder, a folder that you ` +
@@ -412,7 +414,8 @@ async function parent(values) {
       // Another user can make a part of the base between the check and `scratch new`: the trust walk of the new root
       // finds that part before the worker runs.
       const changeable = untrustedFolder(root);
-      if (changeable?.unsearchable) fail(`the scratch root ${root} cannot be checked: ${unsearchableFolder(changeable.part)}`);
+      const unverifiedRoot = unverifiedFolder(changeable);
+      if (unverifiedRoot !== undefined) fail(`the scratch root ${root} cannot be checked: ${unverifiedRoot}`);
       if (changeable !== undefined) {
         fail(`the scratch root ${root} has the part ${changeable.part}, which another user can change; remove that part`);
       }

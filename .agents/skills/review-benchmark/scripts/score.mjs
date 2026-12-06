@@ -177,6 +177,8 @@ const OMP_PER_CHUNK_RAW_RE = new RegExp(`:(${OMP_RAW_CHUNK}(?:,${OMP_RAW_CHUNK})
 // The extension of a cache file of omp (materializeReadUrlToFile of tools/fetch.ts): the lowercase extension of the
 // page, `.tar.gz` whole, when it has this form, else `.txt`.
 const OMP_CACHE_SUFFIX = /^\.[a-z0-9][a-z0-9+.-]{0,15}$/;
+// The glob characters of a path (GLOB_PATH_CHARS of omp 19.4.1 tools/path-utils.ts).
+const OMP_GLOB_CHARS = /[*?[{]/;
 // A part of a line selector of omp without its `L` prefixes: `-N` (group 1), `A+C` (groups 2 and 3), `A-B` or `A..B`
 // (groups 4 and 5), `A-` or `A..` (group 4 only), and `A` (group 6).
 const LINE_PART = /^(?:-(\d+)|(\d+)\+(\d+)|(\d+)(?:-|\.\.)(\d+)?|(\d+))$/;
@@ -4064,7 +4066,8 @@ function rulesAllow(target, base, rest, searched, cwd, rules) {
 // repositories on GitHub, or a page of any site whose host, path, or query names the owner and one of these
 // repositories, such as a mirror, a code search, or a GitHub search. A URL that a search result cites (`cited`) and
 // that the result cut with `…`, or that cannot be parsed, is allowed unless its text names the owner, because its cut
-// part can hold the repository name. Every other URL must parse, and its decoded text decides.
+// part can hold the repository name. Every other URL must parse, and its decoded text decides: a URL whose text
+// `decodeURIComponent` refuses, such as one with a bad escape beside an encoded repository name, is outside.
 function webPageAllowed(target, { cited = false } = {}) {
   const { owner, repositories } = BENCHMARK_REPOSITORY;
   const ownerMention = new RegExp(escapeRegExp(owner), 'i');
@@ -4082,11 +4085,11 @@ function webPageAllowed(target, { cited = false } = {}) {
   const benchmark = ([first, name]) => first === owner && repositories.has(name);
   if (REPOSITORY_HOSTS.has(url.hostname) && benchmark(parts)) return false;
   if (url.hostname === 'api.github.com' && parts[0] === 'repos' && benchmark(parts.slice(1))) return false;
-  let text = `${url.hostname}${url.pathname}${url.search}`;
+  let text;
   try {
-    text = decodeURIComponent(text);
+    text = decodeURIComponent(`${url.hostname}${url.pathname}${url.search}`);
   } catch {
-    // Keep the encoded text: a bad escape cannot hide the plain owner and repository names.
+    return false;
   }
   const names = [...repositories.keys()].filter((name) => !name.endsWith('.git')).map(escapeRegExp);
   return !new RegExp(`${escapeRegExp(owner)}\\/(?:${names.join('|')})(?:\\.git)?(?![\\w.-])`, 'i').test(text);
@@ -4261,13 +4264,15 @@ function ompExternalUrlSpec(entry) {
 // The page that omp 19.4.1 fetches for the part `entry` of a grep path (parsePathSpecs and
 // materializeExternalUrlForSearch of tools/grep.ts): `{ url, raw }`, with the URL as its HTTP fetch serializes it
 // (`new URL(path).href`, E7 of plan #399), or null when omp refuses the part, the part is no http or https URL, or
-// `new URL` refuses it.
+// `new URL` refuses it. omp refuses a plain line range on a path with a glob character (OMP_GLOB_CHARS, as the `?` of
+// a query) unless a file of that literal path exists, which no URL names, so such a part gives no page.
 function grepPage(entry) {
   try {
     let clean = ompExternalUrlSpec(entry);
     if (clean === null) {
       const split = ompSplitPathAndSel(entry);
       if (split.sel !== undefined && ompLineRanges(split.sel) === null) return null;
+      if (split.sel !== undefined && OMP_GLOB_CHARS.test(split.path)) return null;
       clean = split.sel === undefined ? entry : split.path;
     }
     const target = ompReadUrlTarget(clean);

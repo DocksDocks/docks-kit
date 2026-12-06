@@ -1520,6 +1520,8 @@ test('transcripts allows a url-search file whose name proves an allowed grep URL
       [`${SITE}/folded:20:40,85:100`, `rendered:${SITE}/folded`],
       // omp keeps the extension `.tar.gz` whole.
       [`${SITE}/archive.tar.gz`, `rendered:${SITE}/archive.tar.gz`, '.tar.gz'],
+      // `:raw` follows the URL grammar of the fetch, so a query keeps it, unlike a plain line range.
+      [`${SITE}/search?q=lock:raw`, `raw:${SITE}/search?q=lock`],
     ];
     return pages.map(([url, key, ext]) => ['grep', { pattern: 'lock', path: url }, [cachedPage(cache, key, ext)]]);
   });
@@ -1532,6 +1534,7 @@ test('transcripts keeps every other read of a url-search file outside', () => {
   // A whole URL with a literal `…` and an encoded owner: only a cited URL that a search result cut gets the rule of a
   // cut URL, so this one is read as its decoded URL, which names the benchmark repository.
   const encoded = 'https://mirror.example.org/…/%44ocksDocks/docks-kit';
+  const undecodable = 'https://mirror.example.org/%44ocksDocks/docks-kit/%E0%A4%A';
   const malformed = 'https://[bad';
   const expected = [];
   const scope = urlSearchScope(({ root, cache, sessions, caseDir }) => {
@@ -1570,6 +1573,10 @@ test('transcripts keeps every other read of a url-search file outside', () => {
       grep(`${SITE}/zero:0`, cachedPage(cache, `rendered:${SITE}/zero:0`)),
       // omp writes the extension in lowercase.
       grep(`${SITE}/manual`, cachedPage(cache, `rendered:${SITE}/manual`, '.TXT')),
+      // An encoded repository name beside a bad escape: `new URL` keeps both, but the name check cannot decode them.
+      grep(undecodable, cachedPage(cache, `rendered:${new URL(undecodable).href}`)),
+      // omp reads the `?` of a query as a glob character and refuses a plain line range on a glob path.
+      grep(`${SITE}/search?q=lock:10-20`, cachedPage(cache, `rendered:${SITE}/search?q=lock`)),
     ];
     const result = ([, , [file]]) => `grep result: ${file}`;
     expected.push(
@@ -1590,6 +1597,9 @@ test('transcripts keeps every other read of a url-search file outside', () => {
       encoded,
       result(calls[12]),
       result(calls[13]),
+      result(calls[14]),
+      undecodable,
+      result(calls[15]),
     );
     return calls;
   });

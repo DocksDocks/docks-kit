@@ -56,7 +56,8 @@ export const PIN_ADVICE = `score.mjs and the omp fixtures of this checkout were 
 // test runs the omp of the user. It is a Bun script in the folder `dir` (by default a new scratch folder) and answers
 // like omp 19:
 // - `--version`: `omp/<version>`, or `omp/<text>` when the working folder has a file `omp-version` with that text, as
-//   a version manager picks the omp of a folder; with `hang`, it answers after a minute, as an omp that waits;
+//   a version manager picks the omp of a folder; with `hang`, it ignores SIGTERM and answers after a minute, as an omp
+//   that waits; with `versionError`, it prints that text to stderr and exits with status 1;
 // - `models find <model> --json`: one model with the efforts `thinking`;
 // - `config get <key> --json`: `{ key, value }`. The tier overrides are the merged `task.agentServiceTierOverrides` of
 //   `.omp/settings.json` and `.omp/config.yml` (over it) in the working folder, as omp merges the project files;
@@ -70,9 +71,10 @@ export function fakeOmp({
   enableEffort = false,
   loadsConfig = true,
   hang = false,
+  versionError,
   dir = path.join(scratch(), 'bin'),
 } = {}) {
-  const facts = { version, thinking, enableEffort, loadsConfig, hang, projectConfig: PROJECT_CONFIG };
+  const facts = { version, thinking, enableEffort, loadsConfig, hang, versionError, projectConfig: PROJECT_CONFIG };
   const source = `#!${BUN_RUNTIME}
 import fs from 'node:fs';
 const facts = ${JSON.stringify(facts)};
@@ -85,7 +87,14 @@ const settings = () => ({
 });
 const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => false };
 if (command === '--version') {
-  if (facts.hang) await Bun.sleep(60_000);
+  if (facts.hang) {
+    process.on('SIGTERM', () => {});
+    await Bun.sleep(60_000);
+  }
+  if (facts.versionError !== undefined) {
+    console.error(facts.versionError);
+    process.exit(1);
+  }
   console.log('omp/' + (fs.existsSync('omp-version') ? fs.readFileSync('omp-version', 'utf8').trim() : facts.version));
 } else if (command === 'models' && sub === 'find') {
   const [provider, ...id] = key.split('/');

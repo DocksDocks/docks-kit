@@ -275,12 +275,47 @@ test('case stops on an omp other than the verified pin', () => {
 });
 
 // Plan #399, T3: no omp command of the preflight needs a model call, so one that does not end stops the preflight
-// after its deadline instead of holding the command.
+// after its deadline instead of holding the command, also when the omp or its version manager wrapper keeps running on
+// SIGTERM: the fake omp ignores it.
 test('the preflight stops an omp command that does not end in time', () => {
   const { env } = fakeOmp({ hang: true });
   assert.throws(() => onBun('prepare.mjs', 'runOmp', [['--version'], { timeout: 300 }], { env }), {
     message:
       'omp --version did not end within 0.3 s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again',
+  });
+});
+
+// Plan #399, T3: the version output and the error output of omp are untrusted text, so each stop shows them as a
+// refusalField: a C1 control character, which JSON.stringify keeps raw, reaches the terminal only as an escape.
+test.each([
+  {
+    label: 'a version below the floor',
+    omp: { version: '1.0.0\u009b2J' },
+    message: () =>
+      `omp "1.0.0\\u009b2J" is below the omp floor ${PINS.floor} of SoT/toolchain.json; install omp ${PINS.verified}, the verified pin`,
+  },
+  {
+    label: 'a malformed version line',
+    omp: { version: 'x\u009b2J' },
+    message: () => 'omp --version printed "omp/x\\u009b2J", not omp/<version>',
+  },
+  {
+    label: 'the stderr of a failed command',
+    omp: { versionError: 'boom\u009b2J' },
+    message: (project) => `omp --version in ${project} failed with status 1: "boom\\u009b2J"`,
+  },
+])('the preflight escapes $label', ({ omp, message }) => {
+  const { repo, project, options } = kitRepo();
+  assert.throws(() => agentsOnBun(options, repo, fakeOmp(omp)), { message: message(project) });
+});
+
+// Plan #399, T3: each command of the preflight runs omp in the `--project` folder, so a folder that does not exist
+// stops before omp runs, with the recovery.
+test('the preflight stops on a --project folder that does not exist', () => {
+  const { root, repo, options } = kitRepo();
+  const missing = path.join(root, 'missing');
+  assert.throws(() => agentsOnBun({ ...options, project: missing }, repo), {
+    message: `--project ${missing} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`,
   });
 });
 
