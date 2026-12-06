@@ -350,30 +350,38 @@ describe("toolchain outdated", () => {
       fetchImpl: async () => new Response("", { status: 503 }),
     }).pipe(Effect.provide(BunServices.layer));
     const lookups = upstreamTools().length;
-    // Report B runs first and waits for the gate, so its lookups ask for deadlines after A exits.
-    const gate = Promise.withResolvers<void>();
+    // A starts first, so it installs the spy, and B starts second; each waits for its gate. A then
+    // runs and exits before B asks for its deadlines, as when a first attempt ends during a retry.
+    const gateA = Promise.withResolvers<void>();
+    const gateB = Promise.withResolvers<void>();
+    const a = forkWithDeadlines(
+      recordTo(fakes.a),
+      Effect.promise(() => gateA.promise).pipe(Effect.andThen(report)),
+    );
     const b = forkWithDeadlines(
       recordTo(fakes.b),
-      Effect.promise(() => gate.promise).pipe(Effect.andThen(report)),
+      Effect.promise(() => gateB.promise).pipe(Effect.andThen(report)),
     );
-    const a = forkWithDeadlines(recordTo(fakes.a), report);
     const exitOf = (fiber: typeof a) =>
       Effect.runPromise(Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")));
     try {
+      gateA.resolve();
       const exitA = await exitOf(a);
       expect(Option.isSome(exitA) && Exit.isSuccess(exitA.value)).toBe(true);
       expect(fakes.a).toHaveLength(lookups);
+      expect(fakes.b, "report B asked for a deadline before A exited").toHaveLength(0);
       const outside = AbortSignal.timeout(60_000);
       expect([...fakes.a, ...fakes.b], "a call outside both reports got a fake").not.toContain(
         outside,
       );
-      gate.resolve();
+      gateB.resolve();
       const exitB = await exitOf(b);
       expect(Option.isSome(exitB) && Exit.isSuccess(exitB.value)).toBe(true);
       expect(fakes.b, "report B got the native deadline").toHaveLength(lookups);
       expect(vi.isMockFunction(AbortSignal.timeout), "the spy outlived both reports").toBe(false);
     } finally {
-      gate.resolve();
+      gateA.resolve();
+      gateB.resolve();
       for (const fiber of [a, b]) {
         await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")));
       }

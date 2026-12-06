@@ -338,8 +338,10 @@ describe("golden temporary resources", () => {
   });
 
   it("refuses a stub folder whose path holds the PATH delimiter", () => {
+    // The advice of this host, from an oracle apart from `stubFolderProblem`: the variable that moves `os.tmpdir()`.
+    const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
     expect(() => makeStubDir({}, { dir: join("/golden-test-tmp", `stubs${delimiter}x`) })).toThrow(
-      "holds the PATH delimiter",
+      `holds the PATH delimiter "${delimiter}"; set ${variable} to a folder without it`,
     );
   });
 
@@ -452,8 +454,11 @@ describe("golden temporary resources", () => {
     const realFs = await vi.importActual<typeof FsModule>("node:fs");
     const realOs = await vi.importActual<typeof OsModule>("node:os");
     mocks.rmSync.mockImplementation(realFs.rmSync);
+    // The pid record is read for real: a folder in its place cannot be read as a file.
+    mocks.readFileSync.mockImplementation((file) => realFs.readFileSync(file, "utf8"));
     const folder = realFs.mkdtempSync(join(realOs.tmpdir(), "golden-release-"));
     const path = join(folder, "lifeline");
+    const record = join(folder, "pids");
     const lifeline: FixtureLifeline = {
       path,
       guard: "",
@@ -468,17 +473,26 @@ describe("golden temporary resources", () => {
       stdio: "ignore",
     });
     const watched = watchFixtureChild(child);
+    // A spawn error rejects this at once; the handler keeps it observed until the teardown awaits it.
     const closed = once(child, "close");
+    closed.catch(() => undefined);
     try {
-      await expect(endFixture({ folder, lifeline, children: [watched] })).rejects.toThrow(
-        `unconfirmed: the release of the lifeline ${path} (EACCES); ${folder} stays`,
+      realFs.mkdirSync(record);
+      await expect(
+        endFixture({ folder, lifeline, children: [watched], records: [record] }),
+      ).rejects.toThrow(
+        `unconfirmed: the release of the lifeline ${path} (EACCES); the record ${record} (EISDIR); ${folder} stays`,
       );
       expect(watched.ended(), "child closed").toBe(true);
       expect(realFs.existsSync(folder), "folder stays").toBe(true);
     } finally {
-      if (!watched.ended()) watched.stop();
-      await closed;
-      realFs.rmSync(folder, { recursive: true, force: true });
+      try {
+        if (!watched.ended()) watched.stop();
+        await closed;
+      } finally {
+        mocks.readFileSync.mockReset();
+        realFs.rmSync(folder, { recursive: true, force: true });
+      }
     }
   });
 });

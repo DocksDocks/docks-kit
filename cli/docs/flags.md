@@ -57,21 +57,30 @@ runs never write the same files at once.
   existing folder. The omp pipeline then sets mode 0700 on the omp agent
   folder.
 - A sync finds the omp folders once, before it takes the locks. The omp
-  pipeline and each `omp` command that it starts use these folders. When the
-  locked data root is the omp config root, each `omp` command starts without
-  `XDG_DATA_HOME`. So an XDG data folder of the active profile
-  (`$XDG_DATA_HOME/omp`, or `$XDG_DATA_HOME/omp/profiles/<name>` for a named
-  profile) that appears during the sync does not move the plugin data to a
-  folder without a lock. The data root that omp resolves can change during the
-  sync, for example when the final XDG candidate of an active XDG data root
-  appears or disappears. XDG resolution is active only on Linux and macOS,
-  with `XDG_DATA_HOME` set and not empty, while the effective agent folder is
-  the default one (a `PI_CODING_AGENT_DIR` changes it only for the default
-  profile; a named profile always uses its own). When the resolved root
-  changed, a later `omp` uses that root, so the sync prints
+  pipeline and each `omp` command that it starts use these folders. The data
+  root that omp resolves can change during the sync, for example when the
+  final XDG candidate of an active XDG data root appears or disappears. XDG
+  resolution is active only on Linux and macOS, with `XDG_DATA_HOME` set and
+  not empty, while the effective agent folder is the default one (a
+  `PI_CODING_AGENT_DIR` changes it only for the default profile; a named
+  profile always uses its own). The final candidate is `$XDG_DATA_HOME/omp`,
+  or `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile.
+- When the locked data root is the omp config root, each `omp` command starts
+  without `XDG_DATA_HOME` and keeps the config root. So an XDG candidate that
+  appears during the sync does not move the plugin data to a folder without a
+  lock.
+- When the locked data root is the XDG candidate, each `omp` command starts
+  with the environment of the sync and resolves the data root again. When the
+  candidate has disappeared, that command falls back to the config root, which
+  the sync did not lock as a data root.
+- After the plugins, a writing sync resolves the data root once more. When
+  that root differs from the locked one, a later `omp` uses the other root, so
+  the sync prints
   `omp data root moved to <root> during the sync; run docks-kit sync again`
-  and exits 1. The next sync locks the new folder and installs the plugins
-  there.
+  and exits 1. The next sync locks that root and installs the plugins there.
+  The check compares only the final root: a candidate that appears and
+  disappears again before that check goes unreported, and a dry run skips the
+  check.
 - The locks cover the folder that the kit writes into, not the target of a
   symlinked file. Two homes whose `config.yml` (or another deployed file) links
   to one shared file can still overwrite the merge of each other.

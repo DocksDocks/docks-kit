@@ -244,6 +244,11 @@ describe("on-demand CI", () => {
 
   it("counts a worker that dies in afterAll after a recorded failure as a file error", () => {
     inProbeSandbox((runProbe) => {
+      // The control: a module that completes with a failed test is no file error.
+      expect(probeRecord(runProbe, "unrelated.test.js"), "completed failure").toEqual({
+        status: 1,
+        record: { fileErrors: 0, tests: [{ title: "must not run", status: "failed" }] },
+      });
       expect(probeRecord(runProbe, "failcrash.test.js")).toEqual({
         status: 1,
         record: { fileErrors: 1, tests: [{ title: "fails", status: "failed" }] },
@@ -261,10 +266,11 @@ describe("SDK check cache", () => {
     "bun run check:generated && bun run --parallel typecheck check:sdk test:unit:portable golden:dryrun golden:mutation format:check";
 
   /**
-   * Why the `test:ci` script `script` is refused, or undefined for the reviewed script. Every other
-   * text is refused, so a trailing `&`, an `|| true`, or a `;` chain cannot skip `check:sdk` unseen.
+   * Why the `test:ci` value `script` of the manifest is refused, or undefined for the reviewed
+   * script. Every other value is refused, a non-string included, so a trailing `&`, an `|| true`,
+   * or a `;` chain cannot skip `check:sdk` unseen.
    */
-  const testCiProblem = (script: string): string | undefined =>
+  const testCiProblem = (script: unknown): string | undefined =>
     script === CANONICAL_TEST_CI
       ? undefined
       : `test:ci is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_TEST_CI)}`;
@@ -290,11 +296,12 @@ describe("SDK check cache", () => {
       : `the cache key ${JSON.stringify(key)} has the expressions ${JSON.stringify(expressions)}, not ${JSON.stringify(SDK_KEY_EXPRESSIONS)}`;
   };
 
-  /** One step of a release job, with its `run:` text as YAML gives it, undefined without one. */
+  /** One step of a release job, with its `run:` text and its `if:` condition as YAML gives them. */
   interface ReleaseStep {
     readonly job: string;
     readonly step: string;
     readonly run: string | undefined;
+    readonly condition: string | undefined;
   }
 
   /**
@@ -368,7 +375,7 @@ describe("SDK check cache", () => {
     },
   ];
 
-  /** The release gate: the one step that may run `test:ci`, and its whole text. */
+  /** The release gate: the one step that may run `test:ci`, its whole text, and no condition. */
   const RELEASE_GATE = { job: "build", step: "Full test gate", run: "bun run test:ci" } as const;
 
   const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -383,10 +390,12 @@ describe("SDK check cache", () => {
       return steps.items.map((step, index) => {
         if (!isMap(step)) throw new Error(`Step ${String(index)} of ${String(key)} is not a map`);
         const run = step.get("run");
+        const condition = step.get("if");
         return {
           job: String(key),
           step: String(step.get("name") ?? `#${String(index)}`),
           run: run === undefined ? undefined : String(run),
+          condition: condition === undefined ? undefined : String(condition),
         };
       });
     });
@@ -394,8 +403,9 @@ describe("SDK check cache", () => {
 
   /**
    * Why the release steps `steps` are refused: each `run:` text without a `RELEASE_RUNS` entry of
-   * its job and step, named by job, step, and digest, and a gate text that does not run in exactly
-   * the one step `RELEASE_GATE`. A step without `run:` passes.
+   * its job and step, named by job, step, and digest; a gate text that does not run in exactly the
+   * one step `RELEASE_GATE`; and a condition on that gate step, read from the step that runs the
+   * gate text, not from another step of the same name. A step without `run:` passes.
    */
   function releaseStepProblems(steps: ReadonlyArray<ReleaseStep>): string[] {
     const unreviewed = steps.flatMap(({ job, step, run }) => {
@@ -407,16 +417,16 @@ describe("SDK check cache", () => {
         ? []
         : [`${job}/${step} runs unreviewed text sha256:${digest}`];
     });
-    const gates = steps.flatMap(({ job, step, run }) =>
-      run === RELEASE_GATE.run ? [`${job}/${step}`] : [],
-    );
+    const gates = steps.filter(({ run }) => run === RELEASE_GATE.run);
     const gateStep = `${RELEASE_GATE.job}/${RELEASE_GATE.step}`;
-    return gates.length === 1 && gates[0] === gateStep
+    const [only] = gates;
+    if (gates.length !== 1 || only?.job !== RELEASE_GATE.job || only.step !== RELEASE_GATE.step) {
+      const names = gates.map(({ job, step }) => `${job}/${step}`).join(", ");
+      return [...unreviewed, `${RELEASE_GATE.run} runs in [${names}], not in ${gateStep} alone`];
+    }
+    return only.condition === undefined
       ? unreviewed
-      : [
-          ...unreviewed,
-          `${RELEASE_GATE.run} runs in [${gates.join(", ")}], not in ${gateStep} alone`,
-        ];
+      : [...unreviewed, `${gateStep} runs only if ${JSON.stringify(only.condition)}`];
   }
 
   /**
@@ -435,7 +445,7 @@ describe("SDK check cache", () => {
         action.startsWith("actions/cache@") && cacheKeyProblem(keys[index] ?? "") === undefined,
     );
     return {
-      names: field(["name"]),
+      uses,
       runs: field(["run"]),
       keys,
       paths: field(["with", "path"]),
@@ -445,15 +455,26 @@ describe("SDK check cache", () => {
     };
   }
 
-  const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
-  const scripts: Readonly<Record<string, unknown>> = Object(Object(manifest).scripts);
-  const testCi = String(scripts["test:ci"]);
+  /** The scripts of the manifest; a manifest without a `scripts` object throws. */
+  function manifestScripts(): ReadonlyMap<string, unknown> {
+    const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
+    if (typeof manifest !== "object" || manifest === null || !("scripts" in manifest)) {
+      throw new Error("package.json has no scripts");
+    }
+    const { scripts } = manifest;
+    if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts)) {
+      throw new Error("the scripts of package.json are not an object");
+    }
+    return new Map(Object.entries(scripts));
+  }
+  const scripts = manifestScripts();
 
   it.each([
-    { label: "canonical passes", script: testCi, refused: false },
-    { label: "trailing & fails", script: `${testCi} &`, refused: true },
-    { label: "ending in or true fails", script: `${testCi} || true`, refused: true },
-    { label: "; chain fails", script: testCi.replace(" && ", "; "), refused: true },
+    { label: "canonical passes", script: scripts.get("test:ci"), refused: false },
+    { label: "trailing & fails", script: `${CANONICAL_TEST_CI} &`, refused: true },
+    { label: "ending in or true fails", script: `${CANONICAL_TEST_CI} || true`, refused: true },
+    { label: "; chain fails", script: CANONICAL_TEST_CI.replace(" && ", "; "), refused: true },
+    { label: "as a one-element array fails", script: [CANONICAL_TEST_CI], refused: true },
   ])("test:ci script $label", ({ script, refused }) => {
     expect(testCiProblem(script)).toBe(
       refused
@@ -463,26 +484,28 @@ describe("SDK check cache", () => {
   });
 
   const release = stepFields("release-cli.yml", "build");
-  const releaseKey = release.keys[release.names.indexOf("Restore the SDK check cache")] ?? "";
-  const SDK_HASH = "${{ hashFiles('cli/sdk-check/bun.lock') }}";
   it.each([
-    { label: "of main passes", key: releaseKey, expressions: undefined },
+    {
+      label: "of main passes",
+      key: release.keys[release.uses.findIndex((action) => action.startsWith("actions/cache@"))],
+      expressions: undefined,
+    },
     {
       label: "behind false && fails",
-      key: releaseKey.replace(SDK_HASH, "${{ false && hashFiles('cli/sdk-check/bun.lock') }}"),
+      key: "${{ runner.os }}-sdk-${{ false && hashFiles('cli/sdk-check/bun.lock') }}",
       expressions: ["runner.os", "false && hashFiles('cli/sdk-check/bun.lock')"],
     },
     {
       label: "in a quoted string fails",
-      key: releaseKey.replace(SDK_HASH, "${{ 'hashFiles(cli/sdk-check/bun.lock)' }}"),
+      key: "${{ runner.os }}-sdk-${{ 'hashFiles(cli/sdk-check/bun.lock)' }}",
       expressions: ["runner.os", "'hashFiles(cli/sdk-check/bun.lock)'"],
     },
     {
       label: "with a second lockfile fails",
-      key: releaseKey.replace(SDK_HASH, "${{ hashFiles('cli/sdk-check/bun.lock', 'bun.lock') }}"),
+      key: "${{ runner.os }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock', 'bun.lock') }}",
       expressions: ["runner.os", "hashFiles('cli/sdk-check/bun.lock', 'bun.lock')"],
     },
-  ])("cache key $label", ({ key, expressions }) => {
+  ])("cache key $label", ({ key = "", expressions }) => {
     expect(cacheKeyProblem(key)).toBe(
       expressions === undefined
         ? undefined
@@ -491,25 +514,42 @@ describe("SDK check cache", () => {
   });
 
   it.each([
-    { label: "of main pass", added: [], problems: [] },
+    { label: "of main pass", edit: (steps: ReleaseStep[]) => steps, problems: [] },
     ...[
       { label: "with a command prefix fail", run: 'command bun run test:"ci"' },
       { label: "with a backslash-newline fail", run: "bun run test:\\\nci" },
       { label: "with a logging step fail", run: "echo test:ci" },
     ].map(({ label, run }) => ({
       label,
-      added: [{ job: "build", step: "Added step", run }],
+      edit: (steps: ReleaseStep[]) => [
+        ...steps,
+        { job: "build", step: "Added step", run, condition: undefined },
+      ],
       problems: [`build/Added step runs unreviewed text sha256:${sha256(run)}`],
     })),
     {
       label: "with a second gate fail",
-      added: [RELEASE_GATE],
+      edit: (steps: ReleaseStep[]) => [...steps, { ...RELEASE_GATE, condition: undefined }],
       problems: [
         "bun run test:ci runs in [build/Full test gate, build/Full test gate], not in build/Full test gate alone",
       ],
     },
-  ])("release steps $label", ({ added, problems }) => {
-    expect(releaseStepProblems([...releaseSteps(), ...added])).toEqual(problems);
+    {
+      // An earlier action step takes the gate's name: only the gate's own condition counts.
+      label: "with a namesake and a skipped gate fail",
+      edit: (steps: ReleaseStep[]) =>
+        steps.flatMap((step) =>
+          step.run === RELEASE_GATE.run
+            ? [
+                { job: step.job, step: step.step, run: undefined, condition: undefined },
+                { ...step, condition: "false" },
+              ]
+            : [step],
+        ),
+      problems: ['build/Full test gate runs only if "false"'],
+    },
+  ])("release steps $label", ({ edit, problems }) => {
+    expect(releaseStepProblems(edit(releaseSteps()))).toEqual(problems);
   });
 
   /**
@@ -608,18 +648,19 @@ describe("SDK check cache", () => {
   });
 
   it("runs the SDK check of the release job once, inside test:ci", () => {
-    // Every release text is reviewed, and only the gate step runs test:ci.
+    // Every release text is reviewed, and only the gate step runs test:ci, with no condition.
     expect(releaseStepProblems(releaseSteps())).toEqual([]);
-    const { names, runs, conditions, sdkCache: restore } = release;
+    const { runs, conditions, sdkCache: restore } = release;
     const install = runs.findIndex((run) =>
       /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),
     );
-    expect(
-      [conditions[restore], conditions[install], conditions[names.indexOf(RELEASE_GATE.step)]],
-      "the SDK steps and the test:ci step must not be skipped",
-    ).toEqual(["", "", ""]);
-    expect(testCiProblem(testCi)).toBeUndefined();
-    expect(String(scripts["check:sdk"]), "check:sdk must run the SDK check script").toMatch(
+    expect([conditions[restore], conditions[install]], "the SDK steps must not be skipped").toEqual(
+      ["", ""],
+    );
+    expect(testCiProblem(scripts.get("test:ci"))).toBeUndefined();
+    const checkSdk = scripts.get("check:sdk");
+    expect(typeof checkSdk, "check:sdk must be a script string").toBe("string");
+    expect(checkSdk, "check:sdk must run the SDK check script").toMatch(
       /^bun cli\/scripts\/sdk-check\.ts(?:\s|$)/,
     );
   });

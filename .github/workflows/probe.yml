@@ -3,9 +3,9 @@ name: probe
 # Manual diagnostics only. This workflow cannot satisfy the Full CI check.
 # gh workflow run probe.yml --ref <branch> -f runner=windows-2025 -f tests=cli/test/unit/bun.test.ts
 # -f reporter=json prints one PROBE-RESULTS line in the log: the count of file errors, and the
-# title and status of each test. The report, the module reporter, and its list of unfinished
-# modules go to RUNNER_TEMP, outside the checkout, whose tree-clean guard counts every new file;
-# nothing is uploaded.
+# title and status of each test. The report, the module reporter, and its module states go to
+# RUNNER_TEMP, outside the checkout, whose tree-clean guard counts every new file; nothing is
+# uploaded.
 on:
   workflow_dispatch:
     inputs:
@@ -75,19 +75,20 @@ jobs:
           const json = process.env.PROBE_REPORTER === 'json';
           const report = join(process.env.RUNNER_TEMP ?? '', 'probe-report.json');
           const modulesReporter = join(process.env.RUNNER_TEMP ?? '', 'probe-modules.mjs');
-          const unfinishedReport = join(process.env.RUNNER_TEMP ?? '', 'probe-unfinished.json');
+          const modulesReport = join(process.env.RUNNER_TEMP ?? '', 'probe-modules.json');
           if (json && !process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is not set');
           const args = ['x', '--no-install', 'vitest', 'run', process.env.PROBE_TESTS,
             '--reporter', process.env.PROBE_REPORTER];
           if (json) {
-            // A second reporter writes the id of each module that did not finish: its state is not
-            // passed, failed, or skipped, as when its worker died in afterAll after every result.
+            // A second reporter writes the id and the completion of each module, in the order of the
+            // modules that Vitest gives every reporter, which is also the order of the json rows. A
+            // module finished when its state is passed, failed, or skipped; a worker that died in
+            // afterAll after every result leaves it pending.
             writeFileSync(modulesReporter, [
               "import { writeFileSync } from 'node:fs';",
               'export default class { onTestRunEnd(modules) {',
-              `  writeFileSync(${JSON.stringify(unfinishedReport)}, JSON.stringify(modules`,
-              "    .filter((module) => !['passed', 'failed', 'skipped'].includes(module.state()))",
-              '    .map((module) => module.moduleId)));',
+              `  writeFileSync(${JSON.stringify(modulesReport)}, JSON.stringify(modules.map((module) =>`,
+              "    ({ id: module.moduleId, finished: ['passed', 'failed', 'skipped'].includes(module.state()) }))));",
               '} }',
             ].join('\n'));
             args.push('--reporter', modulesReporter, `--outputFile=${report}`);
@@ -96,12 +97,16 @@ jobs:
           if (run.error) throw run.error;
           if (json) {
             const results = JSON.parse(readFileSync(report, 'utf8'));
-            const unfinished = new Set(JSON.parse(readFileSync(unfinishedReport, 'utf8')));
+            const modules = JSON.parse(readFileSync(modulesReport, 'utf8'));
+            if (modules.length !== results.testResults.length ||
+              modules.some((module, index) => module.id !== results.testResults[index].name)) {
+              throw new Error('The module states do not match the rows of the json report one to one.');
+            }
             // A file error: a message; a module that did not finish; a test that never finished
             // (`pending`, the json state of a started or queued test), which marks a file that did not
             // finish, also after a recorded failure; or a failed file with no failed test.
-            const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '' ||
-              unfinished.has(file.name) ||
+            const fileErrors = results.testResults.filter((file, index) => (file.message ?? '') !== '' ||
+              !modules[index].finished ||
               file.assertionResults.some((test) => test.status === 'pending') ||
               (file.status === 'failed' && !file.assertionResults.some((test) => test.status === 'failed'))).length;
             const tests = results.testResults.flatMap((file) =>

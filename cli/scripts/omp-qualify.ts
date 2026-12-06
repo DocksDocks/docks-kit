@@ -246,7 +246,9 @@ interface RunResult {
 
 /**
  * A failed program, as the local report keeps it: the exit status, both output streams, and for a program of the
- * gate what the gate sent to its process and why it could not stop it, when it could not.
+ * gate what the gate sent to its process and why it could not stop it, when it could not. For a launcher call,
+ * `runner` says why the runner failed or held the call (a timeout, a stop, a process group that was not confirmed
+ * empty, or an interruption); the output streams stay as the call wrote them.
  */
 interface Failure {
   readonly exit: ExitStatus;
@@ -254,6 +256,7 @@ interface Failure {
   readonly stderr: string;
   readonly sent?: string;
   readonly stopReason?: string;
+  readonly runner?: string;
 }
 
 function failure(run: RunResult): Failure {
@@ -266,11 +269,14 @@ function failure(run: RunResult): Failure {
   };
 }
 
-/** The failure record of a launcher call through `runBounded`; a runner failure goes after the standard error text. */
+/**
+ * The failure record of a launcher call through `runBounded`: its exit status and output streams as the call gave
+ * them, and the failure of the runner, if any, in `runner`.
+ */
 function launcherFailure(result: BoundedResult): Failure {
   return result.ok
     ? { exit: result.code, stdout: result.stdout, stderr: result.stderr }
-    : { exit: null, stdout: result.stdout, stderr: `${result.stderr}${result.failure}` };
+    : { exit: null, stdout: result.stdout, stderr: result.stderr, runner: result.failure };
 }
 
 /**
@@ -655,8 +661,9 @@ function launcherCall(
 /**
  * The result of `provisionFolder`: `made`, a folder that the gate can use; `launcher`, a `scratch new` call that
  * failed, timed out, was held, or printed no absolute path, with the folder that it printed, if any; or `unusable`,
- * a call that exited 0 with a folder that the bounded check refused (`problem`). `launcher` keeps the exit and both
- * output streams of the call.
+ * a call that exited 0 with a folder that the gate cannot use (`problem`): the bounded check refused it, or an
+ * interruption came before or during that check. `launcher` keeps the exit status and both output streams of the
+ * call as it gave them; why the runner failed or held the call is in its `runner` field.
  */
 type Provision =
   | { readonly kind: "made"; readonly folder: string }
@@ -678,9 +685,9 @@ type Provision =
  */
 async function provisionFolder(label: string): Promise<Provision> {
   let folder: string | undefined;
-  let held = false;
+  let heldReason: string | undefined;
   const created = await launcherCall(["scratch", "new", label], (result, call) => {
-    held = call.held;
+    if (call.held) heldReason = call.reason;
     const path = result.stdout.trim().split("\n").pop();
     if (path && isAbsolute(path)) {
       folder = path;
@@ -691,7 +698,13 @@ async function provisionFolder(label: string): Promise<Provision> {
     }
   });
   const record = launcherFailure(created);
-  if (folder === undefined || !created.ok || created.code !== 0 || held)
+  if (heldReason !== undefined)
+    return {
+      kind: "launcher",
+      ...(folder === undefined ? {} : { folder }),
+      launcher: { ...record, runner: heldReason },
+    };
+  if (folder === undefined || !created.ok || created.code !== 0)
     return { kind: "launcher", ...(folder === undefined ? {} : { folder }), launcher: record };
   const problem = shutdown.cancelled
     ? "the run was interrupted before the folder was checked"
@@ -752,7 +765,8 @@ let homeCount = 0;
  * Runs `body` in a disposable home that `./docks-kit scratch new` creates (`provisionFolder`) and `releaseFolders`
  * removes after the sweep of each process with the run marker of the home (`<runId>-home-<n>`) or with its HOME. A
  * setup error, an error of `body`, or an interruption still releases it. A folder that stays makes the check invalid.
- * A failed launcher call or an unusable printed folder makes the check invalid, and its printed folder is released.
+ * A failed launcher call or an unusable printed folder makes the check invalid with its own reason and launcher
+ * record; the gate releases the printed folder, and a problem of that release goes to `release` beside them.
  */
 async function withHome(
   label: string,
@@ -763,17 +777,31 @@ async function withHome(
   switch (provision.kind) {
     case "launcher": {
       const failed = invalid("./docks-kit scratch new failed", provision.launcher);
-      return provision.folder === undefined
-        ? failed
-        : inScratchFolder(provision.folder, () => Promise.resolve(failed));
+      return provision.folder === undefined ? failed : releasedAfter(failed, provision.folder);
     }
-    case "unusable": {
-      const unusable = invalid(unusableFolder(provision.problem), { launcher: provision.launcher });
-      return inScratchFolder(provision.folder, () => Promise.resolve(unusable));
-    }
+    case "unusable":
+      return releasedAfter(
+        invalid(unusableFolder(provision.problem), { launcher: provision.launcher }),
+        provision.folder,
+      );
     case "made":
       return inScratchFolder(provision.folder, (owner) => body(setUpHome(provision.folder, owner)));
   }
+}
+
+/** The owner of the next home, whose folder is the scratch folder `folder`. */
+function nextHomeOwner(folder: string): Owner {
+  homeCount += 1;
+  return { marker: `${runId}-home-${String(homeCount)}`, folders: [folder] };
+}
+
+/**
+ * Releases `folder`, which a failed provisioning printed, and gives the invalid outcome `failed` of that
+ * provisioning, with the problems of the release, if any, in `release`.
+ */
+async function releasedAfter(failed: CheckOutcome, folder: string): Promise<CheckOutcome> {
+  const release = await releaseFolders([folder], [nextHomeOwner(folder).marker]);
+  return release.length === 0 ? failed : { ...failed, release };
 }
 
 /**
@@ -784,8 +812,7 @@ async function inScratchFolder(
   folder: string,
   run: (owner: Owner) => Promise<CheckOutcome>,
 ): Promise<CheckOutcome> {
-  homeCount += 1;
-  const owner: Owner = { marker: `${runId}-home-${String(homeCount)}`, folders: [folder] };
+  const owner = nextHomeOwner(folder);
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
     outcome = await run(owner);
@@ -1090,6 +1117,8 @@ interface CheckOutcome {
   readonly counts: Readonly<Record<string, number>>;
   readonly reason?: string;
   readonly details?: unknown;
+  /** The problems of the release of a folder that a failed provisioning printed; `reason` stays its reason. */
+  readonly release?: ReleaseProblem[];
 }
 
 function invalid(reason: string, details?: unknown): CheckOutcome {

@@ -424,8 +424,8 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
   it("runs without the startup file of an SSH session", () => {
     const pr = merge(noBase, editSource);
     const home = join(pr.root, "home");
-    const marker = join(pr.root, "bashrc-ran");
-    write(home, ".bashrc", `: > '${marker}'\ncd /\n`);
+    const marker = join(home, "bashrc-ran");
+    write(home, ".bashrc", ': > "$HOME/bashrc-ran"\ncd /\n');
     const ssh = { HOME: home, SSH_CLIENT: "192.0.2.1 50000 22", SHLVL: "0" };
     expect(scan(pr, pr.repo, ssh)).toBe(AFFECTED);
     expect(existsSync(marker), "the scan read .bashrc").toBe(false);
