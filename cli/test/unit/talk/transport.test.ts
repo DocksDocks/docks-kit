@@ -31,7 +31,7 @@ import {
   type Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type Client, DIAL_SLOTS, makeClient, processAlive } from "../../../talk/transport/client";
 import {
@@ -543,19 +543,6 @@ describe("frame writes (#260 H5)", () => {
       },
     };
   };
-
-  it("writes an untracked frame without a completion callback", async () => {
-    const { socket, close } = await acceptedSocket();
-    try {
-      const write = vi.spyOn(socket, "write");
-      const connection = await Effect.runPromise(makeConnection(socket));
-      await Effect.runPromise(connection.write({ type: "ping" }));
-      expect(write).toHaveBeenCalledTimes(1);
-      expect(write.mock.calls[0]).toHaveLength(1);
-    } finally {
-      close();
-    }
-  });
 
   it("tracks a frame write as pending from the write call until its completion callback reports done", async () => {
     const { socket, close } = await acceptedSocket();

@@ -49,7 +49,6 @@ import {
   HANDOVER_CANCELLED,
   HANDOVER_OWN_TARGET,
   HANDOVER_SIDE_TURN_FAILED,
-  HANDOVER_UNKNOWN,
   HANDOVER_WRITE_FAILED,
   TALK_TOOL_DESCRIPTION,
 } from "../../../talk/tool/tool";
@@ -3309,12 +3308,6 @@ describe("handover action of the talk tool (#260)", () => {
     expect(beta.sent).toEqual([]);
   });
 
-  it("says that the text may have gone out when the outcome is unknown", () => {
-    expect(HANDOVER_UNKNOWN).toBe(
-      "talk: the outcome of the handover is unknown: the text may have gone out, and no usable answer settled the outcome (unknown). The session can hold it; cancel with these ids withdraws it while it is queued.",
-    );
-  });
-
   it.each([
     ["the user stops the sending view after the body went out", "answer", "escape"],
     ["the tool call is aborted after the body went out", "answer", "abort"],
@@ -3338,11 +3331,14 @@ describe("handover action of the talk tool (#260)", () => {
     gate.resolve();
     const messageId = sentId(betaId);
     expect(result).toEqual(
-      failed(`${HANDOVER_UNKNOWN}\n${idLines(messageId, betaId)}`, {
-        messageId,
-        instanceId: betaId,
-        outcome: "unknown",
-      }),
+      failed(
+        `talk: the outcome of the handover is unknown: the text may have gone out, and no usable answer settled the outcome (unknown). The session can hold it; cancel with these ids withdraws it while it is queued.\n${idLines(messageId, betaId)}`,
+        {
+          messageId,
+          instanceId: betaId,
+          outcome: "unknown",
+        },
+      ),
     );
     holdsNoSummary(result);
   });

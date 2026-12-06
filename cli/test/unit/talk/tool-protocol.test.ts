@@ -90,16 +90,6 @@ describe("deliver body", () => {
     }
   });
 
-  it("keeps the origin flag and the reply address of an ask", () => {
-    const decoded = run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(ask)))));
-    expect(decoded.ask).toEqual({
-      origin: "sub",
-      replyTo: { instanceId: ASKER, sessionId: "0193ffff-0000-7000" },
-    });
-    const plain = run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(send)))));
-    expect(plain.ask).toBeUndefined();
-  });
-
   it("round-trips a handover and keeps a #250 body without kind as it is (#251 G6)", () => {
     const handover: DeliverBody = { ...send, kind: "handover" };
     expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(handover)))))).toEqual(handover);

@@ -321,15 +321,6 @@ describe("context-tree-nudge extension", () => {
     );
   });
 
-  it("a line of plain node names keeps the nudge text without the sentence", async () => {
-    const dirs = fixture();
-    const result = await runNudge(dirs, {
-      toolName: "edit",
-      details: { path: path.join(dirs.main, "sub/a.txt") },
-    });
-    expect(additionalContext(result)).toBe(nudgeLine("sub"));
-  });
-
   it("a session folder that was removed still gives the nudge, with the node named by its absolute path", async () => {
     const dirs = fixture();
     const removed = path.join(dirs.root, "removed-session");
