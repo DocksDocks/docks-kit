@@ -33,6 +33,7 @@ import {
   SCRIPTS_DIR,
   SKILL_DIR,
   toolTranscript,
+  urlSearchNames,
   VERIFIED_OMP,
 } from './helpers.mjs';
 
@@ -1446,4 +1447,108 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
   const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
   assert.deepEqual(readJson(path.join(run, 'meta.json')).reviewers.plan.readScope, { outside: [] });
+});
+
+// Plan #399, T1: omp 19.4.1 and 19.4.5 cache each web page that a grep reads in the `url-search/` folder of the session
+// (fetch.ts materializeReadUrlToFile), as `<Bun.hash of rendered:<url> or raw:<url>, base 36><ext>`, and the grep
+// result names that file. The run is E1 of the plan: the transcript at `<sessions>/<parent>/<name>.jsonl`, the cache in
+// `<sessions>/<parent>/url-search/`. `calls(cache)` gives the tool calls of the reviewer and the result files of each,
+// as [[name, arguments, files]], for the cache folder `cache`. The result is the read scope that `score.mjs
+// transcripts` writes on Bun, and the folders of the fixture.
+function urlSearchScope(calls) {
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const sessions = path.join(root, 'sessions');
+  const caseDir = path.join(ws, 'code-7');
+  const run = path.join(caseDir, 'C1-low', 'run-1');
+  put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
+  put(caseDir, 'full.diff', '');
+  put(caseDir, 'snapshot/src/sync.mjs', 'export const lock = 1;\n');
+  put(run, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
+  put(run, 'meta.json', { config: CONFIGS.low });
+  const folders = { root, sessions, caseDir, cache: path.join(sessions, 'parent-1', 'url-search') };
+  const list = calls(folders);
+  const results = {};
+  for (const [index, [, , files]] of list.entries()) {
+    if (!files) continue;
+    for (const file of files) put(path.dirname(file), path.basename(file), '# Page\n');
+    results[`call-${index + 1}`] = { files };
+  }
+  const [{ name }] = namesCommand(ws);
+  const tool = list.map(([tool, args]) => [tool, args]);
+  put(sessions, `parent-1/${name}.jsonl`, toolTranscript(caseDir, 30, tool, undefined, { results }));
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', sessions];
+  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  return readJson(path.join(run, 'meta.json')).reviewers.full.readScope;
+}
+// The path of the page `key` in the cache folder `cache`, with the extension `ext`.
+const cachedPage = (cache, key, ext = '.md') => path.join(cache, `${urlSearchNames([key])[0]}${ext}`);
+const SITE = 'https://docs.example.org';
+
+test('transcripts allows a url-search file whose name proves an allowed grep URL', () => {
+  const scope = urlSearchScope(({ cache }) => {
+    // Each grep path and the key of the page that omp cached for it: omp drops a last `:conflicts`, then `:raw` and
+    // one line range in either order, and hashes the URL as its HTTP fetch serializes it.
+    const pages = [
+      [`${SITE}/manual`, `rendered:${SITE}/manual`],
+      [`${SITE}/one;https://two.example.org/b`, 'rendered:https://two.example.org/b'],
+      [`${SITE}/page:raw`, `raw:${SITE}/page`],
+      [`${SITE}/page:10-20`, `rendered:${SITE}/page`],
+      [`${SITE}/plus:5+3`, `rendered:${SITE}/plus`],
+      [`${SITE}/list:1-5,9`, `rendered:${SITE}/list`],
+      [`${SITE}/both:raw:10-20`, `raw:${SITE}/both`],
+      [`${SITE}/both:10-20:raw`, `raw:${SITE}/both`],
+      [`${SITE}/manual:conflicts:raw`, `raw:${SITE}/manual:conflicts`],
+      [`${SITE}/manual:conflicts:10-20`, `rendered:${SITE}/manual:conflicts`],
+      [`${SITE}/last:raw:conflicts`, `raw:${SITE}/last`],
+      ['https://EXAMPLE.org/manual:raw', 'raw:https://example.org/manual'],
+    ];
+    return pages.map(([url, key]) => ['grep', { pattern: 'lock', path: url }, [cachedPage(cache, key)]]);
+  });
+  assert.deepEqual(scope, { outside: [] });
+});
+
+test('transcripts keeps every other read of a url-search file outside', () => {
+  const benchmark = 'https://github.com/DocksDocks/docks-kit/blob/main/README.md';
+  const redirected = 'https://pkg.go.dev/github.com/cli/cli/v2/api?tab=doc:raw';
+  const expected = [];
+  const scope = urlSearchScope(({ cache, sessions, caseDir }) => {
+    const manual = cachedPage(cache, `rendered:${SITE}/manual`);
+    const grep = (target, file) => ['grep', { pattern: 'lock', path: target }, [file]];
+    const snapshot = path.join(caseDir, 'snapshot');
+    const calls = [
+      // A read of the live checkout.
+      ['read', { path: `${LIVE}/src/sync.mjs` }],
+      // A read of a cached page: only a grep of web URLs shows one.
+      ['read', { path: manual }],
+      // A cached page in the result of a grep of the snapshot, and of a grep of a URL and the snapshot.
+      grep(snapshot, manual),
+      grep(`${SITE}/mixed;${snapshot}`, cachedPage(cache, `rendered:${SITE}/mixed`)),
+      // A page of the benchmark repository.
+      grep(benchmark, cachedPage(cache, `rendered:${benchmark}`)),
+      // omp hashed the URL after a redirect (E6), which no part of the path gives.
+      grep(redirected, cachedPage(cache, 'raw:https://pkg.go.dev/github.com/cli/cli/v2@v2.90.0/api')),
+      // omp removes a JSON filter before the fetch, so it hashed another URL than the path gives.
+      grep(`${SITE}/data.json?q=.a`, cachedPage(cache, `rendered:${SITE}/data.json`, '.json')),
+      // The page of another session, and a file in a subfolder of the cache.
+      grep(`${SITE}/manual`, cachedPage(path.join(sessions, 'parent-2', 'url-search'), `rendered:${SITE}/manual`)),
+      grep(`${SITE}/manual`, cachedPage(path.join(cache, 'sub'), `rendered:${SITE}/manual`)),
+    ];
+    const result = ([, , [file]]) => `grep result: ${file}`;
+    expected.push(
+      `${LIVE}/src/sync.mjs`,
+      manual,
+      result(calls[2]),
+      result(calls[3]),
+      result(calls[4]),
+      benchmark,
+      result(calls[5]),
+      result(calls[6]),
+      result(calls[7]),
+      result(calls[8]),
+    );
+    return calls;
+  });
+  assert.deepEqual(scope, { outside: expected });
 });

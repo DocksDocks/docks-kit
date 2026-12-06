@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
@@ -7,6 +8,7 @@ import { blindId, main } from '../scripts/score.mjs';
 import {
   gridFixture,
   oneKnownCases,
+  PIN_ADVICE,
   put,
   readJson,
   readText,
@@ -25,7 +27,7 @@ import {
 //   50 known of the column and of the reference column on the cases that both ran, from the same per-case means and
 //   known-defect weights as the interval.
 // - report: a bundled run that `transcripts` made invalid because its transcript shows another omp version than its
-//   vendored agents (`bundledOmp`) stays in the invalid runs, but its version does not join the version check.
+//   vendored agents (`bundledOmp`) stops the report when that version is not the verified pin (plan #399, T3).
 
 const location = (file, start, end) => ({ path: file, start_line: start, ...(end ? { end_line: end } : {}) });
 const securityFinding = (title, locations) => ({
@@ -165,7 +167,7 @@ test('report gives the shared-case escaped rates from the per-case means, also w
   );
 });
 
-test('report leaves a bundled run of another omp version out of the version check and keeps it invalid', () => {
+test('report stops on a bundled run of another omp version', () => {
   const OTHER_OMP = '19.0.0';
   const runs = [
     bundledRun('low', 'code-1', 1, true),
@@ -182,11 +184,9 @@ test('report leaves a bundled run of another omp version out of the version chec
   const ws = path.join(scratch(), 'ws');
   writeFixture(ws, fixture);
   const report = (folder) => main(['report', folder, '--arms', 'R1-low,R1-xhigh-fast', '--reference', 'R1-xhigh-fast']);
-  assert.equal(report(ws), 'report.md: 4 runs');
-  const text = readText(path.join(ws, 'report.md'));
-  assert.ok(text.includes(`full: ${replyError}`), 'the invalid-run reasons name the omp version of the run');
-  // A run that is eligible to compare still joins the check: a run whose transcript shows the omp version of its own
-  // vendored agents, but another version than the other runs, stops the report.
+  assert.throws(() => report(ws), { message: `report: the runs of ${ws} used omp ${OTHER_OMP}, but ${PIN_ADVICE}` });
+  // A run that is eligible to compare joins the check of one version: a run whose transcript shows the omp version of
+  // its own vendored agents, but another version than the other runs, stops the report on the two versions.
   const mixed = path.join(scratch(), 'ws');
   const eligible = gridFixture(oneKnownCases(2), runs);
   for (const meta of Object.values(eligible.metas)) meta.bundledOmp = VERIFIED_OMP;
@@ -197,4 +197,5 @@ test('report leaves a bundled run of another omp version out of the version chec
     () => report(mixed),
     /^Error: report: the runs of .* used more than one omp version: omp 19\.0\.0 \(code-2\/R1-low\/run-1\)/,
   );
+  for (const folder of [ws, mixed]) assert.equal(fs.existsSync(path.join(folder, 'report.md')), false);
 });

@@ -55,6 +55,7 @@ import {
   tableAfter,
   taskMessage,
   V7_BLOCK,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #100 step 3: API note for the tests below. They read the new exports through `prepare` and `score`.
@@ -708,7 +709,7 @@ test('case --keys reads the files of the external fields of a held-out case from
   const cases = path.join(root, 'cases');
   const keys = path.join(root, 'keys');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   const caseData = heldoutCase({ base, head });
   put(cases, 'heldout/code-9.json', caseData);
   put(keys, 'code-9.patch', patches.planted);

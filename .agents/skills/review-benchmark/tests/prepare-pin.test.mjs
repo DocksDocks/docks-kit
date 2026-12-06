@@ -24,6 +24,7 @@ import {
   REPO_ROOT,
   SYNC_D1,
   SYNC_HEAD,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // A bare remote whose main branch holds only the base commit of the loop repository and whose refs/pull/7/head holds
@@ -47,7 +48,7 @@ function pullFixture() {
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
   put(cases, 'dev/code-7.D1.fix.patch', patches.D1);
   const seeded = { category: 'bug', source: 'seeded' };

@@ -547,6 +547,53 @@ test('a failed request without a served tier stays out of the model and tier che
   assert.ok(decision.includes(`| Model | ${MODEL} |`));
   assert.ok(decision.includes('| Served tier | priority |'));
 });
+// Plan #399, T2: omp records a request that a rule or the user interrupted as an assistant message with the stop reason
+// `aborted` and no served tier (E2). No tier served it, so it stays out of the served-tier check, but its model and
+// effort still show the agent that ran.
+test('an aborted request stays out of the served-tier check only', () => {
+  const config = CONFIGS['xhigh-fast'];
+  const head = [
+    { type: 'thinking_level_change', timestamp: isoAt(0), thinkingLevel: 'xhigh' },
+    { type: 'service_tier_change', timestamp: isoAt(0), serviceTier: { openai: 'priority' } },
+    { type: 'message', timestamp: isoAt(1), message: { role: 'user' } },
+  ];
+  const reply = (second, tier, provider = 'openai-codex', model = 'gpt-6.1-sol') =>
+    assistantLine(second, provider, model, tier, { input: 10 });
+  const aborted = (line) => {
+    line.message.stopReason = 'aborted';
+    return line;
+  };
+  const other = 'anthropic/claude-opus-5-5';
+  const otherReply = (second, tier) => reply(second, tier, 'anthropic', 'claude-opus-5-5');
+  const amongServed = jsonl([...head, reply(5, 'priority'), aborted(reply(40, null))]);
+  assert.deepEqual(score.transcriptFacts(score.transcriptEntries(amongServed, 'aborted.jsonl')).messages, [
+    { model: MODEL, effort: 'xhigh', servedTier: 'priority' },
+    { model: MODEL, effort: 'xhigh', servedTier: null, aborted: true },
+  ]);
+  const costs = [
+    transcriptEntry(amongServed),
+    // Every request of the agent was aborted: no tier served it.
+    transcriptEntry(jsonl([...head, aborted(reply(5, null))])),
+    // The configured model only sent an aborted request; a fallback model served the agent without a tier.
+    transcriptEntry(jsonl([...head, aborted(reply(5, null)), otherReply(9, null)])),
+    // An aborted request of another model still shows that model.
+    transcriptEntry(jsonl([...head, reply(5, 'priority'), aborted(otherReply(9, null))])),
+  ];
+  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[], [], [], []], costs);
+  for (const meta of Object.values(fixture.metas)) meta.config = config;
+  const scores = scoreRuns(fixture);
+  assert.deepEqual(
+    scores.runs.map((run) => [run.run, run.invalid]),
+    [
+      ['run-1', []],
+      ['run-2', ['correctness: no served assistant message']],
+      ['run-3', [`correctness: model ${other}, not ${MODEL}`, 'correctness: no message served at tier priority']],
+      ['run-4', [`correctness: model ${other}, not ${MODEL}`]],
+    ],
+  );
+  const decision = tableAfter(renderReport(scores, { configs: ['xhigh-fast'] }), '### Decision: -');
+  assert.ok(decision.includes('| Served tier | priority |'), decision.join('\n'));
+});
 test('findings removes the judge answers of each finding whose text changed or that is gone', () => {
   const { ws, cases } = workspace();
   const { findings } = findingsCommand(ws);

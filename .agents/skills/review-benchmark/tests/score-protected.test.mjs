@@ -21,6 +21,7 @@ import {
   SCRIPTS_DIR,
   tableAfter,
   treeState,
+  VERIFIED_OMP,
   workspace,
 } from './helpers.mjs';
 
@@ -344,6 +345,13 @@ test('report.md gives the re-argued decisions of each run, and a reargued match 
     [PROTECTED.slice(0, 1), PROTECTED.slice(0, 2)],
   );
   const reportFile = path.join(ws, 'report.md');
+  // `transcripts` recorded the omp version of the reviewer of each run that the summary keeps.
+  for (const [run, reviewer] of [
+    ['code-7/B0/run-1', 'full'],
+    ['plan-3/P0/run-1', 'plan'],
+  ]) {
+    put(ws, `${run}/meta.json`, { reviewers: { [reviewer]: { ompVersion: VERIFIED_OMP } } });
+  }
   // The B0 finding re-argues U1 and gets its rating only below.
   const lockFinding = 'code-7/B0/run-1/full#1';
   judgeAll(

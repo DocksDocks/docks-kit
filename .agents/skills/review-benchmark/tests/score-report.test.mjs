@@ -44,6 +44,7 @@ import {
   PLAN_BLOCK,
   PLAN_KEY,
   PLAN_PASS_BLOCK,
+  PIN_ADVICE,
   provenCost,
   put,
   readJson,
@@ -57,6 +58,7 @@ import {
   tableAfter,
   taskMessage,
   toolTranscript,
+  urlSearchNames,
   VERIFIED_OMP,
   workspace,
 } from './helpers.mjs';
@@ -763,11 +765,17 @@ test('doubtful extras tell an unknown pair of a valid extra from an unknown pair
     '| code-7 | C3 | 2 | 2 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 1.00 | 0.50 | 0.00 | - | - | - | - | - | - | - |';
   assert.ok(lines.includes(summary), `the report lacks ${summary}`);
 });
-// Plan #216, R66: only a run with a configuration must prove it with transcript facts, and the legend says so.
-test('the report legend limits the transcript-fact reasons to runs with a configuration', () => {
-  const scores = scoreRuns(scoringFixture());
-  // A run without a configuration and without transcript facts stays valid.
-  assert.ok(scores.runs.some((run) => run.config === null && run.invalid.length === 0));
+// Plan #216, R66: only a run with a configuration must prove it with transcript facts, and the legend says so. Plan
+// #399, T3: a run without a configuration must still show the omp version of its transcripts, or it leaves the
+// comparison.
+test('the report legend names the reason of a run without version evidence', () => {
+  const fixture = scoringFixture();
+  // A run without a configuration whose transcripts gave only the omp version stays valid.
+  assert.ok(scoreRuns(fixture).runs.some((run) => run.config === null && run.invalid.length === 0));
+  for (const entry of Object.values(fixture.metas['code-7/B0/run-1'].reviewers)) delete entry.ompVersion;
+  const scores = scoreRuns(fixture);
+  const unproven = scores.runs.find((run) => run.arm === 'B0');
+  assert.deepEqual(unproven.invalid, ['no omp version evidence; run score.mjs transcripts again']);
   const legend = renderReport(scores)
     .split('\n')
     .find((line) => line.startsWith('The Runs table lists every run.'));
@@ -778,6 +786,7 @@ test('the report legend limits the transcript-fact reasons to runs with a config
     legend,
   );
   assert.ok(legend.includes('loops with a configuration and a fixer but without a fixer setting'), legend);
+  assert.ok(legend.includes('runs without a configuration whose transcripts name no omp version'), legend);
   // Code review round 1 of plan #216: a revived reviewer or fixer makes every run invalid, also without a
   // configuration, and the legend says so.
   assert.ok(legend.includes('runs with a reviewer or a fixer whose transcript shows a revived agent'), legend);
@@ -830,7 +839,7 @@ test('report.md lists known-defect ids and no defect text', () => {
       { finding: blind['plan-3/P0/run-1/plan#2'], rating: 'valid', reason: 'Read the plan.' },
     ],
   });
-  put(ws, 'code-7/B0/run-1/meta.json', { reviewers: { full: { seconds: 61.5, tokens: 4200 } } });
+  put(ws, 'code-7/B0/run-1/meta.json', { reviewers: { full: { seconds: 61.5, tokens: 4200, ompVersion: VERIFIED_OMP } } });
   reportCommand(ws);
   const report = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
   const lines = report.split('\n');
@@ -1272,7 +1281,7 @@ test('a run whose transcript shows another model, effort, or served tier is inva
       ['run-1', []],
       ['run-2', ['correctness: model anthropic/claude-opus-5-5, not openai-codex/gpt-6.1-sol']],
       ['run-3', ['correctness: effort high, not xhigh']],
-      ['run-4', ['correctness: served tier default, not priority']],
+      ['run-4', ['correctness: served tier default, not priority', 'correctness: no message served at tier priority']],
       ['run-5', ['correctness: no transcript facts']],
     ],
   );
@@ -1404,10 +1413,65 @@ test('report refuses a configured run whose transcript facts name no omp version
   assert.throws(
     () => main(['report', ws]),
     new RegExp(
-      `report: the runs of .* used more than one omp version: omp ${escapeRegExp(VERIFIED_OMP)} \\(code-7/C1-low/run-1\\); omp ${escapeRegExp(OTHER_OMP)} \\(code-7/C1-low/run-2\\)`,
+      `report: the runs of .* used more than one omp version: omp ${escapeRegExp(VERIFIED_OMP)} \\(code-7/C1-low/run-1\\); omp ${escapeRegExp(OTHER_OMP)} \\(code-7/C1-low/run-2\\), but ${escapeRegExp(PIN_ADVICE)}$`,
     ),
   );
   assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
+});
+// Plan #399, T3: the scorer and its fixtures read the transcripts of the verified omp release, so `report` stops on
+// runs of another release, also when all of them used that one release.
+test('report stops on runs of an omp other than the verified pin', () => {
+  const { ws, cases } = roundWorkspace([
+    { config: CONFIGS.low, run: 1, rounds: [[PASS_ROUND, 10, 100, 'full']] },
+    { config: CONFIGS.low, run: 2, rounds: [[PASS_ROUND, 20, 200, 'full']] },
+  ]);
+  findingsCommand(ws);
+  main(['pairs', ws, '--cases', cases]);
+  judgeAll(ws, () => 'no');
+  for (const run of [1, 2]) {
+    const meta = path.join(ws, `code-7/C1-low/run-${run}/round-1/meta.json`);
+    const original = readJson(meta);
+    put(ws, path.relative(ws, meta), { ...original, reviewers: { full: { ...original.reviewers.full, ompVersion: '99.0.0' } } });
+  }
+  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'report', ws], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(cli.stderr, `report: the runs of ${ws} used omp 99.0.0, but ${PIN_ADVICE}\n`);
+  assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
+});
+// Plan #399, T1 and D3: a replay of two judged runs of E1 through the command line. omp 19.4.1 caches a web page that
+// a grep reads as omp 19.4.5 does, so the transcripts name the verified release. Both reviewers grep an allowed web
+// page whose cache file the grep result names; the reviewer of run 2 also reads a file of the live checkout.
+test('report replays two runs with url-search cache reads', () => {
+  const { ws, cases } = roundWorkspace([
+    { config: CONFIGS.low, run: 1, rounds: [[PASS_ROUND, 10, 100, 'full']] },
+    { config: CONFIGS.low, run: 2, rounds: [[PASS_ROUND, 20, 200, 'full']] },
+  ]);
+  const caseDir = path.join(ws, 'code-7');
+  put(caseDir, 'full.diff', '');
+  findingsCommand(ws);
+  main(['pairs', ws, '--cases', cases]);
+  judgeAll(ws, () => 'no');
+  const sessions = path.join(path.dirname(ws), 'sessions');
+  const url = 'https://docs.example.org/manual';
+  const [hash] = urlSearchNames([`rendered:${url}`]);
+  const page = path.join(sessions, 'parent-1', 'url-search', `${hash}.md`);
+  put(path.dirname(page), path.basename(page), '# Manual\n');
+  const grep = ['grep', { pattern: 'lock', path: url }];
+  const results = { 'call-1': { files: [page] } };
+  const [first, second] = namesCommand(ws).map((entry) => entry.name);
+  put(sessions, `parent-1/${first}.jsonl`, toolTranscript(caseDir, 10, [grep], undefined, { results }));
+  const live = ['read', { path: '/work/live/src/sync.mjs' }];
+  put(sessions, `parent-1/${second}.jsonl`, toolTranscript(caseDir, 20, [grep, live], undefined, { results }));
+  const score = (...args) => spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
+  const transcripts = score('transcripts', ws, '--omp-sessions', sessions);
+  assert.equal(transcripts.status, 0, transcripts.stderr);
+  const report = score('report', ws);
+  assert.equal(report.status, 0, report.stderr);
+  assert.equal(report.stdout, 'report.md: 2 runs\n');
+  const text = readText(path.join(ws, 'report.md'));
+  const invalid = text.split('\n## Invalid runs\n\n')[1].split('\n\n')[0].trimEnd();
+  assert.equal(invalid, '- code-7/C1-low/run-2: round-1/full: read outside its inputs: /work/live/src/sync.mjs');
+  assert.ok(!text.includes('url-search'), 'the report names no cache file');
 });
 // Rows of the configuration tables. A column holds the valid runs of one configuration in one case group.
 // - Runs: the number of runs of the table.

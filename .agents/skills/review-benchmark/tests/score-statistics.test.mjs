@@ -42,6 +42,7 @@ import {
   variantOptions,
   variantRepo,
   writeFixture,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #135: the statistics of a decision, the fixed reference, the sequential looks, the batch control, and the
@@ -941,7 +942,7 @@ test('probe gives the manager a prompt, and transcripts records the served tier 
   const project = path.join(root, 'project');
   const config = CONFIGS['low-fast'];
   const manager = { model: MODEL, effort: 'high', tier: 'priority' };
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [config, CONFIGS.high], manager });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [config, CONFIGS.high], manager });
   const probe = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, 'probe', '--out', ws, '--project', project], {
     encoding: 'utf8',
     env: fakeOmp().env,

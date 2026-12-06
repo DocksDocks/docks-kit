@@ -51,6 +51,7 @@ import {
   tierOverrides,
   treeState,
   setFixtureTemplate,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #100 step 6: API note for the self-review tests below (#98).
@@ -223,11 +224,15 @@ test('report accepts a null-tier run served without a tier and refuses an OpenAI
     [
       ['run-1', []],
       ['run-2', []],
-      ['run-3', ['correctness: served tier priority, not default']],
+      ['run-3', ['correctness: served tier priority, not default', 'correctness: no message served at tier default']],
     ],
   );
   const lines = renderReport(scores, { reference: 'gpt-6.1-sol-xhigh' }).split('\n');
-  assert.ok(lines.includes('- code-7/C3/run-3: correctness: served tier priority, not default'));
+  assert.ok(
+    lines.includes(
+      '- code-7/C3/run-3: correctness: served tier priority, not default; correctness: no message served at tier default',
+    ),
+  );
   assert.equal(
     lines.some((line) => /run-[12]: /.test(line) && line.startsWith('- ')),
     false,
@@ -354,94 +359,111 @@ test('agents CLI drops both skill key spellings and thinkingLevel from the revie
     }
   }
 });
-// Plan #340: renderAgent reads the key of each frontmatter entry as omp 19.4.1 reads it, so a removed key in a quoted
-// spelling that only the YAML reader decodes (a YAML `\x` escape) goes with its entry. The pins replace the whole name
-// value, also a folded one, and a `name:` line in an HTML comment, which omp drops, is no entry. The copy keeps the
-// source bytes of each kept entry: a comment marker that a dropped comment builds stays as omp reads it, and a skill
-// path in a quoted frontmatter value stays, so a plugin root with an apostrophe changes only the body. An HTML comment
-// right before `name:` on its line hides no key, and the body starts right after the three closing dashes, so a skill
-// path on the closing line names the plugin copy.
-test('renderAgent removes a removed key in a quoted spelling that only the YAML reader decodes (#316)', () => {
-  const source = ['---', 'name: plan-reviewer', 'description: Reviews.', '"\\x61utoloadSkills": plan-reviewer', '---']
-    .concat(['', 'Body.', ''])
-    .join('\n');
-  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
-  const pins = ['name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high'];
-  const { result } = onBun('prepare.mjs', 'renderAgent', [source, options]);
-  assert.equal(result, ['---', ...pins, 'description: Reviews.', '---'].concat(['', 'Body.', '']).join('\n'));
-  const folded = ['---', '"name": >-', '  plan-reviewer', 'description: Reviews.', '---', '', 'Body.', ''].join('\n');
+// Plan #399, T4 and T5: renderAgent reads the record of the source as omp 19.4.1 reads it, and writes the pins and each
+// other kept entry of that record with one YAML flow writer. A key keeps the comment that a dropped HTML comment built,
+// because omp drops each comment once; `constructor` and `prototype` are ordinary keys; the special floats keep their
+// YAML spelling; and the body keeps the bytes of the source, CRLF line endings included.
+const COPY_OPTIONS = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
+const COPY_PINS = ['name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high'];
+const renderCopy = (source, options = {}) =>
+  onBun('prepare.mjs', 'renderAgent', [source, { ...COPY_OPTIONS, ...options }]).result;
+// An agent of the plan reviewer with the frontmatter lines `lines` after its name and description, and a short body.
+const reviewerAgent = (...lines) =>
+  ['---', 'name: plan-reviewer', 'description: Reviews.', ...lines, '---', '', 'Body.', ''].join('\n');
+// The copy of reviewerAgent with the frontmatter lines `lines` after the description.
+const copiedAgent = (...lines) =>
+  ['---', ...COPY_PINS, 'description: "Reviews."', ...lines, '---', '', 'Body.', ''].join('\n');
+test('renderAgent writes the record that omp reads and keeps the body bytes', () => {
+  const source = [
+    '---',
+    'name: plan-reviewer',
+    'description: Reviews.',
+    // A removed key in a spelling that only the YAML reader decodes.
+    '"\\x61utoloadSkills": plan-reviewer',
+    '"k<!<!-- c -->--9-->ey": 1',
+    'constructor: Builds.',
+    'prototype: [a, b]',
+    'x-inf: .inf',
+    'x-neg-inf: -.inf',
+    'x-nan: .nan',
+    'x-zero: -0.0',
+    'x-map: {a: 1, b: [true, null]}',
+    '---',
+    '',
+    'Follow `skill://plan-reviewer/SKILL.md`.',
+    '',
+  ].join('\r\n');
   assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [folded, options]).result,
-    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
+    renderCopy(source),
+    [
+      '---',
+      ...COPY_PINS,
+      'description: "Reviews."',
+      '"k\\u003c!--9-->ey": 1',
+      'constructor: "Builds."',
+      'prototype: ["a", "b"]',
+      'xInf: .inf',
+      'xNegInf: -.inf',
+      'xNan: .nan',
+      'xZero: -0.0',
+      'xMap: {"a": 1, "b": [true, null]}',
+      '---\r\n\r\nFollow `/plugin/skills/plan-reviewer/SKILL.md`.\r\n',
+    ].join('\n'),
   );
-  const commented = ['---', '<!--', 'name: commented-reviewer', '-->', 'name: plan-reviewer', 'description: Reviews.']
-    .concat(['---', '', 'Body.', ''])
-    .join('\n');
+  // A folded name, a `name:` line in an HTML comment, which omp drops, and an HTML comment before `name:` on its line.
+  for (const lines of [
+    ['"name": >-', '  plan-reviewer', 'description: Reviews.'],
+    ['<!--', 'name: commented-reviewer', '-->', 'name: plan-reviewer', 'description: Reviews.'],
+    ['<!-- the reviewer -->name: plan-reviewer', 'description: Reviews.'],
+  ]) {
+    assert.equal(renderCopy(['---', ...lines, '---', '', 'Body.', ''].join('\n')), copiedAgent());
+  }
+  // A value keeps the comment that a dropped one built, so the copy escapes its `<`.
+  const nested = ['---', 'name: plan-reviewer', 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', ''];
   assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [commented, options]).result,
-    ['---', '<!--', 'name: commented-reviewer', '-->', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join(
-      '\n',
-    ),
+    renderCopy(nested.join('\n')),
+    ['---', ...COPY_PINS, 'description: "\\u003c!--example-->"', '---', '', 'Body.', ''].join('\n'),
   );
-  const nested = ['---', 'name: plan-reviewer', 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', '']
+  // A skill path in a frontmatter value stays; the rest of the closing line is body, so it names the plugin copy.
+  const quoted = ['---', 'name: plan-reviewer', `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`]
+    .concat(['--- Follow `skill://plan-reviewer/SKILL.md`.', ''])
     .join('\n');
   assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [nested, options]).result,
-    ['---', ...pins, 'description: <!-<!-- note -->-example-->', '---', '', 'Body.', ''].join('\n'),
-  );
-  const quoted = ['---', 'name: plan-reviewer', `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---']
-    .concat(['', 'Follow `skill://plan-reviewer/SKILL.md`.', ''])
-    .join('\n');
-  const apostrophe = { ...options, pluginRoot: "/team's plugin" };
-  assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [quoted, apostrophe]).result,
-    ['---', ...pins, `"description": 'Reviews with skill://plan-reviewer/SKILL.md'`, '---', '']
-      .concat(["Follow `/team's plugin/skills/plan-reviewer/SKILL.md`.", ''])
+    renderCopy(quoted, { pluginRoot: "/team's plugin" }),
+    ['---', ...COPY_PINS, 'description: "Reviews with skill://plan-reviewer/SKILL.md"']
+      .concat(["--- Follow `/team's plugin/skills/plan-reviewer/SKILL.md`.", ''])
       .join('\n'),
-  );
-  const sameLine = ['---', '<!-- the reviewer -->name: plan-reviewer', 'description: Reviews.', '---', '', 'Body.', '']
-    .join('\n');
-  assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [sameLine, options]).result,
-    ['---', ...pins, 'description: Reviews.', '---', '', 'Body.', ''].join('\n'),
-  );
-  const closingLine = ['---', 'name: plan-reviewer', 'description: Reviews.', '--- Follow `skill://plan-reviewer/SKILL.md`.']
-    .concat([''])
-    .join('\n');
-  assert.equal(
-    onBun('prepare.mjs', 'renderAgent', [closingLine, options]).result,
-    ['---', ...pins, 'description: Reviews.', '--- Follow `/plugin/skills/plan-reviewer/SKILL.md`.', ''].join('\n'),
   );
 });
-// Plan #340: a merge key brings several keys from one source line. Its entry stays, and the check of the whole copy
-// refuses a copy whose merged mapping brings back a removed key, a copy with a key that sets a prototype when omp
-// assigns it, and a copy without a description that omp reads, also after a parse recovery.
-test('renderAgent keeps a merge-key entry and refuses a copy whose merged mapping brings back a removed key (#316)', () => {
-  const agent = (base) =>
-    ['---', 'name: plan-reviewer', `x-base: &b ${base}`, '<<: *b', '---', '', 'Body.', ''].join('\n');
-  const options = { name: 'review-bench-copy', model: MODEL, effort: 'high', pluginRoot: '/plugin' };
-  const { result } = onBun('prepare.mjs', 'renderAgent', [agent('{description: Reviews.}'), options]);
+// omp 19.4.1 normalizes the keys of each YAML parse inside its try, so a mapping inside itself fails that parse and omp
+// reads each line alone, which keeps the raw text of the line. A list inside itself is a list in the line fallback too,
+// whose normalization runs outside a try, so omp cannot load the agent. A value that two keys share is no cycle.
+test('renderAgent follows the omp recovery of a recursive alias', () => {
+  assert.equal(renderCopy(reviewerAgent('x-a: &a [1]', 'x-b: *a')), copiedAgent('xA: [1]', 'xB: [1]'));
+  assert.equal(renderCopy(reviewerAgent('x-loop: &x {k: *x}')), copiedAgent('xLoop: "&x {k: *x}"'));
+  assert.throws(() => renderCopy(reviewerAgent('x-loop: &x [1, *x]')), {
+    message: 'the agent frontmatter holds a recursive alias, which omp 19.4.1 cannot read',
+  });
+});
+// A merge key brings its keys into the record, so the copy drops a merged removed key with the other removed keys. omp
+// assigns each key of a normalized record, so a `__proto__` key sets the prototype of the record: the check of the whole
+// copy refuses it, and a copy without a description that omp reads, also after a parse recovery.
+test('renderAgent drops a merged removed key and refuses a prototype key', () => {
+  const merged = ['---', 'name: plan-reviewer', 'x-base: &b {description: Reviews., autoloadSkills: plan-reviewer}']
+    .concat(['<<: *b', '---', '', 'Body.', ''])
+    .join('\n');
   assert.equal(
-    result,
-    ['---', 'name: review-bench-copy', `model: ${MODEL}`, 'thinking-level: high', 'x-base: &b {description: Reviews.}']
-      .concat(['<<: *b', '---', '', 'Body.', ''])
+    renderCopy(merged),
+    ['---', ...COPY_PINS, 'xBase: {"description": "Reviews.", "autoloadSkills": "plan-reviewer"}']
+      .concat(['description: "Reviews."', '---', '', 'Body.', ''])
       .join('\n'),
   );
+  assert.throws(() => renderCopy(reviewerAgent('__proto__:', '  autoloadSkills: plan-reviewer')), {
+    message: 'the agent copy holds the frontmatter key __proto__, which sets an object prototype when omp reads it',
+  });
+  const undescribed = ['---', 'name: plan-reviewer', '"description": Review: API changes', '---', '', 'Body.', ''];
   assert.throws(
-    () => onBun('prepare.mjs', 'renderAgent', [agent('{autoloadSkills: plan-reviewer}'), options]),
-    /the agent copy still holds the removed frontmatter key autoloadSkills/,
-  );
-  const inherited = ['---', 'name: plan-reviewer', 'description: Reviews.', '__proto__:', '  autoloadSkills: plan-reviewer']
-    .concat(['---', '', 'Body.', ''])
-    .join('\n');
-  assert.throws(
-    () => onBun('prepare.mjs', 'renderAgent', [inherited, options]),
-    /the agent copy holds the frontmatter key __proto__, which sets an object prototype/,
-  );
-  const undescribed = ['---', 'name: plan-reviewer', '"description": Review: API changes', '---', '', 'Body.', '']
-    .join('\n');
-  assert.throws(
-    () => onBun('prepare.mjs', 'renderAgent', [undescribed, options]),
+    () => renderCopy(undescribed.join('\n')),
     /the agent copy has no description that omp reads as nonempty text/,
   );
 });
@@ -559,10 +581,10 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
           `name: ${agent}`,
           `model: ${MODEL}`,
           'thinking-level: high',
-          `description: ${repairs[role].description}`,
-          `x-skill: &s ${role}-reviewer`,
-          ...repairs[role].lenses,
-          'tools: read, glob, grep',
+          `description: ${JSON.stringify(repairs[role].description)}`,
+          `xSkill: "${role}-reviewer"`,
+          'xLenses: ["correctness", "spec"]',
+          'tools: "read, glob, grep"',
           '---  ',
           '',
           `Follow \`${pluginRoot}/skills/${role}-reviewer/SKILL.md\`.`,
@@ -580,6 +602,65 @@ test('agents CLI copies an agent that omp loads although its frontmatter is not 
           xLenses: ['correctness', 'spec'],
           tools: 'read, glob, grep',
         });
+      }
+    }
+  }
+});
+// Plan #399, T5: omp 19.4.1 reads the name of an agent from an indented, flow, explicit, merged, or anchored YAML
+// mapping, and from its line fallback when the YAML parse fails (`name:<value>` without a space). The `agents` command
+// copies each such reviewer, at the baseline ref and in the work tree, under the name of the copy.
+test('agents CLI copies a reviewer whose name any YAML form gives', () => {
+  const root = neutralScratch();
+  const repo = path.join(root, 'repo');
+  gitIn(root, 'init', '-q', '-b', 'main', repo);
+  const roles = ['code', 'plan'];
+  const tools = 'tools: read, glob, grep';
+  const forms = {
+    indented: (skill) => [`  name: ${skill}`, '  description: Reviews.', `  ${tools}`],
+    flow: (skill) => [`{name: ${skill}, description: Reviews., tools: "read, glob, grep"}`],
+    explicit: (skill) => ['? name', `: ${skill}`, 'description: Reviews.', tools],
+    merged: (skill) => [`x-base: &b {name: ${skill}}`, '<<: *b', 'description: Reviews.', tools],
+    anchored: (skill) => [`name: &n ${skill}`, 'x-same: *n', 'description: Reviews.', tools],
+    fallback: (skill) => [`name:${skill}`, 'description: Reviews.', tools],
+  };
+  const write = (form) => {
+    for (const role of roles) {
+      const skill = `${role}-reviewer`;
+      const text = ['---', ...forms[form](skill), '---', '', `Follow \`skill://${skill}/SKILL.md\`.`, ''];
+      put(repo, `${KIT_ROOT}/agents/${skill}.md`, text.join('\n'));
+      put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
+    }
+  };
+  const script = copyScripts(repo);
+  for (const [atRef, inTree] of [
+    ['indented', 'flow'],
+    ['explicit', 'merged'],
+    ['anchored', 'fallback'],
+  ]) {
+    write(atRef);
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', atRef);
+    write(inTree);
+    const project = path.join(root, `project-${atRef}`);
+    fs.mkdirSync(project);
+    const baselineDir = path.join(root, `baseline-${atRef}`);
+    const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', baselineDir, '--model', MODEL, '--efforts', 'high'];
+    const result = spawnSync(BUN_RUNTIME, [script, ...args, '--tiers', 'default', '--project', project], {
+      encoding: 'utf8',
+      env: fakeOmp().env,
+    });
+    assert.equal(result.status, 0, `${atRef} and ${inTree}: ${result.stderr}`);
+    const agentDir = path.join(project, '.omp', 'agents');
+    const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
+    assert.ok(configs.length > 0);
+    for (const { name } of configs) {
+      for (const side of ['baseline', 'candidate']) {
+        for (const role of roles) {
+          const agent = `review-bench-${side}-${role}-${name}`;
+          const text = readText(path.join(agentDir, `${agent}.md`));
+          const { result: record } = onBun('omp.mjs', 'ompFrontmatter', [text.slice(4, text.indexOf('\n---', 3))]);
+          assert.deepEqual([record.name, record.description], [agent, 'Reviews.'], `${side} ${role}: ${text}`);
+        }
       }
     }
   }
@@ -631,7 +712,7 @@ test('case --arms S1,S3 writes one self-review prompt on the full diff and one p
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   const caseData = {
     id: 'code-7',
     kind: 'code',

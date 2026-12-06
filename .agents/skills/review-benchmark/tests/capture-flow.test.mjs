@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'vitest';
-import { CaptureError, createStop, finishCapture, publishCopies } from '../scripts/capture-flow.mjs';
+import { onTestFinished, test } from 'vitest';
+import { CaptureError, createStop, finishCapture, publishCopies, untrustedPart } from '../scripts/capture-flow.mjs';
 import { FIXTURE_KINDS } from '../scripts/fixture-records.mjs';
 import { scratch } from './helpers.mjs';
 
@@ -137,4 +137,28 @@ test('a write that fails after the nested folder removes every entry that publis
       error.message === `could not write the transcripts to ${outDir}: injected write failure; removed the 5 entries that this run wrote`,
   );
   assert.equal(fs.existsSync(outDir), false);
+});
+
+// Plan #399, T6: one trust walk serves `--out` and the scratch base. A part whose lstat fails with an error other than
+// ENOENT, such as EACCES, cannot be judged, because the folder above it cannot be searched: the walk names that folder,
+// with or without `missingOk`. A missing part is no read failure: with `missingOk` the walk ends there, and without it
+// the walk names the missing part. The lstat seam fails the read under any user, root included.
+test('the trust walk names the folder above an lstat that fails with EACCES', () => {
+  // root owns the system temporary folder and gives it the sticky bit, and the test owns its folder below it (0700).
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'review-benchmark-walk-'));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const locked = path.join(dir, 'locked');
+  fs.mkdirSync(locked, { mode: 0o700 });
+  const parents = [];
+  for (let part = dir; part !== parents[0]; part = path.dirname(part)) parents.unshift(part);
+  const inner = path.join(locked, 'inner');
+  const parts = [...parents, locked, inner, path.join(inner, 'base')];
+  const lstat = (part, options) => {
+    if (part === inner) throw Object.assign(new Error(`EACCES: permission denied, lstat '${part}'`), { code: 'EACCES' });
+    return fs.lstatSync(part, options);
+  };
+  assert.equal(untrustedPart(parts, { lstat }), locked);
+  assert.equal(untrustedPart(parts, { missingOk: true, lstat }), locked);
+  assert.equal(untrustedPart(parts, { missingOk: true }), undefined);
+  assert.equal(untrustedPart(parts), inner);
 });

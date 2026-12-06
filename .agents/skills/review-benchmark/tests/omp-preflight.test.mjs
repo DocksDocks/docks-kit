@@ -9,12 +9,17 @@ import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import {
   agentsOnBun,
+  CONFIGS,
+  copyScripts,
   fakeOmp,
+  frontmatterValue,
   gitIn,
   KIT_ROOT,
+  loopRepo,
   MODEL,
   neutralScratch,
   onBun,
+  PIN_ADVICE,
   PREPARE_SCRIPT,
   projectConfig,
   put,
@@ -73,7 +78,7 @@ function kitRepo() {
   return { root, repo, project, options, agentDir: path.join(project, '.omp', 'agents') };
 }
 
-// The frontmatter of an agent file: each top-level `key: value` line.
+// The frontmatter of an agent file: each top-level `key: value` line, its value read as frontmatterValue reads it.
 function frontmatterOf(file) {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(readText(file));
   assert.ok(match, `${file} has no frontmatter`);
@@ -82,7 +87,7 @@ function frontmatterOf(file) {
       .split('\n')
       .map((line) => /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line))
       .filter(Boolean)
-      .map(([, key, value]) => [key, value]),
+      .map(([, key, value]) => [key, frontmatterValue(value)]),
   );
 }
 
@@ -195,16 +200,16 @@ test('the preflight refuses an omp below the floor before it writes and warns ab
   const { repo, project, options, agentDir } = kitRepo();
   const below = '18.12.0';
   assert.throws(() => agentsOnBun(options, repo, fakeOmp({ version: below })), {
-    message: `omp ${below} is below the omp floor ${PINS.floor} of SoT/toolchain.json; update omp`,
+    message: `omp ${below} is below the omp floor ${PINS.floor} of SoT/toolchain.json; install omp ${PINS.verified}, the verified pin`,
   });
   assert.equal(fs.existsSync(path.join(project, '.omp')), false);
   const above = '99.0.0';
   const { stderr } = agentsOnBun(options, repo, fakeOmp({ version: above }));
-  assert.match(
-    stderr,
-    new RegExp(
-      `warning: omp ${above} is newer than omp ${PINS.verified.replaceAll('.', '\\.')}, the release that SoT/toolchain.json verified; run the probe before a benchmark run`,
+  assert.ok(
+    stderr.includes(
+      `warning: omp ${above} is newer than omp ${PINS.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified\n`,
     ),
+    stderr,
   );
   assert.equal(readJson(path.join(agentDir, 'review-bench-configs.json')).ompVersion, above);
   // probe runs the same version check.
@@ -214,6 +219,48 @@ test('the preflight refuses an omp below the floor before it writes and warns ab
   });
   assert.equal(probe.status, 1, probe.stdout);
   assert.match(probe.stderr, new RegExp(`omp ${below} is below the omp floor`));
+});
+
+// Plan #399, T3: `case` builds runs only with the verified omp release, as the installed omp and as the release that
+// `agents` recorded in the list of configurations, so every run that `report` compares used the release that the
+// scorer and its fixtures were made for.
+test('case stops on an omp other than the verified pin', () => {
+  const { root, repo, base, head, patches } = loopRepo();
+  const script = copyScripts(repo);
+  const project = path.join(root, 'project');
+  const cases = path.join(root, 'cases');
+  const ws = path.join(root, 'ws');
+  const known = { id: 'D1', locator: 'src/sync.mjs:5', category: 'bug', source: 'seeded', summary: 'v5 is 0.' };
+  const caseData = { id: 'code-7', kind: 'code', split: 'dev', issue: 7, round: 1, plan: 'code-7-plan.md', base, head };
+  put(cases, 'dev/code-7.json', { ...caseData, known: [{ ...known, fix: 'code-7.D1.fix.patch' }] });
+  put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
+  put(cases, 'dev/code-7.D1.fix.patch', patches.D1);
+  const configsFile = path.join(project, '.omp', 'agents', 'review-bench-configs.json');
+  const runCase = (installed, recorded) => {
+    const list = { configs: [CONFIGS.low], ...(recorded === undefined ? {} : { ompVersion: recorded }) };
+    put(path.dirname(configsFile), path.basename(configsFile), list);
+    const args = ['case', '--case', path.join(cases, 'dev', 'code-7.json'), '--arms', 'C1', '--runs', '1'];
+    return spawnSync(BUN_RUNTIME, [script, ...args, '--out', ws, '--project', project], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: fakeOmp({ version: installed }).env,
+    });
+  };
+  for (const [installed, recorded] of [
+    ['99.0.0', VERIFIED_OMP],
+    [VERIFIED_OMP, '99.0.0'],
+    [VERIFIED_OMP, undefined],
+  ]) {
+    const stopped = runCase(installed, recorded);
+    assert.equal(stopped.status, 1, stopped.stdout);
+    const record = recorded === undefined ? 'no omp version' : `omp ${recorded}`;
+    const message = `prepare.mjs: omp ${installed} is installed and ${configsFile} records ${record}, but ${PIN_ADVICE}\n`;
+    assert.ok(stopped.stderr.endsWith(message), stopped.stderr);
+    assert.equal(fs.existsSync(ws), false);
+  }
+  const built = runCase(VERIFIED_OMP, VERIFIED_OMP);
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(fs.existsSync(path.join(ws, 'code-7', 'C1-low', 'run-1')));
 });
 
 test('the preflight refuses an effort that omp does not list for the model, before it writes', () => {

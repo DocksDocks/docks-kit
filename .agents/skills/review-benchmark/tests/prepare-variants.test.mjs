@@ -57,6 +57,7 @@ import {
   variantAgentText,
   variantOptions,
   variantRepo,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #109 step 1: API note for the variant tests below (decision 2).
@@ -239,7 +240,7 @@ test('case builds variant arms in full mode, and in delta mode on plan-delta cas
     { name: '16', ref: 'v16', sha: base, delta: false },
     { name: 'a', ref: 'cand-a', sha: head, delta: true },
   ];
-  put(project, configsFile, { configs: [CONFIGS.low], fixer: FIXER_SETTING, variants });
+  put(project, configsFile, { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING, variants });
   const planCase = {
     id: 'plan-3',
     kind: 'plan',
@@ -299,11 +300,11 @@ test('case builds variant arms in full mode, and in delta mode on plan-delta cas
     refuses('code-8', arm, new RegExp(`arm ${arm} does not apply to code-delta cases; use B0, Bd, Cd$`));
   }
   // A list of configurations without variants gives no variant arm.
-  put(project, configsFile, { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, configsFile, { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   refuses('plan-3', 'Va', /arm Va does not apply to plan cases; use P0, P1$/);
   for (const id of ['plan-3', 'plan-4', 'code-7', 'code-8']) assert.equal(fs.existsSync(path.join(ws, id)), false);
 
-  put(project, configsFile, { configs: [CONFIGS.low], fixer: FIXER_SETTING, variants });
+  put(project, configsFile, { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING, variants });
   prepare.prepareCase(options('plan-3', 'P1,V16,Va'), repo);
   prepare.prepareCase(options('plan-4', 'V16,Va'), repo);
   // The prompt of a static arm at the configuration low, without its agent line.
@@ -493,7 +494,7 @@ test('a case with show_benchmark gets the benchmark skill folder without its cas
   gitIn(repo, 'add', '-A');
   gitIn(repo, 'commit', '-q', '-m', 'skill');
   const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   for (const [id, field] of [
     ['plan-5', { show_benchmark: true }],
     ['plan-6', {}],
@@ -1580,7 +1581,7 @@ test('show_benchmark keeps the benchmark changes outside cases/ in the diffs of 
   };
   for (const [file, content] of Object.entries(changes)) put(repo, file, content);
   const head = commit('head');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   put(cases, 'dev/code-11-review.md', FULL_BLOCK);
   const codeCase = (id) => ({
     id,

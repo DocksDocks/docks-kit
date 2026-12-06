@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { onTestFinished, test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import { movedPaths } from '../scripts/capture-flow.mjs';
-import { FIXTURE_KINDS, recordProblems, rootsProblem } from '../scripts/fixture-records.mjs';
+import { FIXTURE_KINDS, fixtureHomePaths, recordProblems, rootsProblem } from '../scripts/fixture-records.mjs';
 import { transcriptSession } from '../scripts/score.mjs';
 import { fixtureGitConfig, put, REPO_ROOT, SCRIPTS_DIR } from './helpers.mjs';
 
@@ -319,7 +319,9 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
   // nothing is made below it.
   const refusal = (home) =>
     `the scratch base ${home}/.cache/docks-kit/scratch has the part ${home}/.cache, which is a symbolic link, no ` +
-    'folder, or a folder that another user can change';
+    'folder, a folder that you cannot search, or a folder that another user can change; capture refuses to make ' +
+    'scratch through a symbolic link or an unsafe folder: make each part a folder of root or of you that only its ' +
+    'owner can write';
   const plain = path.join(parent, 'plain');
   const target = path.join(parent, 'cache-target');
   fs.mkdirSync(plain, { mode: 0o700 });
@@ -339,6 +341,21 @@ test('capture refuses a home folder or a scratch base that the root rule refuses
     fs.chmodSync(path.join(home, '.cache'), mode);
     await refused(home, refusal(fs.realpathSync(home)));
     assert.deepEqual(fs.readdirSync(path.join(home, '.cache')), []);
+  }
+});
+
+// Plan #399 (#361): the final check reads each string with one slash for each run of slashes, so a tracked fixture
+// that writes a moved path with repeated slashes moves the same root as its single-slash form. rootsProblem refuses
+// that root, with the moved path from fixtureHomePaths and given directly.
+test('rootsProblem reads repeated slashes as one', () => {
+  const written = '//fixture-home/scratch/project//capture-extra';
+  const moved = fixtureHomePaths([{ type: 'session', cwd: written }]);
+  assert.deepEqual(moved, ['/fixture-home/scratch/project/capture-extra']);
+  const problem =
+    'the checkout /project/capture-extra is in the moved path /fixture-home/scratch/project/capture-extra of each ' +
+    'capture, so the final check would stop on it; name another folder';
+  for (const paths of [moved, [written]]) {
+    assert.equal(rootsProblem({ 'the checkout': '/project/capture-extra' }, paths), problem);
   }
 });
 

@@ -614,7 +614,7 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   const sessions = path.join(root, 'sessions');
   const config = { name: 'low', model: REVIEW, effort: 'low', tier: null };
   const manager = { model: MANAGER, effort: 'high', tier: null };
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [config], manager });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [config], manager });
   // The probe runs the omp version check first; this runner answers it as the omp that wrote the fixtures.
   const run = (args) => {
     assert.deepEqual(args, ['--version']);

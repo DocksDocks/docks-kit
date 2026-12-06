@@ -25,6 +25,7 @@ import {
   treeState,
   V7_BLOCK,
   workspace,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // The links of the base commit of instructionRepo: each path, its target, and its MANIFEST line. The benchmark
@@ -106,7 +107,7 @@ function instructionCase() {
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   const caseData = { id: 'code-7', kind: 'code', split: 'dev', issue: 7, round: 1, plan: 'code-7-plan.md', base, head };
   put(cases, 'dev/code-7.json', { ...caseData, known: [] });
   put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
