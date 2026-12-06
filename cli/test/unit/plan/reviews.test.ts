@@ -698,6 +698,19 @@ describe("plan reviews", () => {
   );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "show reads a review record written in bold Markdown",
+    () => {
+      const { run, addIssueComment, createPlan } = planCliContext();
+      const boldReview = createPlan("bold review record");
+      addIssueComment(boldReview, "**### Code review round 1**\n\n**Code-review: pass**");
+      const boldShow = run("show", String(boldReview));
+      expectSuccess(boldShow, "show bold review record");
+      expect(boldShow.stdout).toMatch(/^reviews: plan=none code=pass$/m);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "status planned or ongoing requires research that replaces the placeholder (#78)",
     () => {
       const { run, issue, createPlan } = planCliContext();
