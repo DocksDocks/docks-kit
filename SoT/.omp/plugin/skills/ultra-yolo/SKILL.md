@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-05"
-  content_hash: "06b6b32e8236435f764ae65e7eeb39b2ac9db24ae6a2737c0895f5ca63727498"
+  updated: "2026-12-06"
+  content_hash: "46bf536d5452fc92f007982db17cff38380a54ea7baba77ee21105cce6c4e8e7"
 ---
 
 # Ultra-yolo
@@ -29,10 +29,11 @@ docks-kit kit plugin (`docks-kit-omp`):
 
 The ultra-yolo grant form and the body hashes of the `authority:` line need
 docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
-of the contract's Follow-up issues need 0.33.16 or later, and the `land-check`
-and `land-confirm` commands need docks-kit 0.33.18 or later, so this run needs
-0.33.18 or later; `docks-kit update` installs it. If these files are missing,
-stop and name the missing docks-kit kit plugin.
+of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
+and `land-confirm` commands need docks-kit 0.33.18 or later, and the
+`review-inputs` and `round-comment` commands need 0.33.20 or later, so this run
+needs 0.33.20 or later; `docks-kit update` installs it. If these files are
+missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes ultra-yolo: `/skill:ultra-yolo`
@@ -93,8 +94,11 @@ with evidence against the finding itself, never because fixes failed.
    `Run start:` value of every grant event of this run. When the Plan target
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
-2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.18, stop before any write and tell the user to run `docks-kit update`.
+2. Read the files above. Run `docks-kit --version` and `git --version` before
+   any `new` and any Startup write; these checks cover every plan of the run.
+   When docks-kit is older than 0.33.20, stop before any write and tell the
+   user to run `docks-kit update`; when Git is older than 2.45, stop before
+   any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
    before any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
@@ -111,10 +115,7 @@ with evidence against the finding itself, never because fixes failed.
    that those rules skip gets no Goal edit and no post; a named child with
    unfinished Depends still gets its startup grant and waits to implement.
    For each plan that the run creates, a child included, run every Startup
-   step, 1 to 9, right after `new`. Once a plan's Goal is read, and before
-   the first write for it, run the contract's version check: a gated plan
-   also needs docks-kit 0.33.17 and Git 2.45. When Draft already knows that
-   a plan is gated, run that check before `new`.
+   step, 1 to 9, right after `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
 6. Make no delegated decision before every startup plan passes the

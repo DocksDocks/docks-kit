@@ -769,6 +769,21 @@ export function parseIssueNumber(value: string | undefined, kind = "plan issue")
   return Number(match[1]);
 }
 
+/** A plan target that `--repo <host>/<owner>/<repo>` names. */
+export interface RepoTarget {
+  readonly host: string;
+  readonly owner: string;
+  readonly name: string;
+}
+
+/** The `--repo <host>/<owner>/<repo>` value of a command that names its plan target in full. */
+export function parseRepoTarget(value: string): RepoTarget {
+  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(value);
+  if (!target) return fail(`invalid --repo: ${value} (use <host>/<owner>/<repo>)`);
+  const [, host, owner, name] = target;
+  return { host, owner, name };
+}
+
 /** The flag values of `args`, read in pairs. A repeatable flag collects a list. */
 export interface ParsedOptions {
   readonly values: ReadonlyMap<string, string>;

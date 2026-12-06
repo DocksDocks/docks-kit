@@ -1,0 +1,1943 @@
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, delimiter, join } from "node:path";
+
+import { BunServices } from "@effect/platform-bun";
+import { Clock, Effect, Layer } from "effect";
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
+import { postRoundComment } from "../../../src/plan/roundPost";
+import { readInputs } from "../../../src/plan/roundRecord";
+import {
+  HostUptime,
+  PlanFiles,
+  PlanProcess,
+  PlanServicesLive,
+  type PublicationWindow,
+} from "../../../src/plan/services";
+import { LateStartError, PlanRefusal, UnknownPostError } from "../../../src/plan/types";
+
+import {
+  LENSES,
+  PLAN_CLI_HOST_SUPPORTED,
+  REVIEW_TARGET,
+  type PlanCliContext,
+  type PlanResult,
+  baseInstructions,
+  blobId,
+  body,
+  codeCandidate,
+  commitFiles,
+  expectSuccess,
+  inputsFolder,
+  planCliContext,
+  refuse,
+  reviewInputs,
+  shellQuote,
+} from "../../lib/plan/harness";
+import type { StubChange } from "../../fixtures/gh-stub/state.ts";
+import {
+  ACCESS_DENIED,
+  deniedRead,
+  deniedListing,
+  replacedOnFirstRead,
+  replacedOnListing,
+} from "../../lib/plan/folderSwap";
+import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+
+// A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
+// stop, so its child gets a deadline of its own, well inside the case.
+const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
+
+const REFUSED = "round-comment: refused: ";
+const CHANGED = `${REFUSED}the inputs changed; build the round again`;
+const PANEL = `${REFUSED}a code round takes one block with the full or delta heading, or three lens blocks in the order correctness, spec-and-tests, text-and-safety`;
+
+const planBlock = (round: number, verdict = "pass", extra = ""): string =>
+  `### Plan review round ${round}\n\nplan-review: ${verdict}\n${extra}`;
+const lensBlock = (round: number, lens: string, extra = "", verdict = "pass"): string =>
+  `### Code review round ${round}, lens ${lens}\n\ncode-review: ${verdict}\n${extra}`;
+const response = (round: number, text = "Noted the findings.\n"): string =>
+  `#### Manager response to round ${round}\n\n${text}`;
+
+// Block the calling thread for `milliseconds`.
+const pause = (milliseconds: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+};
+
+// The clocks of a case: the monotonic clock in nanoseconds, the wall clock in milliseconds, and the uptime of the host
+// in seconds.
+interface Clocks {
+  readonly monotonicNs: bigint;
+  readonly wallMs: number;
+  readonly uptimeS: number;
+}
+
+// Run `effect` on the fixed `clocks`: the Effect clock and the uptime of the host.
+const onClocks =
+  (clocks: Clocks) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+    const monotonic = clocks.monotonicNs;
+    const wall = BigInt(clocks.wallMs) * 1_000_000n;
+    const clock: Clock.Clock = {
+      currentTimeMillisUnsafe: () => clocks.wallMs,
+      currentTimeMillis: Effect.succeed(clocks.wallMs),
+      currentTimeNanosUnsafe: () => wall,
+      currentTimeNanos: Effect.succeed(wall),
+      monotonicTimeNanosUnsafe: () => monotonic,
+      monotonicTimeNanos: Effect.succeed(monotonic),
+      sleep: () => Effect.void,
+    };
+    return effect.pipe(
+      Effect.provideService(Clock.Clock, clock),
+      Effect.provideService(HostUptime, { secondsUnsafe: () => clocks.uptimeS }),
+    );
+  };
+
+// A publication window of 15 s that opened at zero on every clock, and clocks inside it: the uptime counts two seconds
+// more than it reads, its allowance for readings of whole seconds.
+const WINDOW: PublicationWindow = {
+  start: { monotonic: 0n, wall: 0, uptime: 0 },
+  milliseconds: 15_000,
+};
+const INSIDE: Clocks = { monotonicNs: 14_999_000_000n, wallMs: 14_999, uptimeS: 12 };
+
+// The start of `touch`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clocks`.
+const startOnClocks = (marker: string, clocks: Clocks) =>
+  Effect.gen(function* () {
+    const processes = yield* PlanProcess;
+    return yield* processes.runStartingBy(WINDOW, "touch", [marker]);
+  }).pipe(Effect.provide(PlanProcess.layer), onClocks(clocks));
+
+interface RoundOptions {
+  readonly response?: string | Uint8Array;
+  readonly instructions?: string;
+  readonly repo?: string;
+  /** Variables of the command environment, such as the deadline test hook. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** The deadline of the command child, for a case whose regression would block on a named pipe. */
+  readonly deadlineMs?: number;
+}
+
+// Write a round file outside the checkout, so that it changes no stop check.
+function roundFile(context: PlanCliContext, name: string, text: string | Uint8Array): string {
+  const file = join(context.scratch, ".git", name);
+  writeFileSync(file, text);
+  return file;
+}
+
+function roundComment(
+  context: PlanCliContext,
+  number: number,
+  kind: "plan" | "code",
+  round: number,
+  folder: string,
+  blocks: ReadonlyArray<string | Uint8Array>,
+  options: RoundOptions = {},
+): PlanResult {
+  const files = blocks.map((block, index) => roundFile(context, `block-${index + 1}.md`, block));
+  return context.runWithEnv(
+    { env: options.env, deadlineMs: options.deadlineMs },
+    "round-comment",
+    String(number),
+    "--repo",
+    options.repo ?? REVIEW_TARGET,
+    "--kind",
+    kind,
+    "--round",
+    String(round),
+    "--inputs",
+    folder,
+    ...files.flatMap((file) => ["--block", file]),
+    ...(options.response === undefined
+      ? []
+      : ["--response", roundFile(context, "response.md", options.response)]),
+    ...(options.instructions === undefined ? [] : ["--instructions", options.instructions]),
+  );
+}
+
+// The comments of plan `number` as the fake gh stores them.
+const comments = (context: PlanCliContext, number: number) => context.issue(number).comments ?? [];
+
+// Expect a posted round, and return the body of the comment that it posted.
+function expectPosted(
+  result: PlanResult,
+  context: PlanCliContext,
+  number: number,
+  phase: string,
+  round: number,
+  verdict: string,
+): string {
+  expectSuccess(result, "round-comment");
+  const comment = comments(context, number).at(-1);
+  expect(result.stdout).toBe(
+    `round-comment: posted ${phase} round ${round} of plan #${number} as comment ${comment?.id}; it reads ${verdict}\n`,
+  );
+  return comment?.body ?? "";
+}
+
+// The `--input` mutation requests of the fake gh, in call order.
+const postCalls = (context: PlanCliContext): Array<Array<string>> =>
+  context.loadState().calls.filter((call) => call.includes("--input"));
+
+// The GraphQL calls after the last `--input` call.
+function readsAfterPost(context: PlanCliContext): number {
+  const { calls } = context.loadState();
+  const after = calls.slice(calls.map((call) => call.includes("--input")).lastIndexOf(true) + 1);
+  return after.filter(([group, command]) => group === "api" && command === "graphql").length;
+}
+
+// A code round 1 of plan `number`: the candidate, its inputs folder, the base-instructions folder that built it, and a
+// rebuilt base-instructions folder.
+function codeRound(context: PlanCliContext, number: number) {
+  const { base, head } = codeCandidate(
+    context,
+    { "src/a.ts": "a\n" },
+    { "src/a.ts": "b\n", "docs/a.md": "doc\n" },
+  );
+  const instructions = baseInstructions(context, number, 1);
+  const build = (): PlanResult =>
+    reviewInputs(
+      context,
+      number,
+      "code",
+      1,
+      "--head",
+      head,
+      "--base",
+      base,
+      "--instructions",
+      instructions,
+    );
+  const folder = inputsFolder(build());
+  const rebuilt = baseInstructions(context, number, 1, undefined, "Re8uiL");
+  return { base, head, folder, rebuilt, build };
+}
+
+// Post comments until the comments of plan `number` take two pages of the read.
+function fillPages(context: PlanCliContext, number: number): void {
+  for (let index = 0; index < 101; index += 1)
+    context.addIssueComment(number, `note ${index}`, "someone-else");
+}
+
+/**
+ * The environment of a command with a git first on PATH that passes every call to the real git and runs `action`, a
+ * shell command, before the `call`-th `git status` of the command. In a code round, the first status call checks the
+ * inputs, the second is the local check after the comments pages and before the final read, and the third is the
+ * first check of the publication window after that read.
+ */
+function onGitStatus(context: PlanCliContext, call: number, action: string): NodeJS.ProcessEnv {
+  const real = spawnSync("sh", ["-c", "command -v git"], {
+    env: context.env,
+    encoding: "utf8",
+  }).stdout.trim();
+  const folder = join(context.scratch, ".git", "git-wrapper");
+  mkdirSync(folder, { recursive: true });
+  const count = join(folder, "status-calls");
+  writeFileSync(
+    join(folder, "git"),
+    [
+      "#!/bin/sh",
+      'case " $* " in',
+      '  *" status --porcelain "*)',
+      `    calls=$(($(cat ${shellQuote(count)} 2>/dev/null || echo 0) + 1))`,
+      `    echo "$calls" > ${shellQuote(count)}`,
+      `    if [ "$calls" -eq ${call} ]; then ${action}; fi ;;`,
+      "esac",
+      `exec ${shellQuote(real)} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return { PATH: `${folder}${delimiter}${context.env["PATH"] ?? ""}` };
+}
+
+/**
+ * The environment of a command that runs `script` with bun once, during the local check after the comments pages of
+ * the last read and before its final read. The script changes `state`, the fake gh state, which is then saved.
+ */
+function duringRecheck(context: PlanCliContext, script: string): NodeJS.ProcessEnv {
+  const hook = join(context.scratch, ".git", "recheck-hook.mjs");
+  writeFileSync(
+    hook,
+    [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      "const file = process.env.GH_STUB_STATE;",
+      'const state = JSON.parse(readFileSync(file, "utf8"));',
+      script,
+      "writeFileSync(file, `${JSON.stringify(state, null, 2)}\\n`);",
+      "",
+    ].join("\n"),
+  );
+  return onGitStatus(context, 2, `bun ${shellQuote(hook)} || exit 1`);
+}
+
+// A code round of plan `number` with `blocks`, three passing lens blocks by default, run with `options` beside the
+// rebuilt instructions.
+function runCodeRound(
+  context: PlanCliContext,
+  number: number,
+  round: { readonly folder: string; readonly rebuilt: string },
+  options: RoundOptions = {},
+  blocks: ReadonlyArray<string> = LENSES.map((lens) => lensBlock(1, lens)),
+): PlanResult {
+  return roundComment(context, number, "code", 1, round.folder, blocks, {
+    instructions: round.rebuilt,
+    ...options,
+  });
+}
+
+// A plan round 1 of plan `number` with the one block `block`, on inputs built for it.
+const planRound = (context: PlanCliContext, number: number, block: string): PlanResult =>
+  roundComment(context, number, "plan", 1, inputsFolder(reviewInputs(context, number, "plan", 1)), [
+    block,
+  ]);
+
+describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
+  it(
+    "posts a plan round with its receipt and response through stdin",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      // An opaque node ID, so that only the ID of the pinned read can name the issue.
+      const nodeId = "I_kwDOAbCdEf8AAAAB";
+      context.updateIssue(number, (entry) => {
+        entry.nodeId = nodeId;
+      });
+      const blob = blobId(context, body());
+      const first = planBlock(
+        1,
+        "repair",
+        "\n- [MEDIUM] goal_fit - Goal - the goal names no owner\n",
+      );
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      expect(
+        expectPosted(
+          roundComment(context, number, "plan", 1, folder, [first]),
+          context,
+          number,
+          "plan-review",
+          1,
+          "repair",
+        ),
+      ).toBe(`${first}\nReviewed export: plan-review round 1 blob ${blob}\n`);
+      const second = planBlock(2);
+      const answer = response(1, "Repaired the goal.\n");
+      const secondFolder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      const posted = expectPosted(
+        roundComment(context, number, "plan", 2, secondFolder, [second], { response: answer }),
+        context,
+        number,
+        "plan-review",
+        2,
+        "pass",
+      );
+      expect(posted).toBe(
+        `${second}\nReviewed export: plan-review round 2 blob ${blob}\n\n${answer}`,
+      );
+      const state = context.loadState();
+      expect(postCalls(context).at(-1)).toEqual([
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "--input",
+        "-",
+      ]);
+      const request = JSON.parse(state.inputs?.at(-1) ?? "{}") as {
+        query?: string;
+        variables?: { id?: string; body?: string };
+      };
+      expect(request.query?.startsWith("mutation")).toBe(true);
+      expect(request.variables).toEqual({ id: nodeId, body: posted });
+      expect(state.calls.flat().some((argument) => argument.includes("Reviewed export"))).toBe(
+        false,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      // A later lens is stricter, so the comment reads the strictest block verdict, not the first one.
+      label: "panel round in lens order",
+      blocks: LENSES.map((lens, index) =>
+        lensBlock(1, lens, "", index === LENSES.length - 1 ? "fixes-required" : "pass"),
+      ),
+    },
+    {
+      label: "full round",
+      blocks: [
+        "### Code review round 1\n\ncode-review: fixes-required\n\n- [HIGH] Bug - src/a.ts:1 - b drops a record\n",
+      ],
+    },
+  ])(
+    "posts a code round with its Reviewed head line: $label",
+    ({ blocks }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head, folder, rebuilt } = codeRound(context, number);
+      const posted = expectPosted(
+        roundComment(context, number, "code", 1, folder, blocks, { instructions: rebuilt }),
+        context,
+        number,
+        "code-review",
+        1,
+        "fixes-required",
+      );
+      expect(posted).toBe(
+        `${blocks.map((block) => `${block}\n`).join("")}Reviewed head: ${head} base tip ${base}\n`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a CRLF block",
+      round: 1,
+      block: "### Plan review round 1\r\n\r\nplan-review: pass\r\n\r\nÜber alles.\r\n",
+      answer: undefined,
+      expected: (block: string, blob: string): string =>
+        `${block}\nReviewed export: plan-review round 1 blob ${blob}\n`,
+    },
+    {
+      label: "a bare block end and a CRLF response",
+      round: 2,
+      block: "### Plan review round 2\r\n\r\nplan-review: pass",
+      answer: "#### Manager response to round 1\r\n\r\nNo finding to answer.\r\n",
+      expected: (block: string, blob: string): string =>
+        `${block}\n\nReviewed export: plan-review round 2 blob ${blob}\n\n#### Manager response to round 1\r\n\r\nNo finding to answer.\r\n`,
+    },
+  ])(
+    "keeps the block and response bytes, CRLF included: $label",
+    ({ round, block, answer, expected }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", round));
+      expect(
+        expectPosted(
+          roundComment(
+            context,
+            number,
+            "plan",
+            round,
+            folder,
+            [block],
+            answer === undefined ? {} : { response: answer },
+          ),
+          context,
+          number,
+          "plan-review",
+          round,
+          "pass",
+        ),
+      ).toBe(expected(block, blobId(context, body())));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a single lens block", blocks: [lensBlock(1, "correctness")], message: PANEL },
+    {
+      label: "lens blocks out of order",
+      blocks: [
+        lensBlock(1, "spec-and-tests"),
+        lensBlock(1, "correctness"),
+        lensBlock(1, "text-and-safety"),
+      ],
+      message: PANEL,
+    },
+    {
+      label: "two lens blocks",
+      blocks: LENSES.slice(0, 2).map((lens) => lensBlock(1, lens)),
+      message: PANEL,
+    },
+    {
+      label: "a delta block without a delta patch",
+      blocks: ["### Code review round 1, delta\n\ncode-review: pass\n"],
+      message: `${REFUSED}a delta block needs a delta patch in the inputs`,
+    },
+    {
+      label: "lens blocks of round 2",
+      blocks: LENSES.map((lens) => lensBlock(2, lens)),
+      message: `${REFUSED}block 1 names no code review round 1`,
+    },
+  ])(
+    "refuses code blocks of another shape or round: $label",
+    ({ blocks, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { folder, rebuilt } = codeRound(context, number);
+      refuse(
+        roundComment(context, number, "code", 1, folder, blocks, { instructions: rebuilt }),
+        message,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      // Joined, the fence of block 1 would hide the heading of block 2, and block 2 would close it, so the parser would
+      // read the comment without block 2.
+      label: "a fence closed in the next lens block",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        runCodeRound(context, number, codeRound(context, number), {}, [
+          lensBlock(1, "correctness", "\n```text\n"),
+          lensBlock(1, "spec-and-tests", "\n```\n"),
+          lensBlock(1, "text-and-safety"),
+        ]),
+    },
+    {
+      label: "a plan block before the evidence",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        planRound(context, number, planBlock(1, "pass", "\n~~~\nan example\n")),
+    },
+  ])(
+    "refuses a block that leaves a fence open: $label",
+    ({ run }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), `${REFUSED}block 1 leaves the fence of line 5 open`);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a Reviewed export line",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        planRound(
+          context,
+          number,
+          planBlock(
+            1,
+            "pass",
+            `\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
+          ),
+        ),
+      line: "block 1 holds a line that only the manager writes: line 5",
+    },
+    {
+      label: "a manager response heading",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        planRound(context, number, planBlock(1, "pass", "\n#### Manager response to round 1\n")),
+      line: "block 1 holds a line that only the manager writes: line 5",
+    },
+    {
+      label: "a Plan pass line",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        planRound(context, number, planBlock(1, "pass", "Plan pass: item 1, round 1\n")),
+      line: "block 1 holds a line that only the manager writes: line 4",
+    },
+    {
+      label: "a second plan review heading",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        planRound(
+          context,
+          number,
+          planBlock(1, "pass", "\n### Plan review round 1\n\nplan-review: pass\n"),
+        ),
+      line: "block 1 holds a line that only the manager writes: line 5",
+    },
+    {
+      label: "a Reviewed head line in a lens block",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        return roundComment(
+          context,
+          number,
+          "code",
+          1,
+          round.folder,
+          [
+            lensBlock(1, "correctness"),
+            lensBlock(
+              1,
+              "spec-and-tests",
+              `\nReviewed head: ${round.head} base tip ${round.base}\n`,
+            ),
+            lensBlock(1, "text-and-safety"),
+          ],
+          { instructions: round.rebuilt },
+        );
+      },
+      line: "block 2 holds a line that only the manager writes: line 5",
+    },
+  ])(
+    "refuses a block that claims a manager-owned line: $label",
+    ({ run, line }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), `${REFUSED}${line}`);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    // The contract has reviewers quote an earlier heading in a first-column fence, which opens no block.
+    {
+      label: "an earlier heading in a fence",
+      block: planBlock(1, "repair", "\n```text\n### Plan review round 1\nplan-review: pass\n```\n"),
+      verdict: "repair",
+    },
+    // The first nonblank line is the heading of the block, as the review parser reads it.
+    { label: "a blank first line", block: `\n${planBlock(1)}`, verdict: "pass" },
+  ])(
+    "posts a block with $label",
+    ({ block, verdict }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      expectPosted(planRound(context, number, block), context, number, "plan-review", 1, verdict);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  const grammar = `${REFUSED}the response holds a line that the review grammar reads: line 3`;
+  it.each([
+    { label: "a verdict line", answer: response(1, "plan-review: pass\n"), message: grammar },
+    {
+      label: "a finding line",
+      answer: response(1, "- [HIGH] goal_fit - Goal - the goal names no owner\n"),
+      message: grammar,
+    },
+    {
+      label: "a review heading",
+      answer: response(1, "### Code review round 2\n"),
+      message: grammar,
+    },
+    {
+      label: "a quoted verdict",
+      answer: response(1, "> **Code-review:** blocked\n"),
+      message: grammar,
+    },
+    {
+      label: "a record field line",
+      answer: response(1, "Plan pass: item 1, round 1\n"),
+      message: `${REFUSED}the response holds a record field line: line 3`,
+    },
+    {
+      label: "another response heading",
+      answer: response(1, "#### Manager response to round 1\n"),
+      message: `${REFUSED}the response holds another manager response heading: line 3`,
+    },
+    {
+      label: "the heading of another round",
+      answer: response(2),
+      message: `${REFUSED}the response does not start with the line #### Manager response to round 1`,
+    },
+  ])(
+    "refuses a response that the round comment cannot hold: $label",
+    ({ answer, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      refuse(
+        roundComment(context, number, "plan", 2, folder, [planBlock(2)], { response: answer }),
+        message,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a filing line in a block",
+      round: 1,
+      block: planBlock(1, "pass", "\nFollow-up issue: pending\n"),
+      answer: undefined,
+      message: `${REFUSED}block 1 holds a filing or archive record line: line 5`,
+    },
+    {
+      label: "an indented archive line in a block",
+      round: 1,
+      block: planBlock(1, "pass", "\n  Archived as parent: children #4, #5\n"),
+      answer: undefined,
+      message: `${REFUSED}block 1 holds a filing or archive record line: line 5`,
+    },
+    {
+      label: "a fenced archive line in the response",
+      round: 2,
+      block: planBlock(2),
+      answer: response(1, "```text\nArchived with landing pull request #5\n```\n"),
+      message: `${REFUSED}the response holds a filing or archive record line: line 4`,
+    },
+    {
+      label: "a follow-up issue URL in the response",
+      round: 2,
+      block: planBlock(2),
+      answer: response(1, "Follow-up issue: https://github.com/DocksDocks/fixture/issues/9\n"),
+      message: `${REFUSED}the response holds a record field line: line 3`,
+    },
+  ])(
+    "refuses a filing or archive record line in a block or the response: $label",
+    ({ round, block, answer, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", round));
+      refuse(
+        roundComment(
+          context,
+          number,
+          "plan",
+          round,
+          folder,
+          [block],
+          answer === undefined ? {} : { response: answer },
+        ),
+        message,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "the export file",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+        writeFileSync(join(folder, "export.md"), `${body()}\nOne more line.\n`);
+        return roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      },
+    },
+    {
+      label: "a rebuilt instruction file",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        const rebuilt = baseInstructions(
+          context,
+          number,
+          1,
+          { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Other\n" },
+          "Ch4ng3",
+        );
+        return runCodeRound(context, number, { ...round, rebuilt });
+      },
+    },
+    {
+      label: "an extra rebuilt instruction file",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        const rebuilt = baseInstructions(
+          context,
+          number,
+          1,
+          { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Rules\n", "REVIEW.md": "# Review\n" },
+          "Ext4aF",
+        );
+        return runCodeRound(context, number, { ...round, rebuilt });
+      },
+    },
+    {
+      label: "a removed focus patch",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        unlinkSync(join(round.folder, "text-and-safety.diff"));
+        return runCodeRound(context, number, round);
+      },
+    },
+    {
+      // A saved file that became a folder is a changed input, not a file read failure.
+      label: "a saved patch that is now a folder",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        unlinkSync(join(round.folder, "full.diff"));
+        mkdirSync(join(round.folder, "full.diff"));
+        return runCodeRound(context, number, round);
+      },
+    },
+    {
+      // The link reaches the recorded bytes, but an artifact is a regular file.
+      label: "a link to the same patch bytes",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        const saved = join(round.folder, "full.diff");
+        const moved = join(context.scratch, ".git", "full.diff");
+        renameSync(saved, moved);
+        symlinkSync(moved, saved);
+        return runCodeRound(context, number, round);
+      },
+    },
+    {
+      // A read of a pipe without a writer would wait for one.
+      label: "a named pipe in place of a patch",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        const saved = join(round.folder, "full.diff");
+        unlinkSync(saved);
+        expect(spawnSync("mkfifo", [saved]).status).toBe(0);
+        return runCodeRound(context, number, round, { deadlineMs: BLOCKING_CHILD_DEADLINE_MS });
+      },
+    },
+    {
+      label: "an inputs folder reached by a link",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        const elsewhere = join(context.scratch, ".git", "elsewhere");
+        mkdirSync(elsewhere);
+        const folder = join(elsewhere, basename(round.folder));
+        symlinkSync(round.folder, folder);
+        return runCodeRound(context, number, { ...round, folder });
+      },
+    },
+    {
+      label: "a gone rebuilt instructions folder",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        rmSync(round.rebuilt, { recursive: true });
+        return runCodeRound(context, number, round);
+      },
+    },
+  ])(
+    "refuses when an input file or the rebuilt folder changed: $label",
+    ({ run }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "posts after a rerun replaces a saved patch that is now a folder",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      const saved = join(round.folder, "full.diff");
+      const bytes = readFileSync(saved);
+      unlinkSync(saved);
+      mkdirSync(saved);
+      refuse(runCodeRound(context, number, round), CHANGED);
+      // The rebuild that the refusal asks for: the same review-inputs call on the same commits.
+      expect(inputsFolder(round.build())).toBe(round.folder);
+      expect(lstatSync(saved).isFile()).toBe(true);
+      expect(readFileSync(saved)).toEqual(bytes);
+      expectPosted(runCodeRound(context, number, round), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A commit with the tree of `base` on top of `parent`.
+  const sameTree = (context: PlanCliContext, base: string, parent: string): string =>
+    context.git(
+      "commit-tree",
+      context.git("rev-parse", `${base}^{tree}`),
+      "-p",
+      parent,
+      "-m",
+      "a later commit",
+    );
+
+  it.each([
+    {
+      label: "HEAD moved",
+      move: (context: PlanCliContext): void => {
+        commitFiles(context, { "src/a.ts": "c\n" }, "after the dispatch");
+      },
+    },
+    {
+      // An unborn branch with an empty index keeps the checkout clean; only HEAD names no commit.
+      label: "HEAD names no commit",
+      move: (context: PlanCliContext): void => {
+        context.git("symbolic-ref", "HEAD", "refs/heads/unborn");
+        context.git("rm", "-r", "-f", "--quiet", ".");
+      },
+    },
+    {
+      label: "the tip moved",
+      move: (context: PlanCliContext, round: { readonly base: string }): void => {
+        context.git(
+          "update-ref",
+          "refs/remotes/origin/main",
+          sameTree(context, round.base, round.base),
+        );
+      },
+    },
+    {
+      // A tip that moved along HEAD changes the merge base.
+      label: "the tip moved along HEAD",
+      move: (context: PlanCliContext, round: { readonly head: string }): void => {
+        context.git("update-ref", "refs/remotes/origin/main", round.head);
+      },
+    },
+  ])(
+    "refuses when HEAD, the merge base, or the tip moved: $label",
+    ({ move }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      move(context, round);
+      refuse(runCodeRound(context, number, round), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses when the checkout holds an untracked file",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      writeFileSync(join(context.scratch, "untracked.txt"), "x\n");
+      refuse(runCodeRound(context, number, round), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // `after` counts the reads of the command: 1 is its second comments page, 2 its final read after the last page.
+  it.each([
+    {
+      label: "the body on the second page",
+      change: { afterReads: 1, body: `${body()}\nOne more line.\n` },
+      reason: "body",
+    },
+    {
+      label: "the assignees in the final read",
+      change: { afterReads: 2, assignees: ["plan-agent", "someone-else"] },
+      reason: "assigned actors",
+    },
+    {
+      label: "the node ID in the final read",
+      change: { afterReads: 2, nodeId: "I_other" },
+      reason: "issue node ID",
+    },
+    {
+      label: "the node ID on the second page",
+      change: { afterReads: 1, nodeId: "I_other" },
+      reason: "issue node ID",
+    },
+  ])(
+    "refuses when the body, the assignee, or the issue node ID changed during the pages or the final read: $label",
+    ({ change, reason }: { change: StubChange & { afterReads: number }; reason: string }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      fillPages(context, number);
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const reads = context.issue(number).graphqlReads ?? 0;
+      context.schedule(number, { ...change, afterReads: reads + change.afterReads });
+      refuse(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        `${REFUSED}plan #${number} changed during the read (${reason})`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "plan round",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        fillPages(context, number);
+        const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+        context.updateIssue(number, (entry) => {
+          entry.body = `${body()}\nOne more line.\n`;
+        });
+        return roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      },
+    },
+    {
+      label: "code round",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        context.updateIssue(number, (entry) => {
+          entry.body = `${body()}\nOne more line.\n`;
+        });
+        return runCodeRound(context, number, round);
+      },
+    },
+  ])(
+    "refuses when the body read after the last page differs from the export: $label",
+    ({ run }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "an issue URL of another repository",
+      arrange: (context: PlanCliContext, number: number): RoundOptions => {
+        context.updateIssue(number, (entry) => {
+          entry.url = "https://github.com/Other/fixture/issues/1";
+        });
+        return {};
+      },
+      message: (number: number): string =>
+        `${REFUSED}plan #${number} reads as https://github.com/Other/fixture/issues/1, not https://${REVIEW_TARGET}/issues/${number}`,
+    },
+    {
+      // A former name resolves to the repository, but the inputs record the current target.
+      label: "a former name of the repository",
+      arrange: (context: PlanCliContext): RoundOptions => {
+        context.updateState((state) => {
+          state.repo.formerNames = ["DocksDocks/old-fixture"];
+        });
+        return { repo: "github.com/DocksDocks/old-fixture" };
+      },
+      message: (): string => CHANGED,
+    },
+  ])(
+    "refuses an issue outside the --repo target: $label",
+    ({ arrange, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      refuse(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)], arrange(context, number)),
+        message(number),
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "round 2 without a response",
+      round: 2,
+      answer: undefined,
+      message: `${REFUSED}round 2 needs --response with the manager response to round 1`,
+    },
+    {
+      label: "round 1 with a response",
+      round: 1,
+      answer: response(0),
+      message: `${REFUSED}round 1 takes no --response`,
+    },
+  ])(
+    "refuses a missing or extra manager response: $label",
+    ({ round, answer, message }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", round));
+      refuse(
+        roundComment(
+          context,
+          number,
+          "plan",
+          round,
+          folder,
+          [planBlock(round)],
+          answer === undefined ? {} : { response: answer },
+        ),
+        message,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "another assignee",
+      logins: ["someone-else"],
+      reason: "is owned by someone-else",
+    },
+    { label: "no assignee", logins: [], reason: "has no sole assignee" },
+    {
+      label: "a second assignee",
+      logins: ["plan-agent", "someone-else"],
+      reason: "is owned by plan-agent, someone-else",
+    },
+  ])(
+    "refuses when the acting login is not the sole assignee: $label",
+    ({ logins, reason }: { logins: Array<string>; reason: string }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.updateIssue(number, (entry) => {
+        entry.assignees = logins;
+      });
+      refuse(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        `${REFUSED}plan #${number} ${reason}`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses another assignee also for the exact body that it posted",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const run = (): PlanResult =>
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expectPosted(run(), context, number, "plan-review", 1, "pass");
+      context.updateIssue(number, (entry) => {
+        entry.assignees = ["someone-else"];
+      });
+      refuse(run(), `${REFUSED}plan #${number} is owned by someone-else`);
+      expect(postCalls(context)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "uses the pinned host token for every gh call",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.updateState((state) => {
+        state.authToken = "gho_round_comment";
+        state.recordTokens = true;
+        state.calls = [];
+        state.tokens = [];
+      });
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      const { calls, tokens } = context.loadState();
+      expect(calls[0]).toEqual(["auth", "token", "--hostname", "github.com"]);
+      expect(calls.length).toBeGreaterThan(2);
+      for (const call of calls.slice(1))
+        expect(call.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
+      expect(tokens?.slice(1)).toEqual(
+        calls.slice(1).map(() => ["api graphql", "gho_round_comment", "gho_round_comment"]),
+      );
+      expect(calls.flat().some((argument) => argument.includes("gho_round_comment"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "confirms a post by the mutation result with no read",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      expect(readsAfterPost(context)).toBe(0);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "another author", edge: { author: "someone-else" } },
+    { label: "no author", edge: { author: null } },
+    { label: "a database ID of zero", edge: { fullDatabaseId: "0" } },
+    { label: "another body", edge: { body: "another body" } },
+  ])(
+    "confirms a post only by ID, author, and exact body: $label",
+    ({ edge }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.updateState((state) => {
+        state.addCommentEdgeOnce = edge;
+      });
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      // One reconciliation read: its one comment page and its final read.
+      expect(readsAfterPost(context)).toBe(2);
+      expect(comments(context, number)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports posted when a failed mutation left the body",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.updateState((state) => {
+        state.addCommentErrorAfterPostOnce = "Something went wrong while executing your query.";
+      });
+      const posted = expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      expect(posted).toBe(`${planBlock(1)}\nReviewed export: plan-review round 1 blob ${blob}\n`);
+      expect(readsAfterPost(context)).toBe(2);
+      expect(comments(context, number)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports unknown when the post cannot be confirmed",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const unknown = `round-comment: unknown: round 1 may have posted on plan #${number}; reconcile with its comments before any retry\n`;
+      context.updateState((state) => {
+        state.addCommentErrorOnce = "Something went wrong while executing your query.";
+      });
+      const result = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expect(result.status, result.stderr).toBe(3);
+      expect(result.stderr).toBe(unknown);
+      expect(result.stdout).toBe("");
+      expect(comments(context, number)).toEqual([]);
+      expect(postCalls(context)).toHaveLength(1);
+      expect(readsAfterPost(context), "one reconciliation read").toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a GraphQL error and exit 1", failure: { error: "Something went wrong.", exit: 1 } },
+    { label: "a GraphQL error and exit 0", failure: { error: "Something went wrong.", exit: 0 } },
+    { label: "exit 1 without a GraphQL error", failure: { exit: 1 } },
+  ] as const)(
+    "reports unknown when a failed mutation names a comment that it did not post: $label",
+    ({ failure }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The response names the comment with the viewer and the exact body, but the post did not land.
+      context.updateState((state) => {
+        state.addCommentFailsWithNodeOnce = failure;
+      });
+      const result = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expect(result.status, result.stderr).toBe(3);
+      expect(result.stdout).toBe("");
+      expect(comments(context, number)).toEqual([]);
+      expect(readsAfterPost(context), "one reconciliation read").toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "treats an identical trusted comment as posted",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const first = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expectPosted(first, context, number, "plan-review", 1, "pass");
+      const again = roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
+      expect(again.status, again.stderr).toBe(0);
+      expect(again.stdout).toBe(first.stdout);
+      expect(postCalls(context)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses another round comment once one is posted",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      const id = comments(context, number).at(-1)?.id;
+      refuse(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1, "repair")]),
+        `${REFUSED}plan #${number} already holds plan-review round 1 as comment ${id}`,
+      );
+      expect(postCalls(context)).toHaveLength(1);
+      expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "plan block",
+      run: (context: PlanCliContext, number: number): PlanResult =>
+        roundComment(
+          context,
+          number,
+          "plan",
+          1,
+          inputsFolder(reviewInputs(context, number, "plan", 1)),
+          [planBlock(1, "pass", "\n### Code review round 1\n\ncode-review: pass\n")],
+        ),
+      line: "block 1 holds a line that only the manager writes: line 5",
+    },
+    {
+      label: "code lens block",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        return roundComment(
+          context,
+          number,
+          "code",
+          1,
+          round.folder,
+          [
+            lensBlock(1, "correctness"),
+            lensBlock(1, "spec-and-tests", "\n### Plan review round 1\n\nplan-review: pass\n"),
+            lensBlock(1, "text-and-safety"),
+          ],
+          { instructions: round.rebuilt },
+        );
+      },
+      line: "block 2 holds a line that only the manager writes: line 5",
+    },
+  ])(
+    "refuses a later review heading of either kind in a block: $label",
+    ({ run, line }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), `${REFUSED}${line}`);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses when a diff setting changes the patch bytes of the recorded commits",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { folder, rebuilt } = codeRound(context, number);
+      const run = (): PlanResult =>
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt },
+        );
+      // An order file puts src/ before docs/: the saved files and the commits stay, and only the rebuilt full patch
+      // differs.
+      const order = join(context.scratch, ".git", "diff-order");
+      writeFileSync(order, "src/*\n");
+      context.git("config", "diff.orderFile", order);
+      refuse(run(), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+      context.git("config", "--unset", "diff.orderFile");
+      expectPosted(run(), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses when the default branch changed since the inputs",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { folder, rebuilt } = codeRound(context, number);
+      const run = (): PlanResult =>
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt },
+        );
+      const setDefault = (name: string): void =>
+        context.updateState((state) => {
+          state.repositoryDefaults = { "DocksDocks/fixture": name };
+          state.repo.defaultBranchRef = { name };
+        });
+      // The ref of the recorded default branch still names the recorded tip.
+      setDefault("trunk");
+      refuse(run(), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+      setDefault("main");
+      expectPosted(run(), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a fetch that moves the tracking ref",
+      change: (context: PlanCliContext, round: { readonly base: string }) => {
+        const tip = sameTree(context, round.base, round.base);
+        return {
+          argv: ["git", "update-ref", "refs/remotes/origin/main", tip],
+          landed: (): boolean => context.git("rev-parse", "refs/remotes/origin/main") === tip,
+        };
+      },
+    },
+    {
+      label: "an untracked file",
+      change: (context: PlanCliContext) => {
+        const file = join(context.scratch, "untracked.txt");
+        return { argv: ["touch", file], landed: (): boolean => existsSync(file) };
+      },
+    },
+  ])(
+    "checks the local refs and the checkout again right before the post: $label",
+    ({ change }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      // The change lands while the command reads GitHub.
+      const { argv, landed } = change(context, round);
+      context.updateState((state) => {
+        state.commandOnReadOnce = argv;
+      });
+      refuse(runCodeRound(context, number, round), CHANGED);
+      expect(landed()).toBe(true);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed inputs when a fetch prunes the recorded tracking ref",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, folder, rebuilt } = codeRound(context, number);
+      const run = (): PlanResult =>
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt },
+        );
+      context.updateState((state) => {
+        state.commandOnReadOnce = ["git", "update-ref", "-d", "refs/remotes/origin/main"];
+      });
+      refuse(run(), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+      context.git("update-ref", "refs/remotes/origin/main", base);
+      expectPosted(run(), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "authorizes the post from a read after the local Git checks",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { folder, rebuilt } = codeRound(context, number);
+      // The plan is reassigned while the local check after the comments pages runs.
+      const env = duringRecheck(
+        context,
+        `state.issues.find((entry) => entry.number === ${number}).assignees = ["someone-else"];`,
+      );
+      refuse(
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt, env },
+        ),
+        `${REFUSED}plan #${number} changed during the read (assigned actors)`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "an untracked file",
+      change: (context: PlanCliContext) => {
+        const file = join(context.scratch, "untracked.txt");
+        return { argv: ["touch", file], landed: (): boolean => existsSync(file) };
+      },
+    },
+    {
+      // A commit with the tree of HEAD keeps the checkout clean, so only the HEAD comparison sees it.
+      label: "HEAD",
+      change: (context: PlanCliContext, round: { readonly head: string }) => {
+        const commit = sameTree(context, round.head, round.head);
+        return {
+          argv: ["git", "update-ref", "HEAD", commit],
+          landed: (): boolean => context.git("rev-parse", "HEAD") === commit,
+        };
+      },
+    },
+    {
+      label: "the tracking ref",
+      change: (context: PlanCliContext, round: { readonly base: string }) => {
+        const tip = sameTree(context, round.base, round.base);
+        return {
+          argv: ["git", "update-ref", "refs/remotes/origin/main", tip],
+          landed: (): boolean => context.git("rev-parse", "refs/remotes/origin/main") === tip,
+        };
+      },
+    },
+  ])(
+    "checks the checkout, HEAD, and the tracking ref again after the authorizing read: $label",
+    ({ change }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      // The change lands during the final read, after the local check of the pages.
+      const { argv, landed } = change(context, round);
+      const env = duringRecheck(context, `state.commandOnReadOnce = ${JSON.stringify(argv)};`);
+      refuse(runCodeRound(context, number, round, { env }), CHANGED);
+      expect(landed()).toBe(true);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses without a post when the checks after the authorizing read pass the publication window",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      // The first git call of the window starts, writes a start marker, and stalls past the window before it writes a
+      // completion marker, unless the window ends it first. The window leaves the call time to start beside the uptime
+      // allowance of 2 s. Its sleep holds no pipe of the call, so the end of the call does not wait for the sleep.
+      const windowMs = 5_000;
+      const stallSeconds = 6;
+      const started = join(context.scratch, ".git", "stalled-call-started");
+      const finished = join(context.scratch, ".git", "stalled-call-finished");
+      const env = {
+        ...onGitStatus(
+          context,
+          3,
+          `touch ${shellQuote(started)}; sleep ${stallSeconds} </dev/null >/dev/null 2>&1; touch ${shellQuote(finished)}`,
+        ),
+        PLAN_CLI_ROUND_WINDOW_MS: String(windowMs),
+      };
+      refuse(
+        runCodeRound(context, number, round, { env }),
+        `${REFUSED}the checks after the authorizing read passed the publication window of ${windowMs} ms; nothing was posted`,
+      );
+      expect(postCalls(context)).toEqual([]);
+      expect(existsSync(started), "the stalled call started").toBe(true);
+      // The stalled call started at most one window before the command ended, so it would have written the completion
+      // marker by now had the window not ended it.
+      pause(stallSeconds * 1000);
+      expect(existsSync(finished), "the window ended the stalled call").toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  const failure = "Something went wrong while executing your query.";
+  it.each([
+    {
+      // The post landed, and the reconciliation read names another issue node under the same URL.
+      label: "another issue node",
+      arrange: (context: PlanCliContext, number: number): void =>
+        context.updateState((state) => {
+          state.addCommentErrorAfterPostOnce = failure;
+          state.afterMutationOnce = { issue: number, nodeId: "I_kwDOOtherIssue" };
+        }),
+    },
+    {
+      // The post landed, and the reconciliation read counts two assigned actors but lists only the viewer.
+      label: "two assigned actors",
+      arrange: (context: PlanCliContext, number: number): void =>
+        context.updateState((state) => {
+          state.addCommentErrorAfterPostOnce = failure;
+          state.afterMutationOnce = { issue: number, assignedActorCount: 2 };
+        }),
+    },
+    {
+      // Nothing posted, and the reconciliation read answers for another viewer, the sole assignee, whose comment holds
+      // the exact body.
+      label: "another viewer",
+      arrange: (context: PlanCliContext, number: number): void => {
+        context.addIssueComment(
+          number,
+          `${planBlock(1)}\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
+          "someone-else",
+        );
+        context.updateState((state) => {
+          state.addCommentErrorOnce = failure;
+          state.afterMutationOnce = { issue: number, assignees: ["someone-else"] };
+          state.viewerAfterMutationOnce = "someone-else";
+        });
+      },
+    },
+  ])(
+    "reports unknown when the reconciliation read names another issue node, viewer, or assignee count: $label",
+    ({ arrange }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      arrange(context, number);
+      const result = roundComment(
+        context,
+        number,
+        "plan",
+        1,
+        inputsFolder(reviewInputs(context, number, "plan", 1)),
+        [planBlock(1)],
+      );
+      expect(result.status, result.stderr).toBe(3);
+      expect(result.stderr).toBe(
+        `round-comment: unknown: round 1 may have posted on plan #${number}; reconcile with its comments before any retry\n`,
+      );
+      expect(postCalls(context)).toHaveLength(1);
+      expect(readsAfterPost(context), "one reconciliation read").toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a read that passes the deadline",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.updateState((state) => {
+        state.stallOnce = "read";
+      });
+      refuse(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)], {
+          env: { PLAN_CLI_ROUND_DEADLINE_MS: "5000" },
+        }),
+        `${REFUSED}gh api graphql did not finish within its deadline`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reconciles a post that passes the deadline",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The post lands, and its answer stalls.
+      context.updateState((state) => {
+        state.stallOnce = "post";
+      });
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)], {
+          env: { PLAN_CLI_ROUND_DEADLINE_MS: "5000" },
+        }),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
+      expect(postCalls(context)).toHaveLength(1);
+      expect(readsAfterPost(context), "one reconciliation read").toBe(2);
+      expect(comments(context, number)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The mutation-start guard in process, on fixed clocks: the expiry at the start of the mutation, apart from the
+  // expiry during the git checks of the window that the end-to-end witness above reaches.
+  it.each([
+    {
+      label: "the monotonic clock at its end",
+      clocks: { monotonicNs: 15_000_000_000n, wallMs: 0, uptimeS: 0 },
+    },
+    // A remainder below one millisecond rounds down to none, as a timeout of zero would mean no timeout.
+    {
+      label: "half a millisecond left",
+      clocks: { monotonicNs: 14_999_500_000n, wallMs: 0, uptimeS: 0 },
+    },
+    // The wall clock counts a suspended host, which the monotonic clock of Linux leaves out.
+    { label: "the wall clock at its end", clocks: { monotonicNs: 0n, wallMs: 15_000, uptimeS: 0 } },
+    // The uptime counts a suspended host after the wall clock was set back.
+    { label: "the uptime at its end", clocks: { monotonicNs: 0n, wallMs: 0, uptimeS: 13 } },
+  ])("refuses a mutation start after the window: $label", async ({ clocks }) => {
+    const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    const marker = join(folder, "started");
+    const error = await Effect.runPromise(startOnClocks(marker, clocks).pipe(Effect.flip));
+    expect(error).toBeInstanceOf(LateStartError);
+    expect(existsSync(marker), "no child started").toBe(false);
+  });
+
+  it("starts a mutation inside the window", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    const marker = join(folder, "started");
+    const result = await Effect.runPromise(startOnClocks(marker, INSIDE));
+    expect(result.status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  // The post of a plan round on the fake gh, in process, in `WINDOW` on `clocks`.
+  const postOnClocks = (
+    context: PlanCliContext,
+    number: number,
+    clocks: Clocks,
+    expired: PlanRefusal,
+  ) => {
+    const pinned: PinnedRepository = {
+      host: "github.com",
+      owner: "DocksDocks",
+      name: "fixture",
+      env: context.env,
+    };
+    const read: PinnedIssue<string> = {
+      facts: {
+        login: "plan-agent",
+        body: body(),
+        actorCount: 1,
+        actors: ["plan-agent"],
+        id: `I_${number}`,
+        defaultBranch: undefined,
+      },
+      comments: [],
+      comment: undefined,
+    };
+    const unknown = new UnknownPostError({ message: "unknown" });
+    return postRoundComment(
+      REFUSED,
+      pinned,
+      read,
+      number,
+      planBlock(1),
+      WINDOW,
+      expired,
+      unknown,
+    ).pipe(
+      Effect.provide(PlanServicesLive.pipe(Layer.provide(BunServices.layer))),
+      onClocks(clocks),
+    );
+  };
+
+  it(
+    "refuses a post after its window with no mutation and no read",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      context.updateState((state) => {
+        state.calls = [];
+      });
+      const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
+      const error = await Effect.runPromise(
+        postOnClocks(
+          context,
+          number,
+          { monotonicNs: 15_000_000_000n, wallMs: 0, uptimeS: 0 },
+          expired,
+        ).pipe(Effect.flip),
+      );
+      expect(error).toBe(expired);
+      expect(context.loadState().calls, "no mutation and no reconciliation read").toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "posts in process while its window is open",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
+      const id = await Effect.runPromise(postOnClocks(context, number, INSIDE, expired));
+      const saved = comments(context, number);
+      expect(saved).toHaveLength(1);
+      expect(id).toBe(String(saved[0]?.id));
+      expect(saved[0]?.body).toBe(planBlock(1));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // `readInputs` in process, as `round-comment` checks its inputs, on the file service `files`.
+  const readPlanInputs = (number: number, folder: string, files: Layer.Layer<PlanFiles>) =>
+    readInputs(
+      REFUSED,
+      {
+        target: { host: "github.com", owner: "DocksDocks", name: "fixture" },
+        number,
+        kind: "plan",
+        round: 1,
+      },
+      folder,
+      "plan-review",
+    ).pipe(Effect.provide(Layer.merge(PlanProcess.layer, files)));
+
+  it(
+    "reads an unchanged inputs folder in process",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, live));
+      expect(inputs?.exported).toEqual(Buffer.from(body(), "utf8"));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder replaced during the reads",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // A real copy with the same files takes the name of the folder at the first file read.
+      const swap = replacedOnFirstRead(folder);
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
+      expect(swap.copy(), "the folder was replaced").toBeDefined();
+      expect(inputs, "a changed input, which round-comment refuses").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder that a link replaced during its listing",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The final listing replaces the folder with a link to a folder that it may not list.
+      const inputs = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedListing(folder, true)),
+      );
+      expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
+      expect(inputs, "a changed input, not the listing error").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the listing error of an unchanged inputs folder",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const error = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedListing(folder, false)).pipe(Effect.flip),
+      );
+      expect(error).toBe(ACCESS_DENIED);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "refuses a folder that a link replaced at a failed read: $label",
+    async ({ label }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The read of the file replaces the folder with a link to a folder that it may not read, and fails.
+      const inputs = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedRead(folder, label, true)),
+      );
+      expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
+      expect(inputs, "a changed input, not the read error").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "keeps the read error of an unchanged folder: $label",
+    async ({ label }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const error = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedRead(folder, label, false)).pipe(Effect.flip),
+      );
+      expect(error).toBe(ACCESS_DENIED);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder replaced during a successful listing",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The final listing replaces the folder with a real copy and counts the files of the copy, the same count.
+      const swap = replacedOnListing(folder);
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
+      expect(swap.copy(), "the folder was replaced").toBeDefined();
+      expect(inputs, "a changed input").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "ends a git child when the uptime leaves the window less time",
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "plan-child-bound-"));
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+      const started = join(folder, "started");
+      const finished = join(folder, "finished");
+      // On these clocks the uptime leaves 3 s of the window, 10 s counted with its allowance of 2 s, while the
+      // monotonic and the wall clock leave all 15 s. The child would finish after 5 s, between the two.
+      const clocks: Clocks = { monotonicNs: 0n, wallMs: 0, uptimeS: 10 };
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          yield* processes.setWindow(WINDOW);
+          const result = yield* processes.run("sh", [
+            "-c",
+            'touch "$1"; sleep 5 </dev/null >/dev/null 2>&1; touch "$2"',
+            "sh",
+            started,
+            finished,
+          ]);
+          return { result, closed: yield* processes.windowClosed(WINDOW) };
+        }).pipe(Effect.provide(PlanProcess.layer), onClocks(clocks)),
+      );
+      expect(existsSync(started), "the child started").toBe(true);
+      expect(outcome.result.error?.code).toBe("ETIMEDOUT");
+      expect(outcome.closed, "the window reports the expiry").toBe(true);
+      // Past the 5 s at which the child would have written its completion marker had it run on.
+      pause(3_000);
+      expect(existsSync(finished), "the window ended the child").toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});

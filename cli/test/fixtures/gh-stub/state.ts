@@ -78,6 +78,8 @@ export type StubIssue = {
   foreignParent?: { number: number; nameWithOwner: string };
   /** How many write fields set the assignees of the issue, also when the list did not change. */
   assigneeWrites?: number;
+  /** The issue node ID, which `I_<number>` is when unset; a change of it stands for another issue under the number. */
+  nodeId?: string;
 };
 
 /**
@@ -199,10 +201,35 @@ export type StubState = {
   /** The next addComment field posts its comment and then fails with this message. */
   addCommentErrorAfterPostOnce?: string;
   /**
+   * The next addComment field posts nothing and answers with the node of the comment that it would post, as a failed
+   * request whose response still names a comment: with `error`, the response holds that GraphQL error; gh exits with
+   * `exit`.
+   */
+  addCommentFailsWithNodeOnce?: { error?: string; exit: 0 | 1 };
+  /**
    * A change, in the form of a scheduled change, that lands right after one `gh issue view` of the issue: the first
    * view once the issue has served `afterReads` GraphQL reads. The view shows the issue before the change.
    */
   afterIssueViewOnce?: StubChange & { issue: number };
+  /**
+   * The next addComment field posts its comment and answers with these fields of the comment node in place of the
+   * posted ones, as a response that names another comment or author.
+   */
+  addCommentEdgeOnce?: { fullDatabaseId?: string; author?: string | null; body?: string };
+  /** The bytes that each `gh api graphql --input` call read, in call order. */
+  inputs?: Array<string>;
+  /** The viewer login of the requests after the next write request, as when another credential answers them. */
+  viewerAfterMutationOnce?: string;
+  /**
+   * The argv that the next GraphQL read of an issue runs in the working folder of gh before it answers, as a local
+   * change, such as a fetch that moves a ref, that lands while the helper reads GitHub.
+   */
+  commandOnReadOnce?: Array<string>;
+  /**
+   * The next GraphQL read of an issue (`read`), or the next addComment field once it has posted its comment (`post`),
+   * stores the state and then answers nothing until it is killed, as a request that stalls.
+   */
+  stallOnce?: "read" | "post";
   /**
    * The issue whose next `gh issue view` that lists the viewer as an assignee shows that assignee with its node id and
    * without its login.
