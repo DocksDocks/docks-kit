@@ -172,7 +172,7 @@ export class PlanFiles extends Context.Service<
     /** Create a private folder under the kit scratch root and return its path. */
     readonly scratchFolder: (label: string) => Effect.Effect<string, FileError>;
     /** Remove a folder and what it holds, without following a link in it. */
-    readonly removeFolder: (path: string) => Effect.Effect<void, FileError>;
+    readonly removeFolder: (path: FilePath) => Effect.Effect<void, FileError>;
     /** Create the directory and its parents, and set its mode to 0700. */
     readonly ensurePrivateDirectory: (path: FilePath) => Effect.Effect<void, FileError>;
     /** Write a UTF-8 file; `mode` applies when the write creates it. */
@@ -181,6 +181,14 @@ export class PlanFiles extends Context.Service<
       data: string,
       mode?: number,
     ) => Effect.Effect<void, FileError>;
+    /** Write the bytes of a file; `mode` applies when the write creates it. */
+    readonly writeBytes: (
+      path: FilePath,
+      data: Uint8Array,
+      mode?: number,
+    ) => Effect.Effect<void, FileError>;
+    /** Rename `from` to `to`; a folder `to` must be empty. */
+    readonly rename: (from: FilePath, to: FilePath) => Effect.Effect<void, FileError>;
     readonly chmod: (path: FilePath, mode: number) => Effect.Effect<void, FileError>;
     readonly readFile: (path: FilePath) => Effect.Effect<string, FileError>;
     /** Create a new file that must not exist yet, write it, and close it. */
@@ -224,6 +232,9 @@ export class PlanFiles extends Context.Service<
           fileOperation(() =>
             fs.writeFileSync(path, data, mode === undefined ? "utf8" : { encoding: "utf8", mode }),
           ),
+        writeBytes: (path, data, mode) =>
+          fileOperation(() => fs.writeFileSync(path, data, mode === undefined ? {} : { mode })),
+        rename: (from, to) => fileOperation(() => fs.renameSync(from, to)),
         chmod: (path, mode) => fileOperation(() => fs.chmodSync(path, mode)),
         readFile: (path) => fileOperation(() => fs.readFileSync(path, "utf8")),
         createExclusive: (path, data, mode) =>

@@ -78,6 +78,8 @@ export type StubIssue = {
   foreignParent?: { number: number; nameWithOwner: string };
   /** How many write fields set the assignees of the issue, also when the list did not change. */
   assigneeWrites?: number;
+  /** The issue node ID, which `I_<number>` is when unset; a change of it stands for another issue under the number. */
+  nodeId?: string;
 };
 
 /**
@@ -203,6 +205,13 @@ export type StubState = {
    * view once the issue has served `afterReads` GraphQL reads. The view shows the issue before the change.
    */
   afterIssueViewOnce?: StubChange & { issue: number };
+  /**
+   * The next addComment field posts its comment and answers with these fields of the comment node in place of the
+   * posted ones, as a response that names another comment or author.
+   */
+  addCommentEdgeOnce?: { fullDatabaseId?: string; author?: string | null; body?: string };
+  /** The bytes that each `gh api graphql --input` call read, in call order. */
+  inputs?: Array<string>;
   /**
    * The issue whose next `gh issue view` that lists the viewer as an assignee shows that assignee with its node id and
    * without its login.

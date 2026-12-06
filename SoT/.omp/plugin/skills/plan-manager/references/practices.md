@@ -553,8 +553,9 @@ evidence that rejects it, and write `No findings.` for a lens that finds
 nothing. The helper does not read that comment as a review, so it is not a
 round. The self-review does not replace round 1. A fix that adds no decision
 follows the contract's Repairs item 4, with this comment as its record in
-place of a manager response. Then build the round 1 diffs and the
-base-instructions folder from the last commit, and dispatch round 1.
+place of a manager response. Then set the round commits, build the
+base-instructions folder, and run `docks-kit plan review-inputs` for round 1
+with the same `$head`, `$base`, and `$inst`, and dispatch round 1.
 
 ## Work during a round
 

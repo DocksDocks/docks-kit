@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "af291db42570b92aafc466df6a0a23c8ecfd57c7ce86c3181bd0eaf44ff7d6dc"
+  content_hash: "57958f0fbb75c2f9b1bd1712b79bc63ca0d0a6313414d258ddf936ba716da5a9"
 ---
 
 # Plan Manager
@@ -47,13 +47,12 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.16 or later, which reads the plan-review verdict and the records that the
-contract's Follow-up issues check, and a gated plan (the contract's Disposition
-gate) needs 0.33.17 or later and Git 2.45 or later: before the first write of a
-run, run `docks-kit --version`, and for a gated plan also `git --version`.
-When docks-kit is older than the minimum of the plan, stop and tell the user to
-run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
-upgrade Git. A plan already known to be gated runs both checks before Draft;
+0.33.20 or later, whose `review-inputs` and `round-comment` commands build and
+post each review round, and Git 2.45 or later, the first Git that can turn off
+lazy fetches: before the first write of a run, run `docks-kit --version` and
+`git --version`. When docks-kit is older than 0.33.20, stop and tell the user
+to run `docks-kit update`; when Git is older than 2.45, stop and tell the user
+to upgrade Git. A plan already known to be gated runs both checks before Draft;
 when Research first finds that a plan is gated, run both before the `edit`
 that publishes the gated Goal. Never copy a helper into the
 project or recreate it when the command is unavailable.
@@ -111,11 +110,22 @@ Done when: `status <n> planned` succeeds and no advice needs a decision.
 
 ### 4. Plan review
 
-Run the contract's review loop with `plan-reviewer`. For each round, export fresh
-input and dispatch `plan-reviewer` with the issue number, export path, and round
-number. A re-review round after a repair may use the plan `delta` mode, as the
-contract's review loop allows. If no wrapper exists, dispatch a fresh read-only
-reviewer with the `plan-reviewer` skill. Each reviewer dispatch of a round or a
+Run the contract's review loop with `plan-reviewer`. For each round, run
+`docks-kit plan review-inputs <n> --repo <host>/<owner>/<repo> --kind plan --round <k>`,
+with the host and repository of the plan issue URL, and dispatch
+`plan-reviewer` with the issue number, the `export.md` of the inputs folder
+that it prints, and the round number; a `delta` round also gets its
+`delta.diff` and `previous.md`, and a round without a plan diff reviews the
+whole export. Before the post, run the publication preflight of
+`references/github-issue-publication.md` on the exact block and response
+files: when they disclose a credential or a sensitive finding, post nothing
+and follow its Ask boundaries. Then post with
+`docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind plan --round <k> --inputs <folder> --block <file>`,
+from round 2 with `--response <file>`; it sends only those bytes and prints its
+outcome as phase 6 says. A re-review round after a repair may use the plan
+`delta` mode, as the contract's review loop allows. If no wrapper exists,
+dispatch a fresh read-only reviewer with the `plan-reviewer` skill. Each
+reviewer dispatch of a round or a
 re-review round follows the practices Delegated work; item 1 uses the session
 checkout until the plan worktree exists. Route a user-only decision through Open
 questions and `ask`, unless a grant answers it (the contract's Delegated
@@ -177,9 +187,8 @@ rounds section picks the mode of each round and names its inputs. Before round
 1, run the practices Self-review in code review: it commits its fixes and
 posts the `Self-review` comment before you build the round 1 diffs. Before each
 round, commit the candidate on the linked branch, as that section says. Then
-build the full diff in the review scratch directory. It holds every change
-since the merge base with the default branch. Build it for every round, because
-the delta rule compares the delta diff with it:
+set the round commits in the linked worktree, after the default branch name
+passes the name rule of the contract's Branch check:
 
 ```bash
 scratch=$(git rev-parse --git-path docks-review)
@@ -187,41 +196,20 @@ mkdir -p "$scratch" && chmod 700 "$scratch"
 git fetch origin <default>
 tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
-review_patch() { git --attr-source="$head" -c diff.mnemonicPrefix=false -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
-review_diff="$scratch/code-review-<n>-round-<k>.diff"
-status=$(git status --porcelain --untracked-files=all) && [ -z "$status" ] &&
-  untracked=$(git ls-files --others --exclude-standard) && [ -z "$untracked" ] &&
-  review_patch "$base" "$head" > "$review_diff" ||
-  { echo "review inputs: a read or the patch failed, or the tree holds an uncommitted or untracked file" >&2; false; }
 ```
 
-A code round reviews only committed bytes, as the contract's Code-review rounds
-says: every input of the round comes from the recorded commits `$base`,
-`$head`, and the previous reviewed head, never from the working tree. The
-status read and the untracked listing are only stop checks: each must exit 0
-and print nothing, and their output feeds no input. The patch must exit 0 too.
-When the block fails, stop: dispatch nothing and post no round comment. Every patch
-of the round comes from `review_patch`, so each build has the same `a/` and
-`b/` prefixes, reads the `.gitattributes` files of `$head`, not of the
-checkout (`--attr-source` needs Git 2.41 or later), and runs no external diff
-driver or text conversion, whatever the Git configuration says.
-Write `$tip` as the base tip and `$head` as the reviewed head of
-the round's `Reviewed head:` line; `$base` comes from those two commits only,
-and the patches and the base-instructions folder use it.
-Right before the post, run both stop checks again, build the full, focus, and
-delta patches again with the same commands, and build the base-instructions
-folder again in a new folder; each command must exit 0 and each check must
-print nothing, or the round stops. Compare each patch with the file that the
-reviewers got by `cmp`, and the new folder with the dispatched one by
-`diff -r`; any difference stops the round: post no round comment. They
-also hold only when `git rev-parse HEAD` still prints `$head` and
-`git merge-base --is-ancestor "$tip" HEAD` succeeds; otherwise update the branch
-from the default branch, commit, and build them again. Right before the
-dispatch, after the default branch name passes the name rule of the
-contract's Branch check (only `[A-Za-z0-9._/-]`; otherwise stop), read
-`gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`,
-with the host of the plan target; when it differs from `$tip`, fetch and build
-the inputs again.
+When `git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from
+the default branch (merge it into the linked branch), commit, and set the
+commits again before the folder build. A code round reviews only committed
+bytes, as the contract's Code-review rounds says: every input comes from
+`$base`, `$head`, and `$prev`, never from the working tree. The
+base-instructions block below and `docks-kit plan review-inputs` take the same
+three variables. Right before the dispatch, read
+`gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`;
+when it differs from `$tip`, discard the pending dispatch, fetch, update the
+branch from the default branch and commit when the new tip is not an ancestor
+of HEAD, set the commits again, build the base-instructions folder again, and
+run `review-inputs` again before any dispatch.
 
 Build the base-instructions folder for every round too. It holds
 the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
@@ -279,22 +267,37 @@ inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") 
   { echo "base instructions: a read failed; ${inst:-the folder} has no MANIFEST" >&2; false; }
 ```
 
-Name the folder in every dispatch, because the reviewer reads instruction files
-only from it. A `panel` round also needs one focus diff per lens. A `delta`
-round gives its reviewer the delta diff instead of the full diff:
-
-```bash
-review_patch "$base" "$head" -- <paths> > "$scratch/code-review-<n>-round-<k>-<lens>.diff" ||
-  { echo "review inputs: the <lens> patch failed" >&2; false; }
-review_patch <previous-reviewed-head> "$head" > "$scratch/code-review-<n>-round-<k>-delta.diff" ||
-  { echo "review inputs: the delta patch failed" >&2; false; }
-```
+Then run
+`docks-kit plan review-inputs <n> --repo <host>/<owner>/<repo> --kind code --round <k> --head "$head" --base "$base" --instructions "$inst"`,
+with `--prev "$prev"` when `prev` is set. It fetches nothing. It refuses, and
+you dispatch nothing, when HEAD is not `$head`, the merge base with
+`origin/<default>` is not `$base`, a given commit is not readable, the checkout
+holds an uncommitted or untracked file, or the candidate holds a path or a tree
+that it does not support. It writes the full, focus, and delta patches, the
+plan copy, and `previous.md` into the inputs folder that it prints, and prints
+the line counts and the delta facts. Name the base-instructions folder in every
+dispatch, because the reviewer reads instruction files only from it. A `panel`
+round gives each lens its focus diff, and a `delta` round gives its reviewer
+the delta diff and `previous.md` instead of the full diff.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
-outside the Steps Files cells. Post one comment per round: the blocks of the
-round, the `Reviewed head:` line of the contract's Code-review rounds, then the
-manager response to the previous round, as the contract's review loop says.
+outside the Steps Files cells. Right before the post, build the
+base-instructions folder again in a new folder with the block above, and run
+the publication preflight of `references/github-issue-publication.md` on the
+exact block and response files: when they disclose a credential or a sensitive
+finding, post nothing and follow its Ask boundaries. Then post with
+`docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
+one `--block` for a `full` or `delta` round, three in lens order for a `panel`
+round, and from round 2 `--response <file>`. It sends only those bytes and
+prints one outcome. `refused` wrote nothing to the issue: on
+`the inputs changed`, update the branch from the default branch when it moved,
+commit, set the commits again, and run the round again under the same number;
+on `plan #<n> is owned by <login>`, stop as the contract's Comment check says;
+on a block or a response that the grammar refuses, dispatch that reviewer
+again or correct the response. `posted` names the comment. `unknown` means
+that the post may have landed: reconcile with the issue comments before any
+retry.
 Write the reviewer's repair record and rejection files from that response.
 Record the models of each round in the `Models` list of its manager response,
 from the runtime records that the contract names. While any round runs, do the

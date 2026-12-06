@@ -64,7 +64,21 @@ export class UnknownCreateError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** Every failure of a plan command. The command edge prints its message on stderr and exits 1, or 3 for an unknown create. */
+/**
+ * `round-comment` sent its post, and neither the mutation result nor one reconciliation read confirmed it, so the comment
+ * may exist. The command edge exits 3, so that a caller reconciles with the issue comments before any retry.
+ */
+export class UnknownPostError extends Schema.TaggedError<
+  UnknownPostError,
+  { readonly brand: unique symbol }
+>()("UnknownPostError", {
+  message: Schema.String,
+}) {}
+
+/**
+ * Every failure of a plan command. The command edge prints its message on stderr and exits 1, or 3 for an unknown create
+ * or post.
+ */
 export type PlanFailure =
   | PlanRefusal
   | GhError
@@ -72,7 +86,8 @@ export type PlanFailure =
   | GitError
   | FileError
   | SpawnError
-  | UnknownCreateError;
+  | UnknownCreateError
+  | UnknownPostError;
 
 /** Stop pure code with a refusal. Effect code wraps the call in `attempt`. */
 export const fail = (message: string): never => {

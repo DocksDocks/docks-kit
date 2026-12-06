@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { Effect, Predicate, Schema } from "effect";
 
-import { PLAN_LABELS, isPhaseLabel, token } from "./records";
+import { PLAN_LABELS, isPhaseLabel, token, type RepoTarget } from "./records";
 import { stateDirectory } from "./repository";
 import {
   MAX_OUTPUT_MIB,
@@ -339,8 +339,8 @@ export const issueNodes = Effect.fn("plan.issueNodes")(function* (
 });
 
 /**
- * The plan repository of `follow-up`, named in full, and the child environment of each of its gh calls, which holds
- * the one token that the command resolved for `host`.
+ * The plan repository of a command that names its target in full (`follow-up`, `review-inputs`, `round-comment`), and
+ * the child environment of each of its gh calls, which holds the one token that the command resolved for `host`.
  */
 export interface PinnedRepository {
   readonly host: string;
@@ -348,6 +348,24 @@ export interface PinnedRepository {
   readonly name: string;
   readonly env: NodeJS.ProcessEnv;
 }
+
+/**
+ * Pin the credential of `target.host`: `gh auth token --hostname <host>` once, then that token as `GH_TOKEN` (github.com
+ * and ghe.com) and `GH_ENTERPRISE_TOKEN` (other hosts), which both outrank stored logins, in the environment of every
+ * later gh call. `refuse` words the refusal of an empty token.
+ */
+export const pinRepository = Effect.fn("plan.pinRepository")(function* (
+  target: RepoTarget,
+  refuse: (reason: string) => PlanRefusal,
+) {
+  const credential = (yield* runGh(["auth", "token", "--hostname", target.host])).trim();
+  if (!credential) return yield* refuse(`gh auth token printed no token for ${target.host}`);
+  const pinned: PinnedRepository = {
+    ...target,
+    env: { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential },
+  };
+  return pinned;
+});
 
 /** A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder. */
 const pinnedGraphql = (
@@ -372,107 +390,144 @@ const pinnedGraphql = (
     { env: target.env },
   );
 
-const FOLLOW_UP_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
-const FollowUpComment = Schema.Struct({
+const PINNED_COMMENT_FIELDS = "id fullDatabaseId body author{login} createdAt lastEditedAt";
+const PinnedComment = Schema.Struct({
   id: Schema.NonEmptyString,
   fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
   body: Schema.String,
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  createdAt: ParsableTime,
   lastEditedAt: Schema.NullOr(Schema.String),
 });
-export type FollowUpComment = typeof FollowUpComment.Type;
-const decodeFollowUpRepository = malformed(RepositoryName, "repository");
-const decodeFollowUpIssue = malformed(
-  Schema.Struct({ number: Schema.Finite, url: Schema.String, body: Schema.String }),
+/** A comment of the pinned read, with its node ID and its last edit time. */
+export type PinnedComment = typeof PinnedComment.Type;
+const decodePinnedRepository = malformed(
+  Schema.Struct({
+    nameWithOwner: Schema.String,
+    defaultBranchRef: Schema.optionalKey(Schema.NullOr(DefaultBranch)),
+  }),
+  "repository",
+);
+const decodePinnedIssue = malformed(
+  Schema.Struct({
+    id: Schema.optionalKey(Schema.NonEmptyString),
+    number: Schema.Finite,
+    url: Schema.String,
+    body: Schema.String,
+  }),
   "plan issue",
 );
-const decodeFollowUpActors = malformed(
+const decodePinnedActors = malformed(
   Schema.Struct({ totalCount: Schema.Int, nodes: Schema.Array(Assignee) }),
   "plan issue labels or assignees",
 );
-const decodeFollowUpComments = malformed(
-  Schema.Struct({ nodes: Schema.Array(FollowUpComment), pageInfo: PageInfo }),
+const decodePinnedComments = malformed(
+  Schema.Struct({ nodes: Schema.Array(PinnedComment), pageInfo: PageInfo }),
   "issue comments",
 );
-const decodeFinalComment = malformed(Schema.NullOr(FollowUpComment), "issue comments");
-// The issue facts that every request of `follow-up` selects: the viewer, the repository, the issue URL and body, and
-// the assigned actors with their count.
-const FOLLOW_UP_FACTS = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner issue(number:$number){number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
-// A page of the paginated read: the facts beside one page of comments.
-const FOLLOW_UP_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){${FOLLOW_UP_FACTS} comments(first:100,after:$after){nodes{${FOLLOW_UP_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
-// The final read: the facts and the pending comment by its node ID, right before the create.
-const FOLLOW_UP_FINAL_QUERY = `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${FOLLOW_UP_FACTS}}} node(id:$id){... on IssueComment{${FOLLOW_UP_COMMENT_FIELDS}}}}`;
+const decodeFinalComment = malformed(Schema.NullOr(PinnedComment), "issue comments");
 
-/** The issue facts that decide a `follow-up` filing, as one request of it shows them. */
-export interface FollowUpFacts {
+/** The selections of a pinned read. */
+export interface PinnedReadOptions {
+  /** The refusal of each check of the read, with the caller's wording. */
+  readonly refuse: (reason: string) => PlanRefusal;
+  /** Read the node ID of the issue, which a mutation of the issue takes. */
+  readonly nodeId?: boolean;
+  /** Read the name of the default branch of the repository. */
+  readonly defaultBranch?: boolean;
+  /** The `fullDatabaseId` of a comment that the pages must hold and that the final read reads again by its node ID. */
+  readonly comment?: string;
+}
+
+/** The issue facts that a pinned read compares on every request. */
+export interface PinnedFacts<Id extends string | undefined = string | undefined> {
   readonly login: string;
   readonly body: string;
   /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
+  /** The issue node ID, with `nodeId`. */
+  readonly id: Id;
+  /** The default branch name, with `defaultBranch`. */
+  readonly defaultBranch: string | undefined;
 }
 
-/** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
-export interface FollowUpRead extends FollowUpFacts {
-  readonly comment: FollowUpComment;
+/** What a pinned read shows: the facts of its final read, every comment of its pages, and the named comment. */
+export interface PinnedIssue<Id extends string | undefined = string | undefined> {
+  readonly facts: PinnedFacts<Id>;
+  readonly comments: ReadonlyArray<PinnedComment>;
+  /** With `comment`: that comment as the pages showed it and as the final read showed it (null when it is gone). */
+  readonly comment:
+    | { readonly paged: PinnedComment; readonly final: PinnedComment | null }
+    | undefined;
 }
 
-const sameFacts = (left: FollowUpFacts, right: FollowUpFacts): ReadonlyArray<string> =>
+const factChanges = (left: PinnedFacts, right: PinnedFacts): ReadonlyArray<string> =>
   [
     left.login !== right.login && "viewer",
     left.body !== right.body && "body",
     (left.actorCount !== right.actorCount || left.actors.join("\n") !== right.actors.join("\n")) &&
       "assigned actors",
+    left.id !== right.id && "issue node ID",
+    left.defaultBranch !== right.defaultBranch && "default branch",
   ].filter((change): change is string => change !== false);
 
-/**
- * The reads of `follow-up`, on the host and repository of `target`. The paginated read gives on every page the viewer
- * login, the repository name, the plan issue's URL and body, and every assigned actor with their count, beside one page
- * of comments, and finds comment `pending` (its `fullDatabaseId`). A final read right after it gives the same facts and
- * that comment by its node ID. Refuses a request whose repository or issue URL names another target than `target`, such
- * as a renamed repository, facts that differ between requests, and a pending comment that is missing, gone, or changed
- * at the final read. The caller authorizes the create only from the result, which is the final read.
- */
-export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
+const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
   target: PinnedRepository,
   number: number,
-  pending: string,
+  options: PinnedReadOptions,
 ) {
   const expected = `${target.owner}/${target.name}`;
   const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
-  const refuse = (message: string) => new PlanRefusal({ message: `${message}; no issue created` });
-  const readFacts = Effect.fn("plan.readFollowUpFacts")(function* (data: unknown) {
+  const { refuse } = options;
+  // The facts that every request selects: the viewer, the repository, and the issue URL, body, and assigned actors
+  // with their count, with the issue node ID and the default branch on request.
+  const facts = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner${options.defaultBranch ? " defaultBranchRef{name}" : ""} issue(number:$number){${options.nodeId ? "id " : ""}number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
+  const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){${facts} comments(first:100,after:$after){nodes{${PINNED_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
+  const finalQuery =
+    options.comment === undefined
+      ? `query($owner:String!,$name:String!,$number:Int!){${facts}}}}`
+      : `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${facts}}} node(id:$id){... on IssueComment{${PINNED_COMMENT_FIELDS}}}}`;
+  const readFacts = Effect.fn("plan.readPinnedFacts")(function* (data: unknown) {
     const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
     const repo = field(data, "repository");
-    const { nameWithOwner } = yield* decodeFollowUpRepository(repo);
-    if (nameWithOwner.toLowerCase() !== expected.toLowerCase())
-      return yield* refuse(`${target.host}/${expected} resolves to ${nameWithOwner}`);
+    const repository = yield* decodePinnedRepository(repo);
+    if (repository.nameWithOwner.toLowerCase() !== expected.toLowerCase())
+      return yield* refuse(`${target.host}/${expected} resolves to ${repository.nameWithOwner}`);
     const rawIssue = field(repo, "issue");
-    const issue = yield* decodeFollowUpIssue(rawIssue);
-    if (issue.number !== number)
+    const issue = yield* decodePinnedIssue(rawIssue);
+    if (issue.number !== number || (options.nodeId === true && issue.id === undefined))
       return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
     if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
       return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
-    const actors = yield* decodeFollowUpActors(field(rawIssue, "assignedActors"));
-    const facts: FollowUpFacts = {
+    const actors = yield* decodePinnedActors(field(rawIssue, "assignedActors"));
+    const read: PinnedFacts = {
       login,
       body: issue.body,
       actorCount: actors.totalCount,
       actors: actors.nodes.map((actor) => actor.login),
+      id: issue.id,
+      defaultBranch: repository.defaultBranchRef?.name,
     };
-    return { facts, rawIssue };
+    return { facts: read, rawIssue };
   });
-  const readPage = Effect.fn("plan.readFollowUpPage")(function* (after: string | undefined) {
+  const changed = (first: PinnedFacts, next: PinnedFacts) => {
+    const changes = factChanges(first, next);
+    return changes.length
+      ? Effect.fail(refuse(`plan #${number} changed during the read (${changes.join(", ")})`))
+      : Effect.void;
+  };
+  const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
     const data = yield* pinnedGraphql(
       target,
-      FOLLOW_UP_QUERY,
+      pageQuery,
       after === undefined ? { number } : { number, after },
     );
-    const { facts, rawIssue } = yield* readFacts(data);
-    return { facts, comments: yield* decodeFollowUpComments(field(rawIssue, "comments")) };
+    const { facts: pageFacts, rawIssue } = yield* readFacts(data);
+    return { facts: pageFacts, comments: yield* decodePinnedComments(field(rawIssue, "comments")) };
   });
   const first = yield* readPage(undefined);
-  let selected = first.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
+  const comments = [...first.comments.nodes];
   const seen = new Set<string>();
   for (let { pageInfo } = first.comments; pageInfo.hasNextPage;) {
     const cursor = pageInfo.endCursor;
@@ -482,28 +537,100 @@ export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
       });
     seen.add(cursor);
     const page = yield* readPage(cursor);
-    const changed = sameFacts(first.facts, page.facts);
-    if (changed.length)
-      return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
-    selected ??= page.comments.nodes.find((entry) => entry.fullDatabaseId === pending);
+    yield* changed(first.facts, page.facts);
+    comments.push(...page.comments.nodes);
     pageInfo = page.comments.pageInfo;
   }
-  if (!selected) return yield* refuse(`plan #${number} has no comment ${pending}`);
-  const data = yield* pinnedGraphql(target, FOLLOW_UP_FINAL_QUERY, { number, id: selected.id });
-  const { facts } = yield* readFacts(data);
-  const changed = sameFacts(first.facts, facts);
-  if (changed.length)
-    return yield* refuse(`plan #${number} changed during the read (${changed.join(", ")})`);
-  const comment = yield* decodeFinalComment(field(data, "node") ?? null);
-  if (!comment) return yield* refuse(`comment ${pending} is gone`);
+  const named =
+    options.comment === undefined
+      ? undefined
+      : comments.find((entry) => entry.fullDatabaseId === options.comment);
+  if (options.comment !== undefined && named === undefined)
+    return yield* refuse(`plan #${number} has no comment ${options.comment}`);
+  const data = yield* pinnedGraphql(
+    target,
+    finalQuery,
+    named === undefined ? { number } : { number, id: named.id },
+  );
+  const final = yield* readFacts(data);
+  yield* changed(first.facts, final.facts);
+  const read: PinnedIssue = {
+    facts: final.facts,
+    comments,
+    comment:
+      named === undefined
+        ? undefined
+        : { paged: named, final: yield* decodeFinalComment(field(data, "node") ?? null) },
+  };
+  return read;
+});
+
+/**
+ * The pinned read of a plan, on the host and repository of `target`, with every request bound to them. The paginated
+ * read gives on every page the viewer login, the repository name, the plan issue's URL and body, and every assigned
+ * actor with their count, with `nodeId` the issue node ID, and with `defaultBranch` the default branch name, beside one
+ * page of comments; a final read after the last page gives the same facts, and with `comment` that comment by its node
+ * ID. Refuses, through `options.refuse`, a request whose repository or issue URL names another target than `target`
+ * (names compare without case), such as a renamed repository, facts that differ between requests, and a named comment
+ * that no page holds. The caller authorizes a write only from the facts of the final read, which the result holds.
+ */
+export function readPinnedIssue(
+  target: PinnedRepository,
+  number: number,
+  options: PinnedReadOptions & { readonly nodeId: true },
+): Effect.Effect<PinnedIssue<string>, GhFailure | PlanRefusal, GhServices>;
+export function readPinnedIssue(
+  target: PinnedRepository,
+  number: number,
+  options: PinnedReadOptions,
+): Effect.Effect<PinnedIssue, GhFailure | PlanRefusal, GhServices>;
+export function readPinnedIssue(
+  target: PinnedRepository,
+  number: number,
+  options: PinnedReadOptions,
+): Effect.Effect<PinnedIssue, GhFailure | PlanRefusal, GhServices> {
+  return pinnedReadIssue(target, number, options);
+}
+
+/** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
+export interface FollowUpRead {
+  readonly login: string;
+  readonly body: string;
+  /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
+  readonly actorCount: number;
+  readonly actors: ReadonlyArray<string>;
+  readonly comment: PinnedComment;
+}
+
+/**
+ * The reads of `follow-up`, on the host and repository of `target`: `readPinnedIssue` with comment `pending` (its
+ * `fullDatabaseId`), whose refusals end with `; no issue created`. Also refuses a pending comment that is gone or
+ * changed at the final read. The caller authorizes the create only from the result, which is the final read.
+ */
+export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
+  target: PinnedRepository,
+  number: number,
+  pending: string,
+) {
+  const refuse = (message: string) => new PlanRefusal({ message: `${message}; no issue created` });
+  const { facts, comment } = yield* readPinnedIssue(target, number, { refuse, comment: pending });
+  if (comment === undefined) return yield* refuse(`plan #${number} has no comment ${pending}`);
+  const { paged, final } = comment;
+  if (!final) return yield* refuse(`comment ${pending} is gone`);
   if (
-    comment.fullDatabaseId !== selected.fullDatabaseId ||
-    comment.body !== selected.body ||
-    comment.lastEditedAt !== selected.lastEditedAt ||
-    comment.author?.login !== selected.author?.login
+    final.fullDatabaseId !== paged.fullDatabaseId ||
+    final.body !== paged.body ||
+    final.lastEditedAt !== paged.lastEditedAt ||
+    final.author?.login !== paged.author?.login
   )
     return yield* refuse(`comment ${pending} changed during the read`);
-  const read: FollowUpRead = { ...facts, comment };
+  const read: FollowUpRead = {
+    login: facts.login,
+    body: facts.body,
+    actorCount: facts.actorCount,
+    actors: facts.actors,
+    comment: final,
+  };
   return read;
 });
 

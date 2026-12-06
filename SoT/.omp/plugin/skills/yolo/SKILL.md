@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-05"
-  content_hash: "f053386ea41831f370a984b0c35f6fff1af7db10c200bf70d66fa4f524694173"
+  updated: "2026-12-06"
+  content_hash: "54afed7022d9de44822c46fcc6c31450d2622be59adee6e0850f66d84f0d9db2"
 ---
 
 # Yolo
@@ -29,13 +29,12 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`;
-when it is older than 0.33.16, which reads the plan-review verdict and the
-records that the contract's Follow-up issues check, stop and tell the user to
+when it is older than 0.33.20, whose `review-inputs` and `round-comment`
+commands build and post each review round, stop and tell the user to
 run `docks-kit update`. Once the Goal of a plan is known, at draft and at
 adoption, and before the first write for it, run the contract's version check
-(Helper commands and output): a gated plan also needs docks-kit 0.33.17 and
-Git 2.45. If these files are missing, stop and name the missing
-docks-kit kit plugin.
+(Helper commands and output): every plan also needs Git 2.45. If these files
+are missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -204,8 +203,9 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round, with the blocks of the round, its
-footer line, and the manager response to the previous round in the formats and
+instructions. Post one comment per round through `docks-kit plan round-comment`,
+with the blocks of the round, its footer line, and the manager response to the
+previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the

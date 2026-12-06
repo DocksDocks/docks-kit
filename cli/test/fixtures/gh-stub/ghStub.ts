@@ -153,10 +153,10 @@ function issueByNumber(number: number): StubIssue {
   return issue;
 }
 
-// Node ids are opaque to the helper, as on GitHub. An issue id names the issue number, a label id the
-// lowercase label name (repository labels are unique by case-insensitive name), and a user id the login.
+// Node ids are opaque to the helper, as on GitHub. An issue id names the issue number unless the fixture sets one, a
+// label id the lowercase label name (repository labels are unique by case-insensitive name), and a user id the login.
 function issueNodeId(issue: StubIssue): string {
-  return `I_${issue.number}`;
+  return issue.nodeId ?? `I_${issue.number}`;
 }
 
 function labelNodeId(name: string): string {
@@ -244,8 +244,18 @@ function validateJsonFields(fields: string | undefined, allowed: ReadonlySet<str
 // `gh api graphql` fields as cli/cli pkg/cmd/api/fields.go reads them: gh reads every -f field before any -F
 // field. A -f value stays raw. An `@<path>` -F value is the file's bytes. Any other -F value becomes an
 // integer, true, false, or null, or else gets its {owner}, {repo}, {branch}, :owner, :repo, and :branch
-// placeholders filled from the repository. `key[]=value` fields build an array; a bare `key[]` is empty.
+// placeholders filled from the repository. `key[]=value` fields build an array; a bare `key[]` is empty. With
+// `--input <file>` (`-` for stdin), the request body is that file, a JSON object with the query and its variables, and
+// `inputs` records its bytes.
 function graphqlFields(): VariableRecord {
+  const input = value("--input");
+  if (input !== undefined) {
+    if (values("-f").length > 0 || values("-F").length > 0) die("--input takes no -f or -F field");
+    const text = fs.readFileSync(input === "-" ? 0 : input, "utf8");
+    (state.inputs ??= []).push(text);
+    const request = JSON.parse(text) as { query?: Variable; variables?: VariableRecord };
+    return { query: request.query, ...request.variables };
+  }
   const [owner, repo] = state.repo.nameWithOwner.split("/");
   const placeholders: Record<string, string | undefined> = {
     owner,
@@ -936,9 +946,16 @@ function respondMutation(query: string, variables: VariableRecord): never {
         delete state.addCommentErrorAfterPostOnce;
         continue;
       }
+      // `addCommentEdgeOnce` answers with other fields of the comment node than the posted comment has.
+      const node = commentJson(comment, issue);
+      const edge = state.addCommentEdgeOnce;
+      delete state.addCommentEdgeOnce;
+      if (edge?.fullDatabaseId !== undefined) node["fullDatabaseId"] = edge.fullDatabaseId;
+      if (edge?.body !== undefined) node["body"] = edge.body;
+      if (edge?.author !== undefined) node["author"] = edge.author === null ? null : { login: edge.author };
       data[field.key] = mutationPayload(field, {
         subject: issueObject(issue, variables),
-        commentEdge: { node: commentJson(comment, issue) },
+        commentEdge: { node },
       });
       continue;
     }
@@ -1173,8 +1190,10 @@ if (group === "api" && command === "graphql") {
   // A mutation addresses nodes by id, so it names no repository.
   if (/^\s*mutation\b/.test(query)) respondMutation(query, variables);
   const requested = `${String(variables["owner"])}/${String(variables["name"])}`;
-  // GitHub resolves an earlier name of a renamed repository to the repository under its current name.
-  if (requested !== state.repo.nameWithOwner && !state.repo.formerNames?.includes(requested))
+  // GitHub resolves names without case, and an earlier name of a renamed repository to the repository under its
+  // current name.
+  const known = [state.repo.nameWithOwner, ...(state.repo.formerNames ?? [])];
+  if (!known.some((name) => name.toLowerCase() === requested.toLowerCase()))
     die(`repository not found: ${requested}`);
   if (state.repoError) die(state.repoError);
   if (query.includes("viewer") && state.viewerError) die(state.viewerError);

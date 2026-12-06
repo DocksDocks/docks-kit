@@ -18,8 +18,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
 import type {
@@ -274,6 +275,11 @@ export type PlanCliContext = {
   readonly updateIssue: (number: number, update: (entry: StubIssue) => void) => void;
   readonly addIssueComment: (number: number, text: string, author?: string) => void;
   readonly createPlan: (name: string, text?: string) => number;
+  /**
+   * A plan issue that the fake gh stores directly, without a `new` run: open, labelled `plan` and `plan:planned`, and
+   * assigned to the viewer, with the body `text`.
+   */
+  readonly stubPlan: (text?: string) => number;
   readonly createChild: (
     name: string,
     parent: number,
@@ -403,12 +409,14 @@ export function planCliContext(): PlanCliContext {
     updateState((state) => update(findIssue(state, number)));
   }
 
-  // The gh calls that write: GraphQL mutations and every non-api command other than `view` and `list`.
+  // The gh calls that write: GraphQL mutations, as a `query=` field or as an `--input` request body, and every non-api
+  // command other than `view` and `list`.
   function writes(): Array<Array<string>> {
     return loadState().calls.filter(([group, command, ...rest]) => {
       if (group !== "api") return !["view", "list"].includes(command ?? "");
       return (
-        command === "graphql" && rest.some((argument) => /^query=\s*mutation\b/.test(argument))
+        command === "graphql" &&
+        (rest.includes("--input") || rest.some((argument) => /^query=\s*mutation\b/.test(argument)))
       );
     });
   }
@@ -447,6 +455,29 @@ export function planCliContext(): PlanCliContext {
     const number = createdNumber(result.stdout, "new");
     updateIssue(number, (entry) => {
       entry.body = text;
+    });
+    return number;
+  }
+
+  function stubPlan(text = body()): number {
+    let number = 0;
+    updateState((state) => {
+      number = state.nextIssue++;
+      const now = "2026-08-20T20:00:00.000Z";
+      state.issues.push({
+        number,
+        title: `plan ${number}`,
+        body: text,
+        state: "OPEN",
+        stateReason: null,
+        labels: ["plan", "plan:planned"],
+        assignees: [state.viewerLogin ?? "plan-agent"],
+        url: `https://github.com/${state.repo.nameWithOwner}/issues/${number}`,
+        createdAt: now,
+        updatedAt: now,
+        comments: [],
+        events: [],
+      });
     });
     return number;
   }
@@ -553,6 +584,7 @@ export function planCliContext(): PlanCliContext {
     updateIssue,
     addIssueComment,
     createPlan,
+    stubPlan,
     createChild,
     exported,
     edit,
@@ -560,4 +592,113 @@ export function planCliContext(): PlanCliContext {
     closedPlan,
     partialMerge,
   };
+}
+
+// The review rounds of `review-inputs` and `round-comment`: the plan target of the fake gh, the lens order, and the
+// commits, folders, and runs that their cases share.
+export const REVIEW_TARGET = "github.com/DocksDocks/fixture";
+export const LENSES = ["correctness", "spec-and-tests", "text-and-safety"] as const;
+
+export const sha256 = (bytes: string | Uint8Array): string =>
+  createHash("sha256").update(bytes).digest("hex");
+
+/** The `docks-review` folder of the scratch repository. */
+export const reviewFolder = (context: PlanCliContext): string =>
+  join(context.scratch, ".git", "docks-review");
+
+/** Write `files` (a null value removes the file) into the checkout, commit every change, and return the commit. */
+export function commitFiles(
+  context: PlanCliContext,
+  files: Readonly<Record<string, string | Uint8Array | null>>,
+  message: string,
+): string {
+  for (const [name, content] of Object.entries(files)) {
+    const file = join(context.scratch, name);
+    if (content === null) rmSync(file, { force: true });
+    else {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+  }
+  context.git("add", "-A");
+  context.git("commit", "--quiet", "--allow-empty", "-m", message);
+  return context.git("rev-parse", "HEAD");
+}
+
+/**
+ * A code-review candidate: the base commit with `baseFiles` on the first branch, which `origin/main` names, then the
+ * branch `work` with `headFiles` committed on it as the head.
+ */
+export function codeCandidate(
+  context: PlanCliContext,
+  baseFiles: Readonly<Record<string, string | Uint8Array | null>>,
+  headFiles: Readonly<Record<string, string | Uint8Array | null>>,
+): { readonly base: string; readonly head: string } {
+  const base = commitFiles(context, baseFiles, "base");
+  context.git("update-ref", "refs/remotes/origin/main", base);
+  context.git("checkout", "--quiet", "-b", "work");
+  return { base, head: commitFiles(context, headFiles, "candidate") };
+}
+
+/** A base-instructions folder of round `round` in the review folder, as the phase 6 block builds it. */
+export function baseInstructions(
+  context: PlanCliContext,
+  number: number,
+  round: number,
+  files: Readonly<Record<string, string>> = {
+    MANIFEST: "AGENTS.md\n",
+    "AGENTS.md": "# Rules\n",
+  },
+  suffix = "Ab12Cd",
+): string {
+  const folder = join(
+    reviewFolder(context),
+    `code-review-${number}-round-${round}-base-instructions.${suffix}`,
+  );
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, name)), { recursive: true });
+    writeFileSync(join(folder, name), content);
+  }
+  return folder;
+}
+
+/** Run `review-inputs` for plan `number` on the fake gh target. */
+export function reviewInputs(
+  context: PlanCliContext,
+  number: number,
+  kind: "plan" | "code",
+  round: number,
+  ...extra: ReadonlyArray<string>
+): PlanResult {
+  return context.run(
+    "review-inputs",
+    String(number),
+    "--repo",
+    REVIEW_TARGET,
+    "--kind",
+    kind,
+    "--round",
+    String(round),
+    ...extra,
+  );
+}
+
+/** The inputs folder that a successful `review-inputs` run printed. */
+export function inputsFolder(result: PlanResult): string {
+  expectSuccess(result, "review-inputs");
+  const folder = /^inputs (.+)$/m.exec(result.stdout)?.[1];
+  expect(folder, result.stdout).toBeDefined();
+  return folder ?? "";
+}
+
+/** The Git blob ID of `bytes`, as `git hash-object --no-filters --stdin` prints it in the scratch repository. */
+export function blobId(context: PlanCliContext, bytes: string | Uint8Array): string {
+  const result = spawnSync("git", ["hash-object", "--no-filters", "--stdin"], {
+    cwd: context.scratch,
+    input: bytes,
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout.trim();
 }
