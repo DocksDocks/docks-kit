@@ -289,8 +289,14 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
+/**
+ * The text of a single-backtick code span as CommonMark reads it: when the content begins and ends with a U+0020 space
+ * and is not all spaces, one U+0020 goes from each end; a no-break space or a tab stays. Other text stays as it is.
+ */
 export function unquoteCode(value: string): string {
-  return /^`[^`]+`$/.test(value) ? value.slice(1, -1) : value;
+  if (!/^`[^`]+`$/.test(value)) return value;
+  const content = value.slice(1, -1);
+  return /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
 }
 
 export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
@@ -429,8 +435,8 @@ export const dependencyStep = <S extends StepRef>(
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-// The paths of a Files cell. A backticked path keeps every character inside its backticks, so two paths that differ
-// only in a space at an end of the code span stay two paths.
+// The paths of a Files cell. A backticked path reads as a CommonMark code span (`unquoteCode`), so it keeps every other
+// character inside its backticks: two paths that differ only in a no-break space at an end stay two paths.
 export const filePaths = (cell: string): Set<string> =>
   new Set(
     cell
