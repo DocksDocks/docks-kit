@@ -325,7 +325,7 @@ test('escape draw accepts the old unnumbered plan review format with a later rev
   assert.equal(old.findings[0].category, 'goal_fit');
   assert.match(old.findings[0].text, /DEV_FINDING/);
 });
-test('escape draw command reads a marked rated plan finding as its first report and later reports as repeats', () => {
+test('escape draw command reads a marked rated plan finding, a blocking one included, as its first report and later reports as repeats', () => {
   const root = scratch();
   const fixture = escapeFixture();
   const review = (id, day, ...lines) => ({
@@ -426,6 +426,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
       '- [LOW] goal_fit - (./src/p3.ts#L9.) - parenthesized period - fix it.',
       '- [LOW] goal_fit - ./src/_ - underscore path - fix it.',
       '- [LOW] goal_fit - `./src/q.ts#L9 ./src/r.ts#L7` - two-path span - fix it.',
+      '- [blocking] goal_fit - Steps s40 - BLOCKING_FINDING - add it.',
     ),
     review(
       213,
@@ -569,6 +570,8 @@ test('escape draw command reads a marked rated plan finding as its first report 
   );
   assert.equal(draw.status, 0, draw.stderr);
   const units = readJson(record).frozen.units.filter((unit) => unit.issue === 20);
+  // A V2 plan finding (`[blocking]`) reads as a rated report, so its fixed finding enters the draw with its text.
+  assert.match(JSON.stringify(units), /BLOCKING_FINDING/);
   assert.deepEqual(
     units
       .filter((unit) => unit.reviewer === 'plan')
@@ -618,6 +621,7 @@ test('escape draw command reads a marked rated plan finding as its first report 
           [2, 'goal_fit', '(./src/p3.ts#L9.)'],
           [2, 'goal_fit', './src/_'],
           [2, 'goal_fit', '`./src/q.ts#L9 ./src/r.ts#L7`'],
+          [2, 'goal_fit', 'Steps s40'],
         ],
       ],
       [

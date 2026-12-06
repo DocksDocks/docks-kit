@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "efa0227a8e1371fcd64fdf22b96d335bc0bd59d4389c737554ddbf3b12ed3897"
+  content_hash: "72d4f06a00a02b23c5c90a56fac4ac995d76a1ea212d02e90aab4b0928d260e2"
 ---
 
 # Ultra-yolo
@@ -32,9 +32,10 @@ docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
 of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
 and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
-filing before round 3 needs 0.33.27 or later, so this run needs 0.33.27 or
-later; `docks-kit update` installs it. If these files are
-missing, stop and name the missing docks-kit kit plugin.
+filing before round 3 needs 0.33.27 or later, and the gate takes the Steps edits
+that need no plan-review round from 0.33.29 on, so this run needs 0.33.29 or
+later; `docks-kit update` installs it. If these files are missing, stop and name
+the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes ultra-yolo: `/skill:ultra-yolo`
@@ -97,7 +98,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.27, stop before any write and tell the
+   When docks-kit is older than 0.33.29, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
@@ -132,14 +133,14 @@ with evidence against the finding itself, never because fixes failed.
    An adopted `code=pass` counts as done only as the contract's Code pass
    says: with the `Landing:` line for the current reviewed head and the
    round's `Reviewed head:` line with that head and the current base tip.
-   When the trusted round comment holds the `Reviewed head:` line with the
-   current head and the current base tip but the `Landing:` line is missing,
-   resume that round: apply the contract's Code pass to it, and post the
-   `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. Dispatch a fresh round on the
-   current head when that `Reviewed head:` line is missing or names another
-   head or another base tip, also when an update from the default branch left
-   the head unchanged.
+   When the contract's landing currency check passes and the trusted round
+   comment holds the `Reviewed head:` line with the current head and the current
+   base tip but the `Landing:` line is missing, resume that round: apply the
+   contract's Code pass to it, and post the `Landing:` line only when that pass
+   lands under Code pass; otherwise its findings follow Repairs and the next
+   round. Dispatch a fresh round on the current head when that `Reviewed head:`
+   line is missing or names another head or another base tip, also when an
+   update from the default branch left the head unchanged.
 
 ## Grant events
 

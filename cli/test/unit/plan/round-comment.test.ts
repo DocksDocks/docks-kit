@@ -385,7 +385,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       ],
     },
   ])(
-    "posts a code round with its Reviewed head line: $label",
+    "posts a code round with its Reviewed head and plan copy line: $label",
     ({ blocks }) => {
       const context = planCliContext();
       const number = context.stubPlan();
@@ -398,8 +398,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         1,
         "fixes-required",
       );
+      // The plan copy is the round's `plan.md`, which `round-comment` checked against the issue body.
+      const copy = blobId(context, readFileSync(join(folder, "plan.md")));
       expect(posted).toBe(
-        `${blocks.map((block) => `${block}\n`).join("")}Reviewed head: ${head} base tip ${base}\n`,
+        `${blocks.map((block) => `${block}\n`).join("")}Reviewed head: ${head} base tip ${base} plan copy ${copy}\n`,
       );
     },
     SPAWN_TIMEOUT_MS,

@@ -18,7 +18,7 @@ Pull request: <url>. Checks: <state>. Reviewed head: `<sha>`.
 
 ### Reviews
 Plan review passed in round <k>. Code review passed in round <k>.
-Open findings: <LOW plan findings of a plan pass that completed from round 3 and the open code findings of a code pass that landed, each listed once, each with its follow-up issue URL, or `not filed (follow-up reuse)` for a finding of a later pass that the reused issue does not hold; or none>.
+Open findings: <LOW plan findings of a `Plan pass: item 3` that an earlier contract allowed and the open code findings of a code pass that landed, each listed once, each with its follow-up issue URL, or `not filed (follow-up reuse)` for a finding of a later pass that the reused issue does not hold; or none>.
 
 ### Verification
 - `<command>`: <result>

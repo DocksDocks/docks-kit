@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "1bad6c7ca82795a1d1f54904816edf14d22ee0adf5c4ccfb2aa4e266bc70a424"
+  content_hash: "73e4e9d6ad7083e60cd7820c1901475032a2a08284f330dd85742c95aaf55dfa"
 ---
 
 # Code Reviewer
@@ -158,6 +158,12 @@ The diff of your mode is the full diff in a `full` round, the lens's focus
 diff in a `panel` round, and the delta diff in a `delta` round. In a `panel`
 round, a hunk of the full diff outside the focus diff gives context only, and
 leaving it unread is not a missing input.
+
+When the dispatch gives a plan diff, check each changed plan line in every mode:
+a Files path or a step that it adds stays inside the Goal and Do not touch. An
+edit in it that changes a Goal outcome, an Acceptance outcome, or Do not touch,
+or adds a step whose Effect is not `local`, is a `Spec` finding, because it
+needed a plan-review round.
 
 ## Defect classes
 

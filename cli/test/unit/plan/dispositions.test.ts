@@ -1272,6 +1272,52 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
+    "plan dispositions takes an added Files path and an appended local step marked done after the reviewed export and refuses a changed Done when",
+    () => {
+      const exempt = gate(planCliContext(), {
+        live: (text) =>
+          text
+            .replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |")
+            .replace(
+              STEPS[1],
+              `${STEPS[1]}\n| 3 | add_format | Add the format | src/format.mjs | 1 | local | done | \`pass_a\` passes |`,
+            ),
+      });
+      listed(list(exempt));
+      const doneWhen = gate(planCliContext(), {
+        live: (text) => text.replace("| `fail_c` fails |", "| `fail_c` and `pass_b` fail |"),
+      });
+      refused(
+        list(doneWhen),
+        "the plan changed after its reviewed export in Steps; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "plan dispositions takes a Research edit that keeps the finding inventory and refuses a changed Dispositions line",
+    () => {
+      const locator = gate(planCliContext(), {
+        live: (text) =>
+          text.replace(
+            "The parser loses mixed-case records.",
+            "The parser (`src/parser.mjs`) loses mixed-case records.",
+          ),
+      });
+      listed(list(locator));
+      const disposition = gate(planCliContext(), {
+        live: (text) => text.replace("- `#41-3` rejected: D2", "- `#41-3` rejected: D4"),
+      });
+      refused(
+        list(disposition),
+        "the plan changed after its reviewed export in Research; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses while a live Acceptance edit awaits review",
     () => {
       const g = gate(planCliContext(), {

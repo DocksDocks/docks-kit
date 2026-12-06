@@ -25,11 +25,12 @@ full review and use the full heading.
 1. Check each finding of the previous round. Decide from the current export and
    the repository whether the repair resolves it, and do not rely on the
    manager's summary of the repair. Mark the finding `resolved` or `open`.
-   Repeat an open finding as a finding line with its severity and kind, rated
-   again with the Severity table of `SKILL.md`. For a finding that names a
-   class, check each instance that the repair record lists, and search the
-   export for instances that the list leaves out. An instance that still has
-   the defect keeps the finding `open`, with that instance as a locator.
+   Repeat an open finding as a finding line with its kind when the Grade table
+   of `SKILL.md` still grades it `blocking`, and as a note otherwise. For a
+   finding that names a class, check each instance that the repair record lists,
+   and search the export for instances that the list leaves out. An instance
+   that still has the defect keeps the finding `open`, with that instance as a
+   locator.
 2. Review every changed line of the plan diff with the finding bar of
    `SKILL.md` and this file alone: load no checklist. Report a new finding only
    when it cites a changed line, or a line that a change made false, and quote
@@ -40,13 +41,13 @@ full review and use the full heading.
    covers only a new finding: an open finding of the previous round, a
    `research_gap` included, stays under duty 1 until the repair resolves it.
    Write each other observation in the `Notes:` list, never a `security_risk`
-   finding.
+   finding, and without a finding kind after `Note:`, so that the manager does
+   not take it for a graded note.
 4. Do not repeat a finding that the manager rejected with evidence. Mark it
    `rejected`.
 
 Choose the verdict with the verdict rules of `SKILL.md`. The open findings and
-the new findings count toward it, and the round of the pass rule is the round
-of this block.
+the new findings count toward it.
 
 ## Output
 
@@ -55,7 +56,7 @@ of this block.
 
 Plan-review: <pass|repair|blocked>
 
-- [MEDIUM] goal_fit - <locator> - <defect> - <fix> - class: <defect class>
+- [blocking] goal_fit - <locator> - <defect> - <fix> - class: <defect class>
 
 Previous findings:
 
@@ -70,7 +71,5 @@ Notes:
 
 Write one previous-findings line for each finding of the previous round, where
 `<k>` is that round's number and `<locator>` is the locator of that finding.
-The other output rules of `SKILL.md` (Output Format) apply. Start each note with
-`Note:` after its list marker, and write in it no bracketed severity and no
-`Severity` word with a colon, so that the plan helper reads no note as a
-finding; write `None.` under `Notes:` when there is no note.
+The other output rules of `SKILL.md` (Output Format) apply. That includes the
+`Notes:` list.

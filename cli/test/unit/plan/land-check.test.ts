@@ -960,6 +960,21 @@ function bodyCase(
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   it(
+    "passes gate 6 on a gated plan with a Files path added after the reviewed export",
+    () => {
+      const land = landing();
+      // An added Files path needs no plan-review round (contract, Phases and review comments), so the replay takes it.
+      land.context.updateIssue(PLAN, (entry) => {
+        entry.body = entry.body.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |");
+      });
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.split("\n")).toContain(gateLines(land)[5][1]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "passes all gates and writes the record",
     () => {
       const land = landing();

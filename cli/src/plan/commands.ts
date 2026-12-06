@@ -62,6 +62,7 @@ import {
   parseRepoTarget,
   PLAN_STATUSES,
   plannedWorkChanges,
+  postPassAdvice,
   refuseMalformedSteps,
   refuseStuck,
   render,
@@ -522,6 +523,8 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     history: true,
     comments: true,
     parent: true,
+    // The children decide whether the edited plan is a parent, whose edits after a plan pass skip more rounds.
+    children: true,
   });
   const origin = yield* readOrigin(file, fileBytes);
   if (!origin)
@@ -573,11 +576,14 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
-  const extra = changedWork.length
-    ? [
-        `plan review passed before this edit; changed sections: ${changedWork.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`,
-      ]
-    : [];
+  const extra = [
+    ...postPassAdvice(
+      changedWork,
+      parsed,
+      incomingPlan,
+      isParentPlan({ issue, parsed: incomingPlan }),
+    ),
+  ];
   // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
@@ -873,7 +879,13 @@ const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
 
 // A parent holds one row per child plan, with Files `-` and Done when `child #<c> finished`, and every child has its
 // row (E1). Any other plan with children landed work of its own, so it needs the proof of `--pr`.
-function isParentPlan({ issue, parsed }: PlanRead): boolean {
+function isParentPlan({
+  issue,
+  parsed,
+}: {
+  readonly issue: Pick<PlanIssue, "children">;
+  readonly parsed: ParsedPlan;
+}): boolean {
   const children = new Set(issue.children.map((child) => child.number));
   const named = parentRowChildren(parsed);
   return (

@@ -92,7 +92,7 @@ function planPassStands(lines: ReadonlyArray<string>): boolean {
   return records === 0 || (round !== null && Number(round[1]) >= 3);
 }
 const RATED_PLAN_FINDING = new RegExp(
-  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(blocking|critical|high|medium|low)\]\s*${PLAN_KIND}`,
   "i",
 );
 // Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.
@@ -110,10 +110,11 @@ const PLAN_KINDS: Readonly<Record<string, string>> = {
   securityrisk: "security_risk",
 };
 /**
- * A rated plan finding, `- [SEVERITY] <kind> - <rest>`. The severity and the kind are read as `reviewText` reads a
- * line: through `*`, `_`, backticks, and quote and list markers in any nesting order. `rest` is the raw text after
- * the prefix (`AFTER_KIND`), so a locator such as `` `_config.ts:9` `` keeps its marks. The scan reads only the
- * prefix. The review benchmark's `score.mjs` reads plan findings with it, and `escapes.mjs` holds a copy.
+ * A rated plan finding, `- [SEVERITY] <kind> - <rest>`, where a V2 plan finding has the severity `blocking`. The
+ * severity and the kind are read as `reviewText` reads a line: through `*`, `_`, backticks, and quote and list markers
+ * in any nesting order. `rest` is the raw text after the prefix (`AFTER_KIND`), so a locator such as
+ * `` `_config.ts:9` `` keeps its marks. The scan reads only the prefix. The review benchmark's `score.mjs` reads plan
+ * findings with it, and `escapes.mjs` holds a copy.
  */
 export function ratedPlanFinding(
   rawLine: string,
@@ -612,14 +613,17 @@ export const decisionLines = (text: string): Array<string> =>
     .map((entry) => entry.line)
     .filter(isDecisionLine);
 
+// Since 0.33.29 a code round names the blob of its plan copy (`plan copy <oid>`); an older footer has no such field.
 const REVIEWED_HEAD_LINE = new RegExp(
-  `^Reviewed head: (${OBJECT_ID_SOURCE}) base tip (${OBJECT_ID_SOURCE})$`,
+  `^Reviewed head: (${OBJECT_ID_SOURCE}) base tip (${OBJECT_ID_SOURCE})(?: plan copy (${OBJECT_ID_SOURCE}))?$`,
 );
 
 /** The `Reviewed head:` record of a code-review round comment, with its 0-based line index. */
 export interface ReviewedHead {
   readonly head: string;
   readonly baseTip: string;
+  // The blob ID of the plan copy that the round reviewed, undefined for a footer without it.
+  readonly planCopy: string | undefined;
   readonly index: number;
 }
 
@@ -627,8 +631,8 @@ export interface ReviewedHead {
  * The `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads it: of all
  * lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and that
  * candidate is the footer, with only blank lines after it up to the end of the comment or up to the first unfenced
- * `#### Manager response to round <j>` heading. Its head, its base tip, and its 0-based line index; undefined when the
- * comment has no record.
+ * `#### Manager response to round <j>` heading. Its head, its base tip, its plan copy, and its 0-based line index;
+ * undefined when the comment has no record.
  */
 export function reviewedHead(body: string): ReviewedHead | undefined {
   const lines = textLines(body);
@@ -640,7 +644,7 @@ export function reviewedHead(body: string): ReviewedHead | undefined {
     return match &&
       (before === undefined || isBlank(before)) &&
       (after === undefined || isBlank(after))
-      ? [{ index, head: match[1], baseTip: match[2] }]
+      ? [{ index, head: match[1], baseTip: match[2], planCopy: match[3] }]
       : [];
   });
   if (candidates.length !== 1) return undefined;

@@ -701,9 +701,44 @@ function stepsWithoutStatus(plan: ParsedPlan): string {
     .join("\n");
 }
 
+// The Steps section without its table rows, or undefined when it holds no Steps table.
+function stepsOutsideRows(plan: ParsedPlan): string | undefined {
+  const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
+  if (parsed.start < 0) return undefined;
+  const first = parsed.end - parsed.rows.length;
+  return [...parsed.lines.slice(0, first), ...parsed.lines.slice(parsed.end)].join("\n");
+}
+
+/**
+ * Whether the Steps edit from `before` to `after` needs no plan-review round (contract, Phases and review comments):
+ * each row of `before` stays at its index with its Id, display, Task, Done when, Depends, and Effect and a superset of
+ * its Files paths, each other row follows them with Effect `local`, in any Status, and the Steps text outside the table
+ * rows stays as it is. The gate replay reads it at landing, where an appended step may be done.
+ */
+export function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
+  if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
+  const outside = stepsOutsideRows(before);
+  if (outside === undefined || outside !== stepsOutsideRows(after)) return false;
+  if (after.steps.length < before.steps.length) return false;
+  const kept = before.steps.every((was, index) => {
+    const now = after.steps[index];
+    const paths = filePaths(now.files);
+    return (
+      now.id === was.id &&
+      now.display === was.display &&
+      now.task === was.task &&
+      now.doneWhen === was.doneWhen &&
+      now.depends === was.depends &&
+      now.effect === was.effect &&
+      [...filePaths(was.files)].every((path) => paths.has(path))
+    );
+  });
+  return kept && after.steps.slice(before.steps.length).every((row) => row.effect === "local");
+}
+
 /**
  * The sections of reviewed work that differ from `before` to `after`: `plannedWorkChanges` with each Steps row compared
- * without its Status cell, and without Goal when `goalExempt`.
+ * without its Status cell, without a Steps edit that needs no round, and without Goal when `goalExempt`.
  */
 export function reviewedWorkChanges(
   before: ParsedPlan,
@@ -711,9 +746,60 @@ export function reviewedWorkChanges(
   goalExempt: boolean,
 ): Array<string> {
   return plannedWorkChanges(before, after).filter((name) => {
-    if (name === "Steps") return stepsWithoutStatus(before) !== stepsWithoutStatus(after);
+    if (name === "Steps")
+      return (
+        stepsWithoutStatus(before) !== stepsWithoutStatus(after) && !noRoundStepsEdit(before, after)
+      );
     return !(goalExempt && name === "Goal");
   });
+}
+
+// The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
+const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
+const PASSED_ADVICE = "plan review passed before this edit";
+
+/**
+ * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix:
+ * `changed` holds the sections of `plannedWorkChanges` after the exemptions of the delegation line, and `parent` tells
+ * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds and each appended row
+ * is `planned`; a parent keeps a round only for Goal, Acceptance, Do not touch, and another Steps edit; Research alone
+ * gets one round before landing.
+ */
+export function postPassAdvice(
+  changed: ReadonlyArray<string>,
+  before: ParsedPlan,
+  after: ParsedPlan,
+  parent: boolean,
+): ReadonlyArray<string> {
+  if (changed.length === 0) return [];
+  const stepsExempt =
+    changed.includes("Steps") &&
+    noRoundStepsEdit(before, after) &&
+    after.steps.slice(before.steps.length).every((row) => row.status === "planned");
+  const roundAdvice = (sections: ReadonlyArray<string>): string =>
+    `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
+  const reviewed = changed.filter(
+    (name) =>
+      !(name === "Steps" && stepsExempt) &&
+      (!parent || name === "Steps" || PARENT_REVIEWED_SECTIONS.includes(name)),
+  );
+  if (parent)
+    return reviewed.length > 0
+      ? [roundAdvice(reviewed)]
+      : [
+          `${PASSED_ADVICE}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`,
+        ];
+  const advice: Array<string> = [];
+  if (reviewed.some((name) => name !== "Research")) advice.push(roundAdvice(reviewed));
+  else if (reviewed.includes("Research"))
+    advice.push(
+      `${PASSED_ADVICE}; changed sections: Research; review the Research edits that a later step relies on in one plan-review round before the landing pull request`,
+    );
+  if (stepsExempt)
+    advice.push(
+      `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
+    );
+  return advice;
 }
 
 // Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text

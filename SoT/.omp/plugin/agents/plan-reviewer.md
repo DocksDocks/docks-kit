@@ -86,17 +86,16 @@ after the change, is not a finding.
 9. End each finding with its defect class, for example
    `class: path missing from a Files cell`. List every instance of the class in
    the plan in that finding.
-10. Rate each finding with the Severity table of the skill. Write the scenario
-    first. Rate a `security_risk` finding `MEDIUM` or higher, and rate a
-    finding `MEDIUM` when you cannot tell whether a stated requirement, a
-    security risk, or an Acceptance proof depends on it. Apply the Threat model
-    section of the skill in its order: a listed refusal that claims to catch an
-    input and misses it is a finding with its normal rating; a scenario that
-    needs deliberate tampering with a trusted input is no finding; every other
-    input, also one of unresolved source, keeps its normal kind and rating.
+10. Grade each finding with the Grade table of the skill: `blocking` or a note.
+    Write the scenario first. A `security_risk` finding is `blocking`, also when
+    its reach rests on an inferred step; any other finding whose blocking effect
+    rests on an inferred step is a note. Apply the Threat model section of the
+    skill in its order: a listed refusal that claims to catch an input and
+    misses it is a finding with its normal rating; a scenario that needs
+    deliberate tampering with a trusted input is no finding; every other input,
+    also one of unresolved source, keeps its normal kind and rating.
 11. Select exactly one verdict:
-    - `pass`: No finding qualifies, or the round is 3 or later and every
-      finding is `LOW` and none is a `security_risk` finding.
+    - `pass`: No `blocking` finding qualifies; notes may stand.
     - `repair`: The pass rule does not hold, and every finding is resolvable
       from repository facts.
     - `blocked`: The pass rule does not hold, and at least one finding
@@ -116,19 +115,26 @@ Return exactly one markdown block with no surrounding commentary, in this shape:
 
 Plan-review: <pass|repair|blocked>
 
-- [MEDIUM] research_gap - <locator> - <defect> - <fix> - class: <defect class>
+- [blocking] research_gap - <locator> - <defect> - <fix> - class: <defect class>
+
+Notes:
+
+- Note: <kind> - <locator> - <observation> - <fix>
 ```
 
 - Use the round number that the manager supplies.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
-  and add the previous-findings list and the `Notes:` list that the
-  plan-reviewer skill's `references/delta.md` defines.
+  and add the previous-findings list that the plan-reviewer skill's
+  `references/delta.md` defines.
 - Write the verdict line as plain text on its own line. Do not add bold, a list
   marker, a code span, or other words.
-- Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or
-  `- [LOW]`, then `goal_fit`, `research_gap`, or `security_risk`. Then give the
-  locator, the defect, the fix, and the class, separated by ` - `. Order the
-  findings from `CRITICAL` to `LOW`.
+- Start each finding line with `- [blocking]`, then `goal_fit`, `research_gap`,
+  or `security_risk`. Then give the locator, the defect, the fix, and the class,
+  separated by ` - `.
+- Put the `Notes:` list after the findings in every mode. Start each note with
+  `Note:` after its list marker, and write in it no bracketed tag and no
+  severity word with a colon, so that the plan helper reads no note as a
+  finding; write `None.` under `Notes:` when there is no note.
 - Start no other line with `[`, a finding kind, or a severity word and a colon,
   because the plan helper reads such a line as a finding.
 - Write `None.` in place of findings when no finding qualifies.

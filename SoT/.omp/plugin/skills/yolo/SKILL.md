@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "785f50e05efdae4eae192ce2a6369beef6ac15fbf63f09902f6fe95b9f51d8e1"
+  content_hash: "a85d6049f9049a75a633876581cc6794a3ad0719b0c8306c4109dcb135d69098"
 ---
 
 # Yolo
@@ -30,7 +30,7 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.27, whose `review-inputs` and `round-comment` commands build
+is older than 0.33.29, whose `review-inputs` and `round-comment` commands build
 and post each review round, stop and tell the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.
@@ -117,10 +117,12 @@ To adopt a plan:
    missing, keeps the review-loop route of a `repair` or `blocked` verdict,
    and starts a fresh round when the review evidence is missing, invalid, or
    stale, as an edit of step 2 or 4 that needs a round makes it. Run Research
-   first only when `show <n>` does not read planned or ongoing. The earlier
-   pass does not cover an edited body.
-   After that pass, adopt the child that the contract's
-   Yolo runs table names with these steps.
+   first only when `show <n>` does not read planned or ongoing. The earlier pass
+   covers an edited parent body only when the edits leave its Goal, Acceptance,
+   and Do not touch unchanged, apart from the edits of step 2 that need no
+   round, and add only `local` child rows, as the contract's Phases and review
+   comments says. After that pass, adopt the child that the contract's Yolo runs
+   table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
    delegation line. When Goal has a live delegation line of another kind, a
    `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,

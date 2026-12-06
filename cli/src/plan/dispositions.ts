@@ -747,21 +747,54 @@ function checkCodeRecord(
   return record.lines;
 }
 
+// The heading count of `heading` in the fence-blanked `scan`, and the line range of the subsection after the first one,
+// to the next heading of level 1 to 3.
+function subsectionSpan(
+  scan: ReadonlyArray<string>,
+  heading: string,
+): { readonly count: number; readonly first: number; readonly end: number | undefined } {
+  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
+  const first = (starts[0] ?? -1) + 1;
+  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
+  return { count: starts.length, first, end: end < 0 ? undefined : end };
+}
+
 /** The lines of a Research subsection under `heading`, to the next heading of level 1 to 3. */
 function subsection(research: string, heading: string): Array<string> {
   const raw = research.split("\n");
   const scan = blankFencedRegions(research, true).split("\n");
-  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
-  if (starts.length === 0) refused(`the reviewed export has no ${heading}`);
-  if (starts.length > 1) refused(`the reviewed export has ${starts.length} ${heading} headings`);
-  const first = starts[0] + 1;
-  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
-  const lines = raw.slice(first, end < 0 ? undefined : end);
+  const { count, first, end } = subsectionSpan(scan, heading);
+  if (count === 0) refused(`the reviewed export has no ${heading}`);
+  if (count > 1) refused(`the reviewed export has ${count} ${heading} headings`);
+  const lines = raw.slice(first, end);
   lines.forEach((line, index) => {
     if (holdsFence(line) || (line.trim() !== "" && scan[first + index].trim() === ""))
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
   });
   return lines;
+}
+
+const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
+
+// The text of a Research subsection of `plan` under `heading`, or undefined unless Research holds that heading once.
+function findingListText(plan: ParsedPlan, heading: string): string | undefined {
+  const research = plan.sections.get("Research") ?? "";
+  const { count, first, end } = subsectionSpan(
+    blankFencedRegions(research, true).split("\n"),
+    heading,
+  );
+  return count === 1 ? research.split("\n").slice(first, end).join("\n") : undefined;
+}
+
+/**
+ * Whether `after` keeps the finding inventory and the Dispositions list of `before` as written. A Research edit that
+ * keeps both changes no disposition that the gate replays, so it needs no plan-review round before landing.
+ */
+function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
+  return FINDING_LISTS.every((heading) => {
+    const was = findingListText(before, heading);
+    return was !== undefined && was === findingListText(after, heading);
+  });
 }
 
 /** The finding IDs of the inventory, in list order. */
@@ -1073,14 +1106,16 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
     return yield* refusal(
       `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
     );
-  // d. No edit of reviewed work after the reviewed export, except a delegation line removal after a parent event ended
-  // the grant.
+  // d. No edit of reviewed work after the reviewed export, except a Steps edit that needs no round, a Research edit
+  // that keeps the finding lists, and a delegation line removal after a parent event ended the grant.
   let changes = reviewedWorkChanges(exported, live, false);
   if (changes.includes("Goal") && delegationLinesRemovedOnly(exported, live)) {
     const grant = yield* readGrantState(issue, exported.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changes = reviewedWorkChanges(exported, live, true);
   }
+  if (changes.includes("Research") && keepsFindingLists(exported, live))
+    changes = changes.filter((name) => name !== "Research");
   if (changes.length > 0)
     return yield* refusal(
       `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,
