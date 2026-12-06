@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.21: test guard and launcher fixes
+
+### Fixed
+
+- `docks-kit tests guard` reports the Bun `xit`, `xtest`, and `xdescribe`
+  registrations and a todo suite with a child as unconditional skips,
+  `globalThis.xit` and the other Jasmine globals as unsupported, and
+  `assert.strict.equal` with literals. An erased ambient declaration no
+  longer hides a test global, and an imported `fail` is no assertion. A
+  folder scan takes a test file with a line separator in its name, and a
+  walk of `/.` prints paths without `/.`.
+- The POSIX checkout launcher asks you to restore `bun.lock`, with a command
+  for its checkout, when the lockfile goes away during an install.
+- The `tests` skill: test-first work counts only a missing import of what the
+  step adds or an assertion failure as a failing baseline, and the examples
+  put the cases of one behavior in one table.
+
 ## 2026-12-06 - docks-kit 0.33.20: plan helpers for review rounds
 
 ### Added
@@ -194,7 +211,8 @@
 
 - `docks-kit tests guard <path>...` parses Vitest and Bun tests and refuses
   literal-only assertions, assertion-count marks, and unconditional skip and
-  focus marks; it names other test APIs as unsupported.
+  focus marks; it names the test APIs that it knows to be unsupported, and a
+  clean result does not cover other test frameworks.
 - The test-purpose rule (`tests` skill, `references/test-purpose.md`): a test
   stays only when a plausible defect in the code makes it fail. The global
   guidance, plan-manager, and code-reviewer cite it.

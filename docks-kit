@@ -132,6 +132,12 @@ if needs_install; then
     exit "$install_status"
   fi
   if [[ -n "$lock_snapshot" ]]; then
+    # A folder without bun.lock reads as the npm package and skips the next
+    # install, so the lockfile must come back before docks-kit runs again.
+    if [[ ! -f "$LOCK_FILE" ]]; then
+      echo "[docks-kit] $LOCK_FILE went away during the install; restore it, for example with git -C $(printf '%q' "$REPO_DIR") checkout -- bun.lock, then run docks-kit again." >&2
+      exit 1
+    fi
     if ! cmp -s "$lock_snapshot" "$LOCK_FILE"; then
       echo "[docks-kit] bun.lock changed during the install; run docks-kit again to install it." >&2
       exit 1

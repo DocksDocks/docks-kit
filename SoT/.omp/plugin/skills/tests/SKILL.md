@@ -4,8 +4,8 @@ description: "Use when writing, changing, or judging tests: tests or coverage fo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "e2085ee30ed9265b751cae2a87de76a74042ee14796551f10f36ef817075f894"
+  updated: "2026-12-06"
+  content_hash: "e186809ca490bb1f24196fdb6f4a2f2bd8698155b751c8214bdbfa219d6bb8f3"
 ---
 
 # Tests
