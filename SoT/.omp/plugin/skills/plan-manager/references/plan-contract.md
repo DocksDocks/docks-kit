@@ -800,17 +800,15 @@ evidence.
    pass when no earlier pass of the code loop has, in its posted manager
    response, a `Repaired` line of a finding that the manager reproduced as
    `MEDIUM` `Bug` in product code; a `Rejected` line does not count, and the
-   run reads this from the posted responses and keeps no record of it. An
-   earlier pass counts only when a repaired locator in product code was itself
-   rated `MEDIUM` `Bug`; the rating of a group, or of a locator outside product
-   code, does not count. An
-   earlier `Repaired` line that names no reproduced rating, such as one written
-   before this contract version, counts as no item 5 pass, so the current pass
-   may enter item 5; the tag of a reviewer never stands in for the rating of the
-   manager. A later pass with such findings goes to item 4 or item 6. From round
-   3, when an item 5 pass has no posted manager response, the historical
-   condition of the filing check stops its recovery before any write, and the
-   run stops for the user. A pass lands
+   run reads this from the posted responses and keeps no record of it. For
+   the current pass, as for an earlier one, a finding counts only when a
+   locator of it in product code was itself rated `MEDIUM` `Bug` on
+   reproduction; the rating of a group, or of a locator outside product code,
+   does not count. An earlier `Repaired` line that names no reproduced rating,
+   such as one written before this contract version, counts as no item 5 pass,
+   so the current pass may enter item 5; the tag of a reviewer never stands in
+   for the rating of the manager. A later pass with such findings goes to item
+   4 or item 6. A pass lands
    only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads as
    `fixes-required`, also when the manager rejects that finding with evidence,
    and no adjudication overrides the tag. After such a rejection, run a fresh
@@ -847,18 +845,7 @@ pending-response filing its receipt, but not its record comment, post the
 record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
-round reviewed the current head on the current base tip. From round 3, the
-historical condition of the filing check stops the recovery of an item 5 pass
-whose manager response is missing before any write, and the run stops for the
-user (Code pass item 5). On an adoption by another session, first look for a
-resolved filing of the code phase: a pass that reuses it creates nothing and
-follows Code pass. A pass that would create a new issue under Code pass item
-4, with neither a pending response nor a filing for that round on the
-timeline, stops the adopting session for the user before any write (Follow-up
-issues). The adopting session runs this check in its read-only adoption
-preflight, right after the filing check of yolo adoption step 1 or of Startup
-step 3 of Ultra-yolo runs, and before its first write: no Goal edit, no grant
-post, and no pending grant record comes first. The
+round reviewed the current head on the current base tip. The
 `Reviewed head:` line of the trusted round comment shows which head and base
 tip a round reviewed; a round comment without that line cannot establish them.
 When the round comment has no such line, when the head or the base tip changed
@@ -938,15 +925,6 @@ round, directly after Plan pass or Code pass decides that the pass files:
    is not, post nothing, stop as after exit 3, and never run it again. For a gated plan,
    post the record comment of the pass after this receipt (Disposition gate).
 
-Another session never files for a pass that it did not post. When a session
-adopts a code pass that would create a new issue under Code pass item 4,
-because the phase has no resolved filing, and the timeline shows neither a
-pending response nor a filing for that round, it files nothing and stops for
-the user before any write. A pass that reuses the resolved filing of the phase
-creates nothing and follows Code pass. The filing check still stops on a round
-that its historical condition names and on a pending response without its
-receipt, for every later reader.
-
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
 as decimal strings; any other receipt is not its receipt. A pass response that
@@ -1018,7 +996,8 @@ exists, when:
   comment; or a comment of any author, a former assignee included, was edited
   (its `lastEditedAt` is not `null`), because an edit can hide a review round
   or a response;
-- a round of a phase from round 3 or later whose round comment reads as a
+- a round of the plan phase from round 3 or later, or of the code phase in any
+  round, whose round comment reads as a
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round
   (`#### Manager response to round <k>`, in its own comment or after the

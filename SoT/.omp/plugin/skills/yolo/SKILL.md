@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "13648e0ff186e13a7c33568c2089a6ff3337c8e4a43239e301f0b8f072614a4f"
+  content_hash: "785f50e05efdae4eae192ce2a6369beef6ac15fbf63f09902f6fe95b9f51d8e1"
 ---
 
 # Yolo
@@ -108,10 +108,7 @@ To adopt a plan:
    says. Adopt only an open plan. When the helper reports that
    another login owns the plan, stop and report. Then run the filing check of
    the contract's Follow-up issues; when it stops, stop before any write and
-   report. Then apply the adoption stop of Code pass in the contract: when the
-   adopted code pass would create a new issue under Code pass item 4 and no
-   filing started, stop before the Goal edit of step 2 and the grant post of
-   step 3, and report. When the plan is a parent
+   report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
    step 5. Then, after the edits of steps 2 and 4, get a plan pass that covers
    the current parent body: when plan review is not done (the contract's Plan

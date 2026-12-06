@@ -151,6 +151,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const cases: ReadonlyArray<readonly [string, string]> = [
         ["2", "invalid --round: 2 (a plan filing pass is round 3 or later)"],
         ["9007199254740993", "invalid --round: 9007199254740993"],
+        // A numeric spelling that is not decimal digits is a malformed round.
+        ["3e0", "invalid --round: 3e0"],
         // An empty value is a malformed round, not a missing option.
         ["", "invalid --round: "],
       ];
