@@ -72,12 +72,10 @@ const { spawn: realSpawn } = await vi.importActual<typeof childProcess>("node:ch
 /** The arguments of a child that runs until a stop ends it, past every bound of a case. */
 const WAITS = ["-e", `setTimeout(() => {}, ${TEST_TIMEOUT_MS * 2})`];
 
-/** One child of a case: the real process, its real stop, and the releases of its held events. */
+/** One child of a case: the real process, its teardown handle, and the releases of its held events. */
 interface Controlled {
   readonly child: childProcess.ChildProcess;
-  /** The real `kill` of the child, kept before a case replaces it. */
-  readonly stop: () => boolean;
-  /** The child for the teardown, watched from its spawn, with that real stop. */
+  /** The child for the teardown, watched from its spawn, with the real `kill` kept before a case replaces it. */
   readonly watched: FixtureChild;
   /** Give the held `exit` notification, and let later ones pass. */
   readonly releaseExit: () => void;
@@ -126,7 +124,6 @@ function controlNextSpawn(
     };
     started({
       child,
-      stop: () => stop(),
       watched: watchFixtureChild(child, () => stop()),
       releaseExit: releaseOf("exit"),
       releaseClose: releaseOf("close"),
@@ -226,7 +223,7 @@ async function stillWaiting(pending: Promise<unknown>, ms: number): Promise<bool
 describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
   let folder = "";
   let lifeline: FixtureLifeline | undefined;
-  /** The children of the case, each with its real stop. */
+  /** The children of the case, each with its real stop in its teardown handle. */
   const owned: Array<Controlled> = [];
   /** The pid record files of the case; a record can come late. */
   const recorded: Array<string> = [];
@@ -467,7 +464,6 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       const stop = cli.kill.bind(cli);
       owned.push({
         child: cli,
-        stop: () => stop(),
         watched: watchFixtureChild(cli, () => stop()),
         releaseExit: () => {},
         releaseClose: () => {},

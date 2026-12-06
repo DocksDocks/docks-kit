@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Option } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
 import { writeCache } from "../../src/engine-native/kitDb";
@@ -65,6 +65,43 @@ function upstreamTools(): Array<{ readonly tool: string; readonly verified: stri
       ? [{ tool, verified: entry.verified }]
       : [],
   );
+}
+
+/** A source of lookup deadlines that replaces `AbortSignal.timeout` inside one report. */
+type DeadlineFactory = (ms: number) => AbortSignal;
+
+/** The native `AbortSignal.timeout`, bound at module load, before any case replaces it. */
+const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+/** The deadline factory of the report that runs in the current async context. */
+const reportDeadline = new AsyncLocalStorage<DeadlineFactory>();
+/** The one spy on `AbortSignal.timeout`, while any report of `forkWithDeadlines` runs. */
+let deadlineSpy: MockInstance<DeadlineFactory> | undefined;
+let liveReports = 0;
+
+/**
+ * Fork `effect`, whose `AbortSignal.timeout` calls get their deadline from `factory`; a call outside
+ * every such report gets the native deadline. The first live report installs the one spy, and the
+ * exit of the last live report restores it, also when that exit comes after the case. A report
+ * that exits early so leaves the fakes of a report that still runs in place.
+ */
+function forkWithDeadlines<A, E>(
+  factory: DeadlineFactory,
+  effect: Effect.Effect<A, E>,
+): Fiber.Fiber<A, E> {
+  if (liveReports === 0) {
+    deadlineSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => reportDeadline.getStore()?.(ms) ?? nativeTimeout(ms));
+  }
+  liveReports += 1;
+  const fiber = reportDeadline.run(factory, () => Effect.runFork(effect));
+  fiber.addObserver(() => {
+    liveReports -= 1;
+    if (liveReports > 0) return;
+    deadlineSpy?.mockRestore();
+    deadlineSpy = undefined;
+  });
+  return fiber;
 }
 
 describe("toolchain outdated", () => {
@@ -217,15 +254,12 @@ describe("toolchain outdated", () => {
     // Each lookup of the report gets its deadline from AbortSignal.timeout; the
     // case owns each one. The fake applies only in the async context of the
     // report, and every other call gets the native deadline.
-    const inReport = new AsyncLocalStorage<true>();
-    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
     const deadlines: Array<AbortController> = [];
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      if (inReport.getStore() !== true) return nativeTimeout(ms);
+    const fakeDeadline: DeadlineFactory = () => {
       const deadline = new AbortController();
       deadlines.push(deadline);
       return deadline.signal;
-    });
+    };
     const started: Array<string> = [];
     const bodies: Array<ReturnType<typeof Promise.withResolvers<string>>> = [];
     const omp = Promise.withResolvers<ReturnType<typeof Promise.withResolvers<string>>>();
@@ -254,15 +288,12 @@ describe("toolchain outdated", () => {
     };
     const stdout: Array<string> = [];
     // The case owns the report: the teardown cancels it and awaits its exit.
-    const report = inReport.run(true, () =>
-      Effect.runFork(
-        outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
-          Effect.provide(BunServices.layer),
-        ),
+    const report = forkWithDeadlines(
+      fakeDeadline,
+      outdatedReport(makeCtx(stdout), { refresh: true, fetchImpl }).pipe(
+        Effect.provide(BunServices.layer),
       ),
     );
-    // The spy goes when the report exits, also when that is after the case.
-    report.addObserver(() => timeout.mockRestore());
     let caseError: unknown;
     try {
       // Each wait is bounded, so a failure reaches the teardown.
@@ -303,6 +334,50 @@ describe("toolchain outdated", () => {
         "m",
       ),
     );
+  });
+
+  it("keeps the deadline fake of a running report when an earlier report exits", async () => {
+    const fakes = { a: new Array<AbortSignal>(), b: new Array<AbortSignal>() };
+    const recordTo =
+      (list: Array<AbortSignal>): DeadlineFactory =>
+      () => {
+        const { signal } = new AbortController();
+        list.push(signal);
+        return signal;
+      };
+    const report = outdatedReport(makeCtx([]), {
+      refresh: true,
+      fetchImpl: async () => new Response("", { status: 503 }),
+    }).pipe(Effect.provide(BunServices.layer));
+    const lookups = upstreamTools().length;
+    // Report B runs first and waits for the gate, so its lookups ask for deadlines after A exits.
+    const gate = Promise.withResolvers<void>();
+    const b = forkWithDeadlines(
+      recordTo(fakes.b),
+      Effect.promise(() => gate.promise).pipe(Effect.andThen(report)),
+    );
+    const a = forkWithDeadlines(recordTo(fakes.a), report);
+    const exitOf = (fiber: typeof a) =>
+      Effect.runPromise(Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")));
+    try {
+      const exitA = await exitOf(a);
+      expect(Option.isSome(exitA) && Exit.isSuccess(exitA.value)).toBe(true);
+      expect(fakes.a).toHaveLength(lookups);
+      const outside = AbortSignal.timeout(60_000);
+      expect([...fakes.a, ...fakes.b], "a call outside both reports got a fake").not.toContain(
+        outside,
+      );
+      gate.resolve();
+      const exitB = await exitOf(b);
+      expect(Option.isSome(exitB) && Exit.isSuccess(exitB.value)).toBe(true);
+      expect(fakes.b, "report B got the native deadline").toHaveLength(lookups);
+      expect(vi.isMockFunction(AbortSignal.timeout), "the spy outlived both reports").toBe(false);
+    } finally {
+      gate.resolve();
+      for (const fiber of [a, b]) {
+        await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")));
+      }
+    }
   });
 
   describe("spawned CLI", () => {

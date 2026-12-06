@@ -10,10 +10,13 @@ import type { OmpPaths } from "./ompPaths";
 
 /**
  * Run `omp args` pinned to the data root of `paths`, the root that the sync
- * locked. omp adopts the final XDG candidate of the active profile,
+ * locked. While XDG resolution is active (Linux or macOS, a nonempty
+ * `XDG_DATA_HOME`, and the default agent folder: a `PI_CODING_AGENT_DIR`
+ * changes it only for the default profile, and a named profile always uses
+ * its own), omp adopts the final XDG candidate of the active profile,
  * `$XDG_DATA_HOME/omp` or `$XDG_DATA_HOME/omp/profiles/<name>` for a named
- * profile, as its data root once that path exists, and another sync can
- * create it after this sync took its locks.
+ * profile, as its data root while that path exists, else the config root.
+ * Another sync can create or remove that path after this sync took its locks.
  * When the locked data root is the config root, the child gets no
  * `XDG_DATA_HOME`, so its resolver keeps the config root. When the locked
  * data root is the XDG root, the child gets the environment of this process.

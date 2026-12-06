@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
 import { delimiter, join } from "node:path";
@@ -69,6 +70,7 @@ import {
   removeTemporaryDirs,
   removeTree,
   makeStubDir,
+  stubFolderProblem,
   sweepStaleTemporaryDirs,
   temporaryDir,
   untilTrue,
@@ -341,6 +343,26 @@ describe("golden temporary resources", () => {
     );
   });
 
+  it.each([
+    {
+      label: "on windows names TEMP",
+      dir: "C:\\fixture;x",
+      host: "windows",
+      problem:
+        'golden stub folder C:\\fixture;x holds the PATH delimiter ";"; set TEMP to a folder without it',
+    },
+    {
+      label: "on linux names TMPDIR",
+      dir: "/fixture:x",
+      host: "linux",
+      problem:
+        'golden stub folder /fixture:x holds the PATH delimiter ":"; set TMPDIR to a folder without it',
+    },
+    { label: "without a delimiter passes", dir: "/fixture-x", host: "linux", problem: undefined },
+  ] as const)("delimiter refusal $label", ({ dir, host, problem }) => {
+    expect(stubFolderProblem(dir, host)).toBe(problem);
+  });
+
   it("drops an inherited key that differs only in case from an override", () => {
     const original = process.env["UserProfile"];
     process.env["UserProfile"] = "C:\\inherited";
@@ -417,12 +439,46 @@ describe("golden temporary resources", () => {
     }
     try {
       await endFixture(
-        { folder, lifeline, children: watched === undefined ? [] : [watched] },
+        { folder, lifeline, children: watched === undefined ? [] : [watched], boundMs: 2_000 },
         caseError,
       );
     } finally {
       mocks.writeFileSync.mockReset();
     }
     if (caseError !== undefined) throw caseError;
+  });
+
+  it("stops and awaits each child and keeps the folder when the lifeline release fails", async () => {
+    const realFs = await vi.importActual<typeof FsModule>("node:fs");
+    const realOs = await vi.importActual<typeof OsModule>("node:os");
+    mocks.rmSync.mockImplementation(realFs.rmSync);
+    const folder = realFs.mkdtempSync(join(realOs.tmpdir(), "golden-release-"));
+    const path = join(folder, "lifeline");
+    const lifeline: FixtureLifeline = {
+      path,
+      guard: "",
+      release: () => {
+        throw Object.assign(new Error(`EACCES: permission denied, unlink '${path}'`), {
+          code: "EACCES",
+        });
+      },
+    };
+    // The child runs past the case; only the stop of the teardown ends it in time.
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+      stdio: "ignore",
+    });
+    const watched = watchFixtureChild(child);
+    const closed = once(child, "close");
+    try {
+      await expect(endFixture({ folder, lifeline, children: [watched] })).rejects.toThrow(
+        `unconfirmed: the release of the lifeline ${path} (EACCES); ${folder} stays`,
+      );
+      expect(watched.ended(), "child closed").toBe(true);
+      expect(realFs.existsSync(folder), "folder stays").toBe(true);
+    } finally {
+      if (!watched.ended()) watched.stop();
+      await closed;
+      realFs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

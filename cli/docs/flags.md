@@ -62,8 +62,13 @@ runs never write the same files at once.
   `XDG_DATA_HOME`. So an XDG data folder of the active profile
   (`$XDG_DATA_HOME/omp`, or `$XDG_DATA_HOME/omp/profiles/<name>` for a named
   profile) that appears during the sync does not move the plugin data to a
-  folder without a lock. A later
-  `omp` uses that new folder, so the sync then prints
+  folder without a lock. The data root that omp resolves can change during the
+  sync, for example when the final XDG candidate of an active XDG data root
+  appears or disappears. XDG resolution is active only on Linux and macOS,
+  with `XDG_DATA_HOME` set and not empty, while the effective agent folder is
+  the default one (a `PI_CODING_AGENT_DIR` changes it only for the default
+  profile; a named profile always uses its own). When the resolved root
+  changed, a later `omp` uses that root, so the sync prints
   `omp data root moved to <root> during the sync; run docks-kit sync again`
   and exits 1. The next sync locks the new folder and installs the plugins
   there.

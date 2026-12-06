@@ -108,11 +108,15 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
 
   const pluginsInstalled = yield* syncPlugins(ctx, paths);
 
-  // omp adopts the final XDG candidate of the active profile, `$XDG_DATA_HOME/omp`
-  // or `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile, once it exists.
-  // When another sync created it during this run, a later omp process uses that
-  // root and does not see the plugins of the locked root. The next sync locks
-  // and fills the new root.
+  // While XDG resolution is active (Linux or macOS, a nonempty `XDG_DATA_HOME`,
+  // and the default agent folder: a `PI_CODING_AGENT_DIR` changes it only for
+  // the default profile, and a named profile always uses its own), omp adopts
+  // the final XDG candidate of the active profile, `$XDG_DATA_HOME/omp` or
+  // `$XDG_DATA_HOME/omp/profiles/<name>` for a named profile, while it exists,
+  // else the config root. When that candidate appeared or disappeared during
+  // this run, a later omp process uses the other root and does not see the
+  // plugins of the locked root, so the sync fails. The next sync locks and
+  // fills the new root.
   if (!ctx.dryRun) {
     const currentRoot = (yield* currentOmpPaths(ctx)).dataRoot;
     if (currentRoot !== paths.dataRoot) {

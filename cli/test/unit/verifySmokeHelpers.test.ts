@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   LATE_LOOKUP,
@@ -159,12 +159,22 @@ describe("registry roots of the omp qualification gate", () => {
     const base = fixture();
     const kept = join(base, "kept");
     mkdirSync(kept);
-    // The cutoff is a real clock time: the lookup below never settles, so only the timer of `pathState` can end it.
-    const cutoff = Date.now() + 300;
+    // The lookup below never settles, so only the timer of `pathState` can end it; the fake clock moves it.
     const stalled = Promise.withResolvers<never>();
-    const state = await pathState(kept, cutoff, () => stalled.promise);
-    expect(Date.now() - cutoff).toBeLessThan(1_000);
-    expect(state).toEqual({ kind: "unconfirmed", code: LATE_LOOKUP, late: true });
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const state = pathState(kept, Date.now() + 300, () => stalled.promise).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(299);
+      expect(settled, "the lookup ended before its cutoff").toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled, "the lookup did not end at its cutoff").toBe(true);
+      expect(await state).toEqual({ kind: "unconfirmed", code: LATE_LOOKUP, late: true });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(existsSync(kept)).toBe(true);
     // A lookup that settles in time decides: present, or absent only on ENOENT.
     expect(await pathState(kept, Date.now() + 10_000)).toEqual({

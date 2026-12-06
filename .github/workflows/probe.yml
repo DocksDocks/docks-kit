@@ -3,8 +3,9 @@ name: probe
 # Manual diagnostics only. This workflow cannot satisfy the Full CI check.
 # gh workflow run probe.yml --ref <branch> -f runner=windows-2025 -f tests=cli/test/unit/bun.test.ts
 # -f reporter=json prints one PROBE-RESULTS line in the log: the count of file errors, and the
-# title and status of each test. The report file goes to RUNNER_TEMP, outside the checkout, whose
-# tree-clean guard counts every new file; nothing is uploaded.
+# title and status of each test. The report, the module reporter, and its list of unfinished
+# modules go to RUNNER_TEMP, outside the checkout, whose tree-clean guard counts every new file;
+# nothing is uploaded.
 on:
   workflow_dispatch:
     inputs:
@@ -69,22 +70,38 @@ jobs:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: |
           const { spawnSync } = require('node:child_process');
-          const { readFileSync } = require('node:fs');
+          const { readFileSync, writeFileSync } = require('node:fs');
           const { join } = require('node:path');
           const json = process.env.PROBE_REPORTER === 'json';
           const report = join(process.env.RUNNER_TEMP ?? '', 'probe-report.json');
+          const modulesReporter = join(process.env.RUNNER_TEMP ?? '', 'probe-modules.mjs');
+          const unfinishedReport = join(process.env.RUNNER_TEMP ?? '', 'probe-unfinished.json');
           if (json && !process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is not set');
           const args = ['x', '--no-install', 'vitest', 'run', process.env.PROBE_TESTS,
             '--reporter', process.env.PROBE_REPORTER];
-          if (json) args.push(`--outputFile=${report}`);
+          if (json) {
+            // A second reporter writes the id of each module that did not finish: its state is not
+            // passed, failed, or skipped, as when its worker died in afterAll after every result.
+            writeFileSync(modulesReporter, [
+              "import { writeFileSync } from 'node:fs';",
+              'export default class { onTestRunEnd(modules) {',
+              `  writeFileSync(${JSON.stringify(unfinishedReport)}, JSON.stringify(modules`,
+              "    .filter((module) => !['passed', 'failed', 'skipped'].includes(module.state()))",
+              '    .map((module) => module.moduleId)));',
+              '} }',
+            ].join('\n'));
+            args.push('--reporter', modulesReporter, `--outputFile=${report}`);
+          }
           const run = spawnSync('bun', args, { stdio: 'inherit' });
           if (run.error) throw run.error;
           if (json) {
             const results = JSON.parse(readFileSync(report, 'utf8'));
-            // A file error: a message; a test that never finished (`pending`, the json state of a
-            // started or queued test), which marks a file that did not finish, also after a recorded
-            // failure; or a failed file with no failed test.
+            const unfinished = new Set(JSON.parse(readFileSync(unfinishedReport, 'utf8')));
+            // A file error: a message; a module that did not finish; a test that never finished
+            // (`pending`, the json state of a started or queued test), which marks a file that did not
+            // finish, also after a recorded failure; or a failed file with no failed test.
             const fileErrors = results.testResults.filter((file) => (file.message ?? '') !== '' ||
+              unfinished.has(file.name) ||
               file.assertionResults.some((test) => test.status === 'pending') ||
               (file.status === 'failed' && !file.assertionResults.some((test) => test.status === 'failed'))).length;
             const tests = results.testResults.flatMap((file) =>
