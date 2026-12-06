@@ -904,6 +904,19 @@ describe("plan reviews", () => {
       "Steps",
     ],
     [
+      "a removed Files path",
+      body().replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+      (text) => text.replace("| src/parser.mjs, src/format.mjs |", "| src/parser.mjs |"),
+      "Steps",
+    ],
+    [
+      // Inside backticks a path keeps its characters, so a trailing no-break space names another file.
+      "a Files path changed inside its backticks",
+      body().replace("| src/parser.mjs |", "| `src/parser.mjs` |"),
+      (text) => text.replace("| `src/parser.mjs` |", "| `src/parser.mjs\u00a0` |"),
+      "Steps",
+    ],
+    [
       // The gate replays the finding lists, so a change to one cannot wait for landing.
       "a changed finding list",
       LISTS_BODY,
@@ -972,25 +985,40 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit advises a plan-review round for a changed finding list of a parent after a plan pass",
-    () => {
-      const context = planCliContext();
-      const parent = context.createPlan("parent plan");
-      const child = context.createChild("first child", parent).number;
-      context.updateIssue(parent, (entry) => {
-        entry.body = LISTS_BODY.replace(FIX_PARSER_ROW, childRow(1, child, "local"));
-      });
-      context.addIssueComment(parent, PLAN_PASS);
-      // The gate replays the finding lists, so the parent exemption does not cover a change to one.
-      const listEdit = context.edit(parent, (text) =>
-        text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
-      );
-      expectSuccess(listEdit, "edit a finding list of a passed parent");
-      expect(advice(listEdit)).toStrictEqual([planRoundAdvice("Research")]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  // The gate replays the finding lists, so the parent exemption covers no change to one, an ambiguous list included.
+  const parentListEdits: Array<[name: string, text: string, edit: (text: string) => string]> = [
+    [
+      "a changed finding list of a parent",
+      LISTS_BODY,
+      (text) => text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+    ],
+    [
+      "two finding inventory headings added to a parent",
+      body(),
+      (text) =>
+        text.replace(
+          "The parser loses mixed-case records.",
+          "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` a\n\n### Finding inventory\n\n- `#41-2` b",
+        ),
+    ],
+  ];
+  for (const [name, text, transform] of parentListEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises a plan-review round for ${name} after a plan pass`,
+      () => {
+        const context = planCliContext();
+        const parent = context.createPlan("parent plan");
+        const child = context.createChild("first child", parent).number;
+        context.updateIssue(parent, (entry) => {
+          entry.body = text.replace(FIX_PARSER_ROW, childRow(1, child, "local"));
+        });
+        context.addIssueComment(parent, PLAN_PASS);
+        const listEdit = context.edit(parent, transform);
+        expectSuccess(listEdit, `edit a passed parent: ${name}`);
+        expect(advice(listEdit)).toStrictEqual([planRoundAdvice("Research")]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
 
   it("ratedPlanFinding reads a blocking plan finding and no note line", () => {
     expect(ratedPlanFinding("- [blocking] goal_fit - a - b")).toStrictEqual({

@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "29ae1ee6f82b1d747567a84a819f66b502ad3286cfb77268da1c8193b96cd57a"
+  content_hash: "f09ceeb36beb2e0f16b864b255785caf293f6b3494c69412b8d4cf1151881acb"
 ---
 
 # Code Reviewer
@@ -169,8 +169,8 @@ contract, Phases and review comments). Every other edit is a `Spec` finding,
 because it needed a plan-review round: for example a removed Files path, a
 change to an existing Steps row other than an added Files path or a Status, a
 changed finding list, a changed Research fact that a later step relies on, a
-changed Goal, Acceptance, or Do not touch, or an added step whose Effect is not
-`local`.
+Goal change other than the Mode line or the delegation line, a changed
+Acceptance or Do not touch, or an added step whose Effect is not `local`.
 
 ## Defect classes
 

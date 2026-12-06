@@ -1317,6 +1317,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // The list readers read a no-break space line as text, so a live edit that adds one changes a finding list.
+  const spaceLines: Array<[name: string, edit: (text: string) => string]> = [
+    [
+      "the Dispositions list",
+      (text) => text.replace("- `#41-3` rejected: D2", "\u00a0\n- `#41-3` rejected: D2"),
+    ],
+    ["the finding inventory", (text) => text.replace("- `#41-2`", "\u00a0\n- `#41-2`")],
+  ];
+  for (const [name, live] of spaceLines)
+    it(
+      `plan dispositions refuses a no-break space line added to ${name}`,
+      () => {
+        refused(
+          list(gate(planCliContext(), { live })),
+          "the plan changed after its reviewed export in Research; review those edits first",
+        );
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
   it(
     "plan dispositions takes a Research subsection appended after the Dispositions list",
     () => {

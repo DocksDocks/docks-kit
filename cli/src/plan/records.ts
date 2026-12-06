@@ -429,14 +429,18 @@ export const dependencyStep = <S extends StepRef>(
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-// The paths of a Files cell.
+// The paths of a Files cell. A backticked path keeps every character inside its backticks, so two paths that differ
+// only in a space at an end of the code span stay two paths.
 export const filePaths = (cell: string): Set<string> =>
   new Set(
     cell
       .split(",")
-      .map((part) => unquoteCode(part.trim()).trim())
+      .map((part) => unquoteCode(part.trim()))
       .filter((part) => part && part !== "-"),
   );
+
+// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
+export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 
 // Steps that edit the same path need a Depends order, or parallel work collides (#78).
 function sharedFilesAdvice(rows: ReadonlyArray<ReadonlyArray<string>>): Array<string> {
@@ -782,30 +786,41 @@ export function subsectionSpan(
 
 const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
 
-// The lines that are not blank of the Research subsection of `plan` under `heading`, in order, or undefined unless
-// Research holds that heading once. The list readers skip blank lines, so a blank separator is no list content.
-function findingListText(plan: ParsedPlan, heading: string): string | undefined {
+/** A finding list of Research: no heading, one heading with its lines that are not blank, or an ambiguous list. */
+type FindingList =
+  | { readonly kind: "absent" }
+  | { readonly kind: "unique"; readonly text: string }
+  | { readonly kind: "duplicate" };
+
+// The finding list of `plan` under `heading`. The list readers of the gate skip blank lines, empty or of spaces and
+// tabs only, so such a separator is no list content; a no-break space line is.
+function findingList(plan: ParsedPlan, heading: string): FindingList {
   const research = plan.sections.get("Research") ?? "";
   const { count, first, end } = subsectionSpan(
     blankFencedRegions(research, true).split("\n"),
     heading,
   );
-  if (count !== 1) return undefined;
-  return research
-    .split("\n")
-    .slice(first, end)
-    .filter((line) => line.trim() !== "")
-    .join("\n");
+  if (count === 0) return { kind: "absent" };
+  if (count > 1) return { kind: "duplicate" };
+  const lines = research.split("\n").slice(first, end);
+  return { kind: "unique", text: lines.filter((line) => !isBlank(line)).join("\n") };
+}
+
+// Whether two readings of a finding list agree; a duplicate heading makes a list ambiguous, so it never agrees.
+function sameFindingList(was: FindingList, now: FindingList): boolean {
+  if (was.kind === "unique" && now.kind === "unique") return was.text === now.text;
+  return was.kind === "absent" && now.kind === "absent";
 }
 
 /**
- * Whether `after` keeps the finding inventory and the Dispositions list of `before`, each line that is not blank as
- * written and in order. A Research edit that keeps both changes no disposition that the gate replays, so it needs its
- * plan-review round only when a later step relies on it; a change to either list needs the round of Goal or Steps.
+ * Whether `after` keeps the finding inventory and the Dispositions list of `before`: both absent, or each line that is
+ * not blank as written and in order. A Research edit that keeps both changes no disposition that the gate replays, so
+ * it needs its plan-review round only when a later step relies on it; any other change to a list, a duplicate heading
+ * included, needs the round of Goal or Steps.
  */
 export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
-  return FINDING_LISTS.every(
-    (heading) => findingListText(before, heading) === findingListText(after, heading),
+  return FINDING_LISTS.every((heading) =>
+    sameFindingList(findingList(before, heading), findingList(after, heading)),
   );
 }
 

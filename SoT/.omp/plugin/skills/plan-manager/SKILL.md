@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "7dbbb7ed47ee596e4ef510e517a439ff13a42225156e89c947a066a1e04dd2e6"
+  content_hash: "4e41caf3f6497498a9d39cccb5ade7fcc7c7bb10a531a85ab179aca11ba821ee"
 ---
 
 # Plan Manager
@@ -392,7 +392,10 @@ trusted round comment: a passing round with the current head and the current
 base tip, the default-branch tip of a new fetch, but no `Landing:` line resumes
 under Code pass; a missing line, or one that names another head or another base
 tip, needs a fresh round on the current head, also when an update from the
-default branch left the head unchanged. For a gated plan, code review is done
+default branch left the head unchanged. When the latest plan pass is newer than
+the latest code round of the loop, a recovery or an adoption runs a fresh code
+round and applies Code pass to no older round. For a gated plan, code review is
+done
 only once the record comment of the landing round follows its pass response and,
 for Code pass item 4 filed through a pending response, the receipt of its
 follow-up issue; a legacy response that holds its follow-up URL needs only the

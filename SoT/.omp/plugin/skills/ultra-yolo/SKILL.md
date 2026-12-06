@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "c1ebf221ded56c8acaec3ad939223e028da642be002689693efc7b59fa1c3d53"
+  content_hash: "163c7cf62c84c3aadae7506cd9e70db11ac4b58d21923e6180f9a613241746a5"
 ---
 
 # Ultra-yolo
@@ -134,7 +134,9 @@ with evidence against the finding itself, never because fixes failed.
    is restored, posted, or counted; when it fails, dispatch a fresh `full` or
    `panel` round. A confirmed finding that an edit needed a plan-review round
    lands nothing and files nothing; after that round passes, a fresh code-review
-   round runs (Code pass item 6).
+   round runs (Code pass item 6). When the latest plan pass is newer than the
+   latest code round of the loop, a recovery or an adoption runs a fresh code
+   round and applies Code pass to no older round.
    An adopted `code=pass` counts as done only as the contract's Code pass says:
    with the `Landing:` line for the current reviewed head and the
    round's `Reviewed head:` line with that head and the current base tip.

@@ -4,11 +4,12 @@
 
 ### Changed
 
-- Plan reviewers grade a finding `blocking` when a step fails as written, an
-  Acceptance row cannot prove a Goal outcome, a source contradicts a relied-on
-  Research claim, or a security risk cites its effect. Every other finding is
-  a note: a round with notes only passes, and the manager applies the notes
-  without a round.
+- Plan reviewers grade a finding `blocking` when a step fails as written, the
+  plan omits the work or proof of a required Goal outcome, an Acceptance row
+  cannot prove a Goal outcome, a source contradicts a relied-on Research claim,
+  or a security risk cites its effect. Every other finding is a note: notes
+  never block a pass, but a note whose fix edits reviewed work follows the rules
+  for edits after a pass.
 - After a plan pass, an edit that only adds Files paths or appends local steps
   inside the Goal needs no plan-review round; the next code-review round checks
   the plan diff. Research facts that a later step relies on get one round

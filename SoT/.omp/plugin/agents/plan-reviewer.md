@@ -96,10 +96,10 @@ after the change, is not a finding.
     also one of unresolved source, keeps its normal kind and rating.
 11. Select exactly one verdict:
     - `pass`: No `blocking` finding qualifies; notes may stand.
-    - `repair`: The pass rule does not hold, and every finding is resolvable
-      from repository facts.
-    - `blocked`: The pass rule does not hold, and at least one finding
-      requires a user decision. When Goal
+    - `repair`: The pass rule does not hold, and every `blocking` finding is
+      resolvable from repository facts.
+    - `blocked`: The pass rule does not hold, and at least one `blocking`
+      finding requires a user decision. When Goal
       contains the line `Yolo: the user delegated every decision except the merge to the agent.`,
       the manager owns those decisions: return `repair`, not `blocked`, and
       name the option that the evidence supports.

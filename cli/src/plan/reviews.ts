@@ -5,6 +5,7 @@
 import { OBJECT_ID_SOURCE } from "./objectId";
 import {
   DELEGATED_LINE,
+  isBlank,
   REPOSITORY_NAME,
   ULTRA_YOLO_DELEGATION_LINE,
   YOLO_DELEGATION_LINE,
@@ -386,8 +387,6 @@ export const isField = (line: string): boolean => FIELDS.some((pattern) => patte
 export type Decision = "Plan pass" | "Landing";
 
 const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
-// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
-export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 // An ATX heading line at column 0 (GFM): one to six `#`, then a space, a tab, or the line end.
 const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 

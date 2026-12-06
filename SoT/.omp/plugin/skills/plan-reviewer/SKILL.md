@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "261bb5b439ce3b0605fda5cefa7b2035aa882f9b5c31f93937098d68c709c3d7"
+  content_hash: "f876749bd97e96ad8beb83e66903bf3efe5c979b02b0e9ca3e263d6b5b8c276a"
 ---
 
 # Plan Reviewer
@@ -151,8 +151,8 @@ note in the `Notes:` list, not as a finding line.
 | Verdict | When |
 |---|---|
 | `pass` | No `blocking` finding qualifies; notes may stand |
-| `repair` | The pass rule does not hold, and repository facts and official documentation resolve every finding |
-| `blocked` | The pass rule does not hold, and at least one finding needs a user decision |
+| `repair` | The pass rule does not hold, and repository facts and official documentation resolve every `blocking` finding |
+| `blocked` | The pass rule does not hold, and at least one `blocking` finding needs a user decision |
 
 Only a `blocking` finding affects the verdict that you return; a note never
 does. The plan helper reads a `pass` as `repair` when a finding line stands, so

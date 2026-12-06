@@ -909,7 +909,10 @@ record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when the landing
 currency check of Phases and review comments passes and that round reviewed the
-current head on the current base tip. The `Reviewed head:` line of the trusted
+current head on the current base tip. When the latest plan pass is newer than
+the latest code round of the loop, a recovery or an adoption runs a fresh code
+round and applies Code pass to no older round. The `Reviewed head:` line of the
+trusted
 round comment shows which head and base tip a round reviewed; a round comment
 without that line cannot establish them. When the round comment has no such
 line, when the head or the base tip changed after that round, also when an
