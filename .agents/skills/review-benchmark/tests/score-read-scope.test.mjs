@@ -1475,8 +1475,8 @@ function urlSearchScope(calls) {
     results[`call-${index + 1}`] = { files };
   }
   const [{ name }] = namesCommand(ws);
-  const tool = list.map(([tool, args]) => [tool, args]);
-  put(sessions, `parent-1/${name}.jsonl`, toolTranscript(caseDir, 30, tool, undefined, { results }));
+  const toolCalls = list.map(([tool, args]) => [tool, args]);
+  put(sessions, `parent-1/${name}.jsonl`, toolTranscript(caseDir, 30, toolCalls, undefined, { results }));
   const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', sessions];
   const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);

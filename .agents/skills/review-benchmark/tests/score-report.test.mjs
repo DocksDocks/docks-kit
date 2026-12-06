@@ -1462,10 +1462,11 @@ test('report replays two runs with url-search cache reads', () => {
   put(sessions, `parent-1/${first}.jsonl`, toolTranscript(caseDir, 10, [grep], undefined, { results }));
   const live = ['read', { path: '/work/live/src/sync.mjs' }];
   put(sessions, `parent-1/${second}.jsonl`, toolTranscript(caseDir, 20, [grep, live], undefined, { results }));
-  const score = (...args) => spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
-  const transcripts = score('transcripts', ws, '--omp-sessions', sessions);
+  const scoreCli = (...args) =>
+    spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), ...args], { encoding: 'utf8' });
+  const transcripts = scoreCli('transcripts', ws, '--omp-sessions', sessions);
   assert.equal(transcripts.status, 0, transcripts.stderr);
-  const report = score('report', ws);
+  const report = scoreCli('report', ws);
   assert.equal(report.status, 0, report.stderr);
   assert.equal(report.stdout, 'report.md: 2 runs\n');
   const text = readText(path.join(ws, 'report.md'));

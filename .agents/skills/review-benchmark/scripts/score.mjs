@@ -22,7 +22,9 @@ import {
   ABORTED_STOP_REASON,
   EXCLUSION_PREFIX,
   EXCLUSION_TOOLS,
+  GREP_TOOL,
   INSTALLED_SKILL_ROOTS,
+  ompPins,
   PATH_LIST_TOOLS,
   READ_TOOL,
   REPLY_TOOL,
@@ -32,6 +34,8 @@ import {
   SPILL_SCHEMES,
   TOKEN_FIELDS,
   TRANSCRIPT_RECORDS,
+  URL_SEARCH_DIR,
+  verifiedPinAdvice,
   WEB_SEARCH_TOOL,
   tierFamily,
 } from './omp.mjs';
@@ -156,6 +160,13 @@ const READ_SELECTOR = /(?::[^:/]*)+$/;
 const LINE_RANGE = String.raw`(?:L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+L?\d+)?|-\d+)`;
 const LINE_RANGES = `${LINE_RANGE}(?:,:?${LINE_RANGE})*`;
 const OMP_SELECTOR = new RegExp(`:(?:raw|img|conflicts|${LINE_RANGES}(?::raw)?|raw:${LINE_RANGES})$`, 'i');
+// The selectors of a web part of a grep path that omp 19.4.5 drops before it fetches the page (E6 of plan #399):
+// parseExternalUrlSpec (tools/grep.ts) drops a last `:conflicts`, and parseReadUrlTarget (tools/fetch.ts) then peels
+// `:raw` and one line range (parseLineRanges of tools/line-ranges.ts: `N`, `N-M`, `N-`, `N+K`, `N..M`, comma lists).
+const URL_CONFLICTS_SELECTOR = /:conflicts$/i;
+const URL_RAW_TOKEN = /^raw$/i;
+const URL_RANGE_CHUNK = String.raw`L?\d+(?:(?:\.\.|[-+])L?\d*)?`;
+const URL_LINE_RANGES = new RegExp(`^${URL_RANGE_CHUNK}(?:,${URL_RANGE_CHUNK})*$`, 'i');
 // A part of a line selector of omp without its `L` prefixes: `-N` (group 1), `A+C` (groups 2 and 3), `A-B` or `A..B`
 // (groups 4 and 5), `A-` or `A..` (group 4 only), and `A` (group 6).
 const LINE_PART = /^(?:-(\d+)|(\d+)\+(\d+)|(\d+)(?:-|\.\.)(\d+)?|(\d+))$/;
@@ -1367,17 +1378,21 @@ function scoreRound(round, knownIds, judged, meta) {
   };
 }
 
+// A message that a model served: neither a failed request (`failed: true`), which no model served, nor an aborted
+// request (`aborted: true`), which no tier served.
+const servedMessage = (message) => !message.failed && !message.aborted;
+
 // The reasons of one agent entry against its setting: the configuration of its run for a reviewer, the fixer setting
 // of its loop for a fixer. The checks cover the model of each message, the effort that was active at each message of
 // the model of the setting, and the served tier of these messages (only for a setting with a tier). A failed request
-// (`failed: true`) stays out of the model and served-tier checks, because no model served it; an entry needs at least
-// one other message.
+// stays out of the model and served-tier checks, because no model served it; an aborted request stays out of the
+// served-tier check only, because its model ran but no tier served it. An entry needs at least one served message
+// (see servedMessage), and, for a setting with a tier, a served message of the setting model at that tier.
 function configReasons(setting, label, entry) {
   if (!Array.isArray(entry?.messages)) return [`${label}: no transcript facts`];
-  const served = entry.messages.filter((message) => !message.failed);
-  if (served.length === 0) return [`${label}: no served assistant message`];
+  if (!entry.messages.some(servedMessage)) return [`${label}: no served assistant message`];
   const reasons = [];
-  for (const model of distinct(served.map((message) => message.model))) {
+  for (const model of distinct(entry.messages.filter((message) => !message.failed).map((message) => message.model))) {
     if (model !== setting.model) reasons.push(`${label}: model ${model}, not ${setting.model}`);
   }
   const own = entry.messages.filter((message) => message.model === setting.model);
@@ -1385,14 +1400,18 @@ function configReasons(setting, label, entry) {
     if (effort !== setting.effort) reasons.push(`${label}: effort ${effort}, not ${setting.effort}`);
   }
   if (setting.tier === null || setting.tier === undefined) return reasons;
-  for (const tier of distinct(own.filter((message) => !message.failed).map((message) => message.servedTier))) {
+  const tiers = distinct(own.filter(servedMessage).map((message) => message.servedTier));
+  for (const tier of tiers) {
     if (tier !== setting.tier) reasons.push(`${label}: served tier ${tier}, not ${setting.tier}`);
   }
+  if (!tiers.includes(setting.tier)) reasons.push(`${label}: no message served at tier ${setting.tier}`);
   return reasons;
 }
 
 // The reason of an agent whose transcript holds more than one task (see transcriptFacts `revived`).
 const REVIVED_AGENT = 'revived agent';
+// The reason of a run without a configuration whose agents name no omp version (see scoreRun).
+const NO_VERSION_EVIDENCE = 'no omp version evidence; run score.mjs transcripts again';
 
 // A run proves its configuration with the transcript facts of each reviewer, and a loop proves its fixer setting
 // (`fixerConfig`, from `prepare.mjs agents`) with the transcript facts of the fixer of each round that ran one or that
@@ -1424,12 +1443,12 @@ function invalidReasons(config, reviewers, { fixerConfig = null, fixers = [] } =
   return reasons;
 }
 
-// The transcript facts of the reviewers of a run, merged for the comparison tables. A failed request shows no model
-// and no served tier, so the model and served-tier values leave it out.
+// The transcript facts of the reviewers of a run, merged for the comparison tables. A failed or aborted request shows
+// no served tier, so the model and served-tier values leave it out (see servedMessage).
 function runFacts(entries) {
   const proven = entries.filter((entry) => Array.isArray(entry?.messages));
   const messages = proven.flatMap((entry) => entry.messages);
-  const served = messages.filter((message) => !message.failed);
+  const served = messages.filter(servedMessage);
   return {
     models: distinct(served.map((message) => message.model ?? null)),
     efforts: distinct(messages.map((message) => message.effort ?? null)),
@@ -1545,19 +1564,26 @@ function scoreRun(run, caseEntry, judged, metas) {
   ];
   // A bundled run (meta.json `bundledOmp`) whose transcript shows another omp version, or none, than its vendored
   // agents is invalid (see transcriptsCommand `replyError`), and its version stays in that reason. Such a run is
-  // outside the comparison, so its version does not join the version check of `report`.
+  // outside the comparison, so its version does not join the one-version check of `report`, but it joins the
+  // verified-pin check (`knownOmpVersions`).
   const bundledOmp = metas[run.key]?.bundledOmp;
   const versionRejected =
     typeof bundledOmp === 'string' &&
     reviewers.some(({ entry }) => entry !== undefined && entry.ompVersion !== bundledOmp);
   const versionedAgents = versionRejected ? [] : runAgents;
+  const knownOmpVersions = distinct(
+    runAgents.map(({ entry }) => entry?.ompVersion).filter((version) => typeof version === 'string'),
+  );
+  // A run without a configuration proves nothing else of its agents, but it must show the omp version of its
+  // transcripts, or `report` cannot check it (see reportCommand).
+  const versionReasons = config === null && knownOmpVersions.length === 0 ? [NO_VERSION_EVIDENCE] : [];
   return {
     case: run.case,
     arm: run.arm,
     run: run.run,
     split: caseEntry.split ?? null,
     config,
-    invalid: invalidReasons(config, reviewers, { fixerConfig, fixers }),
+    invalid: [...invalidReasons(config, reviewers, { fixerConfig, fixers }), ...versionReasons],
     known: knownIds.length,
     found: knownIds.filter((id) => all.found.has(id)),
     recall: knownIds.length ? all.found.size / knownIds.length : null,
@@ -1590,10 +1616,12 @@ function scoreRun(run, caseEntry, judged, metas) {
     // The omp versions that the transcripts of the reviewers, fixers, and managers of the run name (see
     // transcriptFacts `ompVersion`), and, for a run with a configuration, the agents whose transcript facts name no
     // omp version; `report` compares only runs of one known omp version. A bundled run that its omp version made
-    // invalid has none of them (see versionRejected).
+    // invalid has none of them (see versionRejected). `knownOmpVersions` holds every version that an agent of the run
+    // names, also of such a bundled run; `report` stops unless each is the verified pin.
     ompVersions: distinct(
       versionedAgents.map(({ entry }) => entry?.ompVersion).filter((version) => typeof version === 'string'),
     ),
+    knownOmpVersions,
     unversioned: config
       ? versionedAgents
           .filter(({ entry }) => Array.isArray(entry?.messages) && typeof entry.ompVersion !== 'string')
@@ -3004,7 +3032,7 @@ export function renderReport(
     'Unknown pairs is the number of unknown answers for pairs of a finding of the run and a known defect. Unresolved counts the known defects of those answers that can change recall. Doubtful extras counts the valid extras that have an unknown pair, so they can repeat a known defect.',
     'Diff read is the share of the lines of the own diff of a reviewer (its focus, full, or delta diff) that its read results showed whole; a line of a focus diff also counts when a read of the full diff showed it. The Runs table gives the lowest share of the reviewers of a run. The summary and the decision tables give the mean over the reviewers of their runs. It is an observation: it makes no run invalid.',
     'Seconds is the slowest reviewer of a round, added over the rounds of a run. Tokens is the sum over the reviewers and rounds of a run. A dash means no value.',
-    'The Runs table lists every run. The summary, the configuration or arm tables, and the self-review lead leave out invalid runs: runs whose reviewer transcripts show another model, effort, or served tier than their configuration; loops whose fixer transcripts show another model, effort, or served tier than the fixer setting; runs with a configuration whose reviewer or fixer has no transcript facts or no served assistant message, also a loop round of such a run that gave findings to the fixer and has no transcript facts of its fixer (for example a repair with --fixer-patch); loops with a configuration and a fixer but without a fixer setting; and, also without a configuration, runs with a reviewer or a fixer whose transcript shows a revived agent (more than one task in one transcript), runs with a reviewer that read a file outside the inputs of its run, and runs with a round in which a reviewer block holds no review (missing, unreadable, or blocked).',
+    'The Runs table lists every run. The summary, the configuration or arm tables, and the self-review lead leave out invalid runs: runs whose reviewer transcripts show another model, effort, or served tier than their configuration; loops whose fixer transcripts show another model, effort, or served tier than the fixer setting; runs with a configuration whose reviewer or fixer has no transcript facts or no served assistant message, also a loop round of such a run that gave findings to the fixer and has no transcript facts of its fixer (for example a repair with --fixer-patch); loops with a configuration and a fixer but without a fixer setting; runs without a configuration whose transcripts name no omp version (no omp version evidence); and, also without a configuration, runs with a reviewer or a fixer whose transcript shows a revived agent (more than one task in one transcript), runs with a reviewer that read a file outside the inputs of its run, and runs with a round in which a reviewer block holds no review (missing, unreadable, or blocked).',
     `${columnNote} The decision table covers all runs of the group. The code-loop table covers the loop runs (runs with round folders), and the single-review table covers the other runs; a table without runs is left out. A round row covers the loops that reached that round. Extra-only rounds are rounds whose previous fix step repaired valid extra findings and no known defect that a finding of the previous round matched. The fixer repaired the valid extras when it got them, its patch changed the tree, and it replied repaired for at least one of them. A known defect was repaired when its fix patch applied, or when the fixer repaired it: its patch changed the tree, and it replied repaired for a finding of the defect. A finding without a reply of the fixer counts as not repaired. A patch whose fix the tree already held and a pulled-in patch repair no such defect. Fixer seconds and fixer tokens are the time and the tokens of the fix steps of a loop, apart from the loop seconds and the tokens of the reviewers; their medians cover only the loops with a fixer. An interval row gives the 90% two-level paired bootstrap interval of the difference from the reference column, over the cases that both columns ran: each resample draws the cases, then the runs of each column in each drawn case. ${referenceNote} The loop seconds interval compares loop runs only.`,
     `The decision table also gives the wrong findings and the unknown ratings of each column with its runs, and the reads of missing paths: reads with an error result of a path that does not exist, which make no run invalid. Against the reference column, it gives the cases whose escaped defects differ, and the one-sided exact Poisson test of more wrong findings and of more unknown ratings than the reference, with the runs of each column as the exposure. The intervals and the escaped defects per 50 known (W) are information. The decision measure is N: for each shared case with known defects, e is the mean escaped defects of the runs of the column minus those of the reference runs, divided by the known defects of the case, and N is 50 times the mean of e, so each case weighs 1. The seeded row gives the share of these cases whose defects a patch planted, when the case metadata tells it for each case. With a margin m, the not-worse row runs a one-sided betting test of the hypothesis that the mean e is m / 50 or more (Waudby-Smith and Ramdas, JRSS-B 86(1), 2024): each e goes to (e + 1) / 2 in a seeded case order, with predictable plug-in bets cut at ${BET_CAP}, and the row gives pass when the capital reaches the threshold ${whole(1 / DECISION_ALPHA)}. Its claim holds for the population of review rounds only if assumption S holds: the cases are independent draws from the review rounds that the case-building procedure gives. The equivalence row gives yes when the test of a mean e of -m / 50 or less also rejects. The fixed-corpus row holds the cases fixed and bootstraps the runs only: it is a check of these cases, not a ship decision. The neutral-data limit row gives the shared cases with known defects and the count below which no valid rule can pass a column that differs in no case, as information.`,
     'With a margin, the second judge must answer every item of the sample that its seed gives from the current answers of the first judge, or each decision row and each sequential look gives second judge incomplete and no pass. With --sequential, the sequential looks are the decision, and the not-worse and equivalence rows point to the not-worse and equivalence decisions of the looks.',
@@ -3233,6 +3261,10 @@ const modelId = ({ provider, model } = {}) => (model ? (provider ? `${provider}/
 // A request that stopped on an error and got no served tier: no model served it. Its time is real wall time, but it
 // shows no model or tier that served the agent.
 const failedRequest = (message) => message.stopReason === 'error' && (message.serviceTier ?? null) === null;
+// A request that a rule or the user interrupted (omp.mjs ABORTED_STOP_REASON) and that got no served tier: its model
+// ran, but no tier served it.
+const abortedRequest = (message) =>
+  message.stopReason === ABORTED_STOP_REASON && (message.serviceTier ?? null) === null;
 
 // Seconds run from the first user message to the last assistant message. Tokens add uncached input, cache reads,
 // cache writes, and output over the assistant messages. With `model`, only the assistant messages of that model
@@ -3290,8 +3322,9 @@ function runtimeVersion(entry) {
 // TIER_FAMILIES; the model of the last `model_change`, else of the first assistant message), one entry per assistant
 // message, and the `model_usage` side calls of helper models. A message entry gives the model, the effort that was
 // active at the message (the `thinkingLevel` of the last `thinking_level_change` before it, else null), and the served
-// tier; a failed request (see failedRequest) also gets `failed: true`. An effort change before the first assistant
-// message is setup, so it shows only through the messages after it. When the assistant messages call tools,
+// tier; a failed request (see failedRequest) also gets `failed: true`, and an aborted request (see abortedRequest)
+// `aborted: true`. An effort change before the first assistant message is setup, so it shows only through the
+// messages after it. When the assistant messages call tools,
 // `toolCalls` lists the calls in order; a transcript without a tool call gives no `toolCalls`. A web search call whose
 // tool result is in the transcript also gets `resultUrls`: the URLs that the result cites (see resultUrls). A call
 // whose tool result is an error result (`isError: true`) gets `error: true`: the tool showed no file for it. A search
@@ -3323,7 +3356,9 @@ export function transcriptFacts(entries) {
     else if (entry.type === 'message' && entry.message?.role === 'assistant') {
       const { message } = entry;
       const fact = { model: modelId(message), effort, servedTier: message.serviceTier ?? null };
-      facts.messages.push(failedRequest(message) ? { ...fact, failed: true } : fact);
+      if (failedRequest(message)) fact.failed = true;
+      else if (abortedRequest(message)) fact.aborted = true;
+      facts.messages.push(fact);
       for (const { id, call } of toolCallsOf(message)) {
         toolCalls.push(call);
         if (id !== undefined) callsById.set(id, call);
@@ -4044,6 +4079,43 @@ function targetAllowed(target, cwd, rules, searches = false) {
   return WEB_SCHEMES.has(scheme) && webPageAllowed(target);
 }
 
+// The cache file name, without its extension, that omp 19.4.5 gives the page of the web part `part` of a grep path
+// (see omp.mjs URL_SEARCH_DIR): a last `:conflicts` goes, then a trailing `:raw` and at most one line range, in either
+// order (a `:conflicts` before another selector stays); the rest is serialized as omp's HTTP fetch serializes it
+// (`new URL(rest).href`), and `raw` with `:raw`, else `rendered`, goes before it. Null when `new URL` refuses the rest.
+function urlSearchName(part) {
+  let rest = part.replace(URL_CONFLICTS_SELECTOR, '');
+  let raw = false;
+  let range = false;
+  for (;;) {
+    const colon = rest.lastIndexOf(':');
+    const token = rest.slice(colon + 1);
+    if (!raw && URL_RAW_TOKEN.test(token)) raw = true;
+    else if (!range && URL_LINE_RANGES.test(token)) range = true;
+    else break;
+    rest = rest.slice(0, colon);
+  }
+  let url;
+  try {
+    url = new URL(rest).href;
+  } catch {
+    return null;
+  }
+  return Bun.hash(`${raw ? 'raw' : 'rendered'}:${url}`).toString(36);
+}
+
+// A file that a grep of web pages shows from the page cache of omp: each target of the grep path (`targets`, see
+// pathTargets) is an http or https URL that webPageAllowed allows, the file is directly in the cache folder `urlCache`
+// beside the transcript, and its name is the cache name of one of these targets (see urlSearchName). omp hashes the
+// final URL of the fetch, so the page of a redirect, of a JSON filter (`?q=`) that omp removes before the fetch, or of
+// another render path has another name and stays outside: the rule fails closed.
+function cachedWebPage(file, targets, urlCache) {
+  if (urlCache === null || path.dirname(file) !== urlCache || targets.length === 0) return false;
+  if (!targets.every((target) => WEB_SCHEMES.has(uriScheme(target)) && webPageAllowed(target))) return false;
+  const name = path.basename(file, path.extname(file));
+  return targets.some((target) => urlSearchName(target) === name);
+}
+
 // A comma list that repeats its colon (`a:1-30,:-30`) or writes the range dash as a colon (`a:20:40,85:100`) folds into
 // one selector list, as foldListColons of omp 19.0.0 folds it; `clip.mp4:1:30` keeps its colons.
 function foldListColons(basePath, list) {
@@ -4595,7 +4667,10 @@ function diffCoverage(tools, file, cwd, probe) {
 //   or a `skill://` URI or an installed plugin copy path of another skill that no measured plugin copy holds and that
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
-// - an http or https URL that cannot show the benchmark repository (see webPageAllowed).
+// - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
+// - a file of the result of a grep of such URLs only, directly in the page cache folder `urlCache` of omp beside the
+//   transcript, whose name proves the URL of one of them (see cachedWebPage). Every other read of such a file, such
+//   as a `read` or the result of a grep of a local path, follows the rules above, so it is outside.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
@@ -4619,7 +4694,7 @@ function diffCoverage(tools, file, cwd, probe) {
 // repository (see targetsBenchmark) gives the outside target `web_search: <query>`, and each cited URL of its result
 // that webPageAllowed refuses gives `web_search result: <url>`. A reviewer without a web search gets no `queries`.
 // A local path of a `read` call also loses its JSON query selector (`?q=`), because omp reads the file before it; an
-// existing file whose name holds the query is one of its interpretations (see below). A search path keeps `?q=`.
+// existing file whose name holds the query is one of its interpretations (see below). A local search path keeps `?q=`.
 // A search call with `resultFiles` (see transcriptFacts) also gives the outside target `<name> result: <file>` for each
 // file of its result that is not allowed. The result shows what the search read, so this rule holds also when the
 // files decide the split of its path in another way after the call (see delimitedParts).
@@ -4661,6 +4736,7 @@ export function readScope(
     lists = new Map(),
     probe = cachedProbe(cwd),
     bundled = false,
+    urlCache = null,
   },
 ) {
   const rules = scopeRules(path.resolve(runDir), round, {
@@ -4692,12 +4768,15 @@ export function readScope(
       for (const url of cited) if (!webPageAllowed(url)) outside.add(`${WEB_SEARCH_TOOL} result: ${url}`);
       continue;
     }
-    for (const file of shown) if (!targetAllowed(file, cwd, rules)) outside.add(`${name} result: ${file}`);
     // The file checks of `probe` are shared by the choice of targets, the pick of omp, the other interpretations, and
     // the list inference of the transcript (transcriptsCommand gives readLists the same probe). `check` gives each
     // path its scope verdict once per spelling: the rules read a path as it is written (a `..` after a glob segment, a
     // `..` in an installed skill path), so two spellings of one file can differ.
     const targets = typeof value === 'string' ? pathTargets(name, value, cwd, probe) : [];
+    const cachedPage = (file) => name === GREP_TOOL && cachedWebPage(file, targets, urlCache);
+    for (const file of shown) {
+      if (!targetAllowed(file, cwd, rules) && !cachedPage(file)) outside.add(`${name} result: ${file}`);
+    }
     if (!targets.length) {
       if (SEARCH_TOOLS.has(name)) outside.add(`${name} without a path`);
       continue;
@@ -5051,8 +5130,11 @@ function workspaceScores(ws, keys) {
 }
 
 // Writes report.md from the scores of the workspace (see workspaceScores), and stops before it writes on a bad
-// option, or when the transcripts of the runs name more than one omp version (see scoreRun `ompVersions`): another omp
-// release can dispatch, read, or count in another way, so such runs do not compare. `configs` or `arms` sets the
+// option; when the transcript facts of an agent of a configured run name no omp version; when the transcripts of the
+// runs that it compares name more than one omp version (see scoreRun `ompVersions`), because another omp release can
+// dispatch, read, or count in another way; and when an agent of any run, a bundled run that its omp version made
+// invalid included, used another omp than the `verified` pin of SoT/toolchain.json (see scoreRun `knownOmpVersions`):
+// the scorer and its fixtures were made for that release. `configs` or `arms` sets the
 // columns of the comparison tables, `reference` names the column that the intervals and tests compare with, `margin`
 // adds the margin checks, `sequential` the sequential looks, and `lead` with `leadRef` the self-review lead (see
 // renderReport).
@@ -5073,12 +5155,21 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
       `report: the transcript facts of ${listSome(unversioned, LISTED_READS)} name no omp version; run score.mjs transcripts again with this score.mjs, which records the version of each transcript`,
     );
   }
+  const { verified } = ompPins();
   const versions = distinct(scores.runs.flatMap((run) => run.ompVersions)).sort();
   if (versions.length > 1) {
     const runsOf = (version) =>
       scores.runs.filter((run) => run.ompVersions.includes(version)).map((run) => `${run.case}/${run.arm}/${run.run}`);
     const listed = versions.map((version) => `omp ${version} (${listSome(runsOf(version), LISTED_READS)})`);
-    fail(`report: the runs of ${ws} used more than one omp version: ${listed.join('; ')}; run all of them with one omp`);
+    fail(
+      `report: the runs of ${ws} used more than one omp version: ${listed.join('; ')}, but ${verifiedPinAdvice(verified)}`,
+    );
+  }
+  const unverified = distinct(scores.runs.flatMap((run) => run.knownOmpVersions))
+    .filter((version) => version !== verified)
+    .sort();
+  if (unverified.length) {
+    fail(`report: the runs of ${ws} used omp ${unverified.join(', ')}, but ${verifiedPinAdvice(verified)}`);
   }
   const text = renderReport(scores, { configs, arms, reference, margin, sequential, lead, leadRef });
   fs.writeFileSync(path.join(ws, 'report.md'), text);
@@ -5414,7 +5505,8 @@ export function transcriptsCommand(ws, sessionsDir) {
         const lists = readLists(tools, session.cwd, probe);
         const heldSkills = pluginSkills([...session.pluginRoots, ...session.skillRoots], probe);
         const bundled = isBundledReviewer(reviewer);
-        const options = { runDir, round, changedFiles, ...session, heldSkills, lists, probe, bundled };
+        const urlCache = path.join(path.dirname(path.resolve(file)), URL_SEARCH_DIR);
+        const options = { runDir, round, changedFiles, ...session, heldSkills, lists, probe, bundled, urlCache };
         entry.readScope = readScope(toolCalls, options);
       }
       const ownDiff = ownDiffFile(reviewer, round === undefined || round === 1 ? caseFolder : path.resolve(dir));

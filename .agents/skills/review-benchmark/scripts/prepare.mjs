@@ -24,7 +24,7 @@
 // ../SKILL.md describes the case schema, the configurations, the arms, the workspace layout, the review loop, and the
 // manager stage. The script runs on Bun: it uses the Bun YAML parser for the omp project config. It and score.mjs
 // import the docks-kit CLI source of this checkout: the plan parser and the base-blob reader. It also runs git and the
-// `omp` command on PATH (only `agents` and `probe`, for the preflight, see ompVersionCheck). Only
+// `omp` command on PATH (only `agents`, `probe`, and `case`, for the preflight, see ompVersionCheck). Only
 // `case` and `pin` fetch: the head of the pull request of a case (`pull`), when a case commit is missing (see
 // caseCommits), or on request (see preparePin).
 import { spawnSync } from 'node:child_process';
@@ -76,10 +76,10 @@ import {
   MODEL_KEYS,
   OMP_COMMAND,
   OMP_VERSION_OUTPUT,
+  ompPins,
   ompFrontmatter,
   ompFrontmatterParts,
   ompKey,
-  ompMetadataLines,
   PROJECT_CONFIG,
   prototypeKeyPaths,
   SELF_REVIEW_TOOLS,
@@ -91,15 +91,13 @@ import {
   TIER_OVERRIDES_PATH,
   TOOLS_KEY,
   tierFamily,
+  verifiedPinAdvice,
 } from './omp.mjs';
 import { baseBlobSync } from '../../../../cli/src/plan/checkout.ts';
 import { belowFloor, isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
 
 const SCRIPT_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(path.dirname(SCRIPT_PATH));
-// The checkout that holds this script. `case` runs its docks-kit CLI source, and the omp preflight reads its toolchain
-// pins.
-const CHECKOUT = path.resolve(SKILL_DIR, '../../..');
 // The skills of the self-review agent. A self-review root (`agents --self-review-roots`) holds both.
 const SELF_REVIEW_SKILLS = ['code-review', 'code-clarity'];
 // The value of `--self-review-roots` that takes the skills of the working tree instead of a git ref.
@@ -761,28 +759,34 @@ export function pluginRootText(text, pluginRoot) {
 
 // The frontmatter of a bundled agent file (see bundledSource); group 1 holds its lines.
 const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
-// The key token of a top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or
-// single-quoted (group 1).
-const FRONTMATTER_KEY = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'-][^:]*?|-[^\s:][^:]*?)[ \t]*:(?:[ \t]|$)/;
-// The top-level entries of agent frontmatter, in order, read from its lines as omp parses them, without HTML comments
-// (ompMetadataLines: `text`). An entry starts at a line with a key at the first column and holds each later line that
-// is indented, empty, a comment, or starts a block sequence item (`- item`), so an entry holds the whole value of its
-// key, also a block list with a comment between its items. Each entry gives the indexes of its lines, whose raw bytes
-// the copy takes. The key of an entry is its key token read alone as omp reads it (ompFrontmatter, raw keys), so a
-// quoted escape decodes, a merge key stays `<<`, and no value or alias is read; a line without a key token has no key.
-function frontmatterEntries(lines) {
-  const entries = [];
-  for (const [index, { text }] of lines.entries()) {
-    const continues = entries.length > 0 && /^(?:[ \t]|#|-(?:[ \t]|$)|$)/.test(text);
-    if (continues) {
-      entries.at(-1).indexes.push(index);
-      continue;
-    }
-    const token = FRONTMATTER_KEY.exec(text)?.[1];
-    const key = token === undefined ? undefined : Object.keys(ompFrontmatter(`${token}: 0`, { rawKeys: true }))[0];
-    entries.push({ key, indexes: [index] });
+// The characters that a double-quoted string of the copy writes as `\uXXXX` beside the escapes of JSON: `<`, so that
+// the HTML comment strip of omp finds no comment that the source did not have, and each character that YAML reads as
+// a line break or does not print (U+007F to U+009F, U+0085 among them, U+2028, U+2029, U+FFFE, and U+FFFF).
+const YAML_ESCAPED = /[<\u007f-\u009f\u2028\u2029\ufffe\uffff]/g;
+// A key that YAML reads as itself without quotes.
+const BARE_YAML_KEY = /^[A-Za-z_][\w-]*$/;
+
+// A string as a YAML double-quoted scalar: its JSON text, which YAML reads as the same string, with YAML_ESCAPED.
+const yamlString = (text) =>
+  JSON.stringify(text).replace(YAML_ESCAPED, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+// A value of an omp frontmatter record (ompFrontmatter) as one YAML flow node that Bun.YAML reads as the same value: a
+// string as yamlString, a number as `.inf`, `-.inf`, `.nan`, `-0.0`, or its JSON text, `true`, `false`, `null`, a list
+// as `[a, b]`, and a mapping as `{"k": v}`. A record holds no other value.
+function yamlFlow(value) {
+  if (typeof value === 'string') return yamlString(value);
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return '.nan';
+    if (value === Infinity) return '.inf';
+    if (value === -Infinity) return '-.inf';
+    return Object.is(value, -0) ? '-0.0' : JSON.stringify(value);
   }
-  return entries;
+  if (value === null || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return `[${value.map(yamlFlow).join(', ')}]`;
+  if (typeof value === 'object') {
+    return `{${Object.entries(value).map(([key, item]) => `${yamlString(key)}: ${yamlFlow(item)}`).join(', ')}}`;
+  }
+  throw new Error(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
 }
 
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
@@ -791,10 +795,12 @@ const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 // Checks the final text of a copied agent against the text of its source, each read once as omp 19.4.1 reads it
 // (ompFrontmatterParts, ompFrontmatter): the copy holds no key that sets a prototype (PROTOTYPE_KEYS), no removed key,
 // also one that a merged mapping brings, its pins read as `pins`, it has the nonempty string description that omp
-// needs to load an agent, also after a parse recovery, and each other key has the value of the source.
-function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
+// needs to load an agent, also after a parse recovery, each other key has the value of the source, and its body is
+// `body`.
+function checkCopiedFrontmatter(sourceText, copyText, removed, pins, body) {
   const source = ompFrontmatter(ompFrontmatterParts(sourceText).metadata);
-  const copy = ompFrontmatter(ompFrontmatterParts(copyText).metadata);
+  const copyParts = ompFrontmatterParts(copyText);
+  const copy = ompFrontmatter(copyParts.metadata);
   const inherited = prototypeKeyPaths(copy);
   if (inherited.length > 0) {
     throw new Error(
@@ -819,45 +825,34 @@ function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
     (key) => !Bun.deepEquals(expected[key], actual[key]),
   );
   if (changed.length > 0) throw new Error(`the agent copy changed the frontmatter entry ${changed.join(', ')}`);
+  if (copyParts.body !== body) throw new Error('the agent copy changed the body that omp reads');
 }
 
-// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the agent as omp 19.4.1 does
-// (ompFrontmatterParts) and removes every model and effort key of the source (omp.mjs MODEL_KEYS), also the `effort`
-// key that an agent at an old ref can have. With `pluginRoot`, the copy reads its skill from that plugin copy: it loses
-// AUTOLOAD_KEYS, which would load the installed skill, and each skill path of the body names the plugin copy
-// (pluginRootText). The frontmatter keeps the source bytes of each kept entry, so no rewrite can break a YAML scalar.
-// Each key goes with its whole value, in any spelling that omp reads as the key; checkCopiedFrontmatter proves it on
-// the final text. The body starts right after the three closing dashes, as omp and parseVariants read it, so the rest
-// of the closing line is body text too.
+// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the record of the agent as
+// omp 19.4.1 does (ompFrontmatterParts, ompFrontmatter) and removes every model and effort key of the source (omp.mjs
+// MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`, the copy reads its skill
+// from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and each skill path of the body
+// names the plugin copy (pluginRootText). The frontmatter holds the pins, then each other kept entry of the record as
+// `<key>: <value>` (yamlFlow), so it holds the values that omp read, whatever YAML form, alias, merge, or parse
+// recovery gave them; comments and the form of the source go. checkCopiedFrontmatter proves the final text. The body
+// keeps the bytes of the source from right after the three closing dashes on (`rawAfter`), as omp and parseVariants
+// read it, so the rest of the closing line is body text too.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const parts = ompFrontmatterParts(source);
   if (!parts) throw new Error('the agent file has no frontmatter');
+  const record = ompFrontmatter(parts.metadata);
+  if (!Object.hasOwn(record, 'name')) throw new Error('the agent frontmatter has no name');
   const removedKeys = new Set([...MODEL_KEYS, ...(pluginRoot === undefined ? [] : AUTOLOAD_KEYS)].map(ompKey));
-  const removed = (key) => key !== undefined && removedKeys.has(ompKey(key));
-  const metadata = ompMetadataLines(parts.metadata);
-  const entries = frontmatterEntries(metadata).filter(({ key }) => !removed(key));
-  const nameEntry = entries.find(({ key }) => key === 'name');
-  if (!nameEntry) throw new Error('the agent frontmatter has no name');
+  const removed = (key) => removedKeys.has(ompKey(key));
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
-  // The pins replace the whole name value, also the indented lines of a block scalar such as `name: >-`. The empty
-  // lines and the comment lines of the entry stay, but a line with an HTML comment goes, so each HTML comment of the
-  // entry goes whole.
-  const lines = entries.flatMap(({ indexes }) =>
-    indexes[0] === nameEntry.indexes[0]
-      ? [
-          `name: ${name}`,
-          `model: ${modelValue}`,
-          `${EFFORT_KEY}: ${effort}`,
-          ...indexes.slice(1).flatMap((i) => {
-            const { raw, text } = metadata[i];
-            return raw === text && /^(?:#|$)/.test(raw) ? [raw] : [];
-          }),
-        ]
-      : indexes.map((i) => metadata[i].raw),
-  );
-  const body = pluginRoot === undefined ? parts.after : pluginRootText(parts.after, pluginRoot);
-  const text = `---\n${lines.join('\n')}\n---${body}`;
-  checkCopiedFrontmatter(source, text, removed, { name, model, [ompKey(EFFORT_KEY)]: effort });
+  const entries = Object.entries(record)
+    .filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key))
+    .map(([key, value]) => `${BARE_YAML_KEY.test(key) ? key : yamlString(key)}: ${yamlFlow(value)}`);
+  const lines = [`name: ${name}`, `model: ${modelValue}`, `${EFFORT_KEY}: ${effort}`, ...entries];
+  const withRoot = (text) => (pluginRoot === undefined ? text : pluginRootText(text, pluginRoot));
+  const text = `---\n${lines.join('\n')}\n---${withRoot(parts.rawAfter)}`;
+  const pins = { name, model, [ompKey(EFFORT_KEY)]: effort };
+  checkCopiedFrontmatter(source, text, removed, pins, withRoot(parts.after).trim());
   return text;
 }
 
@@ -1812,8 +1807,9 @@ function declaredEntries(ws, caseData, options, lists) {
 // (`contractOverlay`). The judge gets the same copy as `<ws>/contracts/<run label>.md` (JUDGE_CONTRACTS), so that it
 // judges the findings of the run under the contract that the reviewer read. When the list of configurations has a
 // manager setting, the meta.json of each run (of round 1 of a loop) records it as `managerConfig`, which marks the run
-// for the manager stage.
-export function prepareCase(options, repo) {
+// for the manager stage. Before it writes, `case` stops unless the installed omp and the omp that `agents` recorded in
+// the list of configurations are both the `verified` release (see requireVerifiedOmp); `run` runs omp (see runOmp).
+export function prepareCase(options, repo, { run: ompRun = runOmp } = {}) {
   if (!options.case) fail('case needs --case <path to case.json>');
   if (!options.out) fail('case needs --out <workspace dir>');
   if (options.sequential && options.runs !== undefined) {
@@ -1835,6 +1831,7 @@ export function prepareCase(options, repo) {
   // A sequential call takes every configuration of the list and keeps the ones that run-plan.json declares.
   const lists = selectConfigs(options.sequential ? { ...options, configs: undefined } : options, repo);
   const { fixer, manager, variants, selfReviewRoots, candidateContractDiff, file: configsFile } = lists;
+  requireVerifiedOmp(ompVersionCheck({ run: ompRun }), lists);
   const specOf = (arm) => armSpec(caseData.kind, arm, { variants, candidateContractDiff, selfReviewRoots });
   const declared = options.sequential ? declaredEntries(path.resolve(options.out), caseData, options, lists) : null;
   // Each entry is one arm folder: an arm at a configuration.
@@ -2784,18 +2781,29 @@ export function removeGenerated(project) {
 // The configurations that --configs names, in its order, or else every configuration that `agents` wrote; the
 // settings of the fixer agent and of the manager agent that `agents` wrote (undefined in a file without one); the
 // variants and the self-review roots that `agents` wrote (none in a file without them); `bundled`, the record of
-// `agents --bundled` (undefined in a file of another `agents` run); and the file that holds them.
+// `agents --bundled` (undefined in a file of another `agents` run); `ompVersion`, the omp release that `agents` ran
+// with (undefined in a file without one); and the file that holds them.
 function selectConfigs(options, repo) {
   const project = projectDir(options, repo);
   const file = path.join(project, AGENT_DIR, CONFIGS_FILE);
   if (!fs.existsSync(file)) fail(`${project} has no configurations; run prepare.mjs agents with the same --project`);
   const data = readJson(file);
-  const { configs, fixer, manager, variants = [], selfReviewRoots = [], candidateContractDiff, bundled } = data;
+  const { configs, fixer, manager, variants = [], selfReviewRoots = [], candidateContractDiff, bundled, ompVersion } = data;
   const known = configs.map((config) => config.name);
   const selected = options.configs
     ? parseList(options.configs, '--configs', known).map((name) => configs[known.indexOf(name)])
     : configs;
-  return { configs: selected, fixer, manager, variants, selfReviewRoots, candidateContractDiff, bundled, file };
+  return {
+    configs: selected,
+    fixer,
+    manager,
+    variants,
+    selfReviewRoots,
+    candidateContractDiff,
+    bundled,
+    ompVersion,
+    file,
+  };
 }
 
 // The diff of the plan contract from the baseline commit `sha` (at the ref `ref`) to the working tree: the contract
@@ -3033,7 +3041,8 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
 
 // The omp preflight of `agents` and `probe` checks, without a model call, that the installed omp is one that the
 // benchmark can measure with: its version against the omp pins of SoT/toolchain.json, the efforts of each model, and
-// the merged settings of the project after `agents` wrote them.
+// the merged settings of the project after `agents` wrote them. `case` runs the version check too, and stops on any
+// release but the verified one (see requireVerifiedOmp).
 
 // Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd`, and gives its exit status and
 // output. A test can give the preflight another runner, or put a fake `omp` first on PATH.
@@ -3063,33 +3072,33 @@ function ompJson(run, args, cwd) {
   }
 }
 
-// The omp floor and the `verified` omp release of SoT/toolchain.json in the checkout `checkout`.
-export function ompPins(checkout = CHECKOUT) {
-  const file = path.join(checkout, 'SoT', 'toolchain.json');
-  const omp = readJson(file)?.tools?.omp;
-  if (typeof omp?.floor !== 'string' || typeof omp?.verified !== 'string') {
-    fail(`${file} has no omp floor and verified release`);
-  }
-  return { floor: omp.floor, verified: omp.verified };
-}
-
 // The version of the installed omp (`omp --version`). It stops below the omp floor of SoT/toolchain.json
-// (toolchain.ts belowFloor), and warns above the `verified` release (isNewer): the transcript shape check of
-// `score.mjs transcripts` and the probe then show whether the newer release still gives the facts that the benchmark
-// reads.
+// (toolchain.ts belowFloor), and warns above the `verified` release (isNewer): `agents` and `probe` still run there, so
+// that the Pin bump can capture the fixtures of a newer release, but `case` and `score.mjs report` stop on it (see
+// requireVerifiedOmp).
 export function ompVersionCheck({ run = runOmp, pins = ompPins() } = {}) {
   const output = ompOutput(run, ['--version']).trim();
   const version = OMP_VERSION_OUTPUT.exec(output)?.[1];
   if (!version) fail(`${OMP_COMMAND} --version printed ${JSON.stringify(output)}, not omp/<version>`);
   if (belowFloor(version, pins.floor)) {
-    fail(`omp ${version} is below the omp floor ${pins.floor} of SoT/toolchain.json; update omp`);
+    fail(
+      `omp ${version} is below the omp floor ${pins.floor} of SoT/toolchain.json; install omp ${pins.verified}, the verified pin`,
+    );
   }
   if (isNewer(version, pins.verified)) {
     console.warn(
-      `warning: omp ${version} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; run the probe before a benchmark run`,
+      `warning: omp ${version} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified`,
     );
   }
   return version;
+}
+
+// The drift stop of `case`: the omp `installed` and the omp that `agents` recorded in the list of configurations
+// `lists` (see selectConfigs) must both be the `verified` release of SoT/toolchain.json (omp.mjs verifiedPinAdvice).
+function requireVerifiedOmp(installed, lists, { verified } = ompPins()) {
+  if (installed === verified && lists.ompVersion === verified) return;
+  const recorded = typeof lists.ompVersion === 'string' ? `omp ${lists.ompVersion}` : 'no omp version';
+  fail(`omp ${installed} is installed and ${lists.file} records ${recorded}, but ${verifiedPinAdvice(verified)}`);
 }
 
 // Stops when omp does not list a model of `settings` (each `{ model, effort }`), or does not list the effort of a

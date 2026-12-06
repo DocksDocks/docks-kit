@@ -60,11 +60,11 @@
 // The real path of the checkout and the home folder (the real path of HOME, which capture gives both scratch commands
 // as HOME and redact.mjs as `--home`) must pass rootsProblem of fixture-records.mjs, the rule of redact.mjs (portable,
 // not `/`, outside `/fixture-home`, not in a moved path of movedPaths, not the same folder), and the scratch base
-// `<home>/.cache/docks-kit/scratch` must pass untrustedFolder up to its deepest existing part (real folders of root
-// or of you that others cannot write, or sticky; while the base is not complete, that part not sticky either), the
-// trust rule of `docks-kit scratch remove`, before `docks-kit scratch new` makes a folder. The new scratch root is
-// checked with the checkout and the home folder, and its whole path with untrustedFolder, before the worker runs;
-// else capture stops, and it removes a scratch root that it made.
+// `<home>/.cache/docks-kit/scratch` must pass untrustedPart of capture-flow.mjs up to its deepest existing part (real
+// folders of root or of you that others cannot write, or sticky; while the base is not complete, that part not sticky
+// either), the trust rule of `docks-kit scratch remove`, before `docks-kit scratch new` makes a folder. The new scratch
+// root is checked with the checkout and the home folder, and its whole path with untrustedFolder, before the worker
+// runs; else capture stops, and it removes a scratch root that it made.
 //
 // A SIGINT or SIGTERM ends the control pipes (stdin) of the worker and of a running redaction; capture sends no
 // signal. The worker and redact.mjs exit at the end of their pipe, and the end of the PID namespace of the worker ends
@@ -105,12 +105,12 @@ import {
   CaptureError,
   createStop,
   finishCapture,
-  GROUP_OR_OTHER_WRITE,
   hasDotPart,
   movedPaths,
+  pathParts,
   publishCopies,
-  STICKY,
   untrustedFolder,
+  untrustedPart,
 } from './capture-flow.mjs';
 import { checkTranscriptShape, dispatchName, transcriptEntries } from './score.mjs';
 
@@ -170,39 +170,14 @@ function homeFolder() {
 /**
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
  * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
- * would not trust, or undefined. One walk from `/` down to the deepest existing part judges each part by its own lstat
- * before any lookup below it, by the rule of untrustedFolder: a symbolic link, no folder, an owner other than root or
- * you, or a group or other write without the sticky bit. A sticky part with a group or other write also needs its next
- * part to exist and to belong to root or to you: the sticky bit keeps the entries that exist, not a free name, so
- * another user could make a missing next part first. Only the base itself may be such a part, as its next part is the
- * new scratch root of this run. `docks-kit scratch new` makes each missing part with mode 0700, which no umask widens,
- * and sets the base to 0700.
+ * would not trust, or undefined: untrustedPart of capture-flow.mjs on the parts from `/` down to the base, which ends
+ * at the first missing part. A sticky part with a group or other write needs its next part to exist and to belong to
+ * root or to you, so only the base itself may be such a part, as its next part is the new scratch root of this run.
+ * `docks-kit scratch new` makes each missing part with mode 0700, which no umask widens, and sets the base to 0700.
  */
 function scratchBase(home) {
   const base = path.join(home, '.cache', 'docks-kit', 'scratch');
-  const uid = process.getuid();
-  const trusted = (entry) => entry.uid === 0 || entry.uid === uid;
-  const chain = [base];
-  for (let dir = path.dirname(base); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
-  // The last part read when it is sticky with a group or other write: its next part decides.
-  let sticky;
-  for (const part of chain) {
-    let entry;
-    try {
-      entry = fs.lstatSync(part, { throwIfNoEntry: false });
-    } catch {
-      return { base, bad: part };
-    }
-    if (entry === undefined) return { base, bad: sticky };
-    if (sticky !== undefined && !trusted(entry)) return { base, bad: sticky };
-    if (!entry.isDirectory() || !trusted(entry)) return { base, bad: part };
-    sticky = undefined;
-    if ((entry.mode & GROUP_OR_OTHER_WRITE) !== 0) {
-      if ((entry.mode & STICKY) === 0) return { base, bad: part };
-      sticky = part;
-    }
-  }
-  return { base, bad: undefined };
+  return { base, bad: untrustedPart(pathParts(base), { missingOk: true }) };
 }
 
 /** The scratch root that `docks-kit scratch new` made below the checked home folder `home`. */
@@ -404,9 +379,9 @@ async function parent(values) {
   const { base, bad } = scratchBase(home);
   if (bad !== undefined) {
     fail(
-      `the scratch base ${base} has the part ${bad}, which is a symbolic link, no folder, or a folder that another ` +
-        'user can change, so docks-kit scratch remove would refuse its root; make it a folder of root or of you ' +
-        'that only its owner can write',
+      `the scratch base ${base} has the part ${bad}, which is a symbolic link, no folder, a folder that you cannot ` +
+        'search, or a folder that another user can change; capture refuses to make scratch through a symbolic link ' +
+        'or an unsafe folder: make each part a folder of root or of you that only its owner can write',
     );
   }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,

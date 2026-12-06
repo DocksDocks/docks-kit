@@ -735,8 +735,9 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   );
   assert.deepEqual(fs.readdirSync(path.join(unsafe, 'sub')), []);
 
-  // A part that cannot be read (below a 0000 folder) is refused by name, not an EACCES error. A caller that can search
-  // a 0000 folder (CAP_DAC_OVERRIDE, such as root in a container) skips this part: the redactor would read the part.
+  // A part that cannot be read (below a 0000 folder) is refused by the folder above it, which cannot be searched, not
+  // an EACCES error. A caller that can search a 0000 folder (CAP_DAC_OVERRIDE, such as root in a container) skips this
+  // part: the redactor would read the part. capture-flow.test.mjs checks the same walk under any user.
   const locked = path.join(dir, 'locked');
   fs.mkdirSync(path.join(locked, 'sub'), { recursive: true });
   fs.chmodSync(locked, 0o000);
@@ -753,7 +754,7 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   fs.chmodSync(locked, 0o700);
   if (unreadable !== undefined) {
     assert.equal(unreadable.status, 2, unreadable.stderr);
-    assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${path.join(locked, 'sub')} of `));
+    assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${locked} of `));
     assert.deepEqual(fs.readdirSync(path.join(locked, 'sub')), []);
   }
 
