@@ -170,8 +170,9 @@ level is in the `thinking` ladder that the catalog row lists; the shipped
 `models.yml` overrides only the Astra ladder), `mismatch` (the provider has
 rows, but not this id or level), or `unavailable` (no row of the provider: a
 missing login). A home without logins has no `anthropic` or `openai-codex`
-rows, so those selectors are always `unavailable` there, the check reports
-`UNAVAILABLE catalog`, and `unavailable` is never a pass.
+rows, so those selectors are always `unavailable` there, and `unavailable` is
+never a pass. The check then reports `UNAVAILABLE catalog` only when no
+invalid result or mismatch takes precedence.
 
 What omp's settings catalog establishes about these roles:
 

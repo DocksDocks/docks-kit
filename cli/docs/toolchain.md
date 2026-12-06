@@ -223,7 +223,8 @@ the exit status and both output streams of each failed program, and an `effectiv
 to value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
 or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
-pass.
+pass. A report that `--report` asks for and that cannot be written makes the
+command exit 1, which overrides exit 0 and exit 3.
 
 The `approval` check covers the SDK package of the release that
 `cli/sdk-check/package.json` pins, not the compiled binary, and its install
@@ -231,8 +232,11 @@ needs the npm registry. For another release, the check reports
 `UNAVAILABLE approval`.
 
 The catalog check runs without credentials, so a home without logins has no
-`anthropic` or `openai-codex` rows: those selectors are `unavailable`, the
-check reports `UNAVAILABLE catalog`, and it cannot show that they exist. It
+`anthropic` or `openai-codex` rows: those selectors are `unavailable`, and
+the check cannot show that they exist. The check then reports
+`UNAVAILABLE catalog` only when no invalid result or mismatch takes
+precedence, which a failed control run or a rejected shipped configuration
+gives as `INVALID catalog` or `MISMATCH catalog`. It
 does not qualify a pin. The pin procedure reads the selectors from the
 bundled SDK catalog instead (topic `omp-models`): with `cli/sdk-check`
 installed at the incoming release, the model of each non-web selector of
