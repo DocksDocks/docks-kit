@@ -46,9 +46,10 @@ import {
   planCliContext,
   refuse,
   reviewInputs,
+  shellQuote,
 } from "../../lib/plan/harness";
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
-import { replacedOnFirstRead } from "../../lib/plan/folderSwap";
+import { deniedListing, LISTING_DENIED, replacedOnFirstRead } from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
@@ -99,13 +100,13 @@ const onClocks =
     );
   };
 
-// A publication window of 15 s that opened at zero on every clock, and clocks inside it: the uptime counts one second
-// more than it reads, as its readings are whole seconds.
+// A publication window of 15 s that opened at zero on every clock, and clocks inside it: the uptime counts two seconds
+// more than it reads, its allowance for readings of whole seconds.
 const WINDOW: PublicationWindow = {
   start: { monotonic: 0n, wall: 0, uptime: 0 },
   milliseconds: 15_000,
 };
-const INSIDE: Clocks = { monotonicMs: 14_999, wallMs: 14_999, uptimeS: 13 };
+const INSIDE: Clocks = { monotonicMs: 14_999, wallMs: 14_999, uptimeS: 12 };
 
 // The start of `touch`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clocks`.
 const startOnClocks = (marker: string, clocks: Clocks) =>
@@ -245,11 +246,11 @@ function onGitStatus(context: PlanCliContext, call: number, action: string): Nod
       "#!/bin/sh",
       'case " $* " in',
       '  *" status --porcelain "*)',
-      `    calls=$(($(cat '${count}' 2>/dev/null || echo 0) + 1))`,
-      `    echo "$calls" > '${count}'`,
+      `    calls=$(($(cat ${shellQuote(count)} 2>/dev/null || echo 0) + 1))`,
+      `    echo "$calls" > ${shellQuote(count)}`,
       `    if [ "$calls" -eq ${call} ]; then ${action}; fi ;;`,
       "esac",
-      `exec '${real}' "$@"`,
+      `exec ${shellQuote(real)} "$@"`,
       "",
     ].join("\n"),
     { mode: 0o755 },
@@ -274,7 +275,7 @@ function duringRecheck(context: PlanCliContext, script: string): NodeJS.ProcessE
       "",
     ].join("\n"),
   );
-  return onGitStatus(context, 2, `bun '${hook}' || exit 1`);
+  return onGitStatus(context, 2, `bun ${shellQuote(hook)} || exit 1`);
 }
 
 // A code round of plan `number` with `blocks`, three passing lens blocks by default, run with `options` beside the
@@ -1532,27 +1533,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const context = planCliContext();
       const number = context.stubPlan();
       const round = codeRound(context, number);
-      // The first git call of the window stalls past the window and then writes a marker, unless the window ends it
-      // first. Its sleep holds no pipe of the call, so the end of the call does not wait for the sleep.
-      const stallSeconds = 3;
-      const marker = join(context.scratch, ".git", "stalled-call-finished");
+      // The first git call of the window starts, writes a start marker, and stalls past the window before it writes a
+      // completion marker, unless the window ends it first. The window leaves the call time to start beside the uptime
+      // allowance of 2 s. Its sleep holds no pipe of the call, so the end of the call does not wait for the sleep.
+      const windowMs = 5_000;
+      const stallSeconds = 6;
+      const started = join(context.scratch, ".git", "stalled-call-started");
+      const finished = join(context.scratch, ".git", "stalled-call-finished");
       const env = {
         ...onGitStatus(
           context,
           3,
-          `sleep ${stallSeconds} </dev/null >/dev/null 2>&1; touch '${marker}'`,
+          `touch ${shellQuote(started)}; sleep ${stallSeconds} </dev/null >/dev/null 2>&1; touch ${shellQuote(finished)}`,
         ),
-        PLAN_CLI_ROUND_WINDOW_MS: "1000",
+        PLAN_CLI_ROUND_WINDOW_MS: String(windowMs),
       };
       refuse(
         runCodeRound(context, number, round, { env }),
-        `${REFUSED}the checks after the authorizing read passed the publication window of 1000 ms; nothing was posted`,
+        `${REFUSED}the checks after the authorizing read passed the publication window of ${windowMs} ms; nothing was posted`,
       );
       expect(postCalls(context)).toEqual([]);
-      // The stalled call started at most one window before the command ended, so it would have written the marker by
-      // now had the window not ended it.
+      expect(existsSync(started), "the stalled call started").toBe(true);
+      // The stalled call started at most one window before the command ended, so it would have written the completion
+      // marker by now had the window not ended it.
       pause(stallSeconds * 1000);
-      expect(existsSync(marker), "the window ended the stalled call").toBe(false);
+      expect(existsSync(finished), "the window ended the stalled call").toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1675,7 +1680,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     // The wall clock counts a suspended host, which the monotonic clock of Linux leaves out.
     { label: "the wall clock at its end", clocks: { monotonicMs: 0, wallMs: 15_000, uptimeS: 0 } },
     // The uptime counts a suspended host after the wall clock was set back.
-    { label: "the uptime at its end", clocks: { monotonicMs: 0, wallMs: 0, uptimeS: 14 } },
+    { label: "the uptime at its end", clocks: { monotonicMs: 0, wallMs: 0, uptimeS: 13 } },
   ])("refuses a mutation start after the window: $label", async ({ clocks }) => {
     const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
@@ -1773,19 +1778,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
 
   // `readInputs` in process, as `round-comment` checks its inputs, on the file service `files`.
   const readPlanInputs = (number: number, folder: string, files: Layer.Layer<PlanFiles>) =>
-    Effect.runPromise(
-      readInputs(
-        REFUSED,
-        {
-          target: { host: "github.com", owner: "DocksDocks", name: "fixture" },
-          number,
-          kind: "plan",
-          round: 1,
-        },
-        folder,
-        "plan-review",
-      ).pipe(Effect.provide(Layer.merge(PlanProcess.layer, files))),
-    );
+    readInputs(
+      REFUSED,
+      {
+        target: { host: "github.com", owner: "DocksDocks", name: "fixture" },
+        number,
+        kind: "plan",
+        round: 1,
+      },
+      folder,
+      "plan-review",
+    ).pipe(Effect.provide(Layer.merge(PlanProcess.layer, files)));
 
   it(
     "reads an unchanged inputs folder in process",
@@ -1794,7 +1797,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const number = context.stubPlan();
       const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
       const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
-      const inputs = await readPlanInputs(number, folder, live);
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, live));
       expect(inputs?.exported).toEqual(Buffer.from(body(), "utf8"));
     },
     SPAWN_TIMEOUT_MS,
@@ -1808,9 +1811,39 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
       // A real copy with the same files takes the name of the folder at the first file read.
       const swap = replacedOnFirstRead(folder);
-      const inputs = await readPlanInputs(number, folder, swap.layer);
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
       expect(swap.copy(), "the folder was replaced").toBeDefined();
       expect(inputs, "a changed input, which round-comment refuses").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder that a link replaced during its listing",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The final listing replaces the folder with a link to a folder that it may not list.
+      const inputs = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedListing(folder, true)),
+      );
+      expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
+      expect(inputs, "a changed input, not the listing error").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the listing error of an unchanged inputs folder",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const error = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedListing(folder, false)).pipe(Effect.flip),
+      );
+      expect(error).toBe(LISTING_DENIED);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -70,56 +70,54 @@ export interface PublicationWindow {
 }
 
 /**
- * The uptime of the host in seconds: `os.uptime()`, which libuv reads from CLOCK_BOOTTIME on Linux, `kern.boottime` on
- * macOS, and GetTickCount64 on Windows, so it counts a suspended host and no change of the system time moves it. A
- * test provides its own.
+ * The uptime of the host in seconds, which counts a suspended host and which no change of the system time moves: the
+ * `os.uptime()` of the runtime. Bun 1.4.5 reads `sysinfo().uptime` on Linux, which Linux rounds up to whole seconds,
+ * and on macOS subtracts the whole seconds of `kern.boottime` from the wall time. A test provides its own.
  */
 export const HostUptime = Context.Reference<{ readonly secondsUnsafe: () => number }>(
   "docks-kit/plan/HostUptime",
   { defaultValue: () => ({ secondsUnsafe: () => os.uptime() }) },
 );
 
-// The uptime of Bun 1.4 counts whole seconds, cut down, so the count between two readings can fall up to one second
-// short of the time that passed; the window adds that second, so the uptime never counts less than the time that
-// passed. A finer uptime only closes the window up to one second early.
-const UPTIME_STEP_MS = 1_000;
+// The uptime counts whole seconds, so the count between two readings can fall short of the time that passed by up to
+// one second, and by up to two on macOS, where XNU moves `kern.boottime` with a step of the wall clock and Bun
+// subtracts whole seconds of both. The window adds those two seconds, so the uptime never counts less than the time
+// that passed; a finer uptime only closes the window up to two seconds early.
+const UPTIME_ALLOWANCE_MS = 2_000;
 
-/** A reader of the three clocks, for a synchronous step: the clock and the uptime of the fiber. */
-const clockReader: Effect.Effect<() => ClockReading> = Effect.gen(function* () {
+/**
+ * The readers of the three clocks of the fiber, the Effect clock and the uptime, for a synchronous step. The start of
+ * a window reads the uptime first and a later check reads it last, so that a pause between the samples of a reading
+ * moves the start earlier and the check later on the uptime: neither extends the window.
+ */
+const clockReaders = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const uptime = yield* HostUptime;
-  return () => ({
-    monotonic: clock.monotonicTimeNanosUnsafe(),
-    wall: clock.currentTimeMillisUnsafe(),
-    uptime: uptime.secondsUnsafe(),
-  });
+  const start = (): ClockReading => {
+    const up = uptime.secondsUnsafe();
+    const monotonic = clock.monotonicTimeNanosUnsafe();
+    return { monotonic, wall: clock.currentTimeMillisUnsafe(), uptime: up };
+  };
+  const check = (): ClockReading => {
+    const monotonic = clock.monotonicTimeNanosUnsafe();
+    const wall = clock.currentTimeMillisUnsafe();
+    return { monotonic, wall, uptime: uptime.secondsUnsafe() };
+  };
+  return { start, check };
 });
 
 /**
- * The milliseconds of `window` left at `now` on the monotonic and the wall clock: its length less the larger of their
- * counts since its start. A child that the window bounds runs for this time, so that when the child ends the window
- * has closed on the monotonic clock too, which the uptime of whole seconds could not show yet.
+ * The milliseconds of `window` left at `now`: its length less the largest of the times that the three clocks counted
+ * since its start, the uptime with its allowance, so that neither a change of the system time nor a suspended host
+ * extends it.
  */
-const preciseLeft = (window: PublicationWindow, now: ClockReading): number =>
+const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
   window.milliseconds -
   Math.max(
     Number(now.monotonic - window.start.monotonic) / NANOS_PER_MILLI,
     now.wall - window.start.wall,
+    (now.uptime - window.start.uptime) * 1_000 + UPTIME_ALLOWANCE_MS,
   );
-
-/**
- * The milliseconds of `window` left at `now`: its length less the largest of the times that the three clocks counted
- * since its start, so that neither a change of the system time nor a suspended host extends it.
- */
-const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
-  Math.min(
-    preciseLeft(window, now),
-    window.milliseconds - ((now.uptime - window.start.uptime) * 1_000 + UPTIME_STEP_MS),
-  );
-
-/** Whether `window` has closed. */
-export const windowClosed = (window: PublicationWindow): Effect.Effect<boolean> =>
-  Effect.map(clockReader, (read) => windowLeft(window, read()) <= 0);
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -137,8 +135,6 @@ export interface ProcessResult {
   readonly stderr: string;
   /** Set when the child could not start or its output passed the limit. */
   readonly error: { readonly code: string | undefined; readonly message: string } | undefined;
-  /** The clocks read in the step of the spawn, right after the child ended, or when a closed window refused it. */
-  readonly ended: ClockReading;
 }
 
 /** A file path as text, or as raw bytes for a path that is not UTF-8. */
@@ -162,16 +158,33 @@ export class PlanProcess extends Context.Service<
       options?: ProcessOptions,
     ) => Effect.Effect<ProcessResult, SpawnError>;
     /**
+     * `run` with the deadline only, and the clocks read right after the child ended, in the step of its spawn, the
+     * uptime first: the start of the publication window that the read authorizes.
+     */
+    readonly runTimed: (
+      command: string,
+      args: ReadonlyArray<string>,
+      options?: ProcessOptions,
+    ) => Effect.Effect<
+      { readonly result: ProcessResult; readonly ended: ClockReading },
+      SpawnError
+    >;
+    /**
      * End every later child after `ms` milliseconds; its result then carries the error code `ETIMEDOUT`. The landing
      * and round commands set it before their first child; the other commands run their children without a deadline.
      */
     readonly setDeadline: (ms: number) => Effect.Effect<void>;
     /**
-     * End every later child when `window` closes too: a child gets the shorter of its deadline and the time left, and
-     * a child with no time left does not start; either result carries the error code `ETIMEDOUT`. Undefined lifts the
-     * bound. `round-comment` sets it for the checks of its publication window.
+     * End every later child when `window` closes too: a child gets the shorter of its deadline and the time that the
+     * window has left, and a child with no time left does not start; either result carries the error code
+     * `ETIMEDOUT`. Undefined lifts the bound. `round-comment` sets it for the checks of its publication window.
      */
     readonly setWindow: (window: PublicationWindow | undefined) => Effect.Effect<void>;
+    /**
+     * Whether `window` has closed: on the clocks, or as a child that it bounded did not start or was ended by it,
+     * which the uptime of whole seconds may not show yet.
+     */
+    readonly windowClosed: (window: PublicationWindow) => Effect.Effect<boolean>;
     /**
      * `run` with the deadline only, when `window` is still open right before the spawn: the clocks are read and the
      * child spawned in one synchronous step, after its arguments are prepared. A call once the window has closed starts
@@ -190,6 +203,8 @@ export class PlanProcess extends Context.Service<
     Effect.sync(() => {
       let deadline: number | undefined;
       let bound: PublicationWindow | undefined;
+      // Set once a child that the window bounds did not start or was ended by it.
+      let ranOut = false;
       const setDeadline = (ms: number) =>
         Effect.sync(() => {
           deadline = ms;
@@ -197,7 +212,10 @@ export class PlanProcess extends Context.Service<
       const setWindow = (window: PublicationWindow | undefined) =>
         Effect.sync(() => {
           bound = window;
+          if (window !== undefined) ranOut = false;
         });
+      const windowClosed = (window: PublicationWindow) =>
+        Effect.map(clockReaders, (readers) => ranOut || windowLeft(window, readers.check()) <= 0);
       const spawnOptions = (
         options: ProcessOptions,
         timeout: number | undefined,
@@ -216,7 +234,6 @@ export class PlanProcess extends Context.Service<
         command: string,
         args: Array<string>,
         options: SpawnSyncOptionsWithStringEncoding,
-        read: () => ClockReading,
       ): ProcessResult => {
         const result = spawnSync(command, args, options);
         return {
@@ -227,7 +244,6 @@ export class PlanProcess extends Context.Service<
             result.error === undefined
               ? undefined
               : { code: errorCode(result.error), message: result.error.message },
-          ended: read(),
         };
       };
       const asSpawnError = (error: unknown) => new SpawnError({ message: errorMessage(error) });
@@ -238,29 +254,52 @@ export class PlanProcess extends Context.Service<
       ) {
         const argv = [...args];
         const window = bound;
-        const read = yield* clockReader;
         if (window === undefined)
           return yield* Effect.try({
-            try: () => spawn(command, argv, spawnOptions(options, deadline), read),
+            try: () => spawn(command, argv, spawnOptions(options, deadline)),
             catch: asSpawnError,
           });
+        const readers = yield* clockReaders;
         return yield* Effect.try({
           try: (): ProcessResult => {
-            const now = read();
-            if (windowLeft(window, now) <= 0)
+            const left = windowLeft(window, readers.check());
+            if (left <= 0) {
+              ranOut = true;
               return {
                 status: null,
                 stdout: "",
                 stderr: "",
                 error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
-                ended: now,
               };
+            }
             // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child
-            // that the window bounds gets the time left rounded up and one millisecond more: when it ends, the window
-            // has closed.
-            const bounded = Math.ceil(preciseLeft(window, now)) + 1;
-            const timeout = deadline === undefined || bounded < deadline ? bounded : deadline;
-            return spawn(command, argv, spawnOptions(options, timeout), read);
+            // that the window bounds gets the time left rounded up and one millisecond more. A child that this bound
+            // ends ran out of the window, which `windowClosed` then reports.
+            const bounded = Math.ceil(left) + 1;
+            const byWindow = deadline === undefined || bounded < deadline;
+            const result = spawn(
+              command,
+              argv,
+              spawnOptions(options, byWindow ? bounded : deadline),
+            );
+            if (byWindow && result.error?.code === "ETIMEDOUT") ranOut = true;
+            return result;
+          },
+          catch: asSpawnError,
+        });
+      });
+      const runTimed = Effect.fn("PlanProcess.runTimed")(function* (
+        command: string,
+        args: ReadonlyArray<string>,
+        options: ProcessOptions = {},
+      ) {
+        const argv = [...args];
+        const prepared = spawnOptions(options, deadline);
+        const readers = yield* clockReaders;
+        return yield* Effect.try({
+          try: () => {
+            const result = spawn(command, argv, prepared);
+            return { result, ended: readers.start() };
           },
           catch: asSpawnError,
         });
@@ -273,20 +312,27 @@ export class PlanProcess extends Context.Service<
       ) {
         const argv = [...args];
         const prepared = spawnOptions(options, deadline);
-        const read = yield* clockReader;
+        const readers = yield* clockReaders;
         // The check and the spawn are one synchronous step: nothing can run between them.
         return yield* Effect.try({
           try: () => {
-            if (windowLeft(window, read()) <= 0)
+            if (windowLeft(window, readers.check()) <= 0)
               throw new LateStartError({
                 message: `${command} did not start: its publication window had closed`,
               });
-            return spawn(command, argv, prepared, read);
+            return spawn(command, argv, prepared);
           },
           catch: (error) => (error instanceof LateStartError ? error : asSpawnError(error)),
         });
       });
-      return PlanProcess.of({ run, runStartingBy, setDeadline, setWindow });
+      return PlanProcess.of({
+        run,
+        runTimed,
+        runStartingBy,
+        setDeadline,
+        setWindow,
+        windowClosed,
+      });
     }),
   );
 }
@@ -370,12 +416,6 @@ const REGULAR_FILE_FLAGS =
   fs.constants.O_RDONLY |
   (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
 
-/** A real folder: its identity, the device and the inode that an lstat reads, and the number of its entries. */
-export interface FolderState {
-  readonly identity: string;
-  readonly entries: number;
-}
-
 /** The identity of the real folder `path`, the device and the inode of its lstat, or undefined for another kind. */
 function folderIdentity(path: FilePath): string | undefined {
   const stats = fs.lstatSync(path, { bigint: true });
@@ -414,11 +454,11 @@ export class PlanFiles extends Context.Service<
      */
     readonly folderIdentity: (path: FilePath) => Effect.Effect<string | undefined, FileError>;
     /**
-     * The number of entries of the real folder `path` and its identity, read after the listing, or undefined when it
-     * is gone or of another kind. Other failures stay. A read of the folder's files that takes the identity before and
-     * the state after it sees a folder that another folder or a link replaced in between, the listing included.
+     * The number of entries that a listing of `path` reads; it follows a link. Every failure stays: the caller checks
+     * the identity of the folder around it, so that a folder that was replaced reads as changed and a listing error of
+     * the same folder stays an error.
      */
-    readonly folderState: (path: FilePath) => Effect.Effect<FolderState | undefined, FileError>;
+    readonly folderEntryCount: (path: FilePath) => Effect.Effect<number, FileError>;
     /** The target bytes of a symbolic link, or undefined when the link does not exist. */
     readonly linkTarget: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
     /** Create the symbolic link `path` to `target`. */
@@ -463,14 +503,7 @@ export class PlanFiles extends Context.Service<
         readBytes: (path) => unlessMissing(() => fs.readFileSync(path)),
         regularFileBytes: (path) => unlessOtherKind(() => regularFileBytes(path)),
         folderIdentity: (path) => unlessOtherKind(() => folderIdentity(path)),
-        folderState: (path) =>
-          unlessOtherKind(() => {
-            const entries = fs.readdirSync(path).length;
-            const identity = folderIdentity(path);
-            if (identity === undefined) return undefined;
-            const state: FolderState = { identity, entries };
-            return state;
-          }),
+        folderEntryCount: (path) => fileOperation(() => fs.readdirSync(path).length),
         linkTarget: (path) => unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),
         symlink: (target, path) => fileOperation(() => fs.symlinkSync(target, path)),
         // The folder is made through the Effect `FileSystem`; each failure keeps its message and its errno code.

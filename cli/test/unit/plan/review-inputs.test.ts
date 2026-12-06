@@ -42,8 +42,9 @@ import {
   reviewFolder,
   reviewInputs,
   sha256,
+  shellQuote,
 } from "../../lib/plan/harness";
-import { identityOf, replacedOnFirstRead } from "../../lib/plan/folderSwap";
+import { deniedListing, identityOf, replacedOnFirstRead } from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const REFUSED = "review-inputs: refused: ";
@@ -466,8 +467,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const number = context.stubPlan();
       const textconv = join(context.scratch, ".git", "textconv-ran");
       const external = join(context.scratch, ".git", "external-ran");
-      context.git("config", "diff.shout.textconv", `touch '${textconv}'; tr a-z A-Z <`);
-      context.git("config", "diff.external", `touch '${external}'; true`);
+      context.git("config", "diff.shout.textconv", `touch ${shellQuote(textconv)}; tr a-z A-Z <`);
+      context.git("config", "diff.external", `touch ${shellQuote(external)}; true`);
       const { base, head } = codeCandidate(
         context,
         { "notes.txt": "one\n", "data.bin": Buffer.from([0, 1, 2]) },
@@ -1163,6 +1164,28 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     expect(await write(swap.layer)).toBe(folder);
     expect(swap.copy(), "the folder was replaced").toBeDefined();
     expect(identityOf(folder), "the rerun wrote the folder again").not.toBe(swap.copy());
+    expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
+  });
+
+  it("rebuilds an inputs folder that a link replaced during its listing", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const write = (files: Layer.Layer<PlanFiles>) =>
+      Effect.runPromise(
+        writeInputs(
+          reviews,
+          "plan-review",
+          7,
+          1,
+          ["review-inputs 1"],
+          [{ name: "export.md", bytes: Buffer.from(body()) }],
+          [],
+        ).pipe(Effect.provide(files)),
+      );
+    const folder = await write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer)));
+    // The final listing of the rerun replaces the folder with a link to a folder that it may not list.
+    expect(await write(deniedListing(folder, true))).toBe(folder);
+    expect(lstatSync(folder).isDirectory(), "the rerun wrote a real folder again").toBe(true);
     expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
   });
 

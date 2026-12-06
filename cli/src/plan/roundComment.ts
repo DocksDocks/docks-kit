@@ -42,7 +42,6 @@ import {
   PlanProcess,
   roundChildDeadline,
   roundPublicationWindow,
-  windowClosed,
   type PublicationWindow,
 } from "./services";
 import { attempt, fail, UnknownPostError } from "./types";
@@ -254,13 +253,13 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       milliseconds: yield* roundPublicationWindow,
     };
     const closed = refused(expired(window.milliseconds));
+    const processes = yield* PlanProcess;
     // A refusal after the read stands only while the window is open; once it has closed, the expiry comes first, so a
     // difference never asks for a rebuild that would not make a late post valid.
     const refusedInWindow = (reason: string) =>
-      Effect.flatMap(windowClosed(window), (closedNow) =>
+      Effect.flatMap(processes.windowClosed(window), (closedNow) =>
         Effect.fail(closedNow ? closed : refused(reason)),
       );
-    const processes = yield* PlanProcess;
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
       return yield* refusedInWindow(
@@ -284,18 +283,18 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
       );
     // 6. In the window, a code round runs both stop checks and compares HEAD and the tracking ref again; every git
-    // child ends when the window closes. Once it has closed, the result of the checks, a mismatch or a failure, is the
-    // expiry.
+    // child gets the time that the window has left. Once it has closed, or a git child ran out of it, the result of
+    // the checks, a mismatch or a failure, is the expiry.
     if (reviewed !== undefined) {
       yield* processes.setWindow(window);
       const matches = yield* publicationStateMatches(PREFIX, reviewed).pipe(
         Effect.catch((error) =>
-          Effect.flatMap(windowClosed(window), (closedNow) =>
+          Effect.flatMap(processes.windowClosed(window), (closedNow) =>
             Effect.fail(closedNow ? closed : error),
           ),
         ),
       );
-      if (yield* windowClosed(window)) return yield* closed;
+      if (yield* processes.windowClosed(window)) return yield* closed;
       if (!matches) return yield* refusedInWindow(CHANGED);
       yield* processes.setWindow(undefined);
     }

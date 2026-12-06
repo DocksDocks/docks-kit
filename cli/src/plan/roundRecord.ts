@@ -148,6 +148,30 @@ export const fileLine = (file: InputFile): string =>
   `file ${sha256(file.bytes)} ${file.name}${file.lines === undefined ? "" : ` ${file.lines} lines`}`;
 
 /**
+ * The number of entries of the inputs folder `folder` while it is still the real folder of `identity`, which its
+ * identity before the listing and after the listing attempt show, also when the listing fails. Undefined when another
+ * folder or a link replaced it, or it is gone: a changed input. A listing error of the same folder stays.
+ */
+const entriesOf = Effect.fn("plan.roundRecord.entriesOf")(function* (
+  folder: Buffer,
+  identity: string,
+) {
+  const files = yield* PlanFiles;
+  if ((yield* files.folderIdentity(folder)) !== identity) return undefined;
+  const entries = yield* files
+    .folderEntryCount(folder)
+    .pipe(
+      Effect.catchTag("FileError", (error) =>
+        Effect.flatMap(files.folderIdentity(folder), (now) =>
+          now === identity ? Effect.fail(error) : Effect.undefined,
+        ),
+      ),
+    );
+  if (entries === undefined || (yield* files.folderIdentity(folder)) !== identity) return undefined;
+  return entries;
+});
+
+/**
  * Write the inputs folder `<phase>-<n>-round-<k>-inputs-<sha256>` of the review folder `reviews` (D8), named by the
  * SHA-256 of its record: an identical folder stays as it is; otherwise the folder is written again through a `.part`
  * folder, which a failed write or rename removes, keeping the failure. Identical takes the kind rule that
@@ -181,10 +205,7 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
     const bytes = yield* files.regularFileBytes(at(folder, file.name));
     same = bytes !== undefined && bytes.equals(file.bytes);
   }
-  if (same) {
-    const after = yield* files.folderState(target);
-    same = after?.identity === held && after?.entries === all.length;
-  }
+  if (same && held !== undefined) same = (yield* entriesOf(target, held)) === all.length;
   if (same) return folder;
   const part = Buffer.from(`${folder}.part`, "latin1");
   yield* files.removeFolder(part);
@@ -260,8 +281,7 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
       if (file === exportName) exported = bytes;
     } else fields.set(key, rest.join(" "));
   }
-  const after = yield* files.folderState(target);
-  if (after?.identity !== held || after.entries !== names.size + 1) return undefined;
+  if ((yield* entriesOf(target, held)) !== names.size + 1) return undefined;
   const read: InputsRecord = { fields, files: fileLines, instructions };
   return { record: read, names, exported };
 });

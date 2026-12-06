@@ -179,16 +179,11 @@ const malformed = <T>(
 
 const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
 
-/**
- * Start gh and refuse only when it cannot run, so that a caller can read a failed exit. `options` reaches the process
- * runner as is, such as a child environment.
- */
-export const ghResult = Effect.fn("plan.ghResult")(function* (
+/** The result of a gh child, refused only when gh could not run, so that a caller can read a failed exit. */
+const ghStarted = Effect.fn("plan.ghStarted")(function* (
   argv: ReadonlyArray<string>,
-  options: ProcessOptions = {},
+  result: ProcessResult,
 ) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run("gh", argv, options);
   if (result.error?.code === "ENOENT")
     return yield* new GhError({ message: "gh is not installed or not on PATH" });
   if (result.error?.code === "ETIMEDOUT")
@@ -202,6 +197,17 @@ export const ghResult = Effect.fn("plan.ghResult")(function* (
   if (result.error)
     return yield* new GhError({ message: `gh ${ghCommand(argv)} failed: ${result.error.message}` });
   return result;
+});
+
+/**
+ * Start gh and refuse only when it cannot run, so that a caller can read a failed exit. `options` reaches the process
+ * runner as is, such as a child environment.
+ */
+export const ghResult = Effect.fn("plan.ghResult")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* ghStarted(argv, yield* (yield* PlanProcess).run("gh", argv, options));
 });
 
 export const ghOutput = Effect.fn("plan.ghOutput")(function* (
@@ -228,14 +234,9 @@ export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, 
   );
 });
 
-/** Run `gh api graphql` with the given fields: the response data and the clocks read when gh ended. */
-const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
-  fields: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  const argv = ["api", "graphql", ...fields];
-  const result = yield* ghResult(argv, options);
-  const response = yield* parseJson(yield* ghOutput(argv, result), "gh api graphql");
+/** The data of a `gh api graphql` response, refused when it holds errors or no data. */
+const responseData = Effect.fn("plan.responseData")(function* (output: string) {
+  const response = yield* parseJson(output, "gh api graphql");
   const errors = field(response, "errors");
   if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
     const message = field(field(errors, "0"), "message") ?? "malformed errors";
@@ -246,7 +247,7 @@ const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   const data = field(response, "data");
   if (!Predicate.isObjectOrArray(data))
     return yield* new GraphqlError({ message: "gh api graphql returned missing data" });
-  return { data, ended: result.ended };
+  return data;
 });
 
 /** Run `gh api graphql` with the given fields and return the response data. */
@@ -254,13 +255,27 @@ export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   fields: ReadonlyArray<string>,
   options: ProcessOptions = {},
 ) {
-  return (yield* timedGraphqlData(fields, options)).data;
+  return yield* responseData(yield* runGh(["api", "graphql", ...fields], options));
+});
+
+/**
+ * `graphqlData`, with the clocks read right after gh ended, in the step of its spawn: the read that authorizes a
+ * round comment, where its publication window starts.
+ */
+const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
+  fields: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  const argv = ["api", "graphql", ...fields];
+  const { result, ended } = yield* (yield* PlanProcess).runTimed("gh", argv, options);
+  const data = yield* responseData(yield* ghOutput(argv, yield* ghStarted(argv, result)));
+  return { data, ended };
 });
 
 /**
  * A GraphQL read of the repository: gh fills the owner and the name from its own repository resolution, or, with the
  * target that `land-check` sets, every read names the host and the repository in full, numbers with `-F` and text with
- * `-f`, as `pinnedGraphql` does.
+ * `-f`, as `pinnedFields` does.
  */
 export const graphql = Effect.fn("plan.graphql")(function* (
   query: string,
@@ -375,31 +390,24 @@ export const pinRepository = Effect.fn("plan.pinRepository")(function* (
   return pinned;
 });
 
-/**
- * A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder: the response data and
- * the clocks read when gh ended.
- */
-const pinnedGraphql = (
+/** The `gh api graphql` fields of a read on the host and repository of `target`, with no gh placeholder. */
+const pinnedFields = (
   target: PinnedRepository,
   query: string,
   variables: Readonly<Record<string, string | number>>,
-) =>
-  timedGraphqlData(
-    [
-      "--hostname",
-      target.host,
-      "-f",
-      `query=${query}`,
-      "-f",
-      `owner=${target.owner}`,
-      "-f",
-      `name=${target.name}`,
-      ...Object.entries(variables).flatMap(([key, value]) =>
-        typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
-      ),
-    ],
-    { env: target.env },
-  );
+): Array<string> => [
+  "--hostname",
+  target.host,
+  "-f",
+  `query=${query}`,
+  "-f",
+  `owner=${target.owner}`,
+  "-f",
+  `name=${target.name}`,
+  ...Object.entries(variables).flatMap(([key, value]) =>
+    typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+  ),
+];
 
 // A comment that the named-comment read of `follow-up` keeps, with the fields that it selected before the round reads.
 const NAMED_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
@@ -567,10 +575,9 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
     return page.pageInfo;
   });
   const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
-    const { data } = yield* pinnedGraphql(
-      target,
-      pageQuery,
-      after === undefined ? { number } : { number, after },
+    const data = yield* graphqlData(
+      pinnedFields(target, pageQuery, after === undefined ? { number } : { number, after }),
+      { env: target.env },
     );
     const { facts: pageFacts, rawIssue } = yield* readFacts(data);
     return { facts: pageFacts, pageInfo: yield* takeComments(field(rawIssue, "comments")) };
@@ -591,10 +598,9 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
   if (options.comment !== undefined && named === undefined)
     return yield* refuse(`plan #${number} has no comment ${options.comment}`);
   if (options.afterPages !== undefined) yield* options.afterPages;
-  const { data, ended } = yield* pinnedGraphql(
-    target,
-    finalQuery,
-    named === undefined ? { number } : { number, id: named.id },
+  const { data, ended } = yield* timedGraphqlData(
+    pinnedFields(target, finalQuery, named === undefined ? { number } : { number, id: named.id }),
+    { env: target.env },
   );
   const final = yield* readFacts(data);
   yield* changed(first.facts, final.facts);

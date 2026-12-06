@@ -77,6 +77,9 @@ export function runPlanCommand(
   });
 }
 
+/** `word` as one shell word in single quotes, for a fixture's shell text such as a git command option. */
+export const shellQuote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
+
 /**
  * PATH with a folder that holds a `docks-kit` shim first, for the shell
  * snippets of the skills. The shim runs the CLI test entry; `root` is a
@@ -86,8 +89,10 @@ export function docksKitShimEnv(root: string): Readonly<Record<string, string>> 
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const shim = join(bin, "docks-kit");
-  const quote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
-  writeFileSync(shim, `#!/bin/sh\nexec ${quote(BUN_RUNTIME)} ${quote(cliEntry())} "$@"\n`);
+  writeFileSync(
+    shim,
+    `#!/bin/sh\nexec ${shellQuote(BUN_RUNTIME)} ${shellQuote(cliEntry())} "$@"\n`,
+  );
   chmodSync(shim, 0o755);
   return { PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
 }
