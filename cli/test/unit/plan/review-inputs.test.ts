@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -9,14 +10,16 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import {
+  GH_STUB_DIR,
   PATHS_ARE_BYTES,
   PLAN_CLI_HOST_SUPPORTED,
   REVIEW_TARGET,
+  UNICODE_PATHS_SKIP,
   type PlanCliContext,
   type PlanResult,
   baseInstructions,
@@ -24,6 +27,7 @@ import {
   body,
   codeCandidate,
   commitFiles,
+  docksKitShimEnv,
   inputsFolder,
   planCliContext,
   refuse,
@@ -74,7 +78,7 @@ function patch(context: PlanCliContext, from: string, to: string, ...paths: Arra
       to,
       ...(paths.length ? ["--", ...paths] : []),
     ],
-    { cwd: context.scratch, encoding: "utf8" },
+    { cwd: context.scratch, env: context.env, encoding: "utf8" },
   );
   expect(result.status, result.stderr).toBe(0);
   return result.stdout;
@@ -639,6 +643,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       );
       const delta = spawnSync("git", ["diff", oldBlob, newBlob], {
         cwd: context.scratch,
+        env: context.env,
         encoding: "utf8",
       }).stdout;
       expect(readFileSync(join(folder, "delta.diff"), "utf8")).toBe(delta);
@@ -665,7 +670,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         `blob ${blob}`,
       );
       expect(readFileSync(join(folder, "export.md"))).toEqual(Buffer.from(text, "utf8"));
-      const stored = spawnSync("git", ["cat-file", "blob", blob], { cwd: context.scratch });
+      const stored = spawnSync("git", ["cat-file", "blob", blob], {
+        cwd: context.scratch,
+        env: context.env,
+      });
       expect(stored.stdout).toEqual(Buffer.from(text, "utf8"));
     },
     SPAWN_TIMEOUT_MS,
@@ -741,7 +749,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         state.calls = [];
       });
       const run = (repo: string): PlanResult =>
-        context.run(
+        context.runWithEnv(
+          {},
           "review-inputs",
           String(number),
           "--repo",
@@ -813,6 +822,135 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         codeInputs(context, number, 1, { head, base }, baseInstructions(context, number, 1)),
         `${REFUSED}the default branch main;rm is outside [A-Za-z0-9._/-]`,
       );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "trusts no round k-1 comment when the assigned actor count and list disagree",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      context.addIssueComment(number, planRoundComment(1, blob));
+      // GitHub counts two assigned actors but lists only the viewer.
+      context.updateIssue(number, (entry) => {
+        entry.assignedActorCount = 2;
+      });
+      const result = reviewInputs(context, number, "plan", 2);
+      const folder = inputsFolder(result);
+      expect(result.stdout).toBe(
+        `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
+      );
+      const code = planCliContext();
+      const plan = code.stubPlan();
+      const { base, head: prev } = codeCandidate(
+        code,
+        { "src/a.ts": "a\n" },
+        { "src/a.ts": "b\n" },
+      );
+      const head = commitFiles(code, { "src/a.ts": "c\n" }, "repair");
+      code.addIssueComment(plan, codeRoundComment(1, prev, base));
+      code.updateIssue(plan, (entry) => {
+        entry.assignedActorCount = 2;
+      });
+      refuse(
+        codeInputs(code, plan, 2, { head, base, prev }, baseInstructions(code, plan, 2)),
+        `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints the inputs folder with the bytes of a working folder that is not UTF-8",
+    (test) => {
+      test.skip(!PATHS_ARE_BYTES, UNICODE_PATHS_SKIP);
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const working = Buffer.concat([Buffer.from(`${context.scratch}/w-`), Buffer.from([0xff])]);
+      try {
+        mkdirSync(working);
+      } catch {
+        test.skip(true, "the file system refuses a name that is not UTF-8");
+      }
+      const shim = docksKitShimEnv(join(context.scratch, ".git", "shim"));
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `cd "$(printf 'w-\\377')" && git init -q && docks-kit plan review-inputs ${number} --repo ${REVIEW_TARGET} --kind plan --round 1`,
+        ],
+        {
+          cwd: context.scratch,
+          env: { ...context.env, PATH: `${GH_STUB_DIR}${delimiter}${shim["PATH"] ?? ""}` },
+        },
+      );
+      expect(result.status, result.stderr.toString("utf8")).toBe(0);
+      const line = result.stdout.subarray(0, result.stdout.indexOf(0x0a));
+      const prefix = Buffer.concat([
+        Buffer.from("inputs "),
+        working,
+        Buffer.from(`/.git/docks-review/plan-review-${number}-round-1-inputs-`),
+      ]);
+      expect(line.subarray(0, prefix.length)).toStrictEqual(prefix);
+      // The printed path names the folder that the command wrote.
+      const folder = line.subarray("inputs ".length);
+      expect(readFileSync(Buffer.concat([folder, Buffer.from("/export.md")]), "utf8")).toBe(body());
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "removes the staging folder when the inputs cannot be replaced",
+    (test) => {
+      test.skip(
+        process.getuid?.() === 0,
+        "root removes a file from a folder without write permission",
+      );
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // A folder whose file cannot be removed fails the replacement of the old folder after the staging writes.
+      const locked = join(folder, "locked");
+      mkdirSync(locked);
+      writeFileSync(join(locked, "kept"), "x\n");
+      chmodSync(locked, 0o500);
+      try {
+        const result = reviewInputs(context, number, "plan", 1);
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr.startsWith(REFUSED), result.stderr).toBe(true);
+        expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a GitHub read that passes the deadline",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      context.updateState((state) => {
+        state.stallOnce = "read";
+      });
+      refuse(
+        context.runWithEnv(
+          { env: { PLAN_CLI_DEADLINE_MS: "5000" } },
+          "review-inputs",
+          String(number),
+          "--repo",
+          REVIEW_TARGET,
+          "--kind",
+          "plan",
+          "--round",
+          "1",
+        ),
+        `${REFUSED}gh api graphql did not finish within its deadline`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

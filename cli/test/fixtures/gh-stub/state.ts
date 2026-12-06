@@ -212,6 +212,18 @@ export type StubState = {
   addCommentEdgeOnce?: { fullDatabaseId?: string; author?: string | null; body?: string };
   /** The bytes that each `gh api graphql --input` call read, in call order. */
   inputs?: Array<string>;
+  /** The viewer login of the requests after the next write request, as when another credential answers them. */
+  viewerAfterMutationOnce?: string;
+  /**
+   * The argv that the next GraphQL read of an issue runs in the working folder of gh before it answers, as a local
+   * change, such as a fetch that moves a ref, that lands while the helper reads GitHub.
+   */
+  commandOnReadOnce?: Array<string>;
+  /**
+   * The next GraphQL read of an issue (`read`), or the next addComment field once it has posted its comment (`post`),
+   * stores the state and then answers nothing until it is killed, as a request that stalls.
+   */
+  stallOnce?: "read" | "post";
   /**
    * The issue whose next `gh issue view` that lists the viewer as an assignee shows that assignee with its node id and
    * without its login.

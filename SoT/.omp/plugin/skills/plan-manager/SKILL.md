@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "57958f0fbb75c2f9b1bd1712b79bc63ca0d0a6313414d258ddf936ba716da5a9"
+  content_hash: "cb6b4f8eaa93638297799a7af1c6f1e852a74183d529f619370e25d4af18c8fb"
 ---
 
 # Plan Manager
@@ -52,10 +52,8 @@ post each review round, and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
 `git --version`. When docks-kit is older than 0.33.20, stop and tell the user
 to run `docks-kit update`; when Git is older than 2.45, stop and tell the user
-to upgrade Git. A plan already known to be gated runs both checks before Draft;
-when Research first finds that a plan is gated, run both before the `edit`
-that publishes the gated Goal. Never copy a helper into the
-project or recreate it when the command is unavailable.
+to upgrade Git. These checks cover every plan of the run. Never copy a helper
+into the project or recreate it when the command is unavailable.
 Use the contract's command and refusal lists for arguments and recovery.
 
 ## Six phases
@@ -95,8 +93,6 @@ Export the issue and edit the exported file. Follow the practices Research order
 Decisions and corrections, and Engineering standards. Bind research findings to
 repository paths and symbols or official URLs. Name the durable fix and the
 temporary approach it replaces. Make the Files cells cover the intended scope.
-When the Goal gains a closing reference to another issue, the plan becomes
-gated: run the gated check of Resolve the helper before `edit` publishes it.
 
 Fill acceptance with runnable proof, with each test row as the practices Test
 rows says and each text row as its Text rows says. Write the threat-model line
@@ -115,8 +111,10 @@ Run the contract's review loop with `plan-reviewer`. For each round, run
 with the host and repository of the plan issue URL, and dispatch
 `plan-reviewer` with the issue number, the `export.md` of the inputs folder
 that it prints, and the round number; a `delta` round also gets its
-`delta.diff` and `previous.md`, and a round without a plan diff reviews the
-whole export. Before the post, run the publication preflight of
+`delta.diff`, `previous.md`, and the rejection and repair record files of round
+k-1 that exist, which you write from your response to that round before the
+dispatch, as the contract's review loop says. A round without a plan diff
+reviews the whole export. Before the post, run the publication preflight of
 `references/github-issue-publication.md` on the exact block and response
 files: when they disclose a credential or a sensitive finding, post nothing
 and follow its Ask boundaries. Then post with
@@ -187,14 +185,19 @@ rounds section picks the mode of each round and names its inputs. Before round
 1, run the practices Self-review in code review: it commits its fixes and
 posts the `Self-review` comment before you build the round 1 diffs. Before each
 round, commit the candidate on the linked branch, as that section says. Then
-set the round commits in the linked worktree, after the default branch name
-passes the name rule of the contract's Branch check:
+set the round commits in the linked worktree. First check the default branch
+name: it passes the name rule of the contract's Branch check, does not start
+with `-`, and `git check-ref-format --branch "<default>"` exits 0 and prints
+it unchanged; otherwise stop and dispatch nothing. Run this block, and each run
+of the base-instructions block below, with `GIT_NO_REPLACE_OBJECTS=1` exported,
+so that every shell read takes the commits and files that the helpers read:
 
 ```bash
+export GIT_NO_REPLACE_OBJECTS=1
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
-git fetch origin <default>
-tip=$(git rev-parse "origin/<default>") && head=$(git rev-parse HEAD)
+git fetch origin -- "refs/heads/<default>"
+tip=$(git rev-parse --verify "refs/remotes/origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
 ```
 
@@ -278,12 +281,15 @@ plan copy, and `previous.md` into the inputs folder that it prints, and prints
 the line counts and the delta facts. Name the base-instructions folder in every
 dispatch, because the reviewer reads instruction files only from it. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer
-the delta diff and `previous.md` instead of the full diff.
+the delta diff, `previous.md`, and the rejection and repair record files of
+the previous round that exist, instead of the full diff; write those files
+from your response to that round before the dispatch.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
 outside the Steps Files cells. Right before the post, build the
-base-instructions folder again in a new folder with the block above, and run
+base-instructions folder again in a new folder with the block above, with
+`GIT_NO_REPLACE_OBJECTS=1` exported, and run
 the publication preflight of `references/github-issue-publication.md` on the
 exact block and response files: when they disclose a credential or a sensitive
 finding, post nothing and follow its Ask boundaries. Then post with
@@ -298,7 +304,6 @@ on a block or a response that the grammar refuses, dispatch that reviewer
 again or correct the response. `posted` names the comment. `unknown` means
 that the post may have landed: reconcile with the issue comments before any
 retry.
-Write the reviewer's repair record and rejection files from that response.
 Record the models of each round in the `Models` list of its manager response,
 from the runtime records that the contract names. While any round runs, do the
 practices Work during a round. Follow the practices Delegated work for each

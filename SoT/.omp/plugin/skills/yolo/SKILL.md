@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "54afed7022d9de44822c46fcc6c31450d2622be59adee6e0850f66d84f0d9db2"
+  content_hash: "8efc9f929dfc20907a1dda79e69eb2955de7b15bfbea824b39ed6c1de2b98bdf"
 ---
 
 # Yolo
@@ -28,13 +28,12 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   answers in them.
 
 Run the helper as `docks-kit plan` from the target
-repository root. Before the first write of the run, run `docks-kit --version`;
-when it is older than 0.33.20, whose `review-inputs` and `round-comment`
-commands build and post each review round, stop and tell the user to
-run `docks-kit update`. Once the Goal of a plan is known, at draft and at
-adoption, and before the first write for it, run the contract's version check
-(Helper commands and output): every plan also needs Git 2.45. If these files
-are missing, stop and name the missing docks-kit kit plugin.
+repository root. Before the first write of the run, run `docks-kit --version`
+and `git --version`; these checks cover every plan of the run. When docks-kit
+is older than 0.33.20, whose `review-inputs` and `round-comment` commands build
+and post each review round, stop and tell the user to run `docks-kit update`;
+when Git is older than 2.45, stop and tell the user to upgrade Git. If these
+files are missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -209,7 +208,12 @@ previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the
-ceiling.
+ceiling. Right before each post, run the publication preflight of
+`../plan-manager/references/github-issue-publication.md` on the exact block and
+response files. When they would make an undisclosed vulnerability, a
+credential location, or another sensitive finding public, post nothing and
+stop the run: that disclosure needs the user's approval, which a yolo run
+never asks for before the merge (the contract's Delegated decisions).
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of

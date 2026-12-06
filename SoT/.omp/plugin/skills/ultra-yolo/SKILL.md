@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "70aa1eb7470290f8bc0517db088f6e2d68e7263e35df0157e2c8ae47f6c588dd"
+  content_hash: "46bf536d5452fc92f007982db17cff38380a54ea7baba77ee21105cce6c4e8e7"
 ---
 
 # Ultra-yolo
@@ -94,8 +94,11 @@ with evidence against the finding itself, never because fixes failed.
    `Run start:` value of every grant event of this run. When the Plan target
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
-2. Read the files above. Run `docks-kit --version`. When it is older than
-   0.33.20, stop before any write and tell the user to run `docks-kit update`.
+2. Read the files above. Run `docks-kit --version` and `git --version` before
+   any `new` and any Startup write; these checks cover every plan of the run.
+   When docks-kit is older than 0.33.20, stop before any write and tell the
+   user to run `docks-kit update`; when Git is older than 2.45, stop before
+   any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
    before any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the
@@ -112,10 +115,7 @@ with evidence against the finding itself, never because fixes failed.
    that those rules skip gets no Goal edit and no post; a named child with
    unfinished Depends still gets its startup grant and waits to implement.
    For each plan that the run creates, a child included, run every Startup
-   step, 1 to 9, right after `new`. Once a plan's Goal is read, and before
-   the first write for it, run the contract's version check: every plan
-   also needs Git 2.45. When Draft already knows that a plan is gated, run
-   that check before `new`.
+   step, 1 to 9, right after `new`.
 5. Never run yolo adoption step 3 or the posting part of Draft step 4: the
    Startup sequence already posted the grant event of this invocation.
 6. Make no delegated decision before every startup plan passes the

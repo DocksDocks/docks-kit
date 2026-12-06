@@ -388,8 +388,9 @@ manager response to round k, write its `Rejected` list as the rejection file
 `<phase>-<n>-round-<k>-rejected.md`, with the first line
 `Rejected review findings, round <k>`, and its `Repaired` and `Redesigned` lists as the repair
 record file `<phase>-<n>-round-<k>-repairs.md`, with the first line
-`Repaired review findings, round <k>`. Skip a file whose list is empty. A delta
-reviewer reads these files.
+`Repaired review findings, round <k>`. Skip a file whose list is empty. Write
+these files before you dispatch round k+1, and give a delta reviewer each one
+that exists.
 
 A plan re-review after a repair may use the plan `delta` mode when the
 `plan-reviewer` skill offers it in its `references/delta.md`. Give that round
@@ -979,11 +980,9 @@ By run type: every run needs docks-kit 0.33.20 and Git 2.45, because each
 review round runs `review-inputs` and `round-comment`.
 A run checks its minimums before its first write: it runs `docks-kit --version`
 and `git --version`, and when either is older, it stops and names the tool to
-upgrade, docks-kit (`docks-kit update`) or Git. A plan already
-known to be gated checks both before Draft creates or writes it. When Research
-first finds that a plan is gated, the run checks both before the write that
-publishes the gated Goal. A yolo or ultra-yolo startup or adoption runs this
-same check once its Goal is known, before its first write.
+upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan
+of the run; a yolo or ultra-yolo run runs them before any `new` and any
+Startup write.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 

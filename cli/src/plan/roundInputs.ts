@@ -17,7 +17,7 @@ import { planRoundReceipt } from "./dispositions";
 import { DISPOSITIONS_REFUSED, GIT_ENV, gitResult, refusal, requireGit } from "./gateGit";
 import { pinRepository, readPinnedIssue, type PinnedIssue, type PinnedRepository } from "./github";
 import { BRANCH_NAME } from "./landing";
-import { printLine } from "./output";
+import { printLine, writeOut } from "./output";
 import {
   contractVersion,
   parseIssueNumber,
@@ -32,7 +32,7 @@ import {
   type CommentSource,
   type ReviewKind,
 } from "./reviews";
-import { PlanFiles } from "./services";
+import { PlanFiles, PlanProcess, ROUND_CHILD_DEADLINE_MS } from "./services";
 import { attempt, fail, type PlanFailure, type PlanRefusal } from "./types";
 
 const PREFIX = "review-inputs: refused: ";
@@ -63,6 +63,10 @@ export const sha256 = (bytes: Uint8Array): string =>
 
 /** A path held as one character per byte, as text for output: its UTF-8 reading. */
 export const pathText = (bytes: string): string => Buffer.from(bytes, "latin1").toString("utf8");
+
+/** Print a line that holds a path as one character per byte with the bytes of that path, as `export` does. */
+const printBytes = (line: string): Effect.Effect<void> =>
+  writeOut(Buffer.from(`${line}\n`, "latin1"));
 
 /**
  * A failure of a round command as its refusal: `prefix` and the reason, with control characters escaped. A refusal
@@ -95,15 +99,23 @@ export const roundGit =
       input: options.input,
     });
 
-/** The plan as the trust rule reads it from a pinned read: its sole assignee by the facts, and every comment. */
+/**
+ * The plan as the trust rule reads it from a pinned read: every comment, and the sole assignee only when the read
+ * counts one assigned actor and lists one, so that a read whose count and list disagree trusts no comment.
+ */
 export const commentSource = (read: PinnedIssue): CommentSource => ({
-  assignees: read.facts.actors.map((login) => ({ login })),
+  assignees:
+    read.facts.actorCount === 1 && read.facts.actors.length === 1
+      ? read.facts.actors.map((login) => ({ login }))
+      : [],
   comments: read.comments,
 });
 
 /**
- * The checks of the commits of a code round (D3), with no fetch: HEAD is `head`, the merge base of HEAD and
- * `origin/<default>` is `base`, and that tip is an ancestor of HEAD. Returns the tip, or the reason of a difference.
+ * The checks of the commits of a code round (D3), with no fetch: HEAD is `head`, the merge base of that commit and
+ * `origin/<default>` is `base`, and that tip is an ancestor of it. Each check after the first reads the commit IDs
+ * that the earlier reads resolved, not the names, which can move meanwhile. Returns the tip, or the reason of a
+ * difference.
  */
 export const checkRoundCommits = Effect.fn("plan.roundInputs.checkRoundCommits")(function* (
   prefix: string,
@@ -121,14 +133,16 @@ export const checkRoundCommits = Effect.fn("plan.roundInputs.checkRoundCommits")
     "--end-of-options",
     `refs/remotes/${remote}^{commit}`,
   ])).stdout.trim();
-  const merge = yield* git(["merge-base", "HEAD", tip], { accepted: [0, 1] });
+  const merge = yield* git(["merge-base", current, tip], { accepted: [0, 1] });
   const base = merge.status === 0 ? merge.stdout.trim() : "none";
   if (base !== commits.base)
     return {
       ok: false as const,
       reason: `the merge base of HEAD and ${remote} is ${base}, not ${commits.base}`,
     };
-  const ancestor = yield* git(["merge-base", "--is-ancestor", tip, "HEAD"], { accepted: [0, 1] });
+  const ancestor = yield* git(["merge-base", "--is-ancestor", tip, current], {
+    accepted: [0, 1],
+  });
   if (ancestor.status !== 0)
     return { ok: false as const, reason: `${remote} ${tip} is not an ancestor of HEAD` };
   return { ok: true as const, tip };
@@ -178,9 +192,8 @@ export interface InputFile {
   readonly lines?: number;
 }
 
-/** The patches of a code round and what its output prints about them. */
+/** What the output of a code round prints about its patches. */
 export interface CodePatches {
-  readonly files: ReadonlyArray<InputFile>;
   readonly fullLines: number;
   /** The changed paths of each lens, or `full` for a lens that gets the full patch. */
   readonly focus: ReadonlyMap<Lens, number | "full">;
@@ -190,11 +203,14 @@ export interface CodePatches {
 /**
  * The full, focus, and delta patches of the commits (contract, Code-review rounds) and their line counts, after the
  * tree and path checks (D2): no gitlink in the base, head, or previous tree, and no changed path that is not UTF-8 or
- * that lies under another changed path. Every patch runs one diff policy with no external diff and no text conversion.
+ * that lies under another changed path. Every patch and line count runs one diff policy with no external diff and no
+ * text conversion. Each patch goes to `take` as soon as it is built, so a caller that keeps only its digest holds no
+ * patch bytes.
  */
 export const codePatches = Effect.fn("plan.roundInputs.codePatches")(function* (
   prefix: string,
   commits: { readonly head: string; readonly base: string; readonly prev: string | undefined },
+  take: (file: InputFile) => void,
 ) {
   const git = roundGit(prefix);
   const { head, base, prev } = commits;
@@ -245,6 +261,8 @@ export const codePatches = Effect.fn("plan.roundInputs.codePatches")(function* (
           `the changed path ${pathText(name)} lies under the changed path ${pathText(name.slice(0, slash))}`,
           prefix,
         );
+  // The comparison options of every patch and line count; a patch adds `--binary` and a count `--numstat`, as
+  // `--binary` implies `--patch` and would add the whole patch to the count output.
   const policy = [
     `--attr-source=${head}`,
     "-c",
@@ -254,7 +272,6 @@ export const codePatches = Effect.fn("plan.roundInputs.codePatches")(function* (
     "-c",
     "diff.ignoreSubmodules=none",
     "diff",
-    "--binary",
     "--no-ext-diff",
     "--no-textconv",
     "--ignore-submodules=none",
@@ -265,7 +282,13 @@ export const codePatches = Effect.fn("plan.roundInputs.codePatches")(function* (
     from: string,
     pathspecs: ReadonlyArray<string> = [],
   ) {
-    const args = [...policy, from, head, ...(pathspecs.length ? ["--", ...pathspecs] : [])];
+    const args = [
+      ...policy,
+      "--binary",
+      from,
+      head,
+      ...(pathspecs.length ? ["--", ...pathspecs] : []),
+    ];
     return Buffer.from((yield* git(args, { encoding: "latin1" })).stdout, "latin1");
   });
   const lineCount = Effect.fn("plan.roundInputs.lineCount")(function* (from: string) {
@@ -276,42 +299,46 @@ export const codePatches = Effect.fn("plan.roundInputs.codePatches")(function* (
       .map((line) => /^(\d+)\t(\d+)\t/.exec(line))
       .reduce((sum, match) => sum + (match ? Number(match[1]) + Number(match[2]) : 0), 0);
   });
-  const full = yield* patch(base);
   const fullLines = yield* lineCount(base);
-  const files: Array<InputFile> = [{ name: "full.diff", bytes: full, lines: fullLines }];
   const focus = new Map<Lens, number | "full">();
-  for (const lens of LENS_ORDER) {
-    const paths = changed.filter((name) => pathLenses(pathText(name)).has(lens));
-    if (paths.length === 0) {
-      focus.set(lens, "full");
-      files.push({ name: `${lens}.diff`, bytes: full });
-      continue;
-    }
-    // Pathspecs in path order, in calls of at most PATHSPEC_BYTES; a longer path gets a call of its own.
-    const parts: Array<Buffer> = [];
-    let chunk: Array<string> = [];
-    let size = 0;
-    for (const name of paths) {
-      const spec = `:(literal)${pathText(name)}`;
-      const bytes = Buffer.byteLength(spec) + 1;
-      if (chunk.length > 0 && size + bytes > PATHSPEC_BYTES) {
-        parts.push(yield* patch(base, chunk));
-        chunk = [];
-        size = 0;
+  // The full patch and the focus patches; the full patch is held only until the last lens that reuses it.
+  const fullAndFocus = Effect.fn("plan.roundInputs.fullAndFocus")(function* () {
+    const full = yield* patch(base);
+    take({ name: "full.diff", bytes: full, lines: fullLines });
+    for (const lens of LENS_ORDER) {
+      const paths = changed.filter((name) => pathLenses(pathText(name)).has(lens));
+      if (paths.length === 0) {
+        focus.set(lens, "full");
+        take({ name: `${lens}.diff`, bytes: full });
+        continue;
       }
-      chunk.push(spec);
-      size += bytes;
+      // Pathspecs in path order, in calls of at most PATHSPEC_BYTES; a longer path gets a call of its own.
+      const parts: Array<Buffer> = [];
+      let chunk: Array<string> = [];
+      let size = 0;
+      for (const name of paths) {
+        const spec = `:(literal)${pathText(name)}`;
+        const bytes = Buffer.byteLength(spec) + 1;
+        if (chunk.length > 0 && size + bytes > PATHSPEC_BYTES) {
+          parts.push(yield* patch(base, chunk));
+          chunk = [];
+          size = 0;
+        }
+        chunk.push(spec);
+        size += bytes;
+      }
+      parts.push(yield* patch(base, chunk));
+      focus.set(lens, paths.length);
+      take({ name: `${lens}.diff`, bytes: Buffer.concat(parts) });
     }
-    parts.push(yield* patch(base, chunk));
-    focus.set(lens, paths.length);
-    files.push({ name: `${lens}.diff`, bytes: Buffer.concat(parts) });
-  }
+  });
+  yield* fullAndFocus();
   let deltaLines: number | undefined;
   if (prev !== undefined) {
     deltaLines = yield* lineCount(prev);
-    files.push({ name: "delta.diff", bytes: yield* patch(prev), lines: deltaLines });
+    take({ name: "delta.diff", bytes: yield* patch(prev), lines: deltaLines });
   }
-  const patches: CodePatches = { files, fullLines, focus, deltaLines };
+  const patches: CodePatches = { fullLines, focus, deltaLines };
   return patches;
 });
 
@@ -397,8 +424,8 @@ export const fileLine = (file: InputFile): string =>
 
 /**
  * Write the inputs folder `<phase>-<n>-round-<k>-inputs-<sha256>` of the review folder (D8), named by the SHA-256 of its
- * record: an identical folder stays as it is; otherwise the folder is written again through a `.part` folder. Returns
- * the folder, as one character per byte.
+ * record: an identical folder stays as it is; otherwise the folder is written again through a `.part` folder, which a
+ * failed write or rename removes, keeping the failure. Returns the folder, as one character per byte.
  */
 const writeInputs = Effect.fn("plan.roundInputs.writeInputs")(function* (
   phase: string,
@@ -432,12 +459,15 @@ const writeInputs = Effect.fn("plan.roundInputs.writeInputs")(function* (
     same = bytes !== undefined && bytes.equals(file.bytes);
   }
   if (same) return folder;
-  const part = `${folder}.part`;
-  yield* files.removeFolder(Buffer.from(part, "latin1"));
-  yield* files.ensurePrivateDirectory(Buffer.from(part, "latin1"));
-  for (const file of all) yield* files.writeBytes(at(part, file.name), file.bytes, 0o600);
-  yield* files.removeFolder(Buffer.from(folder, "latin1"));
-  yield* files.rename(Buffer.from(part, "latin1"), Buffer.from(folder, "latin1"));
+  const part = Buffer.from(`${folder}.part`, "latin1");
+  yield* files.removeFolder(part);
+  yield* Effect.gen(function* () {
+    yield* files.ensurePrivateDirectory(part);
+    for (const file of all)
+      yield* files.writeBytes(at(`${folder}.part`, file.name), file.bytes, 0o600);
+    yield* files.removeFolder(Buffer.from(folder, "latin1"));
+    yield* files.rename(part, Buffer.from(folder, "latin1"));
+  }).pipe(Effect.tapError(() => files.removeFolder(part).pipe(Effect.ignore)));
   return folder;
 });
 
@@ -560,24 +590,22 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
     ...(delta === undefined ? [] : [delta]),
     ...(previous === undefined ? [] : [previous]),
   ];
-  const folder = pathText(
-    yield* writeInputs(
-      "plan-review",
-      number,
-      round,
-      [...header, `blob ${oid}`, `delta-base ${old ?? "-"}`],
-      inputs,
-      [],
-    ),
+  const folder = yield* writeInputs(
+    "plan-review",
+    number,
+    round,
+    [...header, `blob ${oid}`, `delta-base ${old ?? "-"}`],
+    inputs,
+    [],
   );
-  yield* printLine(`inputs ${folder}`);
-  yield* printLine(`export ${folder}/export.md (blob ${oid}, ref ${ref})`);
-  yield* printLine(
+  yield* printBytes(`inputs ${folder}`);
+  yield* printBytes(`export ${folder}/export.md (blob ${oid}, ref ${ref})`);
+  yield* printBytes(
     delta === undefined
       ? "delta: none (full round)"
       : `delta ${folder}/delta.diff (${delta.lines} lines)`,
   );
-  yield* printLine(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
+  yield* printBytes(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
 });
 
 /** The default branch of a code round, which names a ref only after the name checks (D13). */
@@ -619,7 +647,10 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       `no trusted code review round ${round - 1} comment establishes the previous head ${prev}`,
       PREFIX,
     );
-  const patches = yield* codePatches(PREFIX, { head, base, prev });
+  const files: Array<InputFile> = [];
+  const patches = yield* codePatches(PREFIX, { head, base, prev }, (file) => {
+    files.push(file);
+  });
   const given = options.instructions ?? { bytes: "", shown: "" };
   const instructions = yield* instructionFiles(PREFIX, given.bytes, given.shown, number, round);
   const previous =
@@ -627,42 +658,40 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       ? { name: "previous.md", bytes: Buffer.from(reviewPart(prior.body), "utf8") }
       : undefined;
   const inputs = [
-    ...patches.files,
+    ...files,
     { name: "plan.md", bytes: Buffer.from(read.facts.body, "utf8") },
     ...(previous === undefined ? [] : [previous]),
   ];
-  const folder = pathText(
-    yield* writeInputs(
-      "code-review",
-      number,
-      round,
-      [
-        ...header,
-        `head ${head}`,
-        `base ${base}`,
-        `tip ${commits.tip}`,
-        `prev ${prev ?? "-"}`,
-        `default ${defaultBranch}`,
-      ],
-      inputs,
-      instructions,
-    ),
+  const folder = yield* writeInputs(
+    "code-review",
+    number,
+    round,
+    [
+      ...header,
+      `head ${head}`,
+      `base ${base}`,
+      `tip ${commits.tip}`,
+      `prev ${prev ?? "-"}`,
+      `default ${defaultBranch}`,
+    ],
+    inputs,
+    instructions,
   );
-  yield* printLine(`inputs ${folder}`);
-  yield* printLine(`full ${folder}/full.diff (${patches.fullLines} lines)`);
+  yield* printBytes(`inputs ${folder}`);
+  yield* printBytes(`full ${folder}/full.diff (${patches.fullLines} lines)`);
   for (const lens of LENS_ORDER) {
     const paths = patches.focus.get(lens);
-    yield* printLine(
+    yield* printBytes(
       `focus ${lens} ${folder}/${lens}.diff (${paths === "full" ? "full patch" : `${paths} paths`})`,
     );
   }
-  yield* printLine(
+  yield* printBytes(
     patches.deltaLines === undefined
       ? "delta: none"
       : `delta ${folder}/delta.diff (${patches.deltaLines} lines)`,
   );
-  yield* printLine(`plan ${folder}/plan.md`);
-  yield* printLine(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
+  yield* printBytes(`plan ${folder}/plan.md`);
+  yield* printBytes(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
   if (patches.deltaLines !== undefined && reviewed !== undefined)
     yield* printLine(
       `delta facts: half ${patches.deltaLines * 2 <= patches.fullLines ? "yes" : "no"}, base tip ${reviewed.baseTip === commits.tip ? "same" : "changed"}`,
@@ -693,6 +722,8 @@ export const reviewInputs = Effect.fn("plan.review-inputs")(function* (
   args: ReadonlyArray<string>,
 ) {
   const run = Effect.gen(function* () {
+    // Every child, each GitHub read included, ends at the deadline; a read that times out refuses.
+    yield* (yield* PlanProcess).setDeadline(ROUND_CHILD_DEADLINE_MS);
     const recovered = yield* argumentBytes(args);
     if (!recovered.ok) return yield* refusal(recovered.cause, PREFIX);
     const options = yield* attempt(() => inputsArguments(args, recovered.value));

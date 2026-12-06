@@ -452,7 +452,10 @@ export interface PinnedFacts<Id extends string | undefined = string | undefined>
   readonly defaultBranch: string | undefined;
 }
 
-/** What a pinned read shows: the facts of its final read, every comment of its pages, and the named comment. */
+/**
+ * What a pinned read shows: the facts of its final read, every comment of its pages (none with `comment`, whose read
+ * keeps only the named comment), and the named comment.
+ */
 export interface PinnedIssue<Id extends string | undefined = string | undefined> {
   readonly facts: PinnedFacts<Id>;
   readonly comments: ReadonlyArray<PinnedComment>;
@@ -527,24 +530,24 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
     return { facts: pageFacts, comments: yield* decodePinnedComments(field(rawIssue, "comments")) };
   });
   const first = yield* readPage(undefined);
-  const comments = [...first.comments.nodes];
+  // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
+  const comments: Array<PinnedComment> = [];
+  let named: PinnedComment | undefined;
   const seen = new Set<string>();
-  for (let { pageInfo } = first.comments; pageInfo.hasNextPage;) {
-    const cursor = pageInfo.endCursor;
+  for (let page = first.comments; ;) {
+    if (options.comment === undefined) comments.push(...page.nodes);
+    else named ??= page.nodes.find((entry) => entry.fullDatabaseId === options.comment);
+    if (!page.pageInfo.hasNextPage) break;
+    const cursor = page.pageInfo.endCursor;
     if (!cursor || seen.has(cursor))
       return yield* new GraphqlError({
         message: "gh api graphql returned malformed comments cursor",
       });
     seen.add(cursor);
-    const page = yield* readPage(cursor);
-    yield* changed(first.facts, page.facts);
-    comments.push(...page.comments.nodes);
-    pageInfo = page.comments.pageInfo;
+    const next = yield* readPage(cursor);
+    yield* changed(first.facts, next.facts);
+    page = next.comments;
   }
-  const named =
-    options.comment === undefined
-      ? undefined
-      : comments.find((entry) => entry.fullDatabaseId === options.comment);
   if (options.comment !== undefined && named === undefined)
     return yield* refuse(`plan #${number} has no comment ${options.comment}`);
   const data = yield* pinnedGraphql(

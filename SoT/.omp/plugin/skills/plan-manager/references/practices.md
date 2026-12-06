@@ -431,8 +431,10 @@ f=docs/rules.md; if test -s "$f" && t=$(tr '\r\n\t' '   ' < "$f"); then t=$(tr -
 
 When a required check fails on files that the plan does not change:
 
-1. Run `git fetch origin <default>`. Then run the same check on
-   `origin/<default>` in a temporary worktree, as Commits item 2 says.
+1. Check the default branch name as plan-manager phase 6 says, then run
+   `git fetch origin -- "refs/heads/<default>"`. Then run the same check on
+   `refs/remotes/origin/<default>` in a temporary worktree, as Commits item 2
+   says.
 2. When it fails the same way there, it is a baseline failure. Record the
    command, the failing files, and the default-branch result in Verification
    Results. Do not fix it unless the Goal covers it.

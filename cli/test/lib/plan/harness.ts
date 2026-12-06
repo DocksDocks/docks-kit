@@ -247,6 +247,11 @@ export type PartialMerge = {
 export type PlanCliContext = {
   /** The scratch repository, the working directory of every plan command. */
   readonly scratch: string;
+  /**
+   * The environment of `runWithEnv`: the plan command environment with git isolated from the host as for `git`. A
+   * case passes it to its own git or shell call, so that no inherited `GIT_` variable names another repository.
+   */
+  readonly env: NodeJS.ProcessEnv;
   readonly run: (...args: ReadonlyArray<string>) => PlanResult;
   /**
    * `run` with git isolated from the host configuration as for `git`, then the explicit `env` of the case added, so a
@@ -339,6 +344,7 @@ export function planCliContext(): PlanCliContext {
     XDG_STATE_HOME: stateHome,
     PLAN_CLI_WAIT_LOG: waitLog,
   };
+  const isolatedEnv = isolatedGitEnv(childEnv, gitHome);
 
   function spawnPlan(args: ReadonlyArray<string>, skipWaits: boolean): PlanResult {
     return runPlanCommand(args, {
@@ -361,7 +367,7 @@ export function planCliContext(): PlanCliContext {
   ): PlanResult {
     return runPlanCommand(args, {
       cwd: options.cwd ?? scratch,
-      env: { ...isolatedGitEnv(childEnv, gitHome), ...options.env },
+      env: { ...isolatedEnv, ...options.env },
       deadlineMs: options.deadlineMs,
     });
   }
@@ -570,6 +576,7 @@ export function planCliContext(): PlanCliContext {
 
   return {
     scratch,
+    env: isolatedEnv,
     run,
     runWithEnv,
     git: scratchGit,
@@ -663,7 +670,7 @@ export function baseInstructions(
   return folder;
 }
 
-/** Run `review-inputs` for plan `number` on the fake gh target. */
+/** Run `review-inputs` for plan `number` on the fake gh target, with git isolated from the host. */
 export function reviewInputs(
   context: PlanCliContext,
   number: number,
@@ -671,7 +678,8 @@ export function reviewInputs(
   round: number,
   ...extra: ReadonlyArray<string>
 ): PlanResult {
-  return context.run(
+  return context.runWithEnv(
+    {},
     "review-inputs",
     String(number),
     "--repo",
@@ -696,6 +704,7 @@ export function inputsFolder(result: PlanResult): string {
 export function blobId(context: PlanCliContext, bytes: string | Uint8Array): string {
   const result = spawnSync("git", ["hash-object", "--no-filters", "--stdin"], {
     cwd: context.scratch,
+    env: context.env,
     input: bytes,
     encoding: "utf8",
   });

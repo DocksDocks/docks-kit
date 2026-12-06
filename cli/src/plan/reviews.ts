@@ -174,6 +174,9 @@ function verdictFor(kind: ReviewKind, alias: string): Verdict | undefined {
 // manager writes the heading at the first column, outside a fence: so only such a line counts, and a heading that a
 // block quotes in a quote, in a list item, indented, or in a first-column fence cannot cut off a later block.
 const MANAGER_RESPONSE_HEADING = /^#### Manager response to round \d+[ \t]*$/;
+/** Whether `line` is a manager response heading, the line at which the review parser stops reading review text. */
+export const isManagerResponseHeading = (line: string): boolean =>
+  MANAGER_RESPONSE_HEADING.test(line);
 
 // A fence that opens at the first column of a line is top-level, so the GFM rules for it are short: it opens with three
 // or more backticks or tildes (a backtick fence has no backtick in its info string), and it closes at a line of at
@@ -210,7 +213,7 @@ export function parseReviewComment(
   // A fenced example holds no heading or verdict. Severity still reads every line, as the contract says.
   const fencedComment = fencedLines(commentLines);
   const response = commentLines.findIndex(
-    (line, index) => index > 0 && !fencedComment[index] && MANAGER_RESPONSE_HEADING.test(line),
+    (line, index) => index > 0 && !fencedComment[index] && isManagerResponseHeading(line),
   );
   const rawLines = response < 0 ? commentLines : commentLines.slice(0, response);
   const fenced = fencedComment.slice(0, rawLines.length);
@@ -612,9 +615,7 @@ export function reviewedHead(body: string): ReviewedHead | undefined {
 
 // The index of the first unfenced `#### Manager response to round <j>` heading after the first line, or -1.
 const responseBoundary = (lines: ReadonlyArray<string>, fenced: ReadonlyArray<boolean>): number =>
-  lines.findIndex(
-    (line, index) => index > 0 && !fenced[index] && MANAGER_RESPONSE_HEADING.test(line),
-  );
+  lines.findIndex((line, index) => index > 0 && !fenced[index] && isManagerResponseHeading(line));
 
 /** The raw text of `body` above its first unfenced manager response heading, or the whole body without one. */
 export function reviewPart(body: string): string {
@@ -634,10 +635,10 @@ export function reviewPart(body: string): string {
 /**
  * The 1-based number of the first line of a review block that only the manager writes: an unfenced manager response
  * heading, an evidence line that starts `Reviewed export:` or `Reviewed head:`, a line that starts `Plan pass:` or
- * `Landing:` at any line start that record discovery reads, or a later line that opens a block of `kind`. Undefined
- * when the block holds none.
+ * `Landing:` at any line start that record discovery reads, or a later line that opens a block of either review kind.
+ * Undefined when the block holds none.
  */
-export function managerOwnedLine(body: string, kind: ReviewKind): number | undefined {
+export function managerOwnedLine(body: string): number | undefined {
   const lines = textLines(body);
   const fenced = fencedLines(lines);
   const evidence = new Set(
@@ -650,10 +651,10 @@ export function managerOwnedLine(body: string, kind: ReviewKind): number | undef
   );
   const index = lines.findIndex(
     (line, position) =>
-      (!fenced[position] && MANAGER_RESPONSE_HEADING.test(line)) ||
+      (!fenced[position] && isManagerResponseHeading(line)) ||
       evidence.has(position) ||
       RECORD_DISCOVERY.test(line) ||
-      (position > 0 && blockHeadingKind(line) === kind),
+      (position > 0 && blockHeadingKind(line) !== undefined),
   );
   return index < 0 ? undefined : index + 1;
 }

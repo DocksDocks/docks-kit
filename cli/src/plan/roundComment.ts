@@ -18,6 +18,7 @@ import { printLine } from "./output";
 import { parseIssueNumber, parseOptions, parseRepoTarget, type RepoTarget } from "./records";
 import {
   isField,
+  isManagerResponseHeading,
   filingOrArchiveLine,
   lineBreakCharacter,
   managerOwnedLine,
@@ -51,7 +52,7 @@ import {
   roundGit,
   sha256,
 } from "./roundInputs";
-import { PlanFiles, PlanProcess } from "./services";
+import { PlanFiles, PlanProcess, ROUND_CHILD_DEADLINE_MS } from "./services";
 import { attempt, fail, field, UnknownPostError, type PlanRefusal } from "./types";
 
 const PREFIX = "round-comment: refused: ";
@@ -67,7 +68,6 @@ const OPTIONS: ReadonlySet<string> = new Set([
   "--instructions",
 ]);
 const ROUND = /^[1-9][0-9]{0,5}$/;
-const MANAGER_HEADING = /^#### Manager response to round \d+[ \t]*$/;
 const ADD_COMMENT =
   "mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){commentEdge{node{fullDatabaseId body author{login}}}}}";
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -145,7 +145,7 @@ function checkBlock(text: string, index: number, kind: ReviewKind, round: number
   if (parseReviewComment(text)?.kind !== kind) fail(`${label} is no ${kind} review block`);
   const named = reviewRound(text, kind);
   if (named?.round !== round) return fail(`${label} names no ${kind} review round ${round}`);
-  const owned = managerOwnedLine(text, kind);
+  const owned = managerOwnedLine(text);
   if (owned !== undefined)
     fail(`${label} holds a line that only the manager writes: line ${owned}`);
   const record = filingOrArchiveLine(text);
@@ -166,7 +166,7 @@ function checkResponse(text: string, round: number): void {
   if (lines[0] !== heading) fail(`the response does not start with the line ${heading}`);
   lines.forEach((line, index) => {
     if (index === 0) return;
-    if (MANAGER_HEADING.test(line))
+    if (isManagerResponseHeading(line))
       fail(`the response holds another manager response heading: line ${index + 1}`);
     if (isField(line)) fail(`the response holds a record field line: line ${index + 1}`);
     if (reviewGrammarLine(line))
@@ -187,7 +187,8 @@ interface InputsRecord {
 /**
  * The checks of the inputs folder (T5.2) that need no commit: its name is the SHA-256 of its record, the record names
  * the target, the issue, the kind, and the round, and the folder holds exactly the recorded files with their digests.
- * Returns the record and the bytes of each file, or undefined when anything differs.
+ * Returns the record, the names of its files, and the bytes of the dispatched export (`export.md` of a plan round,
+ * `plan.md` of a code round); no other file is kept after its digest. Undefined when anything differs.
  */
 const readInputs = Effect.fn("plan.roundComment.readInputs")(function* (
   options: CommentArguments,
@@ -213,10 +214,12 @@ const readInputs = Effect.fn("plan.roundComment.readInputs")(function* (
   ];
   if (lines.slice(0, 5).join("\n").toLowerCase() !== expected.join("\n").toLowerCase())
     return undefined;
+  const exportName = options.kind === "plan" ? "export.md" : "plan.md";
   const fields = new Map<string, string>();
   const fileLines: Array<string> = [];
   const instructions: Array<string> = [];
-  const contents = new Map<string, Buffer>();
+  const names = new Set<string>();
+  let exported: Buffer | undefined;
   for (const line of lines.slice(5)) {
     const [key, ...rest] = line.split(" ");
     if (key === "instruction") instructions.push(line);
@@ -225,21 +228,43 @@ const readInputs = Effect.fn("plan.roundComment.readInputs")(function* (
       const bytes = yield* files.readBytes(Buffer.from(path.join(folder, file ?? ""), "latin1"));
       if (file === undefined || bytes === undefined || sha256(bytes) !== digest) return undefined;
       fileLines.push(line);
-      contents.set(file, bytes);
+      names.add(file);
+      if (file === exportName) exported = bytes;
     } else fields.set(key, rest.join(" "));
   }
   const held = yield* attempt(() =>
     fs.readdirSync(Buffer.from(folder, "latin1"), { encoding: "buffer" }).map(String),
   );
-  if (held.length !== contents.size + 1) return undefined;
+  if (held.length !== names.size + 1) return undefined;
   const read: InputsRecord = { fields, files: fileLines, instructions };
-  return { record: read, contents };
+  return { record: read, names, exported };
+});
+
+/** The commits and the default branch that the record of a code round names. */
+interface CodeRound {
+  readonly head: string;
+  readonly base: string;
+  readonly tip: string;
+  readonly prev: string | undefined;
+  readonly defaultBranch: string;
+}
+
+/**
+ * Whether the local state still matches a code round, with no fetch: both stop checks pass, HEAD is the head, the
+ * merge base with `origin/<default>` is the base, and that ref names the recorded tip, an ancestor of HEAD.
+ */
+const localStateMatches = Effect.fn("plan.roundComment.localStateMatches")(function* (
+  round: CodeRound,
+) {
+  if (!(yield* checkoutClean(PREFIX))) return false;
+  const commits = yield* checkRoundCommits(PREFIX, round, round.defaultBranch);
+  return commits.ok && commits.tip === round.tip;
 });
 
 /**
- * The checks of a code round against its commits (T5.2): both stop checks, HEAD, the tip, the merge base, and the
- * ancestry, the patches built again, and the rebuilt base-instructions folder. Returns the head and the tip, or
- * undefined when anything differs.
+ * The checks of a code round against its commits (T5.2): the local state (`localStateMatches`), the patches built
+ * again, each released once it is hashed, and the rebuilt base-instructions folder. Returns the round, or undefined
+ * when anything differs.
  */
 const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function* (
   options: CommentArguments,
@@ -257,12 +282,15 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
     !BRANCH_NAME.test(defaultBranch)
   )
     return undefined;
-  if (!(yield* checkoutClean(PREFIX))) return undefined;
-  const commits = yield* checkRoundCommits(PREFIX, { head, base }, defaultBranch);
-  if (!commits.ok || commits.tip !== tip) return undefined;
-  const patches = yield* codePatches(PREFIX, { head, base, prev });
+  const round: CodeRound = { head, base, tip, prev, defaultBranch };
+  if (!(yield* localStateMatches(round))) return undefined;
+  // Only the record line of each rebuilt patch is kept, so no patch outlives its digest.
+  const rebuilt: Array<string> = [];
+  yield* codePatches(PREFIX, { head, base, prev }, (file) => {
+    rebuilt.push(fileLine(file));
+  });
   const recorded = new Set(record.files);
-  if (!patches.files.every((file) => recorded.has(fileLine(file)))) return undefined;
+  if (!rebuilt.every((line) => recorded.has(line))) return undefined;
   const given = options.instructions ?? { bytes: "", shown: "" };
   const instructions = yield* instructionFiles(
     PREFIX,
@@ -273,7 +301,7 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
   );
   if (instructionLines(instructions).join("\n") !== record.instructions.join("\n"))
     return undefined;
-  return { head, tip };
+  return round;
 });
 
 /** The round comment of the blocks, the evidence line, and the response (T5.4), with the line of each part. */
@@ -321,8 +349,9 @@ const postedComment = (read: PinnedIssue, body: string) =>
 
 /**
  * Post `body` on the issue node of the last read with the pinned credential, as one JSON request body on stdin, and
- * confirm it by the mutation result or by one reconciliation read; otherwise the post is unknown. Returns the ID of the
- * posted comment.
+ * confirm it by the mutation result or by one reconciliation read; otherwise the post is unknown. A mutation that
+ * fails or passes the child deadline gets that read too. The read confirms the post only when it names the issue node
+ * and the viewer that authorized the mutation. Returns the ID of the posted comment.
  */
 const post = Effect.fn("plan.roundComment.post")(function* (
   pinned: PinnedRepository,
@@ -348,7 +377,11 @@ const post = Effect.fn("plan.roundComment.post")(function* (
   const id = confirmedId(response, read.facts.login, body);
   if (id !== undefined) return id;
   const reconciled = yield* readRoundIssue(pinned, number, PREFIX, false).pipe(
-    Effect.map((again) => postedComment(again, body)?.fullDatabaseId),
+    Effect.map((again) =>
+      again.facts.id === read.facts.id && again.facts.login === read.facts.login
+        ? postedComment(again, body)?.fullDatabaseId
+        : undefined,
+    ),
     Effect.orElseSucceed(() => undefined),
   );
   if (reconciled !== undefined) return reconciled;
@@ -370,6 +403,9 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
   args: ReadonlyArray<string>,
 ) {
   const run = Effect.gen(function* () {
+    // Every child, each GitHub read and the post included, ends at the deadline: a read that times out refuses, and
+    // a post that times out gets one reconciliation read.
+    yield* (yield* PlanProcess).setDeadline(ROUND_CHILD_DEADLINE_MS);
     const recovered = yield* argumentBytes(args);
     if (!recovered.ok) return yield* refused(recovered.cause);
     const options = yield* attempt(() => commentArguments(args, recovered.value));
@@ -398,25 +434,24 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       return yield* refused("--kind code requires --instructions");
     const inputs = yield* readInputs(options, phase);
     if (inputs === undefined) return yield* refused(CHANGED);
-    if (suffixes[0] === ", delta" && !inputs.contents.has("delta.diff"))
+    if (suffixes[0] === ", delta" && !inputs.names.has("delta.diff"))
       return yield* refused("a delta block needs a delta patch in the inputs");
+    const exported = inputs.exported;
+    if (exported === undefined) return yield* refused(CHANGED);
     let evidence: string;
-    let exported: Buffer | undefined;
-    let reviewed: { readonly head: string; readonly tip: string } | undefined;
+    let reviewed: CodeRound | undefined;
     let blob = "";
     if (kind === "plan") {
-      exported = inputs.contents.get("export.md");
       const recordedBlob = inputs.record.fields.get("blob");
-      if (exported === undefined || recordedBlob === undefined) return yield* refused(CHANGED);
+      if (recordedBlob === undefined) return yield* refused(CHANGED);
       blob = (yield* roundGit(PREFIX)(["hash-object", "--no-filters", "--stdin"], {
         input: exported,
       })).stdout.trim();
       if (blob !== recordedBlob) return yield* refused(CHANGED);
       evidence = `Reviewed export: plan-review round ${round} blob ${blob}`;
     } else {
-      exported = inputs.contents.get("plan.md");
       reviewed = yield* checkCodeInputs(options, inputs.record);
-      if (exported === undefined || reviewed === undefined) return yield* refused(CHANGED);
+      if (reviewed === undefined) return yield* refused(CHANGED);
       evidence = `Reviewed head: ${reviewed.head} base tip ${reviewed.tip}`;
     }
     // 3. The manager response (D7).
@@ -458,9 +493,10 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       if (record?.index !== evidenceLine || record.baseTip !== reviewed.tip)
         return yield* misread("the Reviewed head line is not the inserted one");
     }
-    // 5. The last read with the pinned credential, and the comment check on it (D4, D9, D11).
+    // 5. The last read with the pinned credential, and the comment check on it (D4, D9, D11); a code round reads the
+    // current default branch too, which must still be the recorded one.
     const pinned = yield* pinRepository(options.target, refused);
-    const read = yield* readRoundIssue(pinned, number, PREFIX, false);
+    const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined);
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
       return yield* refused(
@@ -469,6 +505,8 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           : `plan #${number} is owned by ${actors.join(", ")}`,
       );
     if (!Buffer.from(read.facts.body, "utf8").equals(exported)) return yield* refused(CHANGED);
+    if (reviewed !== undefined && read.facts.defaultBranch !== reviewed.defaultBranch)
+      return yield* refused(CHANGED);
     const posted = (id: string) =>
       printLine(
         `round-comment: posted ${phase} round ${round} of plan #${number} as comment ${id}; it reads ${verdict}`,
@@ -480,7 +518,10 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       return yield* refused(
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
       );
-    // 6. The post, confirmed or reconciled once (D9).
+    // 6. The local state checked again right before the post, as a fetch can move a ref during the reads.
+    if (reviewed !== undefined && !(yield* localStateMatches(reviewed)))
+      return yield* refused(CHANGED);
+    // 7. The post, confirmed or reconciled once (D9).
     const unknown = new UnknownPostError({
       message: `round-comment: unknown: round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });

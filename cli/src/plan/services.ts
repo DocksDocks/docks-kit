@@ -16,6 +16,11 @@ import { FileError, SpawnError, type RepositoryInfo } from "./types";
 export const MAX_OUTPUT_MIB = 256;
 // The deadline of each read of `land-check` and `land-confirm`: a read that GitHub does not finish in this time fails.
 export const LANDING_READ_DEADLINE_MS = 120_000;
+// The deadline of each child of `review-inputs` and `round-comment`, a GitHub read or the post: a child that does not
+// finish in this time fails.
+export const ROUND_CHILD_DEADLINE_MS = 120_000;
+// `PLAN_CLI_DEADLINE_MS` (a test hook) replaces the deadline that a command sets, so that a case need not wait for it.
+const DEADLINE_HOOK = "PLAN_CLI_DEADLINE_MS";
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -56,8 +61,9 @@ export class PlanProcess extends Context.Service<
       options?: ProcessOptions,
     ) => Effect.Effect<ProcessResult, SpawnError>;
     /**
-     * End every later child after `ms` milliseconds; its result then carries the error code `ETIMEDOUT`. The landing
-     * commands set it before their first child; the other commands run their children without a deadline.
+     * End every later child after `ms` milliseconds, or after the positive integer that `PLAN_CLI_DEADLINE_MS` names;
+     * its result then carries the error code `ETIMEDOUT`. The landing and round commands set it before their first
+     * child; the other commands run their children without a deadline.
      */
     readonly setDeadline: (ms: number) => Effect.Effect<void>;
   }
@@ -68,7 +74,8 @@ export class PlanProcess extends Context.Service<
       let deadline: number | undefined;
       const setDeadline = (ms: number) =>
         Effect.sync(() => {
-          deadline = ms;
+          const hook = Number(process.env[DEADLINE_HOOK]);
+          deadline = Number.isSafeInteger(hook) && hook > 0 ? hook : ms;
         });
       const run = Effect.fn("PlanProcess.run")(function* (
         command: string,

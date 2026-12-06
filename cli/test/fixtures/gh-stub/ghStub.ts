@@ -10,6 +10,7 @@
  * fields that the query selects, so a query that selects too little fails as
  * it would on GitHub.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
 import type {
@@ -91,6 +92,14 @@ function die(message: string): never {
   save();
   console.error(message);
   process.exit(1);
+}
+
+// Store the state, then answer nothing until the caller kills this process at its deadline, as a request that stalls.
+// A caller without a deadline gets a failure after 30 s instead of an answer.
+function stall(): never {
+  save();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+  die("the stalled request was not killed");
 }
 
 function errorCode(error: unknown): unknown {
@@ -995,6 +1004,14 @@ function respondMutation(query: string, variables: VariableRecord): never {
     delete state.afterMutationOnce;
     applyChange(issueByNumber(number), change);
   }
+  if (state.viewerAfterMutationOnce !== undefined) {
+    state.viewerLogin = state.viewerAfterMutationOnce;
+    delete state.viewerAfterMutationOnce;
+  }
+  if (state.stallOnce === "post" && fields.some((field) => field.name === "addComment")) {
+    delete state.stallOnce;
+    stall();
+  }
   if (errors.length) failGraphql(data, errors);
   respondGraphql(data, "mutation");
 }
@@ -1214,6 +1231,17 @@ if (group === "api" && command === "graphql") {
     if (issue.readError) die(issue.readError);
     if (stage === "snapshot") observeIssue(issue);
     readIssue(issue);
+    const onRead = state.commandOnReadOnce;
+    if (onRead !== undefined) {
+      delete state.commandOnReadOnce;
+      const [program = "", ...rest] = onRead;
+      const ran = spawnSync(program, rest, { encoding: "utf8" });
+      if (ran.status !== 0) die(`commandOnReadOnce failed: ${ran.stderr || String(ran.error)}`);
+    }
+    if (state.stallOnce === "read") {
+      delete state.stallOnce;
+      stall();
+    }
   } else if (
     objectSelection.length === 0 &&
     issuesSelection.length === 0 &&
