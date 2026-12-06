@@ -820,21 +820,38 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit advises no plan-review round for an added Files path or an appended local step after a plan pass",
-    () => {
-      const context = planCliContext();
-      const plan = passedPlan(context);
-      const added = context.edit(plan, (text) =>
-        text
-          .replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |")
-          .replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
-      );
-      expectSuccess(added, "add a Files path and a local step after a plan pass");
-      expect(advice(added)).toStrictEqual([CODE_ROUND_ADVICE]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  // Each edit that needs no plan-review round, alone: the next code round checks it in the plan diff.
+  const codeRoundEdits: Array<[name: string, edit: (text: string) => string]> = [
+    [
+      "an added Files path",
+      (text) => text.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+    ],
+    [
+      "an appended local step",
+      (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+    ],
+    [
+      // The code round reviews the work of an appended step, so its Status does not matter.
+      "an appended local step marked done",
+      (text) =>
+        text.replace(
+          FIX_PARSER_ROW,
+          `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
+        ),
+    ],
+  ];
+  for (const [name, transform] of codeRoundEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises no plan-review round for ${name} after a plan pass`,
+      () => {
+        const context = planCliContext();
+        const plan = passedPlan(context);
+        const edited = context.edit(plan, transform);
+        expectSuccess(edited, `edit Steps after a plan pass: ${name}`);
+        expect(advice(edited)).toStrictEqual([CODE_ROUND_ADVICE]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "plan edit advises one Research round before landing after a plan pass",
@@ -868,17 +885,6 @@ describe("plan reviews", () => {
       "a changed Done when",
       body(),
       (text) => text.replace("| Records round-trip |", "| Records and comments round-trip |"),
-      "Steps",
-    ],
-    [
-      // Only the gate replay at landing takes an appended step that is already done.
-      "an appended local step marked done",
-      body(),
-      (text) =>
-        text.replace(
-          FIX_PARSER_ROW,
-          `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
-        ),
       "Steps",
     ],
     [
@@ -962,6 +968,26 @@ describe("plan reviews", () => {
       );
       expectSuccess(probeRow, "append a probe child row");
       expect(advice(probeRow)).toStrictEqual([planRoundAdvice("Steps")]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit advises a plan-review round for a changed finding list of a parent after a plan pass",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("parent plan");
+      const child = context.createChild("first child", parent).number;
+      context.updateIssue(parent, (entry) => {
+        entry.body = LISTS_BODY.replace(FIX_PARSER_ROW, childRow(1, child, "local"));
+      });
+      context.addIssueComment(parent, PLAN_PASS);
+      // The gate replays the finding lists, so the parent exemption does not cover a change to one.
+      const listEdit = context.edit(parent, (text) =>
+        text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+      );
+      expectSuccess(listEdit, "edit a finding list of a passed parent");
+      expect(advice(listEdit)).toStrictEqual([planRoundAdvice("Research")]);
     },
     SPAWN_TIMEOUT_MS,
   );

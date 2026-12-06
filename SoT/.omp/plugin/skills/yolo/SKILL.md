@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "36a18b3b0d265cab89df157a39c2eb1858a24de7015f0327d8f64ced43ca897f"
+  content_hash: "2a1d2eea8d74083983d73b55d76e101dcaf445a195e101eef53e80c7c293f3ce"
 ---
 
 # Yolo
@@ -235,7 +235,7 @@ comments says. The helper advises when an edit needs that round.
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
 | Code `pass` with no open finding | Go to Landing |
 | Code `pass` with an open finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no confirmed finding that an edit needed a plan-review round | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first pass of the code loop with reproduced MEDIUM Bug findings in product code, land nothing: repair or reject its findings and review again, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
-| Code `pass` with a confirmed finding that an edit needed a plan-review round | Land nothing and file nothing: run that plan-review round first, then apply Code pass again, as the contract's Code pass item 6 says |
+| Code `pass` with a confirmed finding that an edit needed a plan-review round | Land nothing and file nothing: run that plan-review round first, then a fresh code-review round against the new plan pass, as the contract's Code pass item 6 says |
 | Code `pass` with an open `Security` finding or a confirmed HIGH or CRITICAL finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A

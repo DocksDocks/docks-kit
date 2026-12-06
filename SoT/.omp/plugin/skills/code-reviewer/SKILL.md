@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "77a4b6dc8a12db8e53e5d244765d3b24d9862c812920863f07b692efff61efe1"
+  content_hash: "29ae1ee6f82b1d747567a84a819f66b502ad3286cfb77268da1c8193b96cd57a"
 ---
 
 # Code Reviewer
@@ -128,7 +128,8 @@ A style, naming, or formatting preference without a concrete effect does not qua
   finding when that check covers the scenario. Refute a finding only with a
   check that you read, not with a comment that claims one.
 - Give each locator as `path:line` or `path:start-end` in the reviewed tree.
-  Separate several locators with commas.
+  Separate several locators with commas. A finding on the plan diff cites a plan
+  section and a row ID, or the file name of the plan export with a line range.
 - Re-read each locator before you report it.
 - Check that each proposed fix resolves the defect without breaking another
   plan step or invariant.
@@ -166,9 +167,10 @@ reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
 edit in it against the edits after a plan pass that need no round (plan
 contract, Phases and review comments). Every other edit is a `Spec` finding,
 because it needed a plan-review round: for example a removed Files path, a
-changed existing Steps row, a changed finding list, a changed Research fact that
-a later step relies on, a changed Goal, Acceptance, or Do not touch, or an added
-step whose Effect is not `local`.
+change to an existing Steps row other than an added Files path or a Status, a
+changed finding list, a changed Research fact that a later step relies on, a
+changed Goal, Acceptance, or Do not touch, or an added step whose Effect is not
+`local`.
 
 ## Defect classes
 

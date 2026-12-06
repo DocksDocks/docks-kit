@@ -715,8 +715,8 @@ function stepsWithoutStatus(plan: ParsedPlan): string {
  * Whether the Steps edit from `before` to `after` needs no plan-review round (contract, Phases and review comments):
  * each row of `before` stays at its index with its Id, display, Task, Done when, Depends, and Effect and a superset of
  * its Files paths, each other row follows them with Effect `local`, in any Status, and an Id that differs from every
- * Id before it as `plan edit` normalizes Ids, and the Steps text outside the table rows stays as it is. The gate replay
- * reads it at landing, where an appended step may be done.
+ * Id before it as `plan edit` normalizes Ids, and the Steps text outside the table rows stays as it is. The advice and
+ * the gate replay both read it; an appended step may have any Status, because the next code round reviews its work.
  */
 function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
   if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
@@ -816,9 +816,9 @@ const PASSED_ADVICE = "plan review passed before this edit";
 /**
  * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix:
  * `changed` holds the sections of `plannedWorkChanges` after the exemptions of the delegation line, and `parent` tells
- * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds and each appended row
- * is `planned`; a parent keeps a round only for Goal, Acceptance, Do not touch, and another Steps edit; a Research edit
- * that keeps the finding lists gets one round before landing, and one that changes them the round of the others.
+ * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding
+ * list needs the round of Goal or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not
+ * touch, a finding list, and another Steps edit; any other Research edit gets one round before landing.
  */
 export function postPassAdvice(
   changed: ReadonlyArray<string>,
@@ -827,16 +827,18 @@ export function postPassAdvice(
   parent: boolean,
 ): ReadonlyArray<string> {
   if (changed.length === 0) return [];
-  const stepsExempt =
-    changed.includes("Steps") &&
-    noRoundStepsEdit(before, after) &&
-    after.steps.slice(before.steps.length).every((row) => row.status === "planned");
+  const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
+  // The gate replays both finding lists, so a change to either keeps the round of Goal or Steps, in a parent too.
+  const listsKept = keepsFindingLists(before, after);
   const roundAdvice = (sections: ReadonlyArray<string>): string =>
     `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
   const reviewed = changed.filter(
     (name) =>
       !(name === "Steps" && stepsExempt) &&
-      (!parent || name === "Steps" || PARENT_REVIEWED_SECTIONS.includes(name)),
+      (!parent ||
+        name === "Steps" ||
+        PARENT_REVIEWED_SECTIONS.includes(name) ||
+        (name === "Research" && !listsKept)),
   );
   if (parent)
     return reviewed.length > 0
@@ -845,7 +847,6 @@ export function postPassAdvice(
           `${PASSED_ADVICE}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`,
         ];
   const advice: Array<string> = [];
-  const listsKept = keepsFindingLists(before, after);
   if (reviewed.some((name) => name !== "Research" || !listsKept))
     advice.push(roundAdvice(reviewed));
   else if (reviewed.includes("Research"))

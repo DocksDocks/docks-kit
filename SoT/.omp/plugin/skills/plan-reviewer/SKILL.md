@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "77764def7ab57b3b8226480edd1b572dfff4e8839a18eefa90d90c1c5a9757ac"
+  content_hash: "261bb5b439ce3b0605fda5cefa7b2035aa882f9b5c31f93937098d68c709c3d7"
 ---
 
 # Plan Reviewer
@@ -137,7 +137,9 @@ Grade each finding. Write the failure scenario first, then choose the grade.
 | `blocking` | A step fails as written, an Acceptance row cannot prove a Goal outcome, a source contradicts a Research claim that a step relies on, or a `security_risk` finding cites its effect |
 | note | Every other finding, such as an inference-only finding that is no `security_risk` finding, test-fixture mechanics, a tool version without a named version-dependent flag, or a proven defect that no stated requirement, security risk, or Acceptance proof depends on |
 
-A stated requirement is a Goal outcome, a requirement that Research lists, or a
+A plan that omits the work or the proof of a required Goal outcome is
+`blocking`, also when no step or row fails. A stated requirement is a Goal
+outcome, a requirement that Research lists, or a
 rule of a repository instruction file or the plan contract. A `security_risk`
 finding that meets the finding bar cites its effect, so it is `blocking`, also
 when its reach rests on an inferred step. Any other finding whose blocking
@@ -155,8 +157,9 @@ note in the `Notes:` list, not as a finding line.
 Only a `blocking` finding affects the verdict that you return; a note never
 does. The plan helper reads a `pass` as `repair` when a finding line stands, so
 a `pass` holds no finding line. The helper's legacy reading, which keeps a pass
-whose finding lines are all `[LOW]` from round 3, only reads records of an
-earlier contract, so write no `[LOW]` line. The manager checks each note again
+whose finding lines are all `[LOW]` and none `security_risk` from round 3, only
+reads records of an earlier contract, so write no `[LOW]` line. The manager
+checks each note again
 with the Grade
 table.
 

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "d5af171f59cdfb57c1ff360a383917ecb28d8c953d087a3f3c5c6aab0b533cd9"
+  content_hash: "c1ebf221ded56c8acaec3ad939223e028da642be002689693efc7b59fa1c3d53"
 ---
 
 # Ultra-yolo
@@ -133,7 +133,8 @@ with evidence against the finding itself, never because fixes failed.
    Run the contract's landing currency check first, before any completion record
    is restored, posted, or counted; when it fails, dispatch a fresh `full` or
    `panel` round. A confirmed finding that an edit needed a plan-review round
-   lands nothing and files nothing until that round passes (Code pass item 6).
+   lands nothing and files nothing; after that round passes, a fresh code-review
+   round runs (Code pass item 6).
    An adopted `code=pass` counts as done only as the contract's Code pass says:
    with the `Landing:` line for the current reviewed head and the
    round's `Reviewed head:` line with that head and the current base tip.
@@ -226,8 +227,10 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `--round` and `--results` with the values of its gate row and a results
    file of the row statuses that Verification Results recorded. At its gate
    6, only a gated plan runs the partial filing check and the replay; both
-   shapes run the linked-issue read. Its gate 8, the Verified-grant check,
-   stays the last read before the merge.
+   shapes run the linked-issue read. Its gate 8, the Verified-grant check, stays
+   the last read before the merge. Run the contract's landing currency check
+   after the other checks of this step and right before `land-check`; when it
+   fails, do not run `land-check`, and run a fresh `full` or `panel` round.
 2. When it exits 0 after `land-check: all gates hold`, send the REST merge
    of the contract's Merge without the question with `sha=<reviewed-head>`
    and `--include`. Read the status line, and act as its status table says.

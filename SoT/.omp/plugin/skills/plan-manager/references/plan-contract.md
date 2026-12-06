@@ -424,16 +424,16 @@ edit, or before the next code-review round when that comes first. Collect each
 new or changed Research fact that a later step relies on, and review those edits
 in one plan-review round before the landing pull request, unless a round of this
 rule covers them. A change to the finding inventory or the Dispositions list
-needs the round of the first rule, because the gate replays both lists. In
+needs the round of the first rule, because the gate replays both lists. The
+parent edit exemption below does not cover such a change. In
 recorded plans, one round for each edit after a pass was a
 main cause of extra rounds, and most of those rounds found nothing. A code
 repair that adds no decision makes no such edit (Repairs item 4), so it needs no
 plan-review round. These edits need no round, and each code-review round until
 the next plan pass checks them in its plan diff (Code-review rounds):
 
-- An edit that only adds a path to the Files cell of a step, or appends a
-  planned step with Effect `local` whose Task stays inside the Goal; the step
-  keeps this exemption when its status changes later.
+- An edit that only adds a path to the Files cell of a step, or appends a step
+  with Effect `local`, in any Status, whose Task stays inside the Goal.
 - A Research edit that no later step relies on, such as a corrected locator, and
   that keeps the finding inventory and the Dispositions list.
 - An edit of a parent that leaves its Goal, Acceptance, and Do not touch
@@ -453,9 +453,10 @@ the kept plan copy whose blob the `Reviewed head:` line of the last posted code
 round names (Code-review rounds); when that line names no plan copy, no kept
 copy has that blob, or the two differ outside Verification Results, Open
 questions, and the Status cells of Steps, run a fresh code-review round. Run it
-before any completion record is restored or posted, before an existing
-`Landing:` line counts, and before the merge question or either merge path; only
-the final grant read comes after it. That
+before any completion record is restored or posted and before an existing
+`Landing:` line counts. On each merge path, run it after the other checks of
+that path: the gates that read the pull request and CI may follow it, and the
+final grant read comes last. That
 round is a `full` or `panel` round, never a `delta` round. A confirmed finding
 of a code-review round that an edit needed a plan-review round sends that edit
 to a plan-review round before landing, whatever its rating. Until that round
@@ -875,7 +876,8 @@ evidence.
    confirmed `HIGH` or `CRITICAL` finding. Fix each reproduced finding as
    Repairs says and reject the others with evidence. For a confirmed finding
    that an edit needed a plan-review round, run that round before the pass lands
-   or files, then apply Code pass again. The next round follows
+   or files; after it passes, run a fresh code-review round against the new plan
+   pass instead of applying Code pass to this pass again. The next round follows
    the ceiling and the stall rule of review loop item 5, like every round.
 
 The pass response of a pass that lands holds the line
@@ -1985,9 +1987,10 @@ reviewed head; otherwise update the branch from the default branch, review it
 in a fresh round on the new base tip, also when the update leaves the head
 unchanged, and check it
 again. On the fallback, that base tip is the tested base. Name the tested base
-in the merge question. Run the landing currency check of Phases and review
-comments right before you ask and right before the merge; when it fails, merge
-nothing and run a fresh `full` or `panel` round. The read right before you ask
+in the merge question. Right before the reads below, both before you ask and
+before the merge, run the landing currency check of Phases and review comments;
+when it fails, merge nothing and run a fresh `full` or `panel` round. The read
+right before you ask
 and the read right before
 the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
 new read of the default branch as the Branch check does, must show the
@@ -2892,9 +2895,11 @@ question.
 
 ### Merge without the question
 
-Run the landing currency check of Phases and review comments before `land-check`
-and right before the merge; when it fails, merge nothing and run a fresh `full`
-or `panel` round. Before `land-check`, run the full filing check of Follow-up
+Run the landing currency check of Phases and review comments right before
+`land-check`, after the filing check below; the gates of `land-check` and its
+final grant read follow it, and when it fails, merge nothing and run a fresh
+`full` or `panel` round. Before `land-check`, run the full filing check of
+Follow-up
 issues, its
 historical condition included. Right before the merge, run `land-check` (Helper
 commands and output) with the reviewed head and the reviewed base, the base of
