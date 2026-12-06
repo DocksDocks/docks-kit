@@ -908,6 +908,17 @@ any pass response and before its record, a comment whose body starts with
 refuses; otherwise it refuses unless its line breaks are LF or CRLF and, without
 at most one final line ending, it is exactly two lines: that line and `For: <c>`.
 
+A plan files at most one follow-up issue for each phase. Before item 1, read
+the trusted comments: when an earlier round of the same phase has a pass
+response with `Plan pass: item 3` or `Landing: Code pass item 4` whose
+filing is resolved, a later pass of that phase under the same item files no
+issue. Its pass response holds, after the pass line and a blank line, one
+line `Follow-up issue: <url>` with the URL of that filing, the form that
+earlier docks-kit versions wrote, and no `Follow-up issue: pending` line; it
+needs no receipt, and for a gated plan its record comment names the same URL
+(Disposition gate). List each open finding of the later pass that the issue
+does not hold under Open findings in the run summary.
+
 Filing check: every later reader runs it before its first write, and it
 decides for them whether a filing may have started. The later readers are a
 resume, an adoption, Startup of Ultra-yolo runs before its Goal write and
