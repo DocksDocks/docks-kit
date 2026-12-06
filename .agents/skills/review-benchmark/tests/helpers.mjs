@@ -1037,15 +1037,18 @@ export function selfReviewAgents(projectFolder = 'project', options = {}) {
   const { lines } = agentsOnBun(agentsOptions, repo);
   return { root, project, agentDir: path.join(project, '.omp', 'agents'), lines };
 }
-// The result of `fn` and the lines that it logs with console.log.
+// The result of `fn` and the lines that it prints to stdout through the display sink (score.mjs writeDisplay).
 export function logged(fn) {
   const lines = [];
-  const log = console.log;
-  console.log = (...args) => lines.push(args.join(' '));
+  const write = process.stdout.write;
+  process.stdout.write = (chunk) => {
+    lines.push(...String(chunk).replace(/\n$/, '').split('\n'));
+    return true;
+  };
   try {
     return { result: fn(), lines };
   } finally {
-    console.log = log;
+    process.stdout.write = write;
   }
 }
 // The options of `agents` at the effort low and the tier default in the project and scratch folder of

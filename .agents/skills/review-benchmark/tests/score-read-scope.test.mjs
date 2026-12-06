@@ -1457,13 +1457,16 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
 // name the cache files by their real path. `calls(folders)` gives the tool calls of the reviewer and the result files
 // of each, as [[name, arguments, files]]; a result file that the call made itself, such as a link, stays as it is, and
 // so does a missing file that the call adds to `folders.absent`, a file that is gone at replay. With `underSnapshot`,
-// the session folder lies in the allowed `snapshot/` folder of the case, and `cwd` is the working folder of the
-// transcript (null: none). The result is the read scope that `score.mjs transcripts` writes on Bun.
-function urlSearchScope(calls, { underSnapshot = false, cwd = LIVE } = {}) {
+// the session folder lies in the allowed `snapshot/` folder of the case; with `flat`, the transcript and its cache
+// lie directly in the session folder, so the link names the transcript folder itself; `cwd` is the working folder of
+// the transcript (null: none), and `agent` the agent of its `session_init`. urlSearchRun gives the `transcripts`
+// process on Bun and the run folder; urlSearchScope gives the read scope that a successful `transcripts` writes.
+function urlSearchRun(calls, { underSnapshot = false, flat = false, cwd = LIVE, agent } = {}) {
   const root = scratch();
   const ws = path.join(root, 'ws');
   const caseDir = path.join(ws, 'code-7');
   const sessions = underSnapshot ? path.join(caseDir, 'snapshot', 'sessions') : path.join(root, 'sessions');
+  const transcriptDir = flat ? sessions : path.join(sessions, 'parent-1');
   const run = path.join(caseDir, 'C1-low', 'run-1');
   put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
   put(caseDir, 'full.diff', '');
@@ -1471,7 +1474,7 @@ function urlSearchScope(calls, { underSnapshot = false, cwd = LIVE } = {}) {
   put(run, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
   put(run, 'meta.json', { config: CONFIGS.low });
   const absent = new Set();
-  const folders = { root, sessions, caseDir, absent, cache: path.join(sessions, 'parent-1', 'url-search') };
+  const folders = { root, sessions, caseDir, absent, cache: path.join(transcriptDir, 'url-search') };
   const list = calls(folders);
   const results = {};
   for (const [index, [, , files]] of list.entries()) {
@@ -1484,11 +1487,14 @@ function urlSearchScope(calls, { underSnapshot = false, cwd = LIVE } = {}) {
   }
   const [{ name }] = namesCommand(ws);
   const toolCalls = list.map(([tool, args]) => [tool, args]);
-  put(sessions, `parent-1/${name}.jsonl`, toolTranscript(caseDir, 30, toolCalls, undefined, { results, cwd }));
+  put(transcriptDir, `${name}.jsonl`, toolTranscript(caseDir, 30, toolCalls, agent, { results, cwd }));
   const linked = path.join(root, 'sessions-link');
   fs.symlinkSync(sessions, linked);
   const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', linked];
-  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  return { cli: spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' }), run, linked };
+}
+function urlSearchScope(calls, options) {
+  const { cli, run } = urlSearchRun(calls, options);
   assert.equal(cli.status, 0, cli.stderr);
   return readJson(path.join(run, 'meta.json')).reviewers.full.readScope;
 }
@@ -1631,24 +1637,68 @@ test('transcripts proves a url-search file under an allowed snapshot only by its
   assert.deepEqual(scope, { outside: expected });
 });
 
-// Plan #399, T1 and the second Stall rule record: a `url-search/` folder that is a link proves no cache file, and the
-// folder that it names is a cache candidate, so a read of that folder under the allowed `snapshot/` stays outside too.
-test('transcripts proves no file of a url-search folder that is a link', () => {
-  const expected = [];
-  const scope = urlSearchScope(({ cache, caseDir }) => {
-    const pages = path.join(caseDir, 'snapshot', 'pages');
-    fs.mkdirSync(pages, { recursive: true });
-    fs.mkdirSync(path.dirname(cache), { recursive: true });
-    fs.symlinkSync(pages, cache);
-    const manual = cachedPage(cache, `rendered:${SITE}/manual`);
-    const named = cachedPage(pages, `rendered:${SITE}/manual`);
-    expected.push(named, `grep result: ${manual}`);
-    return [
-      ['read', { path: named }],
-      ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [manual]],
-    ];
-  });
-  assert.deepEqual(scope, { outside: expected });
+// Plan #399, T1 and the third Stall rule record: when the transcript folder or its `url-search/` entry is a link, also
+// a dangling one, no spelling of the cache can prove a read, so `transcripts` refuses the whole transcript with one
+// named reason and changes no meta.json. Each row gives the calls of the reviewer and the link that the refusal names
+// (`link(linked)`, for the session folder link `linked`).
+test.each([
+  {
+    label: 'a url-search link into the snapshot',
+    options: {},
+    calls: ({ cache, caseDir }) => {
+      const pages = path.join(caseDir, 'snapshot', 'pages');
+      fs.mkdirSync(pages, { recursive: true });
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(pages, cache);
+      return [
+        ['read', { path: cachedPage(pages, `rendered:${SITE}/manual`) }],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+      ];
+    },
+    link: (linked) => path.join(linked, 'parent-1', 'url-search'),
+  },
+  {
+    label: 'a dangling url-search link',
+    options: {},
+    calls: ({ cache, caseDir, absent }) => {
+      // The destination under the snapshot is gone at replay, so only lstat shows the link.
+      const pages = path.join(caseDir, 'snapshot', 'pages');
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(pages, cache);
+      const named = cachedPage(pages, `rendered:${SITE}/manual`);
+      const shown = cachedPage(cache, `rendered:${SITE}/manual`);
+      absent.add(shown);
+      return [
+        ['read', { path: named }],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [shown]],
+      ];
+    },
+    link: (linked) => path.join(linked, 'parent-1', 'url-search'),
+  },
+  {
+    label: 'a flat session folder given as a link',
+    options: { flat: true },
+    calls: ({ cache }) => [
+      ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+    ],
+    link: (linked) => linked,
+  },
+])('transcripts refuses $label', ({ options, calls, link }) => {
+  const { cli, run, linked } = urlSearchRun(calls, options);
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.match(cli.stderr, /^transcripts: refused \S+\.jsonl: /);
+  const reason = `: ${link(linked)} is a symbolic link, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
+  assert.ok(cli.stderr.endsWith(reason), cli.stderr);
+  assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
+// Plan #399, third Stall rule record: the agent of a transcript is untrusted text, so the refusal of an agent that the
+// prompt does not name shows a bidi control of it only as an escape (score.mjs writeDisplay).
+test('transcripts shows the agent of a refused transcript as inert text', () => {
+  const { cli } = urlSearchRun(() => [['read', { path: `${LIVE}/src/sync.mjs` }]], { agent: 'evil\u202eagent' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.ok(cli.stderr.includes(': agent evil\\u202eagent, not review-bench-candidate-code-low;'), cli.stderr);
+  assert.ok(!cli.stderr.includes('\u202e'), cli.stderr);
 });
 
 // Plan #399, T1 and the second Stall rule record: an alias under the allowed `snapshot/` that points into the cache

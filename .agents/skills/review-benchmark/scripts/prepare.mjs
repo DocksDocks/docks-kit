@@ -62,6 +62,7 @@ import {
   runLabel,
   SELF_REVIEW_AGENT_PREFIX,
   unwrapBlock,
+  writeDisplay,
 } from './score.mjs';
 import {
   AGENT_DIR,
@@ -155,6 +156,10 @@ const PROBE_ARM = 'C1';
 const PROBE_TASK =
   'This message checks the reviewer setup. It is not a review. Read no files, run no tools, and load no skills. Reply with one line: `ready`.';
 const MAX_OUTPUT = 512 * 1024 * 1024;
+// Every line that prepare.mjs prints goes through the display sink of score.mjs (writeDisplay): `say` to stdout, `warn`
+// to stderr.
+const say = (text) => writeDisplay(process.stdout, text);
+const warn = (text) => writeDisplay(process.stderr, text);
 // The fixer agent repairs the findings of a review loop that no fix patch repairs: the valid extra findings, and the
 // findings of a known defect whose fix patch does not apply. A round has one fixer, which repairs all these findings
 // of the round, as the manager of a production round does. The fixer has one model, effort, and tier for every
@@ -1369,7 +1374,7 @@ export function preparePin(options, repo) {
     );
   }
   git(repo, ['update-ref', '-d', incoming, fetchedHead]);
-  console.log(
+  say(
     pins.length ? `pin ${id}: ${pins.join(', ')}` : `pin ${id}: origin/main reaches every case commit; no pin needed`,
   );
 }
@@ -1752,9 +1757,7 @@ export function sequentialPlan(options, repo) {
     ),
   );
   writeJson(file, { reference, candidates, looks: runs, keys });
-  console.log(
-    `wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`,
-  );
+  say(`wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`);
 }
 
 // The arms of a `case --sequential` call for the case `caseData` in the workspace `ws`: every arm folder that
@@ -1979,8 +1982,8 @@ export function prepareCase(options, repo) {
     armValues.size ? `; ${label}: ${[...armValues].map(([arm, value]) => `${arm} ${value}`).join(', ')}` : '';
   const verb = extending ? 'extended' : 'prepared';
   const summary = `${counts}${notes('round 1 modes', loopModes)}${notes('contract overlay', overlays)}`;
-  console.log(`${verb} ${caseDir}: ${prompts} prompts for ${summary}`);
-  console.log(DISPATCH_NOTE);
+  say(`${verb} ${caseDir}: ${prompts} prompts for ${summary}`);
+  say(DISPATCH_NOTE);
 }
 
 // score.mjs throws plain errors. The commands of this script report them as usage errors, without a stack trace.
@@ -2223,7 +2226,7 @@ export function prepareLoop(options, repo) {
   const judgments = loadJudgments(ws);
   const plan = fromScore(() => fixPlan({ findings, judgments, known, applied }));
   if (loopEnds(k, plan)) {
-    console.log(`the loop of ${label} ends after round ${k}`);
+    say(`the loop of ${label} ends after round ${k}`);
     return null;
   }
 
@@ -2346,7 +2349,7 @@ export function prepareLoop(options, repo) {
     return { mode: nextMode, notApplied: split.notApplied, noRepair };
   });
   if (!next) {
-    console.log(`the loop of ${label} ends after round ${k}`);
+    say(`the loop of ${label} ends after round ${k}`);
     return null;
   }
   const { mode, notApplied, noRepair } = next;
@@ -2370,10 +2373,10 @@ export function prepareLoop(options, repo) {
   }
   writeJson(roundMetaFile, record);
   if (noRepair.fixRepairedNothing) {
-    console.log(`the loop of ${label} ends after round ${k}: its fix step repaired no finding`);
+    say(`the loop of ${label} ends after round ${k}: its fix step repaired no finding`);
     return null;
   }
-  console.log(`prepared ${nextDir}: a ${mode} round after ${plan.fixes.length} fixes and ${plan.extras.length} extras`);
+  say(`prepared ${nextDir}: a ${mode} round after ${plan.fixes.length} fixes and ${plan.extras.length} extras`);
   return nextDir;
 }
 
@@ -2499,12 +2502,12 @@ export function prepareManager(options) {
     fs.writeFileSync(promptFile, text);
     counts.written += 1;
   }
-  console.log(`manager prompts: ${counts.written} written, ${counts.unchanged} unchanged`);
+  say(`manager prompts: ${counts.written} written, ${counts.unchanged} unchanged`);
   if (incomplete.length) {
-    console.log(`rounds with a block without a review, so no manager prompt: ${incomplete.join(', ')}`);
+    say(`rounds with a block without a review, so no manager prompt: ${incomplete.join(', ')}`);
   }
   if (unset.size) {
-    console.log(`runs without a manager setting, so no manager stage: ${[...unset].join(', ')}`);
+    say(`runs without a manager setting, so no manager stage: ${[...unset].join(', ')}`);
   }
   return counts;
 }
@@ -2727,7 +2730,7 @@ export function writeTierOverrides(project, overrides) {
   const count = Object.keys(overrides).length;
   const file = path.join(project, PROJECT_CONFIG);
   if (count === 0) {
-    console.log(`no tier overrides, so ${file} stays as it is`);
+    say(`no tier overrides, so ${file} stays as it is`);
     return;
   }
   const settings = readSettings(project, PROJECT_CONFIG_FILE);
@@ -2736,7 +2739,7 @@ export function writeTierOverrides(project, overrides) {
     [OVERRIDES_KEY]: { ...settings[SETTINGS_SECTION]?.[OVERRIDES_KEY], ...overrides },
   };
   writeSettings(project, PROJECT_CONFIG_FILE, settings);
-  console.log(`wrote ${count} tier overrides to ${file}`);
+  say(`wrote ${count} tier overrides to ${file}`);
 }
 
 // Removes the tier overrides of the generated agents from each omp project file that holds settings and tells
@@ -2755,7 +2758,7 @@ function removeTierOverrides(project) {
     if (Object.keys(settings[SETTINGS_SECTION]).length === 0) delete settings[SETTINGS_SECTION];
     if (Object.keys(settings).length === 0) fs.rmSync(file);
     else writeSettings(project, store, settings);
-    console.log(`removed ${generated.length} tier overrides from ${file}`);
+    say(`removed ${generated.length} tier overrides from ${file}`);
     removed = true;
   }
   return removed;
@@ -2776,7 +2779,7 @@ export function removeGenerated(project) {
     .filter((entry) => entry.isFile() && entry.name.startsWith(GENERATED_PREFIX));
   if (generated.length === 0) return;
   for (const entry of generated) fs.rmSync(path.join(agentDir, entry.name));
-  console.log(`removed ${generated.length} files from ${agentDir}`);
+  say(`removed ${generated.length} files from ${agentDir}`);
   removeIfEmpty(agentDir);
   removeIfEmpty(path.dirname(agentDir));
 }
@@ -3109,7 +3112,7 @@ export function ompVersionCheck({ run = runOmp, pins = ompPins(), cwd } = {}) {
     );
   }
   if (isNewer(version, pins.verified)) {
-    console.warn(
+    warn(
       `warning: omp ${refusalField(version)} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified`,
     );
   }
@@ -3183,7 +3186,7 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
   if (typeof structured !== 'boolean') {
     fail(`omp config get ${SETTINGS.structured} --json printed ${refusalField(JSON.stringify(structured))}, not true or false`);
   }
-  console.log(
+  say(
     `omp settings in ${project}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
   );
 }
@@ -3272,7 +3275,7 @@ function prepareBundledAgents(options, repo, { run }) {
   for (const [name, text] of agentFiles) fs.writeFileSync(path.join(agentDir, `${name}.md`), text);
   writeJson(path.join(agentDir, CONFIGS_FILE), { configs, bundled: { ompVersion: BUNDLED_OMP_VERSION }, ompVersion });
   const names = configs.map((config) => config.name).join(', ');
-  console.log(`wrote ${agentFiles.length} bundled agent files of omp ${BUNDLED_OMP_VERSION} to ${agentDir} for ${names}`);
+  say(`wrote ${agentFiles.length} bundled agent files of omp ${BUNDLED_OMP_VERSION} to ${agentDir} for ${names}`);
   writeTierOverrides(project, overrides);
   checkProjectSettings(project, overrides, { run });
 }
@@ -3387,13 +3390,13 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     const modes = variant.delta ? 'full and delta mode' : 'full mode only';
     const overlay = variant.contractDiff ? ', contract overlay' : '';
     const commit = variant.sha.slice(0, 12);
-    console.log(`variant ${variant.name}: ${variant.ref} at ${commit}, ${modes}${overlay}, in ${variant.dir}`);
+    say(`variant ${variant.name}: ${variant.ref} at ${commit}, ${modes}${overlay}, in ${variant.dir}`);
   }
   for (const root of roots) {
     const origin = root.sha ? `${root.source} at ${root.sha.slice(0, 12)}` : 'the working tree';
-    console.log(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
+    say(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
   }
-  console.log(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${baselineDir}`);
+  say(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${baselineDir}`);
   removeGenerated(project);
   fs.mkdirSync(agentDir, { recursive: true });
   for (const [name, text] of agentFiles) fs.writeFileSync(path.join(agentDir, `${name}.md`), text);
@@ -3415,12 +3418,12 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
   });
   const names = configs.map((config) => config.name).join(', ');
   const perConfig = sources.length + 1 + roots.length;
-  console.log(`wrote ${configs.length * perConfig} agent files to ${agentDir} for ${names}`);
+  say(`wrote ${configs.length * perConfig} agent files to ${agentDir} for ${names}`);
   // A model in no tier family drops the --tiers list. The line makes that visible.
   for (const model of models.filter((item) => familyTiers(item) === null)) {
     const dropped = `--tiers ${tiers.join(',')} does not apply to it`;
     const families = Object.keys(TIER_FAMILIES).join(', ');
-    console.log(
+    say(
       `${model} gets the tier null: omp sets a service tier only for a model of a tier family (${families}), so ${dropped}`,
     );
   }
@@ -3429,7 +3432,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     ['manager', MANAGER_AGENT, manager],
   ]) {
     const tier = setting.tier === null ? '' : `, tier ${setting.tier}`;
-    console.log(`wrote the ${label} agent ${agentFile}: ${setting.model}, effort ${setting.effort}${tier}`);
+    say(`wrote the ${label} agent ${agentFile}: ${setting.model}, effort ${setting.effort}${tier}`);
   }
   writeTierOverrides(project, overrides);
   checkProjectSettings(project, overrides, { run });
@@ -3466,10 +3469,8 @@ export function prepareProbe(options, repo, { run = runOmp } = {}) {
     fs.writeFileSync(path.join(managerDir, `${MANAGER_NAME}.txt`), task(MANAGER_AGENT, runDir(configs[0])));
   }
   const managerNote = manager ? `, and one manager prompt in ${armFolder(PROBE_ARM, configs[0].name)}` : '';
-  console.log(
-    `prepared ${caseDir}: one prompt for each of ${configs.map((config) => config.name).join(', ')}${managerNote}`,
-  );
-  console.log(DISPATCH_NOTE);
+  say(`prepared ${caseDir}: one prompt for each of ${configs.map((config) => config.name).join(', ')}${managerNote}`);
+  say(DISPATCH_NOTE);
 }
 
 const PROJECT_OPTION = { project: { type: 'string' } };
@@ -3586,7 +3587,7 @@ if (isEntryPoint()) {
     main(process.argv.slice(2));
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    console.error(`prepare.mjs: ${error.message}`);
+    warn(`prepare.mjs: ${error.message}`);
     process.exit(1);
   }
 }
