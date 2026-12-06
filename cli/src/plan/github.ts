@@ -15,6 +15,7 @@ import {
   PlanFiles,
   PlanProcess,
   PlanRepository,
+  type ClockReading,
   type ProcessOptions,
   type ProcessResult,
 } from "./services";
@@ -227,15 +228,14 @@ export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, 
   );
 });
 
-/** Run `gh api graphql` with the given fields and return the response data. */
-export const graphqlData = Effect.fn("plan.graphqlData")(function* (
+/** Run `gh api graphql` with the given fields: the response data and the clocks read when gh ended. */
+const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   fields: ReadonlyArray<string>,
   options: ProcessOptions = {},
 ) {
-  const response = yield* parseJson(
-    yield* runGh(["api", "graphql", ...fields], options),
-    "gh api graphql",
-  );
+  const argv = ["api", "graphql", ...fields];
+  const result = yield* ghResult(argv, options);
+  const response = yield* parseJson(yield* ghOutput(argv, result), "gh api graphql");
   const errors = field(response, "errors");
   if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
     const message = field(field(errors, "0"), "message") ?? "malformed errors";
@@ -246,7 +246,15 @@ export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   const data = field(response, "data");
   if (!Predicate.isObjectOrArray(data))
     return yield* new GraphqlError({ message: "gh api graphql returned missing data" });
-  return data;
+  return { data, ended: result.ended };
+});
+
+/** Run `gh api graphql` with the given fields and return the response data. */
+export const graphqlData = Effect.fn("plan.graphqlData")(function* (
+  fields: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return (yield* timedGraphqlData(fields, options)).data;
 });
 
 /**
@@ -367,13 +375,16 @@ export const pinRepository = Effect.fn("plan.pinRepository")(function* (
   return pinned;
 });
 
-/** A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder. */
+/**
+ * A GraphQL read on the host and repository of `target`, with its token, and no gh placeholder: the response data and
+ * the clocks read when gh ended.
+ */
 const pinnedGraphql = (
   target: PinnedRepository,
   query: string,
   variables: Readonly<Record<string, string | number>>,
 ) =>
-  graphqlData(
+  timedGraphqlData(
     [
       "--hostname",
       target.host,
@@ -471,7 +482,8 @@ export interface PinnedFacts<Id extends string | undefined = string | undefined>
 
 /**
  * What a pinned read shows: the facts of its final read, every comment of its pages (none with `comment`, whose read
- * keeps only the named comment), and the named comment.
+ * keeps only the named comment), the named comment, and the clocks read when the gh call of the final read ended, in
+ * the step of its spawn, where the publication window of `round-comment` starts.
  */
 export interface PinnedIssue<Id extends string | undefined = string | undefined> {
   readonly facts: PinnedFacts<Id>;
@@ -480,6 +492,7 @@ export interface PinnedIssue<Id extends string | undefined = string | undefined>
   readonly comment:
     | { readonly paged: NamedComment; readonly final: NamedComment | null }
     | undefined;
+  readonly ended: ClockReading;
 }
 
 const factChanges = (left: PinnedFacts, right: PinnedFacts): ReadonlyArray<string> =>
@@ -554,7 +567,7 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
     return page.pageInfo;
   });
   const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
-    const data = yield* pinnedGraphql(
+    const { data } = yield* pinnedGraphql(
       target,
       pageQuery,
       after === undefined ? { number } : { number, after },
@@ -578,7 +591,7 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
   if (options.comment !== undefined && named === undefined)
     return yield* refuse(`plan #${number} has no comment ${options.comment}`);
   if (options.afterPages !== undefined) yield* options.afterPages;
-  const data = yield* pinnedGraphql(
+  const { data, ended } = yield* pinnedGraphql(
     target,
     finalQuery,
     named === undefined ? { number } : { number, id: named.id },
@@ -592,6 +605,7 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
       named === undefined
         ? undefined
         : { paged: named, final: yield* decodeFinalComment(field(data, "node") ?? null) },
+    ended,
   };
   return read;
 });

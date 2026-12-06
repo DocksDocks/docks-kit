@@ -4,6 +4,7 @@
  */
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 
 import { Clock, Context, Duration, Effect, FileSystem, Layer, Predicate } from "effect";
 
@@ -51,12 +52,15 @@ export const roundPublicationWindow: Effect.Effect<number> = hookedMilliseconds(
 );
 
 /**
- * A reading of both clocks of the Effect `Clock`: the monotonic clock in nanoseconds, which no change of the system
- * time moves, and the wall clock in milliseconds, which also counts the time that the host was suspended.
+ * A reading of the three clocks of the publication window: the monotonic clock of the Effect `Clock` in nanoseconds,
+ * which no change of the system time moves; its wall clock in milliseconds, which counts the time that the host was
+ * suspended; and the uptime of the host in seconds (`HostUptime`), which counts both and no change of the system time
+ * moves.
  */
 export interface ClockReading {
   readonly monotonic: bigint;
   readonly wall: number;
+  readonly uptime: number;
 }
 
 /** The publication window of `round-comment` (D19): the clocks at its start and its length in milliseconds. */
@@ -65,30 +69,57 @@ export interface PublicationWindow {
   readonly milliseconds: number;
 }
 
-const readClock = (clock: Clock.Clock): ClockReading => ({
-  monotonic: clock.monotonicTimeNanosUnsafe(),
-  wall: clock.currentTimeMillisUnsafe(),
-});
-
-/** Both clocks now. */
-export const clockReading: Effect.Effect<ClockReading> = Clock.clockWith((clock) =>
-  Effect.sync(() => readClock(clock)),
+/**
+ * The uptime of the host in seconds: `os.uptime()`, which libuv reads from CLOCK_BOOTTIME on Linux, `kern.boottime` on
+ * macOS, and GetTickCount64 on Windows, so it counts a suspended host and no change of the system time moves it. A
+ * test provides its own.
+ */
+export const HostUptime = Context.Reference<{ readonly secondsUnsafe: () => number }>(
+  "docks-kit/plan/HostUptime",
+  { defaultValue: () => ({ secondsUnsafe: () => os.uptime() }) },
 );
 
+// The uptime of Bun 1.4 counts whole seconds, cut down, so the count between two readings can fall up to one second
+// short of the time that passed; the window adds that second, so the uptime never counts less than the time that
+// passed. A finer uptime only closes the window up to one second early.
+const UPTIME_STEP_MS = 1_000;
+
+/** A reader of the three clocks, for a synchronous step: the clock and the uptime of the fiber. */
+const clockReader: Effect.Effect<() => ClockReading> = Effect.gen(function* () {
+  const clock = yield* Clock.Clock;
+  const uptime = yield* HostUptime;
+  return () => ({
+    monotonic: clock.monotonicTimeNanosUnsafe(),
+    wall: clock.currentTimeMillisUnsafe(),
+    uptime: uptime.secondsUnsafe(),
+  });
+});
+
 /**
- * The milliseconds of `window` left at `now`: its length less the larger of the times that the two clocks counted since
- * its start, so that neither a backward change of the system time nor a suspended host extends it.
+ * The milliseconds of `window` left at `now` on the monotonic and the wall clock: its length less the larger of their
+ * counts since its start. A child that the window bounds runs for this time, so that when the child ends the window
+ * has closed on the monotonic clock too, which the uptime of whole seconds could not show yet.
  */
-const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
+const preciseLeft = (window: PublicationWindow, now: ClockReading): number =>
   window.milliseconds -
   Math.max(
     Number(now.monotonic - window.start.monotonic) / NANOS_PER_MILLI,
     now.wall - window.start.wall,
   );
 
+/**
+ * The milliseconds of `window` left at `now`: its length less the largest of the times that the three clocks counted
+ * since its start, so that neither a change of the system time nor a suspended host extends it.
+ */
+const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
+  Math.min(
+    preciseLeft(window, now),
+    window.milliseconds - ((now.uptime - window.start.uptime) * 1_000 + UPTIME_STEP_MS),
+  );
+
 /** Whether `window` has closed. */
 export const windowClosed = (window: PublicationWindow): Effect.Effect<boolean> =>
-  Clock.clockWith((clock) => Effect.sync(() => windowLeft(window, readClock(clock)) <= 0));
+  Effect.map(clockReader, (read) => windowLeft(window, read()) <= 0);
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -106,6 +137,8 @@ export interface ProcessResult {
   readonly stderr: string;
   /** Set when the child could not start or its output passed the limit. */
   readonly error: { readonly code: string | undefined; readonly message: string } | undefined;
+  /** The clocks read in the step of the spawn, right after the child ended, or when a closed window refused it. */
+  readonly ended: ClockReading;
 }
 
 /** A file path as text, or as raw bytes for a path that is not UTF-8. */
@@ -141,8 +174,8 @@ export class PlanProcess extends Context.Service<
     readonly setWindow: (window: PublicationWindow | undefined) => Effect.Effect<void>;
     /**
      * `run` with the deadline only, when `window` is still open right before the spawn: the clocks are read and the
-     * child spawned in one synchronous step, after its arguments are prepared. A call after the window starts nothing
-     * and fails with `LateStartError`; a started child runs to its deadline, past the window too.
+     * child spawned in one synchronous step, after its arguments are prepared. A call once the window has closed starts
+     * nothing and fails with `LateStartError`; a started child runs to its deadline, past the window too.
      */
     readonly runStartingBy: (
       window: PublicationWindow,
@@ -183,6 +216,7 @@ export class PlanProcess extends Context.Service<
         command: string,
         args: Array<string>,
         options: SpawnSyncOptionsWithStringEncoding,
+        read: () => ClockReading,
       ): ProcessResult => {
         const result = spawnSync(command, args, options);
         return {
@@ -193,6 +227,7 @@ export class PlanProcess extends Context.Service<
             result.error === undefined
               ? undefined
               : { code: errorCode(result.error), message: result.error.message },
+          ended: read(),
         };
       };
       const asSpawnError = (error: unknown) => new SpawnError({ message: errorMessage(error) });
@@ -203,28 +238,29 @@ export class PlanProcess extends Context.Service<
       ) {
         const argv = [...args];
         const window = bound;
+        const read = yield* clockReader;
         if (window === undefined)
           return yield* Effect.try({
-            try: () => spawn(command, argv, spawnOptions(options, deadline)),
+            try: () => spawn(command, argv, spawnOptions(options, deadline), read),
             catch: asSpawnError,
           });
-        const clock = yield* Clock.Clock;
         return yield* Effect.try({
           try: (): ProcessResult => {
-            const left = windowLeft(window, readClock(clock));
-            if (left <= 0)
+            const now = read();
+            if (windowLeft(window, now) <= 0)
               return {
                 status: null,
                 stdout: "",
                 stderr: "",
                 error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
+                ended: now,
               };
             // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child
             // that the window bounds gets the time left rounded up and one millisecond more: when it ends, the window
             // has closed.
-            const bounded = Math.ceil(left) + 1;
+            const bounded = Math.ceil(preciseLeft(window, now)) + 1;
             const timeout = deadline === undefined || bounded < deadline ? bounded : deadline;
-            return spawn(command, argv, spawnOptions(options, timeout));
+            return spawn(command, argv, spawnOptions(options, timeout), read);
           },
           catch: asSpawnError,
         });
@@ -237,13 +273,15 @@ export class PlanProcess extends Context.Service<
       ) {
         const argv = [...args];
         const prepared = spawnOptions(options, deadline);
-        const clock = yield* Clock.Clock;
+        const read = yield* clockReader;
         // The check and the spawn are one synchronous step: nothing can run between them.
         return yield* Effect.try({
           try: () => {
-            if (windowLeft(window, readClock(clock)) <= 0)
-              throw new LateStartError({ message: `${command} did not start in its window` });
-            return spawn(command, argv, prepared);
+            if (windowLeft(window, read()) <= 0)
+              throw new LateStartError({
+                message: `${command} did not start: its publication window had closed`,
+              });
+            return spawn(command, argv, prepared, read);
           },
           catch: (error) => (error instanceof LateStartError ? error : asSpawnError(error)),
         });
@@ -332,10 +370,16 @@ const REGULAR_FILE_FLAGS =
   fs.constants.O_RDONLY |
   (process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
 
-/** A real folder as an lstat sees it: its identity, the device and the inode, and the number of its entries. */
+/** A real folder: its identity, the device and the inode that an lstat reads, and the number of its entries. */
 export interface FolderState {
   readonly identity: string;
   readonly entries: number;
+}
+
+/** The identity of the real folder `path`, the device and the inode of its lstat, or undefined for another kind. */
+function folderIdentity(path: FilePath): string | undefined {
+  const stats = fs.lstatSync(path, { bigint: true });
+  return stats.isDirectory() ? `${stats.dev}:${stats.ino}` : undefined;
 }
 
 function regularFileBytes(path: FilePath): Buffer | undefined {
@@ -365,9 +409,14 @@ export class PlanFiles extends Context.Service<
      */
     readonly regularFileBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
     /**
-     * The identity and the number of entries of the real folder `path`, or undefined when it is gone or of another
-     * kind, a link to a folder included. Other failures stay. A read of the folder's files that takes the state before
-     * and after it sees a folder that another folder or a link replaced in between by its identity.
+     * The identity of the real folder `path`, or undefined when it is gone or of another kind, a link to a folder
+     * included. Other failures stay. It lists no entry.
+     */
+    readonly folderIdentity: (path: FilePath) => Effect.Effect<string | undefined, FileError>;
+    /**
+     * The number of entries of the real folder `path` and its identity, read after the listing, or undefined when it
+     * is gone or of another kind. Other failures stay. A read of the folder's files that takes the identity before and
+     * the state after it sees a folder that another folder or a link replaced in between, the listing included.
      */
     readonly folderState: (path: FilePath) => Effect.Effect<FolderState | undefined, FileError>;
     /** The target bytes of a symbolic link, or undefined when the link does not exist. */
@@ -413,14 +462,13 @@ export class PlanFiles extends Context.Service<
         entry: (path) => fileOperation(() => checkoutEntry(path)),
         readBytes: (path) => unlessMissing(() => fs.readFileSync(path)),
         regularFileBytes: (path) => unlessOtherKind(() => regularFileBytes(path)),
+        folderIdentity: (path) => unlessOtherKind(() => folderIdentity(path)),
         folderState: (path) =>
           unlessOtherKind(() => {
-            const stats = fs.lstatSync(path, { bigint: true });
-            if (!stats.isDirectory()) return undefined;
-            const state: FolderState = {
-              identity: `${stats.dev}:${stats.ino}`,
-              entries: fs.readdirSync(path).length,
-            };
+            const entries = fs.readdirSync(path).length;
+            const identity = folderIdentity(path);
+            if (identity === undefined) return undefined;
+            const state: FolderState = { identity, entries };
             return state;
           }),
         linkTarget: (path) => unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),

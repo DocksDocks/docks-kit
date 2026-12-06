@@ -53,7 +53,7 @@ export class SpawnError extends Schema.TaggedError<SpawnError, { readonly brand:
   },
 ) {}
 
-/** A child that `PlanProcess.runStartingBy` did not start, as the monotonic clock had reached its start bound. */
+/** A child that `PlanProcess.runStartingBy` did not start, as its publication window had closed. */
 export class LateStartError extends Schema.TaggedError<
   LateStartError,
   { readonly brand: unique symbol }

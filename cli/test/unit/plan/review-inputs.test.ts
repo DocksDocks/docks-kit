@@ -43,6 +43,7 @@ import {
   reviewInputs,
   sha256,
 } from "../../lib/plan/harness";
+import { identityOf, replacedOnFirstRead } from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const REFUSED = "review-inputs: refused: ";
@@ -1139,6 +1140,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     const error = await Effect.runPromise(write.pipe(Effect.flip, Effect.provide(refusedRename)));
     expect(error).toMatchObject({ _tag: "FileError", message: "rename refused" });
     expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
+  });
+
+  it("rebuilds an inputs folder replaced during the reads of a rerun", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const write = (files: Layer.Layer<PlanFiles>) =>
+      Effect.runPromise(
+        writeInputs(
+          reviews,
+          "plan-review",
+          7,
+          1,
+          ["review-inputs 1"],
+          [{ name: "export.md", bytes: Buffer.from(body()) }],
+          [],
+        ).pipe(Effect.provide(files)),
+      );
+    const folder = await write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer)));
+    // A real copy with the same files takes the name of the folder at the first file read of the rerun.
+    const swap = replacedOnFirstRead(folder);
+    expect(await write(swap.layer)).toBe(folder);
+    expect(swap.copy(), "the folder was replaced").toBeDefined();
+    expect(identityOf(folder), "the rerun wrote the folder again").not.toBe(swap.copy());
+    expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
   });
 
   it(

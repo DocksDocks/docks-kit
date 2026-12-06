@@ -174,8 +174,8 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   const all: ReadonlyArray<InputFile> = [...inputs, { name: RECORD_FILE, bytes: record }];
   const at = (base: string, name: string): Buffer => Buffer.from(path.join(base, name), "latin1");
   const target = Buffer.from(folder, "latin1");
-  const held = yield* files.folderState(target);
-  let same = held?.entries === all.length;
+  const held = yield* files.folderIdentity(target);
+  let same = held !== undefined;
   for (const file of all) {
     if (!same) break;
     const bytes = yield* files.regularFileBytes(at(folder, file.name));
@@ -183,7 +183,7 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   }
   if (same) {
     const after = yield* files.folderState(target);
-    same = after?.identity === held?.identity && after?.entries === all.length;
+    same = after?.identity === held && after?.entries === all.length;
   }
   if (same) return folder;
   const part = Buffer.from(`${folder}.part`, "latin1");
@@ -228,7 +228,7 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
     `^${phase}-${recorded.number}-round-${recorded.round}-inputs-([0-9a-f]{64})$`,
   ).exec(path.basename(folder));
   const target = Buffer.from(folder, "latin1");
-  const held = yield* files.folderState(target);
+  const held = yield* files.folderIdentity(target);
   if (named === null || held === undefined) return undefined;
   const record = yield* files.regularFileBytes(
     Buffer.from(path.join(folder, RECORD_FILE), "latin1"),
@@ -261,7 +261,7 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
     } else fields.set(key, rest.join(" "));
   }
   const after = yield* files.folderState(target);
-  if (after?.identity !== held.identity || after.entries !== names.size + 1) return undefined;
+  if (after?.identity !== held || after.entries !== names.size + 1) return undefined;
   const read: InputsRecord = { fields, files: fileLines, instructions };
   return { record: read, names, exported };
 });

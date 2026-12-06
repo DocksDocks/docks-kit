@@ -39,7 +39,6 @@ import {
   type InputsRecord,
 } from "./roundRecord";
 import {
-  clockReading,
   PlanProcess,
   roundChildDeadline,
   roundPublicationWindow,
@@ -247,28 +246,32 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           );
     const pinned = yield* pinRepository(options.target, refused);
     const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined, recheck);
-    // The publication window opens at the end of the final read (D19), read on both clocks as the first step after
-    // it: the checks below and the start of the mutation fit in it, or the command refuses and posts nothing, as the
-    // read cannot be made atomic with the post.
-    const start = yield* clockReading;
-    const window: PublicationWindow = { start, milliseconds: yield* roundPublicationWindow };
+    // The publication window opens at the end of the final read (D19), on the clocks read in the step of its gh call:
+    // the checks below and the start of the mutation fit in it, or the command refuses and posts nothing, as the read
+    // cannot be made atomic with the post.
+    const window: PublicationWindow = {
+      start: read.ended,
+      milliseconds: yield* roundPublicationWindow,
+    };
     const closed = refused(expired(window.milliseconds));
-    // A difference found after the read asks for a rebuild only while the window is open; once it has closed, the
-    // expiry comes first, as a rebuild would not make a late post valid.
-    const changed = Effect.flatMap(windowClosed(window), (closedNow) =>
-      Effect.fail(closedNow ? closed : refused(CHANGED)),
-    );
+    // A refusal after the read stands only while the window is open; once it has closed, the expiry comes first, so a
+    // difference never asks for a rebuild that would not make a late post valid.
+    const refusedInWindow = (reason: string) =>
+      Effect.flatMap(windowClosed(window), (closedNow) =>
+        Effect.fail(closedNow ? closed : refused(reason)),
+      );
     const processes = yield* PlanProcess;
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
-      return yield* refused(
+      return yield* refusedInWindow(
         actors.length === 0
           ? `plan #${number} has no sole assignee`
           : `plan #${number} is owned by ${actors.join(", ")}`,
       );
-    if (!Buffer.from(read.facts.body, "utf8").equals(exported)) return yield* changed;
+    if (!Buffer.from(read.facts.body, "utf8").equals(exported))
+      return yield* refusedInWindow(CHANGED);
     if (reviewed !== undefined && read.facts.defaultBranch !== reviewed.defaultBranch)
-      return yield* changed;
+      return yield* refusedInWindow(CHANGED);
     const posted = (id: string) =>
       printLine(
         `round-comment: posted ${phase} round ${round} of plan #${number} as comment ${id}; it reads ${verdict}`,
@@ -277,7 +280,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     if (existing !== undefined) return yield* posted(existing.fullDatabaseId);
     const other = priorReview(commentSource(read), kind, round);
     if (other !== undefined)
-      return yield* refused(
+      return yield* refusedInWindow(
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
       );
     // 6. In the window, a code round runs both stop checks and compares HEAD and the tracking ref again; every git
@@ -293,7 +296,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
         ),
       );
       if (yield* windowClosed(window)) return yield* closed;
-      if (!matches) return yield* changed;
+      if (!matches) return yield* refusedInWindow(CHANGED);
       yield* processes.setWindow(undefined);
     }
     // 7. The post, confirmed or reconciled once (D9): the mutation starts while the window is open, checked in the

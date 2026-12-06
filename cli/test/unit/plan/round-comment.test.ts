@@ -20,7 +20,14 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
 import { postRoundComment } from "../../../src/plan/roundPost";
-import { PlanProcess, PlanServicesLive, type PublicationWindow } from "../../../src/plan/services";
+import { readInputs } from "../../../src/plan/roundRecord";
+import {
+  HostUptime,
+  PlanFiles,
+  PlanProcess,
+  PlanServicesLive,
+  type PublicationWindow,
+} from "../../../src/plan/services";
 import { LateStartError, PlanRefusal, UnknownPostError } from "../../../src/plan/types";
 
 import {
@@ -41,6 +48,7 @@ import {
   reviewInputs,
 } from "../../lib/plan/harness";
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
+import { replacedOnFirstRead } from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
@@ -63,30 +71,48 @@ const pause = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
-// A clock that reads `monotonicMs` on the monotonic clock and `wallMs` on the wall clock.
-function fixedClock(monotonicMs: number, wallMs: number): Clock.Clock {
-  const monotonic = BigInt(monotonicMs) * 1_000_000n;
-  const wall = BigInt(wallMs) * 1_000_000n;
-  return {
-    currentTimeMillisUnsafe: () => wallMs,
-    currentTimeMillis: Effect.succeed(wallMs),
-    currentTimeNanosUnsafe: () => wall,
-    currentTimeNanos: Effect.succeed(wall),
-    monotonicTimeNanosUnsafe: () => monotonic,
-    monotonicTimeNanos: Effect.succeed(monotonic),
-    sleep: () => Effect.void,
-  };
+// The clocks of a case: the monotonic and the wall clock in milliseconds and the uptime of the host in seconds.
+interface Clocks {
+  readonly monotonicMs: number;
+  readonly wallMs: number;
+  readonly uptimeS: number;
 }
 
-// A publication window of 15 s that opened at zero on both clocks.
-const WINDOW: PublicationWindow = { start: { monotonic: 0n, wall: 0 }, milliseconds: 15_000 };
+// Run `effect` on the fixed `clocks`: the Effect clock and the uptime of the host.
+const onClocks =
+  (clocks: Clocks) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+    const monotonic = BigInt(clocks.monotonicMs) * 1_000_000n;
+    const wall = BigInt(clocks.wallMs) * 1_000_000n;
+    const clock: Clock.Clock = {
+      currentTimeMillisUnsafe: () => clocks.wallMs,
+      currentTimeMillis: Effect.succeed(clocks.wallMs),
+      currentTimeNanosUnsafe: () => wall,
+      currentTimeNanos: Effect.succeed(wall),
+      monotonicTimeNanosUnsafe: () => monotonic,
+      monotonicTimeNanos: Effect.succeed(monotonic),
+      sleep: () => Effect.void,
+    };
+    return effect.pipe(
+      Effect.provideService(Clock.Clock, clock),
+      Effect.provideService(HostUptime, { secondsUnsafe: () => clocks.uptimeS }),
+    );
+  };
 
-// The start of `sh`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clock`.
-const startOnClock = (marker: string, clock: Clock.Clock) =>
+// A publication window of 15 s that opened at zero on every clock, and clocks inside it: the uptime counts one second
+// more than it reads, as its readings are whole seconds.
+const WINDOW: PublicationWindow = {
+  start: { monotonic: 0n, wall: 0, uptime: 0 },
+  milliseconds: 15_000,
+};
+const INSIDE: Clocks = { monotonicMs: 14_999, wallMs: 14_999, uptimeS: 13 };
+
+// The start of `touch`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clocks`.
+const startOnClocks = (marker: string, clocks: Clocks) =>
   Effect.gen(function* () {
     const processes = yield* PlanProcess;
-    return yield* processes.runStartingBy(WINDOW, "sh", ["-c", `touch '${marker}'`]);
-  }).pipe(Effect.provide(PlanProcess.layer), Effect.provideService(Clock.Clock, clock));
+    return yield* processes.runStartingBy(WINDOW, "touch", [marker]);
+  }).pipe(Effect.provide(PlanProcess.layer), onClocks(clocks));
 
 interface RoundOptions {
   readonly response?: string | Uint8Array;
@@ -1639,17 +1665,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The mutation-start guard in process, on a fixed clock: the expiry at the start of the mutation, apart from the
+  // The mutation-start guard in process, on fixed clocks: the expiry at the start of the mutation, apart from the
   // expiry during the git checks of the window that the end-to-end witness above reaches.
   it.each([
-    { label: "the monotonic clock at its end", clock: fixedClock(15_000, 0) },
-    // The wall clock also counts a suspended host, which the monotonic clock of Linux leaves out.
-    { label: "the wall clock at its end", clock: fixedClock(0, 15_000) },
-  ])("refuses a mutation start after the window: $label", async ({ clock }) => {
+    {
+      label: "the monotonic clock at its end",
+      clocks: { monotonicMs: 15_000, wallMs: 0, uptimeS: 0 },
+    },
+    // The wall clock counts a suspended host, which the monotonic clock of Linux leaves out.
+    { label: "the wall clock at its end", clocks: { monotonicMs: 0, wallMs: 15_000, uptimeS: 0 } },
+    // The uptime counts a suspended host after the wall clock was set back.
+    { label: "the uptime at its end", clocks: { monotonicMs: 0, wallMs: 0, uptimeS: 14 } },
+  ])("refuses a mutation start after the window: $label", async ({ clocks }) => {
     const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
     const marker = join(folder, "started");
-    const error = await Effect.runPromise(startOnClock(marker, clock).pipe(Effect.flip));
+    const error = await Effect.runPromise(startOnClocks(marker, clocks).pipe(Effect.flip));
     expect(error).toBeInstanceOf(LateStartError);
     expect(existsSync(marker), "no child started").toBe(false);
   });
@@ -1658,16 +1689,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
     const marker = join(folder, "started");
-    const result = await Effect.runPromise(startOnClock(marker, fixedClock(14_999, 14_999)));
+    const result = await Effect.runPromise(startOnClocks(marker, INSIDE));
     expect(result.status).toBe(0);
     expect(existsSync(marker)).toBe(true);
   });
 
-  // The post of a plan round on the fake gh, in process, in `WINDOW` on `clock`.
-  const postOnClock = (
+  // The post of a plan round on the fake gh, in process, in `WINDOW` on `clocks`.
+  const postOnClocks = (
     context: PlanCliContext,
     number: number,
-    clock: Clock.Clock,
+    clocks: Clocks,
     expired: PlanRefusal,
   ) => {
     const pinned: PinnedRepository = {
@@ -1687,6 +1718,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       },
       comments: [],
       comment: undefined,
+      ended: WINDOW.start,
     };
     const unknown = new UnknownPostError({ message: "unknown" });
     return postRoundComment(
@@ -1700,7 +1732,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       unknown,
     ).pipe(
       Effect.provide(PlanServicesLive.pipe(Layer.provide(BunServices.layer))),
-      Effect.provideService(Clock.Clock, clock),
+      onClocks(clocks),
     );
   };
 
@@ -1714,7 +1746,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       });
       const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
       const error = await Effect.runPromise(
-        postOnClock(context, number, fixedClock(15_000, 0), expired).pipe(Effect.flip),
+        postOnClocks(context, number, { monotonicMs: 15_000, wallMs: 0, uptimeS: 0 }, expired).pipe(
+          Effect.flip,
+        ),
       );
       expect(error).toBe(expired);
       expect(context.loadState().calls, "no mutation and no reconciliation read").toEqual([]);
@@ -1728,10 +1762,55 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const context = planCliContext();
       const number = context.stubPlan();
       const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
-      await Effect.runPromise(
-        postOnClock(context, number, fixedClock(14_999, 14_999), expired).pipe(Effect.ignore),
-      );
-      expect(postCalls(context)).toHaveLength(1);
+      const id = await Effect.runPromise(postOnClocks(context, number, INSIDE, expired));
+      const saved = comments(context, number);
+      expect(saved).toHaveLength(1);
+      expect(id).toBe(String(saved[0]?.id));
+      expect(saved[0]?.body).toBe(planBlock(1));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // `readInputs` in process, as `round-comment` checks its inputs, on the file service `files`.
+  const readPlanInputs = (number: number, folder: string, files: Layer.Layer<PlanFiles>) =>
+    Effect.runPromise(
+      readInputs(
+        REFUSED,
+        {
+          target: { host: "github.com", owner: "DocksDocks", name: "fixture" },
+          number,
+          kind: "plan",
+          round: 1,
+        },
+        folder,
+        "plan-review",
+      ).pipe(Effect.provide(Layer.merge(PlanProcess.layer, files))),
+    );
+
+  it(
+    "reads an unchanged inputs folder in process",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+      const inputs = await readPlanInputs(number, folder, live);
+      expect(inputs?.exported).toEqual(Buffer.from(body(), "utf8"));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder replaced during the reads",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // A real copy with the same files takes the name of the folder at the first file read.
+      const swap = replacedOnFirstRead(folder);
+      const inputs = await readPlanInputs(number, folder, swap.layer);
+      expect(swap.copy(), "the folder was replaced").toBeDefined();
+      expect(inputs, "a changed input, which round-comment refuses").toBeUndefined();
     },
     SPAWN_TIMEOUT_MS,
   );
