@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-06"
-  content_hash: "2bdb7e8278ebbce9193b3b7a5a1541a08dcaa88ea0ef5ee4bbc66ed8d64fae63"
+  content_hash: "366f7a57b5676417b0ee631d9e83d282be98d871664ebf14a337316acdf88fa0"
 ---
 
 # Write a Skill (docks conventions)
@@ -181,7 +181,7 @@ Writing ALWAYS/NEVER in caps is the yellow flag: state the consequence instead (
 
 ## Durable docs and agent-first output
 
-Skill bodies and `references/` are durable docs, and so is every AGENTS.md or README-style doc a skill writes into a user repo. Rules, BAD/GOOD pairs, and the inline self-check: [`references/durable-anchors.md`](references/durable-anchors.md). A skill that emits docs states the rules it needs inline in its own body. Check each row before shipping:
+Skill bodies and `references/` are durable docs, and so is every AGENTS.md or README-style doc a skill writes into a user repo. Rules, BAD/GOOD pairs, and the inline self-check: [`references/durable-anchors.md`](references/durable-anchors.md). A skill that emits docs states the rules it needs inline in its own body, except the line-anchor rule: it points to `durable-anchors.md` by a path relative to its own file (from another skill's `SKILL.md`, `../write-skill/references/durable-anchors.md`) and does not restate it. Check each row before shipping:
 
 | Check | Applies to | Pass when |
 |---|---|---|

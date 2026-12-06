@@ -11,7 +11,7 @@ No artifact may be reported accurate without stating how many claims were opened
 </constraint>
 
 <constraint>
-Per-finding reproduction is mandatory. Before a drift finding lands, re-open the cited source and confirm the mismatch at the current `file:line`. DROP anything you cannot reproduce under a `#### Dropped (failed reproduction)` block inside the Phase 2c subheading, with a reason.
+Per-finding reproduction is mandatory. Before a drift finding lands, re-open the cited source and confirm the mismatch at the current `file:line`. A `line-anchor` finding is reproduced against the audited text and the rule that its taxonomy row points to, not against the cited source: re-read the line and confirm that the rule reports the anchor, whatever the cited file says now. Source comparison stays for every accuracy claim. DROP anything you cannot reproduce under a `#### Dropped (failed reproduction)` block inside the Phase 2c subheading, with a reason.
 </constraint>
 
 ## Contents
@@ -56,9 +56,9 @@ Soft prose with no source anchor — heuristics, style advice ("prefer early ret
 3. Reproduce each drift before recording it; drop unreproducible ones.
 4. Derive `cited_source_files` = the set of source files actually opened. This is a *floor* (what the skill currently cites), not a complete set — a coverage gap is Phase 2a's job. It seeds the next run's git-delta pre-filter and Phase 3 frontmatter.
 5. Roll per-claim verdicts into the artifact verdict (deterministic, so two runs agree):
-   - `CLEAN` — zero drift (broken + stale + fictional + drifted = 0).
+   - `CLEAN` — zero drift and zero `line-anchor` findings (broken + stale + fictional + drifted + line-anchor = 0).
    - `REWRITE` — **any** `fictional-api`, OR drift ≥ 30% of claims checked.
-   - `REFRESH` — otherwise, ≥1 drift.
+   - `REFRESH` — otherwise, ≥1 drift or ≥1 `line-anchor` finding.
 
 Run this loop sequentially, in this context, one artifact at a time. This is the most expensive phase by design — that cost is the point; it is the only one that catches pre-baseline drift, so never substitute a sample to make it cheaper.
 
@@ -109,10 +109,10 @@ Write this subheading inside `## Research`. Use `####` or lower for every block 
 
 One row per skill and per agent:
 
-| Artifact | claims checked | confirmed | broken-ref | stale-snippet | fictional-api | drifted-desc | verdict |
-|---|---|---|---|---|---|---|---|
+| Artifact | claims checked | confirmed | broken-ref | stale-snippet | fictional-api | drifted-desc | line-anchor | verdict |
+|---|---|---|---|---|---|---|---|---|
 
-Then a roll-up line — total claims checked / total drift / skills CLEAN·REFRESH·REWRITE / agents CLEAN·REGEN — and a `#### Dropped (failed reproduction)` block. Every artifact gets a row even when CLEAN (with its non-zero claims-checked count); if the whole tree is clean, still write the table — never "no changes" without the counts.
+Then a roll-up line — total claims checked / total drift / total `line-anchor` findings / skills CLEAN·REFRESH·REWRITE / agents CLEAN·REGEN — and a `#### Dropped (failed reproduction)` block. Every artifact gets a row even when CLEAN (with its non-zero claims-checked count); if the whole tree is clean, still write the table — never "no changes" without the counts.
 
 ## Gotcha
 

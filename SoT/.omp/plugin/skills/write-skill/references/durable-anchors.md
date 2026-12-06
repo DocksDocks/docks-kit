@@ -11,7 +11,9 @@
 - [Self-check (inline, no tooling required)](#self-check-inline-no-tooling-required)
 
 This file is the one home of the durable-docs rules (A, B, C). Other skills restate the
-rule they need inline; they do not copy this file.
+rule they need inline; they do not copy this file. The line-anchor rule (the Self-check
+section: its prose and its block) is the exception: other skills point to it by a path
+relative to the citing file and do not restate it.
 
 ## A. Durable doc or point-in-time artifact
 
@@ -59,7 +61,7 @@ GOOD — (in api/AGENTS.md) Lint and release commands: `AGENTS.md` (root) owns t
 
 NEVER write in a durable doc:
 
-- a line anchor that the Self-check below reports, a line range of a cited file, or a `lines` range in `metadata.source_files`, even if it is accurate today;
+- a line anchor that the Self-check below reports, a line range of a cited file, or a `lines` range in `metadata.source_files`, even if it is accurate today. The full line-anchor rule of the Self-check section also forbids a `path:NN` that the scan cannot read, such as one whose path holds a space: find that one by reading the doc;
 - a live version, count, size, score, or date that changes when code changes ("9 tabs",
   "floor 14" as a bare number without its source, "v2.3");
 - "currently", "as of today", "now has", "recently";
@@ -136,8 +138,10 @@ Pointers here name concepts, not coordinates — if a path or symbol moved, trus
 
 ## Self-check (inline, no tooling required)
 
-Before shipping a durable doc, run the block below from the repository root with the doc path as its argument (`bash -c "$block" _ <doc.md>`). For a draft that is not yet at its path, pass the draft first and its intended path second; the block refuses a link in either path. It refuses a doc whose path has a symbolic link in any component and scans nothing then. A `path:NN` that is no URL host and whose path has a `.` or `..` part, is absolute, or names a file from the root or from the folder of the doc, is a live line anchor;
-a fictional relative example path without a `.` or `..` part is fine. Time words flag point-in-time phrasing:
+Before shipping a durable doc, run the block below from the repository root with the doc path as its argument (`bash -c "$block" _ <doc.md>`). For a draft that is not yet at its path, pass the draft first and its intended path second; the block refuses a link in either path. It scans the draft, and it looks each relative path up from the root and from the folder of the intended path (the doc's own path when you pass one argument), never from the folder of the draft. It refuses a doc whose path has a symbolic link in any component and scans nothing then. A `path:NN` that is no URL host and whose path has a `.` or `..` part, is absolute, or names a file from the root or from the folder of the intended path, is a live line anchor;
+a fictional relative example path without a `.` or `..` part is fine.
+
+The block prints each live line anchor first, then each time-word candidate with its own prefix. A time word flags point-in-time phrasing (rule C): rewrite each candidate unless it is inside a BAD example. The block exits 1 when it refuses a path, 2 when a scan does not complete (`refused: the anchor scan failed` or `refused: the time-word scan failed`), and 0 after a complete scan, with or without findings. A caller stops on a refusal or a failed scan of a draft and never reads that draft as clean:
 
 ```bash
 f="$1"; y="${2:-$1}"; case "$y" in */*) d="${y%/*}" ;; *) d=. ;; esac
@@ -150,17 +154,23 @@ for x in "$f" "$y"; do
   done
 done
 LC_ALL=C awk '{
-  s = $0; o = 0; F = 0
-  while (match(s, /:[0-9]+/)) {
-    i = o + RSTART; j = i - 1
+  n = length($0); F = 0
+  for (i = 1; i < n; i++) {
+    if (substr($0, i, 1) != ":" || substr($0, i + 1, 1) !~ /[0-9]/) continue
+    e = i + 1; while (e < n && substr($0, e + 1, 1) ~ /[0-9]/) e++
+    j = i - 1
     while (j > F && substr($0, j, 1) ~ /[A-Za-z0-9_.\/-]/) j--
     if (j < i - 1) {
-      p = substr($0, j + 1, i - 1 - j); w = substr($0, 1, j); k = "lookup"
+      p = substr($0, j + 1, i - 1 - j); k = "lookup"
       if (p ~ /^\//) k = "absolute"
-      if (p ~ /^\/\/[^\/]+$/ && w ~ /(^|[^A-Za-z0-9])[A-Za-z][A-Za-z]+:$/ && w !~ /(^|[^A-Za-z0-9])[Ff][Ii][Ll][Ee]:$/) k = "url"
-      print NR ":" k ":" p ":" substr($0, i + 1, RLENGTH - 1); F = i - 1 + RLENGTH
+      if (p ~ /^\/\/[^\/]+$/) {
+        b = j - 1; while (b > 1 && substr($0, b, 1) ~ /[A-Za-z]/) b--
+        w = substr($0, b, j - b + 1)
+        if (w ~ /(^|[^A-Za-z0-9])[A-Za-z][A-Za-z]+:$/ && w !~ /(^|[^A-Za-z0-9])[Ff][Ii][Ll][Ee]:$/) k = "url"
+      }
+      print NR ":" k ":" p ":" substr($0, i + 1, e - i); F = e
     }
-    o = i - 1 + RLENGTH; s = substr($0, o + 1)
+    i = e
   }
 }' < "$f" | while IFS=: read -r n k p l; do
   case "$k/$p/" in
@@ -169,7 +179,11 @@ LC_ALL=C awk '{
     *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l"; fi ;;
   esac
 done
-grep -niE '\b(currently|as of|now has|recently)\b' < "$f"   # rewrite each hit (rule C)
+if [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" != 00 ]; then echo "refused: the anchor scan failed"; exit 2; fi
+grep -niE '\b(currently|as of|now has|recently)\b' < "$f" | while IFS= read -r t; do
+  echo "time-word candidate (rewrite unless inside a BAD example, rule C): $f:$t"
+done
+if [ "${PIPESTATUS[0]}" -gt 1 ]; then echo "refused: the time-word scan failed"; exit 2; fi
 ```
 
 To run the block, save it to a file such as `anchor-check.sh`, load it with

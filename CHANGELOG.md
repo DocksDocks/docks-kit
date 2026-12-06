@@ -12,6 +12,11 @@
 - `write-skill`: `durable-anchors.md` names the path characters that the anchor
   scan reads; an anchor whose path holds another character is still forbidden,
   and the author finds it by reading.
+- The `write-skill` self-check prints time-word candidates apart from the
+  anchor lines, and exits 2 with `refused: the anchor scan failed` when its
+  anchor scan does not complete. `skill-agent-pipeline` stops a draft on a
+  refused path or a failed scan, and its content audit counts a `line-anchor`
+  finding against `CLEAN`.
 
 ## 2026-12-05 - docks-kit 0.33.19: fewer review rounds per plan
 

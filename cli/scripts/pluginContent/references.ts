@@ -251,8 +251,24 @@ function isFile(target: string): boolean {
 
 /** A URL host: `//` and a host with no `/`, so the line number is its port. */
 const URL_HOST = /^\/\/[^/]+$/;
-/** The scheme right before the anchor: two or more letters that start a word, so `C:` never counts. */
-const URL_SCHEME = /(?:^|[^A-Za-z0-9])([A-Za-z]{2,}):$/;
+const ASCII_LETTER = /[A-Za-z]/;
+const ASCII_ALPHANUMERIC = /[A-Za-z0-9]/;
+
+/**
+ * The scheme right before the anchor that starts at `start`: two or more
+ * letters that start a word and end with the `:` right before it, so `C:`
+ * never counts. It walks back from the anchor over the letters only, so a line
+ * with many anchors costs no rescan of its prefix.
+ */
+function schemeBefore(line: string, start: number): string | undefined {
+  const colon = start - 1;
+  if (line.charAt(colon) !== ":") return undefined;
+  let begin = colon;
+  while (begin > 0 && ASCII_LETTER.test(line.charAt(begin - 1))) begin -= 1;
+  if (colon - begin < 2) return undefined;
+  if (begin > 0 && ASCII_ALPHANUMERIC.test(line.charAt(begin - 1))) return undefined;
+  return line.slice(begin, colon);
+}
 
 /**
  * How the gate reads an anchor path. By kit policy any path that starts with
@@ -265,7 +281,7 @@ type AnchorKind = "url-host" | "absolute" | "lookup";
 function anchorKind(line: string, anchor: LineAnchor, path: string): AnchorKind {
   if (!path.startsWith("/")) return "lookup";
   if (!URL_HOST.test(path)) return "absolute";
-  const scheme = URL_SCHEME.exec(line.slice(0, anchor.start))?.[1];
+  const scheme = schemeBefore(line, anchor.start);
   return scheme === undefined || scheme.toLowerCase() === "file" ? "absolute" : "url-host";
 }
 

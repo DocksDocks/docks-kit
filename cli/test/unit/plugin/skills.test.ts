@@ -708,6 +708,9 @@ describe("kit plugin skills: references", () => {
         "See https://example.test/docs/guide.md:15.",
         "See 1http://h.example:16.",
         "See http://AGENTS.md:4010/x.",
+        "See FiLe://guide.md:17.",
+        "See http://.:4010/x.",
+        "See http://..:4010/x.",
       ];
       plant(root, ".agents/skills/demo/SKILL.md", `${lines.join("\n")}\n`);
       const failure = (line: number, anchor: string): string =>
@@ -727,6 +730,7 @@ describe("kit plugin skills: references", () => {
         failure(13, "//guide.md:14"),
         failure(14, "//example.test/docs/guide.md:15"),
         failure(15, "//h.example:16"),
+        failure(17, "//guide.md:17"),
       ]);
     },
   );
