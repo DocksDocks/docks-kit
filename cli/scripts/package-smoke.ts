@@ -554,43 +554,96 @@ function assertTestGuardRuns(
   );
 }
 
-/** The fields of a source map that the map check reads. */
-interface SourceMapFields {
-  readonly debugId?: unknown;
-  readonly sources?: unknown;
-  readonly sourcesContent?: unknown;
+const PARSER_SOURCE = "node_modules/@babel/parser/";
+const MAIN_SOURCE = "../src/main.ts";
+
+/** A source entry of a map that names a path, with the `sourcesContent` entry of its index. */
+interface MapSource {
+  readonly path: string;
+  readonly text: unknown;
+}
+
+/** The parts of a source map that the map check reads. */
+interface ReadSourceMap {
+  readonly debugId: unknown;
+  readonly sources: ReadonlyArray<MapSource>;
+  /** The number of source entries that are neither a string nor null, the two forms of ECMA-426: none names a path. */
+  readonly invalid: number;
+}
+
+/** The debug id and the sources of a parsed map; none when it is no object with a sources array. */
+function readSourceMap(map: unknown): ReadSourceMap | undefined {
+  if (typeof map !== "object" || map === null || !("sources" in map)) return undefined;
+  if (!Array.isArray(map.sources)) return undefined;
+  const entries: ReadonlyArray<unknown> = map.sources;
+  const contents: ReadonlyArray<unknown> =
+    "sourcesContent" in map && Array.isArray(map.sourcesContent) ? map.sourcesContent : [];
+  const sources: Array<MapSource> = [];
+  let invalid = 0;
+  for (const [index, entry] of entries.entries()) {
+    if (typeof entry === "string") sources.push({ path: entry, text: contents[index] });
+    else if (entry !== null) invalid += 1;
+  }
+  return { debugId: "debugId" in map ? map.debugId : undefined, sources, invalid };
+}
+
+const hasText = (text: unknown): boolean => typeof text === "string" && text !== "";
+
+/**
+ * The findings of the source map check, one per broken property, in this order: the shape of the map, its debug id
+ * against the one of the bundle, its source entries, the parser source, dependency source text, the
+ * `../src/main.ts` source, and the text of each cli/src source (a string source outside `node_modules/`). A map of
+ * another revision can pass: the check reads the map, not the checkout.
+ */
+export function sourceMapFindings(map: unknown, bundleId: string): ReadonlyArray<string> {
+  const read = readSourceMap(map);
+  if (read === undefined) return ["the map is not an object with a sources array"];
+  const findings: Array<string> = [];
+  if (read.debugId !== bundleId) {
+    findings.push(
+      `debug id ${JSON.stringify(read.debugId)} differs from the bundle debug id ${JSON.stringify(bundleId)}`,
+    );
+  }
+  if (read.invalid > 0) {
+    findings.push(`${read.invalid} source entries that are neither a string nor null`);
+  }
+  if (!read.sources.some(({ path }) => path.includes(PARSER_SOURCE))) {
+    findings.push(`no source under ${PARSER_SOURCE}`);
+  }
+  const dependencyText = read.sources.filter(
+    ({ path, text }) => DEPENDENCY_SOURCE.test(path) && hasText(text),
+  ).length;
+  if (dependencyText > 0) findings.push(`${dependencyText} dependency source(s) with text`);
+  if (!read.sources.some(({ path }) => path === MAIN_SOURCE)) {
+    findings.push(`no ${MAIN_SOURCE} source`);
+  }
+  const withoutText = read.sources.filter(
+    ({ path, text }) => !DEPENDENCY_SOURCE.test(path) && !hasText(text),
+  ).length;
+  if (withoutText > 0) findings.push(`${withoutText} cli/src source(s) without text`);
+  return findings;
 }
 
 /**
- * The source map of the tarball under test: its debug id is the one of the installed bundle, it lists the parser,
- * and it holds no text of a dependency source.
+ * The source map of the tarball under test: its debug id is the one of the installed bundle, it lists the parser and
+ * `../src/main.ts`, it keeps the text of each cli/src source, and it holds no text of a dependency source.
  */
-function assertMapHoldsNoDependencySource(mapPath: string, bundle: string): void {
-  const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapFields;
+function assertMapMatchesBundle(mapPath: string, bundle: string): void {
+  const map: unknown = JSON.parse(readFileSync(mapPath, "utf8"));
   const bundleId = (bundle.trimEnd().split("\n").at(-1) ?? "").replace(/^\/\/# debugId=/, "");
-  const sources = Array.isArray(map.sources) ? map.sources.map(String) : [];
-  const contents: ReadonlyArray<unknown> = Array.isArray(map.sourcesContent)
-    ? map.sourcesContent
-    : [];
-  const dependencies = sources.flatMap((source, index) =>
-    DEPENDENCY_SOURCE.test(source) ? [index] : [],
-  );
-  const withText = dependencies.filter((index) => contents[index] !== null);
-  if (
-    map.debugId !== bundleId ||
-    !sources.some((source) => source.includes("node_modules/@babel/parser/")) ||
-    withText.length > 0
-  ) {
+  const findings = sourceMapFindings(map, bundleId);
+  if (findings.length > 0) {
     fail(
-      `assertion "the source map belongs to the bundle and holds no dependency source text" failed: observed ` +
-        `map debug id ${JSON.stringify(map.debugId)}, bundle debug id ${JSON.stringify(bundleId)}, and ` +
-        `${withText.length} dependency source(s) with text. Repair: build the map with build:bundle, which leaves ` +
-        `out the text of each node_modules source.`,
+      `assertion "the source map belongs to the bundle, keeps the cli/src text, and holds no dependency source ` +
+        `text" failed: observed ${findings.join("; ")}. Repair: build the map with build:bundle, which keeps the ` +
+        `text of each cli/src source and leaves out the text of each node_modules source.`,
     );
   }
+  const sources = readSourceMap(map)?.sources ?? [];
+  const dependencies = sources.filter(({ path }) => DEPENDENCY_SOURCE.test(path)).length;
   console.log(
     `[package-smoke] source map: debug id matches the bundle, no dependency source text ` +
-      `(${dependencies.length} sources left out)`,
+      `(${dependencies} sources left out), cli/src text kept (${sources.length - dependencies} sources)`,
   );
 }
 
@@ -736,7 +789,7 @@ function smoke(workDir: string, manifest: Manifest, pins: ReadonlyArray<Pin>): v
     ? join(REPO_DIR, `${BUNDLE_PATH}.map`)
     : process.env.DOCKS_KIT_SMOKE_MAP || undefined;
   if (mapPath !== undefined) {
-    assertMapHoldsNoDependencySource(mapPath, readFileSync(realpathSync(binaryPath), "utf8"));
+    assertMapMatchesBundle(mapPath, readFileSync(realpathSync(binaryPath), "utf8"));
   }
   assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);
