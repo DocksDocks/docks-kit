@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,11 +61,15 @@ const SIGNAL_CHILD = `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () 
  * Start a detached Bun child that runs `code` (by default `SIGNAL_CHILD`), and
  * wait by `deadline` until it printed its readiness line. A failed spawn or an
  * early exit ends the wait with its error.
- * `onClose` runs once, at the close of the child or at its spawn error, before
- * any other reaction to either. The returned `release` runs the `release` of
- * the caller only while the child has not closed, so nothing writes after the
- * close. `stop` is its teardown: that `release`, then SIGKILL to its own group
- * while it runs, then its close within `CLOSE_BUDGET_MS`.
+ * `onClose` runs once: at the close of the child or at its spawn error, ahead
+ * of the close wait of `stop`, or at once when `spawn` throws, since no close
+ * comes then. A failure of `onClose` is kept: `stop` throws it once its close
+ * wait ends, and a spawn that throws reports it beside its own error. The
+ * returned `release` runs the `release` of the caller only while the child has
+ * not closed, so nothing writes after the close, and only `onClose` removes
+ * what it wrote, also after the close budget of `stop` ran out. `stop` is its
+ * teardown: that `release`, then SIGKILL to its own group while it runs, then
+ * its close within `CLOSE_BUDGET_MS`.
  */
 async function startChild(
   deadline: number,
@@ -79,16 +83,35 @@ async function startChild(
     readonly onClose?: () => void;
   } = {},
 ) {
-  const child = spawn(BUN_RUNTIME, ["--no-env-file", "-e", code], {
-    detached: true,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
+  let cleanupFailure: { readonly error: unknown } | undefined;
+  const cleanUp = () => {
+    try {
+      onClose?.();
+    } catch (error) {
+      cleanupFailure = { error };
+    }
+  };
+  let child: ChildProcess;
+  try {
+    child = spawn(BUN_RUNTIME, ["--no-env-file", "-e", code], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch (error) {
+    cleanUp();
+    throw cleanupFailure === undefined
+      ? error
+      : new AggregateError(
+          [error, cleanupFailure.error],
+          "the fixture child did not spawn, and its cleanup failed",
+        );
+  }
   // Observed at once: a failed spawn emits `error`, which rejects this wait.
   const closed = once(child, "close");
   let ended = false;
   const end = () => {
     ended = true;
-    onClose?.();
+    cleanUp();
   };
   void closed.then(end, end);
   const releaseMember = () => {
@@ -107,6 +130,8 @@ async function startChild(
       "the close of the fixture child",
       performance.now() + CLOSE_BUDGET_MS,
     );
+    // `end` reacted to the close before this wait did, so the cleanup has finished here.
+    if (cleanupFailure !== undefined) throw cleanupFailure.error;
   };
   try {
     // A failed spawn emits `error`, which rejects `closed`, with or without its
@@ -126,7 +151,15 @@ async function startChild(
       deadline,
     );
   } catch (error) {
-    await stop();
+    try {
+      await stop();
+    } catch (teardownError) {
+      throw new AggregateError(
+        [error, teardownError],
+        "the fixture child did not get ready, and its teardown failed",
+        { cause: teardownError },
+      );
+    }
     throw error;
   }
   return { child, stop, release: releaseMember };
@@ -212,7 +245,7 @@ describe.skipIf(process.platform === "win32")("process group watchdog", () => {
     const member = `const { existsSync } = require("node:fs"); setInterval(() => { if (existsSync(${JSON.stringify(releaseFile)})) process.exit(0); }, 20); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS});`;
     const leader = `require("node:child_process").spawn(process.execPath, ["--no-env-file", "-e", ${JSON.stringify(member)}], { stdio: ["ignore", "inherit", "ignore"] }).unref(); console.log("ready");`;
     // The release file stays until the close of the leader, which waits for the member, and the
-    // folder goes once at that close, also past the close budget of `stop` or after a spawn error.
+    // folder goes once, at that close or at a spawn that throws; `stop` reports a failed removal.
     const { child, stop, release } = await startChild(deadline, {
       code: leader,
       release: () => writeFileSync(releaseFile, ""),

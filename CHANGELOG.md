@@ -12,8 +12,9 @@
   and the reason of the hold in `held`.
 - `write-skill`: the durable-anchor awk scan labels a path with a `.` or `..`
   part `dot`, so a draft check reports it once. `skill-agent-pipeline` asks
-  the audit and the draft checks to map each scan hit to its full citation
-  and to read for anchors that the scan cannot read.
+  the audit and the draft checks to map each scan hit to its full citation,
+  to count it only when that full path is live, and to read for anchors that
+  the scan cannot read; a draft check also needs every pass to complete.
 
 ## 2026-12-06 - docks-kit 0.33.25: one follow-up issue per review phase
 
