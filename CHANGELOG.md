@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.23: durable-anchor checks refuse absolute paths
+
+### Fixed
+
+- The durable-anchor check of the skill gate and the `write-skill` self-check
+  follow the line-anchor rule in
+  `SoT/.omp/plugin/skills/write-skill/references/durable-anchors.md`, which now
+  counts an absolute path whatever it names; the other skill texts point to
+  that rule.
+- `write-skill`: `durable-anchors.md` names the path characters that the anchor
+  scan reads; an anchor whose path holds another character is still forbidden,
+  and the author finds it by reading.
+- The `write-skill` self-check prints time-word candidates apart from the
+  anchor lines, and exits 2 with `refused: the anchor scan failed` when its
+  anchor scan does not complete. `skill-agent-pipeline` stops a draft on a
+  refused path or a failed scan, and its content audit counts a `line-anchor`
+  finding against `CLEAN`.
+
 ## 2026-12-06 - docks-kit 0.33.22: corrected install and flags guides
 
 ### Fixed
@@ -242,8 +260,9 @@
   path and a named anchor instead. `metadata.source_files` lists paths only.
 - `write-skill` and `skill-agent-pipeline`: a line range in
   `metadata.source_files` is an authoring trap. Each anchor self-check finds a
-  path with or without an extension, every anchor of a line, and a path that
-  resolves from the folder of the checked file.
+  path with or without an extension, every anchor of a line whose path holds
+  only ASCII letters, digits, `_`, `.`, `/`, and `-`, and a path that resolves
+  from the folder of the checked file.
 
 ## 2026-12-03 - docks-kit 0.33.9: the omp qualification gate proves each folder, process, and input it acts on
 

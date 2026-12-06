@@ -4,8 +4,8 @@ description: Use when a project has a legacy CLAUDE.md or .claude/CLAUDE.md, roo
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "49fe1b68d87b4ebe13fc690143628d5d5903a2a757df8f2678082a640f925b1b"
+  updated: "2026-12-06"
+  content_hash: "9036f2432b78c329814def41195220b22fe1699f6a8a02d3b680e9319e094cbc"
 ---
 
 # CLAUDE.md Migration
