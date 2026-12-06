@@ -382,15 +382,18 @@ Count the occurrences of each phrase in the file, and compare the exact list
 of counts. A presence check expects the count after the change, and an
 absence check expects 0. Each phrase holds the words that decide the
 behavior, such as a mode name, a number, a condition, or a destination, so
-that a swapped or reversed rule changes a count. The row as a whole fails on
-the file before the change: the count of each changed phrase differs there,
-and a guard against a removed wording can count 0 on both. When an example,
-a historical section, or another rule also holds the phrase, its occurrences
-are part of the expected count. A count detects an added or a removed phrase,
-not a moved one: code review checks that each counted phrase states the rule
-where it stands. A count that the tool could not make fails the row: the list
-differs, or `set -e` stops the shell. Check that the row read the file,
-because every absence check passes on a text that it could not read.
+that a swapped mode or a dropped condition changes a count. The row as a
+whole fails on the file before the change: the count of each changed phrase
+differs there, and a guard against a removed wording can count 0 on both.
+When an example, a historical section, or another rule also holds the
+phrase, its occurrences are part of the expected count. A count detects an
+added or a removed phrase, not a moved one: code review checks that each
+counted phrase states the rule where it stands. Counts do not prove the
+meaning: an edit in place can reverse a rule and keep each count, so code
+review checks the meaning of each changed rule. A count that the tool could
+not make fails the row: the list differs, or `set -e` stops the shell. Check
+that the row read the file, because every absence check passes on a text
+that it could not read.
 
 Do not pin a whole paragraph by its SHA-256 digest: each word that a repair
 changes then needs a new digest, an Acceptance edit, and a plan-review round.
