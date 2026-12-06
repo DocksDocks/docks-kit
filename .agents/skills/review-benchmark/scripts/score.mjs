@@ -803,13 +803,13 @@ function roundFolders(runDir) {
 // workspace has no run.
 export function readWorkspace(ws) {
   const runs = workspaceRounds(ws);
-  if (runs.length === 0) fail(`no case runs under ${ws}`);
+  if (runs.length === 0) fail(`no case runs under ${refusalField(ws)}`);
   return runs;
 }
 
 // The review rounds of readWorkspace, also none.
 function workspaceRounds(ws) {
-  if (!fs.existsSync(ws)) fail(`workspace not found: ${ws}`);
+  if (!fs.existsSync(ws)) fail(`workspace not found: ${refusalField(ws)}`);
   const runs = [];
   for (const folder of directories(ws)) {
     const caseFile = path.join(ws, folder, 'case.json');
@@ -1060,7 +1060,7 @@ export function caseFilePath(casesDir, caseId, split) {
   const caseFile = [path.join(casesDir, split ?? '', `${caseId}.json`), path.join(casesDir, `${caseId}.json`)].find(
     (file) => fs.existsSync(file),
   );
-  if (!caseFile) fail(`case file ${caseId}.json not found under ${casesDir}`);
+  if (!caseFile) fail(`case file ${caseId}.json not found under ${refusalField(casesDir)}`);
   return caseFile;
 }
 
@@ -1263,7 +1263,8 @@ const MAX_LOOP_ROUNDS = 5;
 // - extras: the stable ids of the findings without a `match` answer that the judge rated `valid`. The fixer agent
 //   repairs them.
 // - rejections: the findings without a `match` answer rated `wrong` or `unknown`, with the judge's reason, for the
-//   rejection comment.
+//   rejection comment. The reason is one escaped line (escapeDisplay), so a line break of it cannot start another
+//   entry of the comment that the next delta reviewer reads.
 // It stops before it plans when the judge did not answer a candidate pair of a finding of the round (pairWanted, as
 // `pairs` builds them) or did not rate a finding without a `match` answer.
 export function fixPlan({ findings, judgments, known, applied = [] }) {
@@ -1309,7 +1310,7 @@ export function fixPlan({ findings, judgments, known, applied = [] }) {
     }
     const rating = ratings.get(finding.blind);
     if (rating === 'valid') extras.push(finding.id);
-    else rejections.push({ finding: finding.id, rating, reason: reasons.get(finding.blind) });
+    else rejections.push({ finding: finding.id, rating, reason: escapeDisplay(String(reasons.get(finding.blind))) });
   }
   const pull = (id) => {
     for (const after of byId.get(id).fix_after ?? []) {
@@ -5519,7 +5520,7 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
       (version) => `omp ${refusalField(version)} (${listSome(runsOf(version), LISTED_READS)})`,
     );
     fail(
-      `report: the runs of ${ws} used more than one omp version: ${listed.join('; ')}, but ${verifiedPinAdvice(verified)}`,
+      `report: the runs of ${refusalField(ws)} used more than one omp version: ${listed.join('; ')}, but ${verifiedPinAdvice(verified)}`,
     );
   }
   const unverified = distinct([...scores.runs.flatMap((run) => run.knownOmpVersions), ...workspaceOmpVersions(ws)])
@@ -5527,7 +5528,7 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
     .sort();
   if (unverified.length) {
     fail(
-      `report: the runs of ${ws} used omp ${unverified.map(refusalField).join(', ')}, but ${verifiedPinAdvice(verified)}`,
+      `report: the runs of ${refusalField(ws)} used omp ${unverified.map(refusalField).join(', ')}, but ${verifiedPinAdvice(verified)}`,
     );
   }
   const text = renderReport(scores, { configs, arms, reference, margin, sequential, lead, leadRef });
@@ -5623,7 +5624,7 @@ export function corpusCommand(casesDir, { keys } = {}) {
       ),
     ),
     '',
-    `The cases of the corpus ${casesDir}, by count only.${corpus.missingKeys ? ` Held-out cases without a key file: ${corpus.missingKeys}.` : ''}`,
+    `The cases of the corpus ${refusalField(casesDir)}, by count only.${corpus.missingKeys ? ` Held-out cases without a key file: ${corpus.missingKeys}.` : ''}`,
   ].join('\n');
   return { ...corpus, text };
 }
@@ -5691,7 +5692,7 @@ export function powerCommand(
   const population = `the ${splitName(split)} ${decider} cases of the corpus`;
   if (knownCounts.length === 0) {
     fail(
-      `power finds no ${splitName(split)} ${decider} case with known defects in ${casesDir}; give --keys for keys outside the repository, or another --split or --reviewer`,
+      `power finds no ${splitName(split)} ${decider} case with known defects in ${refusalField(casesDir)}; give --keys for keys outside the repository, or another --split or --reviewer`,
     );
   }
   const sizes = simulatedSampleSizes({ rates, knownCounts, margins, simulations });
@@ -5711,7 +5712,7 @@ export function powerCommand(
     '|---|---:|---:|',
     ...corpus.rows.map((entry) => row([entry.reviewer, entry.dev, entry.heldout])),
     '',
-    `The cases of the corpus ${casesDir}, by count only.${corpus.missingKeys ? ` Held-out cases without a key file: ${corpus.missingKeys}.` : ''}`,
+    `The cases of the corpus ${refusalField(casesDir)}, by count only.${corpus.missingKeys ? ` Held-out cases without a key file: ${corpus.missingKeys}.` : ''}`,
     '',
     `Deciding corpus of the simulation: ${population}, ${knownCounts.length} with known defects.`,
     '',
@@ -5964,7 +5965,7 @@ export function transcriptsCommand(ws, sessionsDir) {
     writeJson(metaFile, meta);
   }
   if (missing.length) {
-    fail(`no transcript under ${sessionsDir} whose task names its case folder in ${wsDir} for: ${missing.join(', ')}`);
+    fail(`no transcript under ${refusalField(sessionsDir)} whose task names its case folder in ${refusalField(wsDir)} for: ${missing.join(', ')}`);
   }
   return updated;
 }
@@ -6115,7 +6116,7 @@ export function main([command, ...args]) {
   if (!workspace) return run(plainPaths(parseOptions(args, flags)));
   const [ws, ...rest] = args;
   if (!ws) fail(USAGE);
-  requirePlainPath('the workspace', path.resolve(ws));
+  requirePlainPath('the workspace', ws);
   return run(path.resolve(ws), plainPaths(parseOptions(rest, flags)));
 }
 
@@ -6123,7 +6124,7 @@ export function main([command, ...args]) {
 const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys'];
 const plainPaths = (options) => {
   for (const option of PATH_OPTIONS) {
-    if (typeof options[option] === 'string') requirePlainPath(option, path.resolve(options[option]));
+    if (typeof options[option] === 'string') requirePlainPath(option, options[option]);
   }
   return options;
 };

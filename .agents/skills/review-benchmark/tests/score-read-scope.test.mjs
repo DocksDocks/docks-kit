@@ -1740,6 +1740,20 @@ test('transcripts names a malformed transcript of a session folder with a line f
   assert.equal(cli.stderr, `${JSON.stringify(transcript)} line 1 is not JSON\n`);
 });
 
+// Plan #399, plan review round 14: the check reads a path argument as the operator wrote it, so a `..` after the line
+// feed, which path.resolve drops with it, does not hide the line feed.
+test('transcripts refuses an --omp-sessions value with a line feed before a ..', () => {
+  const root = scratch();
+  const sessions = `${root}/sessions\nforged/../sessions`;
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', path.join(root, 'ws'), '--omp-sessions', sessions];
+  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(
+    cli.stderr,
+    `--omp-sessions ${JSON.stringify(sessions)} holds a control or bidi character; move it to a path without one\n`,
+  );
+});
+
 // Plan #399, third and fourth Stall rule records: the agent of a transcript is untrusted text, so the refusal of an
 // agent that the prompt does not name shows it as one escaped field: a bidi control or a line feed of it cannot
 // reorder the line or forge another line.

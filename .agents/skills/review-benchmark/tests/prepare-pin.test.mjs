@@ -423,3 +423,17 @@ test.each([{ label: 'pin' }, { label: 'case' }])('$label refuses a case path wit
     `prepare.mjs: --case ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
   );
 });
+
+// Plan #399, round 14: the check reads each member of a path list as the operator wrote it, so a `..` after the
+// bidi control, which path.resolve drops with the control, does not hide it.
+test('sequential-plan refuses a --cases member with a bidi control', () => {
+  const member = `${REPO_ROOT}/missing\u202eevil/../code-7.json`;
+  const cases = `${path.join(REPO_ROOT, 'code-8.json')},${member}`;
+  const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, 'sequential-plan', '--cases', cases], { encoding: 'utf8' });
+  assert.equal(stopped.status, 1, stopped.stdout);
+  const shown = JSON.stringify(member).replace('\u202e', '\\u202e');
+  assert.equal(
+    stopped.stderr,
+    `prepare.mjs: --cases ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
+  );
+});

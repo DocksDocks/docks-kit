@@ -1496,7 +1496,7 @@ function writeContractCopy(snapshot, diff, copy) {
 function checkExtend(casePath, caseDir, paths) {
   if (!fs.existsSync(paths.caseFile)) fail(`${caseDir} holds no case folder to extend; run case without --extend`);
   if (!fs.readFileSync(paths.caseFile).equals(fs.readFileSync(casePath))) {
-    fail(`${paths.caseFile} differs from ${casePath}; build the changed case in another --out`);
+    fail(`${refusalField(paths.caseFile)} differs from ${refusalField(casePath)}; build the changed case in another --out`);
   }
 }
 
@@ -1522,7 +1522,7 @@ function checkBundledCase(casePath, caseData, arms, bundledCase) {
   const { id } = caseData;
   if (!bundledCase) {
     const names = arms.map((item) => item.arm).join(', ');
-    fail(`the bundled arms ${names} run only on the cases of a ${BUNDLED_CASES} folder, and ${casePath} is not in one`);
+    fail(`the bundled arms ${names} run only on the cases of a ${BUNDLED_CASES} folder, and ${refusalField(casePath)} is not in one`);
   }
   const label = `bundled case ${id}`;
   if (caseData.kind !== 'code' || caseData.split !== 'dev') fail(`${label} must be a code case of the dev split`);
@@ -1748,7 +1748,7 @@ export function sequentialPlan(options, repo) {
     const casePath = path.resolve(caseFile);
     const caseData = validateCase(readJson(casePath));
     if (path.basename(casePath) !== `${caseData.id}.json`) {
-      fail(`case file ${casePath} must be named ${caseData.id}.json`);
+      fail(`case file ${refusalField(casePath)} must be named ${caseData.id}.json`);
     }
     parseArms([...new Set(entries.map((entry) => entry.arm))].join(','), caseData.kind, lists);
     return caseData;
@@ -1827,7 +1827,7 @@ export function prepareCase(options, repo) {
   const casePath = path.resolve(options.case);
   const caseData = validateCase(readJson(casePath));
   if (path.basename(casePath) !== `${caseData.id}.json`)
-    fail(`case file ${casePath} must be named ${caseData.id}.json`);
+    fail(`case file ${refusalField(casePath)} must be named ${caseData.id}.json`);
   const keys = keyFolder(caseData, options.keys);
   if (options.loop && caseData.kind !== 'code') {
     fail(`--loop takes code cases; ${caseData.id} is a ${caseData.kind} case`);
@@ -2001,7 +2001,7 @@ function fromScore(read) {
 
 // The number of the last round folder of a run. The round folders start at round-1 and have no gap.
 function lastRound(runDir, label) {
-  if (!fs.statSync(runDir, { throwIfNoEntry: false })?.isDirectory()) fail(`${runDir} is not a folder`);
+  if (!fs.statSync(runDir, { throwIfNoEntry: false })?.isDirectory()) fail(`${refusalField(runDir)} is not a folder`);
   const rounds = fs
     .readdirSync(runDir)
     .map((name) => ROUND_FOLDER.exec(name)?.[1])
@@ -2166,7 +2166,7 @@ export function prepareLoop(options, repo) {
   // armSpec also resolves the control copy A<arm> of a loop arm, which runs the loop of its arm.
   const spec = armSpec('code', arm);
   if (!RUN_FOLDER.test(runName) || !armName.includes('-') || !fs.existsSync(path.join(caseDir, 'case.json')))
-    fail(`--run must name a run folder <ws>/<case>/<arm>-<config>/run-<k>, not ${runDir}`);
+    fail(`--run must name a run folder <ws>/<case>/<arm>-<config>/run-<k>, not ${refusalField(runDir)}`);
   const caseData = validateCase(readJson(path.join(caseDir, 'case.json')));
   if (caseData.kind !== 'code' || !spec?.policy) {
     const loopArms = Object.keys(ARMS.code).filter((name) => ARMS.code[name].policy);
@@ -2800,7 +2800,7 @@ export function removeGenerated(project) {
 function selectConfigs(options, repo) {
   const project = projectDir(options, repo);
   const file = path.join(project, AGENT_DIR, CONFIGS_FILE);
-  if (!fs.existsSync(file)) fail(`${project} has no configurations; run prepare.mjs agents with the same --project`);
+  if (!fs.existsSync(file)) fail(`${refusalField(project)} has no configurations; run prepare.mjs agents with the same --project`);
   const data = readJson(file);
   const { configs, fixer, manager, variants = [], selfReviewRoots = [], candidateContractDiff, bundled, ompVersion } = data;
   const known = configs.map((config) => config.name);
@@ -3179,15 +3179,15 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
   };
   const merged = value(SETTINGS.tierOverrides);
   const lost = Object.keys(overrides).filter((name) => !isObject(merged) || merged[name] !== overrides[name]);
-  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${project} to remove them`;
+  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${refusalField(project)} to remove them`;
   if (lost.length) {
     fail(
-      `omp config get ${SETTINGS.tierOverrides} in ${project} does not show the tier of ${lost.length} written agents, for example ${lost[0]}: omp did not load ${PROJECT_CONFIG}; ${cleanHint}`,
+      `omp config get ${SETTINGS.tierOverrides} in ${refusalField(project)} does not show the tier of ${lost.length} written agents, for example ${lost[0]}: omp did not load ${PROJECT_CONFIG}; ${cleanHint}`,
     );
   }
   if (value(SETTINGS.enableEffort) === true) {
     fail(
-      `${SETTINGS.enableEffort} is true in ${project}, so the effort of a task would replace the ${EFFORT_KEY} of an agent; set it to false, then run agents again (${cleanHint})`,
+      `${SETTINGS.enableEffort} is true in ${refusalField(project)}, so the effort of a task would replace the ${EFFORT_KEY} of an agent; set it to false, then run agents again (${cleanHint})`,
     );
   }
   const structured = value(SETTINGS.structured);
@@ -3195,7 +3195,7 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
     fail(`omp config get ${SETTINGS.structured} --json printed ${refusalField(JSON.stringify(structured))}, not true or false`);
   }
   say(
-    `omp settings in ${project}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
+    `omp settings in ${refusalField(project)}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
   );
 }
 
@@ -3252,7 +3252,7 @@ function prepareBundledAgents(options, repo, { run }) {
   const found = otherSetup(project);
   if (found.length) {
     fail(
-      `agents --bundled would replace the setup of another agents run in ${project}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${project}`,
+      `agents --bundled would replace the setup of another agents run in ${refusalField(project)}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${refusalField(project)}`,
     );
   }
   const ompVersion = ompVersionCheck({ run, cwd: project });
@@ -3404,7 +3404,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     const origin = root.sha ? `${root.source} at ${root.sha.slice(0, 12)}` : 'the working tree';
     say(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
   }
-  say(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${baselineDir}`);
+  say(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${refusalField(baselineDir)}`);
   removeGenerated(project);
   fs.mkdirSync(agentDir, { recursive: true });
   for (const [name, text] of agentFiles) fs.writeFileSync(path.join(agentDir, `${name}.md`), text);
@@ -3580,8 +3580,11 @@ function main(argv) {
     fail(`${escapeDisplay(error.message)}\n${USAGE}`);
   }
   requirePlainPath('the script path', SCRIPT_PATH);
+  // Each path argument as the operator wrote it, before path.resolve, which can drop a part with `..`, and each member
+  // of a comma list on its own, as sequential-plan reads the members of `--cases`.
   for (const option of PATH_OPTIONS) {
-    if (typeof values[option] === 'string') requirePlainPath(`--${option}`, path.resolve(values[option]));
+    if (typeof values[option] !== 'string') continue;
+    for (const member of values[option].split(',')) requirePlainPath(`--${option}`, member);
   }
   command.run(values, repoRoot());
 }
