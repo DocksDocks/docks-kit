@@ -42,6 +42,7 @@ import {
   variantOptions,
   variantRepo,
   writeFixture,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #135: the statistics of a decision, the fixed reference, the sequential looks, the batch control, and the
@@ -433,7 +434,7 @@ test('each sequential look runs the betting test at the error that it spends, wi
   const cliRuns = [...singleRuns('B0', 12, 2, always), ...singleRuns('C1', 12, 2, always)];
   writeFixture(ws, gridFixture(oneKnownCases(12), cliRuns));
   const cli = ['report', ws, '--arms', arms.join(','), '--reference', 'B0-xhigh-fast'];
-  assert.equal(main([...cli, '--sequential', '--margin', '4']), 'report.md: 48 runs');
+  assert.deepEqual(main([...cli, '--sequential', '--margin', '4']), ['report.md: 48 runs']);
   const noFile = lookRows(readText(path.join(ws, 'report.md')));
   assert.deepEqual(
     noFile.map((row) => [row[1], row[11], row[12]]),
@@ -772,7 +773,7 @@ test('power prints the noise, the neutral-data limit, the corpus cases per revie
   // The pilot cases are code cases, so the simulation draws from the held-out code-reviewer cases only: the plan case
   // with 14 known defects stays out. The detection rates of the 4 pilot defects are 0.5, 0.5, 1, and 1 (one run of
   // each arm per case). The seeded simulation gives the same table each time.
-  const lines = main(['power', ws, '--cases', cases]).replace(cases, '<cases>').split('\n');
+  const lines = main(['power', ws, '--cases', cases]).map((line) => line.replace(cases, '<cases>'));
   assert.deepEqual(lines, [
     'A/A comparison: AB3-xhigh-fast against B3-xhigh-fast, 4 cases, 1.0 runs per arm and case, 4 known defects',
     'Cases with a difference: 2 of 4',
@@ -818,7 +819,7 @@ test('power prints the noise, the neutral-data limit, the corpus cases per revie
     message: 'power --reviewer takes code-reviewer or plan-reviewer, not judge',
   });
   const explicit = main(['power', ws, '--arms', 'B3-xhigh-fast,AB3-xhigh-fast', '--margins', '3', '--cases', cases]);
-  assert.ok(explicit.split('\n').includes('| 3 | 49 |'));
+  assert.ok(explicit.includes('| 3 | 49 |'));
   assert.throws(() => main(['power', ws, '--margins', '0']), { message: '--margins needs margins above 0' });
   assert.throws(() => main(['power', ws, '--margins', '50']), { message: '--margins needs margins below 50' });
   // Without a control arm, power needs --arms.
@@ -870,7 +871,7 @@ test('the second-judge sample holds every match answer and a seeded tenth of the
   };
   put(ws, 'judgments.json', judgments);
   // 3 match answers and 2 of the 20 others; 1 reargued match and 1 of the 5 others; 2 of the 15 ratings.
-  assert.equal(main(['sample', ws, '--seed', '3']), 'second-sample.json: 5 pairs, 2 protected pairs, 2 findings');
+  assert.deepEqual(main(['sample', ws, '--seed', '3']), ['second-sample.json: 5 pairs, 2 protected pairs, 2 findings']);
   const sample = readJson(path.join(ws, 'second-sample.json'));
   for (const n of [1, 2, 3]) assert.ok(sample.pairs.some((pair) => pair.finding === id(n) && pair.known === 'D1'));
   assert.equal(sample.pairs.filter((pair) => pair.known === 'D2').length, 2);
@@ -934,6 +935,14 @@ test('a read of a missing path with an error result counts as a missing read and
   const decision = tableAfter(renderReport(scores, { arms, reference: arms[0] }), '### Decision: dev');
   assert.ok(decision.includes('| Reads of missing paths | 0 | 2 |'));
 });
+// Plan #399, code review round 2: only ENOENT or ENOTDIR confirms a missing path. A lookup that fails with
+// ENAMETOOLONG cannot tell where the read landed, so its failed read stays outside.
+test('a failed read whose lookup fails with ENAMETOOLONG stays outside', () => {
+  const root = scratch();
+  const overlong = path.join(root, 'x'.repeat(300), 'sync.mjs');
+  const scope = { runDir: `${SCOPE_CASE}/C3-low/run-1`, cwd: LIVE, pluginRoots: [LIVE_PLUGIN] };
+  assert.deepEqual(score.readScope([{ name: 'read', path: overlong, error: true }], scope), { outside: [overlong] });
+});
 test('probe gives the manager a prompt, and transcripts records the served tier of the manager', () => {
   const root = neutralScratch();
   const ws = path.join(root, 'ws');
@@ -941,7 +950,7 @@ test('probe gives the manager a prompt, and transcripts records the served tier 
   const project = path.join(root, 'project');
   const config = CONFIGS['low-fast'];
   const manager = { model: MODEL, effort: 'high', tier: 'priority' };
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [config, CONFIGS.high], manager });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [config, CONFIGS.high], manager });
   const probe = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, 'probe', '--out', ws, '--project', project], {
     encoding: 'utf8',
     env: fakeOmp().env,
@@ -951,9 +960,12 @@ test('probe gives the manager a prompt, and transcripts records the served tier 
   // The probe prints the dispatch cap of omp.mjs DISPATCH_CAP, below the 9 agents from which omp moves runs to workers.
   assert.match(probe.stdout, /^dispatch at most 8 agents at a time, so that every arm runs the same way$/m);
   const runDir = path.join(ws, 'probe', 'C1-low-fast', 'run-1');
-  // The manager has one setting for every configuration, so only the run of the first configuration records it.
-  assert.deepEqual(readJson(path.join(runDir, 'meta.json')), { config, managerConfig: manager });
-  assert.deepEqual(readJson(path.join(ws, 'probe', 'C1-high', 'run-1', 'meta.json')), { config: CONFIGS.high });
+  // The manager has one setting for every configuration, so only the run of the first configuration records it. Each
+  // run records its reviewer before its prompt, so `settings` checks it also when the prompt is missing.
+  const expectedReviewers = ['full'];
+  assert.deepEqual(readJson(path.join(runDir, 'meta.json')), { config, expectedReviewers, managerConfig: manager });
+  const highMeta = readJson(path.join(ws, 'probe', 'C1-high', 'run-1', 'meta.json'));
+  assert.deepEqual(highMeta, { config: CONFIGS.high, expectedReviewers });
   const prompt = promptFileParts(path.join(runDir, 'manager', 'manager-1.txt'));
   assert.equal(prompt.agent, 'agent: review-bench-manager');
   assert.ok(prompt.body.includes(`Run folder: ${runDir}`));

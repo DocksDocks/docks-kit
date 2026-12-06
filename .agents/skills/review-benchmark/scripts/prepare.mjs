@@ -24,7 +24,7 @@
 // ../SKILL.md describes the case schema, the configurations, the arms, the workspace layout, the review loop, and the
 // manager stage. The script runs on Bun: it uses the Bun YAML parser for the omp project config. It and score.mjs
 // import the docks-kit CLI source of this checkout: the plan parser and the base-blob reader. It also runs git and the
-// `omp` command on PATH (only `agents` and `probe`, for the preflight, see ompVersionCheck). Only
+// `omp` command on PATH (only `agents`, `probe`, and `case`, for the preflight, see ompVersionCheck). Only
 // `case` and `pin` fetch: the head of the pull request of a case (`pull`), when a case commit is missing (see
 // caseCommits), or on request (see preparePin).
 import { spawnSync } from 'node:child_process';
@@ -45,6 +45,8 @@ import {
   FIXER_DIR,
   FIXER_NAME,
   fixPlan,
+  escapeDisplay,
+  hasDisplayControl,
   JUDGE_CONTRACTS,
   JUDGE_TREES,
   loadJudgments,
@@ -62,6 +64,7 @@ import {
   runLabel,
   SELF_REVIEW_AGENT_PREFIX,
   unwrapBlock,
+  writeDisplay,
 } from './score.mjs';
 import {
   AGENT_DIR,
@@ -76,10 +79,10 @@ import {
   MODEL_KEYS,
   OMP_COMMAND,
   OMP_VERSION_OUTPUT,
+  ompPins,
   ompFrontmatter,
   ompFrontmatterParts,
   ompKey,
-  ompMetadataLines,
   PROJECT_CONFIG,
   prototypeKeyPaths,
   SELF_REVIEW_TOOLS,
@@ -91,15 +94,13 @@ import {
   TIER_OVERRIDES_PATH,
   TOOLS_KEY,
   tierFamily,
+  verifiedPinAdvice,
 } from './omp.mjs';
 import { baseBlobSync } from '../../../../cli/src/plan/checkout.ts';
 import { belowFloor, isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
 
 const SCRIPT_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(path.dirname(SCRIPT_PATH));
-// The checkout that holds this script. `case` runs its docks-kit CLI source, and the omp preflight reads its toolchain
-// pins.
-const CHECKOUT = path.resolve(SKILL_DIR, '../../..');
 // The skills of the self-review agent. A self-review root (`agents --self-review-roots`) holds both.
 const SELF_REVIEW_SKILLS = ['code-review', 'code-clarity'];
 // The value of `--self-review-roots` that takes the skills of the working tree instead of a git ref.
@@ -154,9 +155,15 @@ const DISPATCH_NOTE = `dispatch at most ${DISPATCH_CAP} agents at a time, so tha
 // The probe is a case folder that score.mjs reads like a case: one run per configuration with one short prompt.
 const PROBE_CASE = { id: 'probe', kind: 'code' };
 const PROBE_ARM = 'C1';
+// The one reviewer of the probe arm (ARMS.code.C1).
+const PROBE_REVIEWER = 'full';
 const PROBE_TASK =
   'This message checks the reviewer setup. It is not a review. Read no files, run no tools, and load no skills. Reply with one line: `ready`.';
 const MAX_OUTPUT = 512 * 1024 * 1024;
+// Every line that prepare.mjs prints goes through the display sink of score.mjs (writeDisplay): `say` to stdout, `warn`
+// to stderr.
+const say = (text) => writeDisplay(process.stdout, text);
+const warn = (text) => writeDisplay(process.stderr, text);
 // The fixer agent repairs the findings of a review loop that no fix patch repairs: the valid extra findings, and the
 // findings of a known defect whose fix patch does not apply. A round has one fixer, which repairs all these findings
 // of the round, as the manager of a production round does. The fixer has one model, effort, and tier for every
@@ -339,8 +346,11 @@ const CONFIG_FILE = /\.(json|ya?ml|toml)$/i;
 
 class UsageError extends Error {}
 
+// Stops with `message`: one line, or an array of lines. `lines` keeps the lines apart, so the display sink
+// (writeDisplay) breaks the output only between them; `message` joins them for a reader of the error.
 function fail(message) {
-  throw new UsageError(message);
+  const lines = [message].flat();
+  throw Object.assign(new UsageError(lines.join('\n')), { lines });
 }
 
 const isPlanKind = (kind) => kind === 'plan' || kind === 'plan-delta';
@@ -746,7 +756,7 @@ export function roundMode({
 // Replaces a `git diff --no-index` header, which names absolute paths, with a header for `name`.
 export function relabelDiff(diffText, name) {
   const hunk = diffText.indexOf('\n@@');
-  if (hunk < 0) throw new Error('the diff has no hunk');
+  if (hunk < 0) fail('the diff has no hunk');
   return `--- a/${name}\n+++ b/${name}${diffText.slice(hunk)}`;
 }
 
@@ -761,56 +771,63 @@ export function pluginRootText(text, pluginRoot) {
 
 // The frontmatter of a bundled agent file (see bundledSource); group 1 holds its lines.
 const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
-// The key token of a top-level mapping key of agent frontmatter, as YAML writes it: bare, double-quoted, or
-// single-quoted (group 1).
-const FRONTMATTER_KEY = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'-][^:]*?|-[^\s:][^:]*?)[ \t]*:(?:[ \t]|$)/;
-// The top-level entries of agent frontmatter, in order, read from its lines as omp parses them, without HTML comments
-// (ompMetadataLines: `text`). An entry starts at a line with a key at the first column and holds each later line that
-// is indented, empty, a comment, or starts a block sequence item (`- item`), so an entry holds the whole value of its
-// key, also a block list with a comment between its items. Each entry gives the indexes of its lines, whose raw bytes
-// the copy takes. The key of an entry is its key token read alone as omp reads it (ompFrontmatter, raw keys), so a
-// quoted escape decodes, a merge key stays `<<`, and no value or alias is read; a line without a key token has no key.
-function frontmatterEntries(lines) {
-  const entries = [];
-  for (const [index, { text }] of lines.entries()) {
-    const continues = entries.length > 0 && /^(?:[ \t]|#|-(?:[ \t]|$)|$)/.test(text);
-    if (continues) {
-      entries.at(-1).indexes.push(index);
-      continue;
-    }
-    const token = FRONTMATTER_KEY.exec(text)?.[1];
-    const key = token === undefined ? undefined : Object.keys(ompFrontmatter(`${token}: 0`, { rawKeys: true }))[0];
-    entries.push({ key, indexes: [index] });
+// The characters that a double-quoted string of the copy writes as `\uXXXX` beside the escapes of JSON: `<`, so that
+// the HTML comment strip of omp finds no comment that the source did not have, and each character that YAML reads as
+// a line break or does not print (U+007F to U+009F, U+0085 among them, U+2028, U+2029, U+FFFE, and U+FFFF).
+const YAML_ESCAPED = /[<\u007f-\u009f\u2028\u2029\ufffe\uffff]/g;
+// A key that YAML reads as itself without quotes.
+const BARE_YAML_KEY = /^[A-Za-z_][\w-]*$/;
+
+// A string as a YAML double-quoted scalar: its JSON text, which YAML reads as the same string, with YAML_ESCAPED.
+const yamlString = (text) =>
+  JSON.stringify(text).replace(YAML_ESCAPED, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+// A value of an omp frontmatter record (ompFrontmatter) as one YAML flow node that Bun.YAML reads as the same value: a
+// string as yamlString, a number as `.inf`, `-.inf`, `.nan`, `-0.0`, or its JSON text, `true`, `false`, `null`, a list
+// as `[a, b]`, and a mapping as `{"k": v}`. A record holds no other value.
+function yamlFlow(value) {
+  if (typeof value === 'string') return yamlString(value);
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return '.nan';
+    if (value === Infinity) return '.inf';
+    if (value === -Infinity) return '-.inf';
+    return Object.is(value, -0) ? '-0.0' : JSON.stringify(value);
   }
-  return entries;
+  if (value === null || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return `[${value.map(yamlFlow).join(', ')}]`;
+  if (typeof value === 'object') {
+    return `{${Object.entries(value).map(([key, item]) => `${yamlString(key)}: ${yamlFlow(item)}`).join(', ')}}`;
+  }
+  fail(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
 }
 
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
 const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 
-// Checks the final text of a copied agent against the text of its source, each read once as omp 19.4.1 reads it
-// (ompFrontmatterParts, ompFrontmatter): the copy holds no key that sets a prototype (PROTOTYPE_KEYS), no removed key,
-// also one that a merged mapping brings, its pins read as `pins`, it has the nonempty string description that omp
-// needs to load an agent, also after a parse recovery, and each other key has the value of the source.
-function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
-  const source = ompFrontmatter(ompFrontmatterParts(sourceText).metadata);
-  const copy = ompFrontmatter(ompFrontmatterParts(copyText).metadata);
+// Checks the final text of a copied agent, read as omp 19.4.1 reads it (ompFrontmatterParts, ompFrontmatter), against
+// `source`, the record that renderAgent read from the agent it copies: the copy holds no key that sets a prototype
+// (PROTOTYPE_KEYS), no removed key, also one that a merged mapping brings, its pins read as `pins`, it has the
+// nonempty string description that omp needs to load an agent, also after a parse recovery, each other key has the
+// value of the source, and its body is `body`. A key path of the source shows as a refusalField.
+function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
+  const copyParts = ompFrontmatterParts(copyText);
+  const copy = ompFrontmatter(copyParts.metadata);
   const inherited = prototypeKeyPaths(copy);
   if (inherited.length > 0) {
-    throw new Error(
-      `the agent copy holds the frontmatter key ${inherited.join(', ')}, which sets an object prototype when omp reads it`,
+    fail(
+      `the agent copy holds the frontmatter key ${inherited.map(refusalField).join(', ')}, which sets an object prototype when omp reads it`,
     );
   }
   const left = Object.keys(copy).filter((key) => removed(key) && !PINNED_KEYS.includes(key));
   if (left.length > 0) {
-    throw new Error(
-      `the agent copy still holds the removed frontmatter key ${left.join(', ')}; a YAML merge or another construct of the source brings it back`,
+    fail(
+      `the agent copy still holds the removed frontmatter key ${left.map(refusalField).join(', ')}; a YAML merge or another construct of the source brings it back`,
     );
   }
   const wrongPins = PINNED_KEYS.filter((key) => copy[key] !== pins[key]);
-  if (wrongPins.length > 0) throw new Error(`the agent copy does not pin ${wrongPins.join(', ')}`);
+  if (wrongPins.length > 0) fail(`the agent copy does not pin ${wrongPins.join(', ')}`);
   if (typeof copy.description !== 'string' || copy.description === '') {
-    throw new Error('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
+    fail('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
   }
   const kept = (fields) => Object.entries(fields).filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key));
   const expected = Object.fromEntries(kept(source));
@@ -818,46 +835,35 @@ function checkCopiedFrontmatter(sourceText, copyText, removed, pins) {
   const changed = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].filter(
     (key) => !Bun.deepEquals(expected[key], actual[key]),
   );
-  if (changed.length > 0) throw new Error(`the agent copy changed the frontmatter entry ${changed.join(', ')}`);
+  if (changed.length > 0) fail(`the agent copy changed the frontmatter entry ${changed.map(refusalField).join(', ')}`);
+  if (copyParts.body !== body) fail('the agent copy changed the body that omp reads');
 }
 
-// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the agent as omp 19.4.1 does
-// (ompFrontmatterParts) and removes every model and effort key of the source (omp.mjs MODEL_KEYS), also the `effort`
-// key that an agent at an old ref can have. With `pluginRoot`, the copy reads its skill from that plugin copy: it loses
-// AUTOLOAD_KEYS, which would load the installed skill, and each skill path of the body names the plugin copy
-// (pluginRootText). The frontmatter keeps the source bytes of each kept entry, so no rewrite can break a YAML scalar.
-// Each key goes with its whole value, in any spelling that omp reads as the key; checkCopiedFrontmatter proves it on
-// the final text. The body starts right after the three closing dashes, as omp and parseVariants read it, so the rest
-// of the closing line is body text too.
+// Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the record of the agent as
+// omp 19.4.1 does (ompFrontmatterParts, ompFrontmatter) and removes every model and effort key of the source (omp.mjs
+// MODEL_KEYS), also the `effort` key that an agent at an old ref can have. With `pluginRoot`, the copy reads its skill
+// from that plugin copy: it loses AUTOLOAD_KEYS, which would load the installed skill, and each skill path of the body
+// names the plugin copy (pluginRootText). The frontmatter holds the pins, then each other kept entry of the record as
+// `<key>: <value>` (yamlFlow), so it holds the values that omp read, whatever YAML form, alias, merge, or parse
+// recovery gave them; comments and the form of the source go. checkCopiedFrontmatter proves the final text. The body
+// keeps the bytes of the source from right after the three closing dashes on (`rawAfter`), as omp and parseVariants
+// read it, so the rest of the closing line is body text too.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const parts = ompFrontmatterParts(source);
-  if (!parts) throw new Error('the agent file has no frontmatter');
+  if (!parts) fail('the agent file has no frontmatter');
+  const record = ompFrontmatter(parts.metadata);
+  if (!Object.hasOwn(record, 'name')) fail('the agent frontmatter has no name');
   const removedKeys = new Set([...MODEL_KEYS, ...(pluginRoot === undefined ? [] : AUTOLOAD_KEYS)].map(ompKey));
-  const removed = (key) => key !== undefined && removedKeys.has(ompKey(key));
-  const metadata = ompMetadataLines(parts.metadata);
-  const entries = frontmatterEntries(metadata).filter(({ key }) => !removed(key));
-  const nameEntry = entries.find(({ key }) => key === 'name');
-  if (!nameEntry) throw new Error('the agent frontmatter has no name');
+  const removed = (key) => removedKeys.has(ompKey(key));
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
-  // The pins replace the whole name value, also the indented lines of a block scalar such as `name: >-`. The empty
-  // lines and the comment lines of the entry stay, but a line with an HTML comment goes, so each HTML comment of the
-  // entry goes whole.
-  const lines = entries.flatMap(({ indexes }) =>
-    indexes[0] === nameEntry.indexes[0]
-      ? [
-          `name: ${name}`,
-          `model: ${modelValue}`,
-          `${EFFORT_KEY}: ${effort}`,
-          ...indexes.slice(1).flatMap((i) => {
-            const { raw, text } = metadata[i];
-            return raw === text && /^(?:#|$)/.test(raw) ? [raw] : [];
-          }),
-        ]
-      : indexes.map((i) => metadata[i].raw),
-  );
-  const body = pluginRoot === undefined ? parts.after : pluginRootText(parts.after, pluginRoot);
-  const text = `---\n${lines.join('\n')}\n---${body}`;
-  checkCopiedFrontmatter(source, text, removed, { name, model, [ompKey(EFFORT_KEY)]: effort });
+  const entries = Object.entries(record)
+    .filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key))
+    .map(([key, value]) => `${BARE_YAML_KEY.test(key) ? key : yamlString(key)}: ${yamlFlow(value)}`);
+  const lines = [`name: ${name}`, `model: ${modelValue}`, `${EFFORT_KEY}: ${effort}`, ...entries];
+  const withRoot = (text) => (pluginRoot === undefined ? text : pluginRootText(text, pluginRoot));
+  const text = `---\n${lines.join('\n')}\n---${withRoot(parts.rawAfter)}`;
+  const pins = { name, model, [ompKey(EFFORT_KEY)]: effort };
+  checkCopiedFrontmatter(record, text, removed, pins, withRoot(parts.after).trim());
   return text;
 }
 
@@ -942,14 +948,14 @@ function runGit(repo, args, { env, input } = {}) {
     input,
     maxBuffer: MAX_OUTPUT,
   });
-  if (result.error) fail(`git ${args[0]} did not run: ${result.error.message}`);
+  if (result.error) fail(`git ${args[0]} did not run: ${escapeDisplay(result.error.message)}`);
   return result;
 }
 
 // `statuses` lists the exit statuses that are not a failure: `git diff --no-index` exits 1 when the files differ.
 function git(repo, args, { statuses = [0], ...options } = {}) {
   const result = runGit(repo, args, options);
-  if (!statuses.includes(result.status)) fail(`git ${args.join(' ')} failed: ${result.stderr.toString().trim()}`);
+  if (!statuses.includes(result.status)) fail(`git ${args.join(' ')} failed: ${escapeDisplay(result.stderr.toString().trim())}`);
   return result.stdout;
 }
 
@@ -963,10 +969,16 @@ function commitOf(repo, ref) {
   return result.status === 0 ? result.stdout.toString().trim() : null;
 }
 
+// The commit of `ref`, else a stop that tells to fetch it. The fetch command names the ref as a shell word only when the
+// display sink shows the ref as it is: a ref with a control or bidi character, which git allows, would show as an
+// escape inside the quotes, and a pasted command would fetch another ref, so the advice then names no ref to copy.
 function resolveCommit(repo, ref, label) {
   const commit = commitOf(repo, ref);
   if (!commit) {
-    fail(`${label} ${ref} is not a commit in this repository; fetch it first, for example: git fetch origin ${ref}`);
+    const fetch = hasDisplayControl(ref)
+      ? 'fetch it first with git, naming the ref as its source writes it: it holds a control or bidi character, which this message shows only as an escape'
+      : `fetch it first, for example: git fetch origin -- ${shellQuote(ref)}`;
+    fail(`${label} ${refusalField(ref)} is not a commit in this repository; ${fetch}`);
   }
   return commit;
 }
@@ -1096,7 +1108,7 @@ function withIndex(dir, work) {
 function applyPatch(repo, env, file, label) {
   if (!fs.existsSync(file)) fail(`${label}: ${file} is missing`);
   const applied = runGit(repo, ['apply', '--cached', file], { env });
-  if (applied.status !== 0) fail(`${label}: ${applied.stderr.toString().trim()}`);
+  if (applied.status !== 0) fail(`${label}: ${escapeDisplay(applied.stderr.toString().trim())}`);
 }
 
 // Applies the fix patch `file` of a known defect to the index of `env` and returns 'applied'. When the patch does not
@@ -1109,7 +1121,7 @@ function applyFixPatch(repo, env, file, label) {
   if (applied.status === 0) return 'applied';
   if (runGit(repo, ['apply', '--cached', '--check', '--reverse', file], { env }).status === 0) return 'present';
   // With --numstat, git reads the patch and applies nothing.
-  if (runGit(repo, ['apply', '--numstat', file]).status !== 0) fail(`${label}: ${applied.stderr.toString().trim()}`);
+  if (runGit(repo, ['apply', '--numstat', file]).status !== 0) fail(`${label}: ${escapeDisplay(applied.stderr.toString().trim())}`);
   return 'conflict';
 }
 
@@ -1135,10 +1147,10 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 // Splits a comma-separated option value. With `allowed`, each entry must be one of its values.
 function parseList(value, option, allowed) {
   const items = value.split(',').map((item) => item.trim());
-  if (items.includes('')) fail(`${option} has an empty entry: ${value}`);
+  if (items.includes('')) fail(`${option} has an empty entry: ${escapeDisplay(value)}`);
   const other = allowed && items.find((item) => !allowed.includes(item));
-  if (other) fail(`${option} does not take ${other}; use ${allowed.join(', ')}`);
-  if (new Set(items).size !== items.length) fail(`${option} lists an entry twice: ${value}`);
+  if (other) fail(`${option} does not take ${refusalField(other)}; use ${allowed.join(', ')}`);
+  if (new Set(items).size !== items.length) fail(`${option} lists an entry twice: ${escapeDisplay(value)}`);
   return items;
 }
 
@@ -1236,7 +1248,9 @@ const INCOMING_REF = `${BENCH_REFS}incoming/`;
 const MAIN_REF = 'refs/remotes/origin/main';
 const FORK_NOTE = 'case and pin fetch from origin; when origin is a fork, set origin to the remote of DocksDocks/docks-kit';
 
-// Quotes `text` for a POSIX shell: single quotes keep each character as it is, and `'\''` gives a single quote.
+// Quotes `text` for a POSIX shell: single quotes keep each character as it is, and `'\''` gives a single quote. Each
+// argument of a recovery command that a stop prints goes through it, so a copied command keeps its arguments;
+// refusalField is for the prose around the command.
 function shellQuote(text) {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
@@ -1276,7 +1290,7 @@ function keepCommit(repo, { id }, commit) {
   const kept = `${KEPT_REF}${commit}`;
   const created = runGit(repo, ['update-ref', kept, commit, '']);
   if (created.status !== 0 && commitOf(repo, kept) !== commit) {
-    fail(`case ${id}: git update-ref ${kept} ${commit} failed: ${created.stderr.toString().trim()}`);
+    fail(`case ${id}: git update-ref ${kept} ${commit} failed: ${escapeDisplay(created.stderr.toString().trim())}`);
   }
   return kept;
 }
@@ -1295,7 +1309,7 @@ function fetchPull(repo, caseData, field, casePath) {
   const fetched = runGit(repo, fetchArgs);
   if (fetched.status !== 0) {
     fail(
-      `${notACommit(caseData, field)}, and git ${fetchArgs.join(' ')} failed: ${fetched.stderr.toString().trim()}; to fetch the head of pull request ${pull} and pin the case commits, run ${pinCommand(casePath)} (${FORK_NOTE})`,
+      `${notACommit(caseData, field)}, and git ${fetchArgs.join(' ')} failed: ${escapeDisplay(fetched.stderr.toString().trim())}; to fetch the head of pull request ${pull} and pin the case commits, run ${pinCommand(casePath)} (${FORK_NOTE})`,
     );
   }
   let created;
@@ -1305,7 +1319,7 @@ function fetchPull(repo, caseData, field, casePath) {
     git(repo, ['update-ref', '-d', incoming]);
   }
   if (created.status !== 0 && !commitOf(repo, saved)) {
-    fail(`case ${id}: git update-ref ${saved} failed: ${created.stderr.toString().trim()}`);
+    fail(`case ${id}: git update-ref ${saved} failed: ${escapeDisplay(created.stderr.toString().trim())}`);
   }
 }
 
@@ -1343,7 +1357,7 @@ export function preparePin(options, repo) {
   if (fetched.status !== 0) {
     // A failed fetch writes no ref; the delete makes sure that no temporary ref stays.
     runGit(repo, ['update-ref', '-d', incoming]);
-    fail(`pin ${id}: git ${fetchArgs.join(' ')} failed: ${fetched.stderr.toString().trim()} (${FORK_NOTE})`);
+    fail(`pin ${id}: git ${fetchArgs.join(' ')} failed: ${escapeDisplay(fetched.stderr.toString().trim())} (${FORK_NOTE})`);
   }
   const fetchedHead = git(repo, ['rev-parse', '--verify', `${incoming}^{commit}`])
     .toString()
@@ -1375,7 +1389,7 @@ export function preparePin(options, repo) {
     );
   }
   git(repo, ['update-ref', '-d', incoming, fetchedHead]);
-  console.log(
+  say(
     pins.length ? `pin ${id}: ${pins.join(', ')}` : `pin ${id}: origin/main reaches every case commit; no pin needed`,
   );
 }
@@ -1422,7 +1436,7 @@ function buildCaseWorkspace({ repo, caseData, commits, hidden, casePath, sources
     const noIndexFlags = ['--no-color', '--no-ext-diff', '--no-textconv'];
     const result = runGit(repo, ['diff', '--no-index', ...noIndexFlags, sources.previous_body, sources.plan]);
     if (result.status === 0) fail(`case ${caseData.id}: previous_body and plan are identical`);
-    if (result.status !== 1) fail(`git diff --no-index failed: ${result.stderr.toString().trim()}`);
+    if (result.status !== 1) fail(`git diff --no-index failed: ${escapeDisplay(result.stderr.toString().trim())}`);
     fs.writeFileSync(paths.planDiff, relabelDiff(result.stdout.toString(), 'plan.md'));
   }
   return reviewed;
@@ -1487,7 +1501,7 @@ function writeContractCopy(snapshot, diff, copy) {
   const lines = new Set(fs.readFileSync(contract, 'utf8').split('\n'));
   const removed = removedText(patch);
   if (removed.length && !removed.some((line) => lines.has(line))) return 'not applicable';
-  fail(`the contract change does not apply to ${contract} for the run ${dir}: ${applied.stderr.toString().trim()}`);
+  fail(`the contract change does not apply to ${contract} for the run ${dir}: ${escapeDisplay(applied.stderr.toString().trim())}`);
 }
 
 // `case --extend` adds arm folders to the case folder that the same case file gave, so the snapshot and the diffs of
@@ -1495,7 +1509,7 @@ function writeContractCopy(snapshot, diff, copy) {
 function checkExtend(casePath, caseDir, paths) {
   if (!fs.existsSync(paths.caseFile)) fail(`${caseDir} holds no case folder to extend; run case without --extend`);
   if (!fs.readFileSync(paths.caseFile).equals(fs.readFileSync(casePath))) {
-    fail(`${paths.caseFile} differs from ${casePath}; build the changed case in another --out`);
+    fail(`${refusalField(paths.caseFile)} differs from ${refusalField(casePath)}; build the changed case in another --out`);
   }
 }
 
@@ -1521,7 +1535,7 @@ function checkBundledCase(casePath, caseData, arms, bundledCase) {
   const { id } = caseData;
   if (!bundledCase) {
     const names = arms.map((item) => item.arm).join(', ');
-    fail(`the bundled arms ${names} run only on the cases of a ${BUNDLED_CASES} folder, and ${casePath} is not in one`);
+    fail(`the bundled arms ${names} run only on the cases of a ${BUNDLED_CASES} folder, and ${refusalField(casePath)} is not in one`);
   }
   const label = `bundled case ${id}`;
   if (caseData.kind !== 'code' || caseData.split !== 'dev') fail(`${label} must be a code case of the dev split`);
@@ -1698,7 +1712,9 @@ function parseLooks(value) {
   const runs = parseList(value, '--looks').map(Number);
   const expected = Array.from({ length: runs.length }, (_, index) => index + 1);
   if (runs.join(',') !== expected.join(',') || runs.length > MAX_LOOKS) {
-    fail(`sequential-plan --looks takes the runs 1 to k of the looks 1 to k, k at most ${MAX_LOOKS}, not ${value}`);
+    fail(
+      `sequential-plan --looks takes the runs 1 to k of the looks 1 to k, k at most ${MAX_LOOKS}, not ${escapeDisplay(String(value))}`,
+    );
   }
   return runs;
 }
@@ -1707,7 +1723,7 @@ function parseLooks(value) {
 // twice with two configurations, for example C3@high and C3@medium for an effort choice.
 function parseEntry(text, option) {
   const match = /^([^@\s]+)@([^@\s]+)$/.exec(text);
-  if (!match) fail(`${option} takes <arm>@<configuration>, for example C3@high, not ${text}`);
+  if (!match) fail(`${option} takes <arm>@<configuration>, for example C3@high, not ${refusalField(text)}`);
   const [, arm, config] = match;
   return { arm, config, folder: armFolder(arm, config) };
 }
@@ -1745,7 +1761,7 @@ export function sequentialPlan(options, repo) {
     const casePath = path.resolve(caseFile);
     const caseData = validateCase(readJson(casePath));
     if (path.basename(casePath) !== `${caseData.id}.json`) {
-      fail(`case file ${casePath} must be named ${caseData.id}.json`);
+      fail(`case file ${refusalField(casePath)} must be named ${caseData.id}.json`);
     }
     parseArms([...new Set(entries.map((entry) => entry.arm))].join(','), caseData.kind, lists);
     return caseData;
@@ -1758,9 +1774,7 @@ export function sequentialPlan(options, repo) {
     ),
   );
   writeJson(file, { reference, candidates, looks: runs, keys });
-  console.log(
-    `wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`,
-  );
+  say(`wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`);
 }
 
 // The arms of a `case --sequential` call for the case `caseData` in the workspace `ws`: every arm folder that
@@ -1812,7 +1826,8 @@ function declaredEntries(ws, caseData, options, lists) {
 // (`contractOverlay`). The judge gets the same copy as `<ws>/contracts/<run label>.md` (JUDGE_CONTRACTS), so that it
 // judges the findings of the run under the contract that the reviewer read. When the list of configurations has a
 // manager setting, the meta.json of each run (of round 1 of a loop) records it as `managerConfig`, which marks the run
-// for the manager stage.
+// for the manager stage. Before it writes, `case` stops unless the installed omp, in the dispatch project, and the
+// omp that `agents` recorded in the list of configurations are both the `verified` release (see requireVerifiedOmp).
 export function prepareCase(options, repo) {
   if (!options.case) fail('case needs --case <path to case.json>');
   if (!options.out) fail('case needs --out <workspace dir>');
@@ -1825,7 +1840,7 @@ export function prepareCase(options, repo) {
   const casePath = path.resolve(options.case);
   const caseData = validateCase(readJson(casePath));
   if (path.basename(casePath) !== `${caseData.id}.json`)
-    fail(`case file ${casePath} must be named ${caseData.id}.json`);
+    fail(`case file ${refusalField(casePath)} must be named ${caseData.id}.json`);
   const keys = keyFolder(caseData, options.keys);
   if (options.loop && caseData.kind !== 'code') {
     fail(`--loop takes code cases; ${caseData.id} is a ${caseData.kind} case`);
@@ -1835,6 +1850,7 @@ export function prepareCase(options, repo) {
   // A sequential call takes every configuration of the list and keeps the ones that run-plan.json declares.
   const lists = selectConfigs(options.sequential ? { ...options, configs: undefined } : options, repo);
   const { fixer, manager, variants, selfReviewRoots, candidateContractDiff, file: configsFile } = lists;
+  requireVerifiedOmp(ompVersionCheck({ cwd: lists.project }), lists);
   const specOf = (arm) => armSpec(caseData.kind, arm, { variants, candidateContractDiff, selfReviewRoots });
   const declared = options.sequential ? declaredEntries(path.resolve(options.out), caseData, options, lists) : null;
   // Each entry is one arm folder: an arm at a configuration.
@@ -1983,8 +1999,8 @@ export function prepareCase(options, repo) {
     armValues.size ? `; ${label}: ${[...armValues].map(([arm, value]) => `${arm} ${value}`).join(', ')}` : '';
   const verb = extending ? 'extended' : 'prepared';
   const summary = `${counts}${notes('round 1 modes', loopModes)}${notes('contract overlay', overlays)}`;
-  console.log(`${verb} ${caseDir}: ${prompts} prompts for ${summary}`);
-  console.log(DISPATCH_NOTE);
+  say(`${verb} ${caseDir}: ${prompts} prompts for ${summary}`);
+  say(DISPATCH_NOTE);
 }
 
 // score.mjs throws plain errors. The commands of this script report them as usage errors, without a stack trace.
@@ -1992,13 +2008,13 @@ function fromScore(read) {
   try {
     return read();
   } catch (error) {
-    fail(error.message);
+    fail(error.lines ?? error.message);
   }
 }
 
 // The number of the last round folder of a run. The round folders start at round-1 and have no gap.
 function lastRound(runDir, label) {
-  if (!fs.statSync(runDir, { throwIfNoEntry: false })?.isDirectory()) fail(`${runDir} is not a folder`);
+  if (!fs.statSync(runDir, { throwIfNoEntry: false })?.isDirectory()) fail(`${refusalField(runDir)} is not a folder`);
   const rounds = fs
     .readdirSync(runDir)
     .map((name) => ROUND_FOLDER.exec(name)?.[1])
@@ -2163,7 +2179,7 @@ export function prepareLoop(options, repo) {
   // armSpec also resolves the control copy A<arm> of a loop arm, which runs the loop of its arm.
   const spec = armSpec('code', arm);
   if (!RUN_FOLDER.test(runName) || !armName.includes('-') || !fs.existsSync(path.join(caseDir, 'case.json')))
-    fail(`--run must name a run folder <ws>/<case>/<arm>-<config>/run-<k>, not ${runDir}`);
+    fail(`--run must name a run folder <ws>/<case>/<arm>-<config>/run-<k>, not ${refusalField(runDir)}`);
   const caseData = validateCase(readJson(path.join(caseDir, 'case.json')));
   if (caseData.kind !== 'code' || !spec?.policy) {
     const loopArms = Object.keys(ARMS.code).filter((name) => ARMS.code[name].policy);
@@ -2227,7 +2243,7 @@ export function prepareLoop(options, repo) {
   const judgments = loadJudgments(ws);
   const plan = fromScore(() => fixPlan({ findings, judgments, known, applied }));
   if (loopEnds(k, plan)) {
-    console.log(`the loop of ${label} ends after round ${k}`);
+    say(`the loop of ${label} ends after round ${k}`);
     return null;
   }
 
@@ -2350,7 +2366,7 @@ export function prepareLoop(options, repo) {
     return { mode: nextMode, notApplied: split.notApplied, noRepair };
   });
   if (!next) {
-    console.log(`the loop of ${label} ends after round ${k}`);
+    say(`the loop of ${label} ends after round ${k}`);
     return null;
   }
   const { mode, notApplied, noRepair } = next;
@@ -2374,10 +2390,10 @@ export function prepareLoop(options, repo) {
   }
   writeJson(roundMetaFile, record);
   if (noRepair.fixRepairedNothing) {
-    console.log(`the loop of ${label} ends after round ${k}: its fix step repaired no finding`);
+    say(`the loop of ${label} ends after round ${k}: its fix step repaired no finding`);
     return null;
   }
-  console.log(`prepared ${nextDir}: a ${mode} round after ${plan.fixes.length} fixes and ${plan.extras.length} extras`);
+  say(`prepared ${nextDir}: a ${mode} round after ${plan.fixes.length} fixes and ${plan.extras.length} extras`);
   return nextDir;
 }
 
@@ -2503,12 +2519,12 @@ export function prepareManager(options) {
     fs.writeFileSync(promptFile, text);
     counts.written += 1;
   }
-  console.log(`manager prompts: ${counts.written} written, ${counts.unchanged} unchanged`);
+  say(`manager prompts: ${counts.written} written, ${counts.unchanged} unchanged`);
   if (incomplete.length) {
-    console.log(`rounds with a block without a review, so no manager prompt: ${incomplete.join(', ')}`);
+    say(`rounds with a block without a review, so no manager prompt: ${incomplete.join(', ')}`);
   }
   if (unset.size) {
-    console.log(`runs without a manager setting, so no manager stage: ${[...unset].join(', ')}`);
+    say(`runs without a manager setting, so no manager stage: ${[...unset].join(', ')}`);
   }
   return counts;
 }
@@ -2628,7 +2644,15 @@ function extractPlugin(repo, { role, sha, dir, pluginPath }) {
 function projectDir(options, repo) {
   if (!options.project) return repo;
   const dir = path.resolve(options.project);
-  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) fail(`--project ${dir} is not a folder`);
+  const entry = fs.statSync(dir, { throwIfNoEntry: false });
+  if (entry === undefined) {
+    fail(
+      `--project ${refusalField(dir)} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`,
+    );
+  }
+  if (!entry.isDirectory()) {
+    fail(`--project ${refusalField(dir)} is not a folder; name the folder of the project that dispatches the reviewers`);
+  }
   return dir;
 }
 
@@ -2707,7 +2731,7 @@ function readSettings(project, store) {
   try {
     settings = store.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    fail(`${file} does not parse: ${error.message}`);
+    fail(`${file} does not parse: ${escapeDisplay(error.message)}`);
   }
   const section = settings?.[SETTINGS_SECTION];
   const valid = isObject(settings) && isObject(section ?? {}) && isObject(section?.[OVERRIDES_KEY] ?? {});
@@ -2727,7 +2751,7 @@ export function writeTierOverrides(project, overrides) {
   const count = Object.keys(overrides).length;
   const file = path.join(project, PROJECT_CONFIG);
   if (count === 0) {
-    console.log(`no tier overrides, so ${file} stays as it is`);
+    say(`no tier overrides, so ${file} stays as it is`);
     return;
   }
   const settings = readSettings(project, PROJECT_CONFIG_FILE);
@@ -2736,7 +2760,7 @@ export function writeTierOverrides(project, overrides) {
     [OVERRIDES_KEY]: { ...settings[SETTINGS_SECTION]?.[OVERRIDES_KEY], ...overrides },
   };
   writeSettings(project, PROJECT_CONFIG_FILE, settings);
-  console.log(`wrote ${count} tier overrides to ${file}`);
+  say(`wrote ${count} tier overrides to ${file}`);
 }
 
 // Removes the tier overrides of the generated agents from each omp project file that holds settings and tells
@@ -2755,7 +2779,7 @@ function removeTierOverrides(project) {
     if (Object.keys(settings[SETTINGS_SECTION]).length === 0) delete settings[SETTINGS_SECTION];
     if (Object.keys(settings).length === 0) fs.rmSync(file);
     else writeSettings(project, store, settings);
-    console.log(`removed ${generated.length} tier overrides from ${file}`);
+    say(`removed ${generated.length} tier overrides from ${file}`);
     removed = true;
   }
   return removed;
@@ -2776,7 +2800,7 @@ export function removeGenerated(project) {
     .filter((entry) => entry.isFile() && entry.name.startsWith(GENERATED_PREFIX));
   if (generated.length === 0) return;
   for (const entry of generated) fs.rmSync(path.join(agentDir, entry.name));
-  console.log(`removed ${generated.length} files from ${agentDir}`);
+  say(`removed ${generated.length} files from ${agentDir}`);
   removeIfEmpty(agentDir);
   removeIfEmpty(path.dirname(agentDir));
 }
@@ -2784,18 +2808,30 @@ export function removeGenerated(project) {
 // The configurations that --configs names, in its order, or else every configuration that `agents` wrote; the
 // settings of the fixer agent and of the manager agent that `agents` wrote (undefined in a file without one); the
 // variants and the self-review roots that `agents` wrote (none in a file without them); `bundled`, the record of
-// `agents --bundled` (undefined in a file of another `agents` run); and the file that holds them.
+// `agents --bundled` (undefined in a file of another `agents` run); `ompVersion`, the omp release that `agents` ran
+// with (undefined in a file without one); and the file that holds them.
 function selectConfigs(options, repo) {
   const project = projectDir(options, repo);
   const file = path.join(project, AGENT_DIR, CONFIGS_FILE);
-  if (!fs.existsSync(file)) fail(`${project} has no configurations; run prepare.mjs agents with the same --project`);
+  if (!fs.existsSync(file)) fail(`${refusalField(project)} has no configurations; run prepare.mjs agents with the same --project`);
   const data = readJson(file);
-  const { configs, fixer, manager, variants = [], selfReviewRoots = [], candidateContractDiff, bundled } = data;
+  const { configs, fixer, manager, variants = [], selfReviewRoots = [], candidateContractDiff, bundled, ompVersion } = data;
   const known = configs.map((config) => config.name);
   const selected = options.configs
     ? parseList(options.configs, '--configs', known).map((name) => configs[known.indexOf(name)])
     : configs;
-  return { configs: selected, fixer, manager, variants, selfReviewRoots, candidateContractDiff, bundled, file };
+  return {
+    configs: selected,
+    fixer,
+    manager,
+    variants,
+    selfReviewRoots,
+    candidateContractDiff,
+    bundled,
+    ompVersion,
+    file,
+    project,
+  };
 }
 
 // The diff of the plan contract from the baseline commit `sha` (at the ref `ref`) to the working tree: the contract
@@ -2968,17 +3004,21 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
   const value = options['self-review-roots'];
   if (value === undefined) return [];
   const entries = value.split(',').map((entry) => entry.trim());
-  if (entries.includes('')) fail(`--self-review-roots has an empty entry: ${value}`);
+  if (entries.includes('')) fail(`--self-review-roots has an empty entry: ${escapeDisplay(value)}`);
   const roots = entries.map((entry) => {
     const at = entry.indexOf('=');
     if (at < 1 || at === entry.length - 1) {
-      fail(`--self-review-roots: ${entry} is not <name>=<git ref> or <name>=${WORKTREE_ROOT}`);
+      fail(`--self-review-roots: ${refusalField(entry)} is not <name>=<git ref> or <name>=${WORKTREE_ROOT}`);
     }
     const name = entry.slice(0, at);
     if (!VARIANT_NAME.test(name)) {
-      fail(`--self-review-roots: the root name ${name} has a character other than a-z and 0-9`);
+      fail(`--self-review-roots: the root name ${refusalField(name)} has a character other than a-z and 0-9`);
     }
     const source = entry.slice(at + 1);
+    // A source is a git ref or `worktree`, not a path: git takes no control character in a ref name.
+    if (hasDisplayControl(source)) {
+      fail(`--self-review-roots: the ref ${refusalField(source)} of root ${name} holds a control or bidi character`);
+    }
     const dir =
       source === WORKTREE_ROOT
         ? path.join(repo, ...WORKTREE_LAYOUT.selfReviewRoot.split('/'))
@@ -3007,7 +3047,7 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
       );
   }
   return roots.map((root) => {
-    const label = `self-review root ${root.name} (${root.source})`;
+    const label = `self-review root ${root.name} (${refusalField(root.source)})`;
     let sha = null;
     let files;
     let pluginPath = WORKTREE_LAYOUT.selfReviewRoot;
@@ -3033,22 +3073,42 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
 
 // The omp preflight of `agents` and `probe` checks, without a model call, that the installed omp is one that the
 // benchmark can measure with: its version against the omp pins of SoT/toolchain.json, the efforts of each model, and
-// the merged settings of the project after `agents` wrote them.
+// the merged settings of the project after `agents` wrote them. `case` runs the version check too, and stops on any
+// release but the verified one (see requireVerifiedOmp). Each check runs omp in the dispatch project (`--project`),
+// because a version manager can pick the omp of a folder.
 
-// Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd`, and gives its exit status and
-// output. A test can give the preflight another runner, or put a fake `omp` first on PATH.
-export function runOmp(args, { cwd } = {}) {
-  const result = spawnSync(OMP_COMMAND, args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT });
-  if (result.error) fail(`${OMP_COMMAND} ${args.join(' ')} did not run: ${result.error.message}; put omp on PATH`);
+// The longest time that one omp command of the preflight may take: none needs a model call.
+const OMP_PREFLIGHT_TIMEOUT_MS = 30_000;
+
+// Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd` (see projectDir), and gives its
+// exit status and output. It stops when omp does not start, and when omp does not end within `timeout` milliseconds:
+// then SIGKILL ends it, which also ends an omp or a version manager wrapper that keeps running on SIGTERM. A test can
+// give the preflight another runner, or put a fake `omp` first on PATH.
+export function runOmp(args, { cwd, timeout = OMP_PREFLIGHT_TIMEOUT_MS } = {}) {
+  const command = `${OMP_COMMAND} ${args.join(' ')}${cwd ? ` in ${cwd}` : ''}`;
+  const result = spawnSync(OMP_COMMAND, args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: MAX_OUTPUT,
+    timeout,
+    killSignal: 'SIGKILL',
+  });
+  if (result.error?.code === 'ETIMEDOUT') {
+    fail(
+      `${command} did not end within ${timeout / 1000} s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again`,
+    );
+  }
+  if (result.error) fail(`${command} did not run: ${escapeDisplay(result.error.message)}; put omp on PATH`);
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
-// The stdout of `omp <args>`, or a stop when omp exits with an error.
+// The stdout of `omp <args>`, or a stop when omp exits with an error. The stop shows the stderr of omp as a
+// refusalField, so no control character of it reaches the terminal.
 function ompOutput(run, args, cwd) {
   const result = run(args, { cwd });
   if (result.status !== 0) {
     const where = cwd ? ` in ${cwd}` : '';
-    fail(`${OMP_COMMAND} ${args.join(' ')}${where} failed with status ${result.status}: ${result.stderr.trim()}`);
+    fail(`${OMP_COMMAND} ${args.join(' ')}${where} failed with status ${result.status}: ${refusalField(result.stderr.trim())}`);
   }
   return result.stdout;
 }
@@ -3059,55 +3119,66 @@ function ompJson(run, args, cwd) {
   try {
     return JSON.parse(output);
   } catch {
-    fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${output.trim().slice(0, 200)}`);
+    fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${refusalField(output.trim().slice(0, 200))}`);
   }
-}
-
-// The omp floor and the `verified` omp release of SoT/toolchain.json in the checkout `checkout`.
-export function ompPins(checkout = CHECKOUT) {
-  const file = path.join(checkout, 'SoT', 'toolchain.json');
-  const omp = readJson(file)?.tools?.omp;
-  if (typeof omp?.floor !== 'string' || typeof omp?.verified !== 'string') {
-    fail(`${file} has no omp floor and verified release`);
-  }
-  return { floor: omp.floor, verified: omp.verified };
 }
 
 // The version of the installed omp (`omp --version`). It stops below the omp floor of SoT/toolchain.json
-// (toolchain.ts belowFloor), and warns above the `verified` release (isNewer): the transcript shape check of
-// `score.mjs transcripts` and the probe then show whether the newer release still gives the facts that the benchmark
-// reads.
-export function ompVersionCheck({ run = runOmp, pins = ompPins() } = {}) {
-  const output = ompOutput(run, ['--version']).trim();
+// (toolchain.ts belowFloor), and warns above the `verified` release (isNewer): `agents` and `probe` still run there, so
+// that the Pin bump can capture the fixtures of a newer release, but `case` and `score.mjs report` stop on it (see
+// requireVerifiedOmp).
+export function ompVersionCheck({ run = runOmp, pins = ompPins(), cwd } = {}) {
+  const output = ompOutput(run, ['--version'], cwd).trim();
   const version = OMP_VERSION_OUTPUT.exec(output)?.[1];
-  if (!version) fail(`${OMP_COMMAND} --version printed ${JSON.stringify(output)}, not omp/<version>`);
+  if (!version) fail(`${OMP_COMMAND} --version printed ${refusalField(output)}, not omp/<version>`);
   if (belowFloor(version, pins.floor)) {
-    fail(`omp ${version} is below the omp floor ${pins.floor} of SoT/toolchain.json; update omp`);
+    fail(
+      `omp ${refusalField(version)} is below the omp floor ${pins.floor} of SoT/toolchain.json; install omp ${pins.verified}, the verified pin`,
+    );
   }
   if (isNewer(version, pins.verified)) {
-    console.warn(
-      `warning: omp ${version} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; run the probe before a benchmark run`,
+    warn(
+      `warning: omp ${refusalField(version)} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified`,
     );
   }
   return version;
 }
 
+// The drift stop of `case`: the omp `installed` and the omp that `agents` recorded in the list of configurations
+// `lists` (see selectConfigs) must both be the `verified` release of SoT/toolchain.json (omp.mjs verifiedPinAdvice).
+// With the verified omp installed, only the record is old, so the stop also tells to run `agents` again for the same
+// project, which records the installed omp. Each version is a refusalField.
+function requireVerifiedOmp(installed, lists, { verified } = ompPins()) {
+  if (installed === verified && lists.ompVersion === verified) return;
+  const recorded = typeof lists.ompVersion === 'string' ? `omp ${refusalField(lists.ompVersion)}` : 'no omp version';
+  const rerun =
+    installed === verified
+      ? `; omp ${verified} is installed, so run prepare.mjs agents again with --project ${shellQuote(lists.project)}, which records it`
+      : '';
+  fail(
+    `omp ${refusalField(installed)} is installed and ${lists.file} records ${recorded}, but ${verifiedPinAdvice(verified)}${rerun}`,
+  );
+}
+
 // Stops when omp does not list a model of `settings` (each `{ model, effort }`), or does not list the effort of a
 // setting for its model (`omp models find <model> --json`, `models[].thinking`).
-export function checkModelEfforts(settings, { run = runOmp } = {}) {
+export function checkModelEfforts(settings, { run = runOmp, cwd } = {}) {
   const efforts = new Map();
   for (const { model, effort } of settings) efforts.set(model, new Set([...(efforts.get(model) ?? []), effort]));
   for (const [model, wanted] of efforts) {
-    const listed = ompJson(run, ['models', 'find', model, '--json'])?.models;
+    const listed = ompJson(run, ['models', 'find', model, '--json'], cwd)?.models;
     const entry = (Array.isArray(listed) ? listed : []).find(
       (item) => item?.selector === model || `${item?.provider}/${item?.id}` === model,
     );
     if (!entry) fail(`omp models find ${model} lists no model ${model}; give a model selector that omp lists`);
-    const levels = Array.isArray(entry.thinking) ? entry.thinking : [];
+    const levels = entry.thinking ?? [];
+    if (!Array.isArray(levels) || !levels.every((level) => typeof level === 'string')) {
+      fail(`omp models find ${model} --json lists the efforts ${refusalField(JSON.stringify(levels))}, not a list of effort names`);
+    }
     const refused = [...wanted].filter((effort) => !levels.includes(effort));
     if (refused.length) {
       fail(
-        `${model} does not take the effort ${refused.join(', ')}: omp lists ${levels.length ? levels.join(', ') : 'no effort'} for it`,
+        `${model} does not take the effort ${refused.join(', ')}: omp lists ${levels.length ? levels.map(refusalField).join(', ') : 'no effort'} for it`,
       );
     }
   }
@@ -3125,20 +3196,23 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
   };
   const merged = value(SETTINGS.tierOverrides);
   const lost = Object.keys(overrides).filter((name) => !isObject(merged) || merged[name] !== overrides[name]);
-  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${project} to remove them`;
+  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${shellQuote(project)} to remove them`;
   if (lost.length) {
     fail(
-      `omp config get ${SETTINGS.tierOverrides} in ${project} does not show the tier of ${lost.length} written agents, for example ${lost[0]}: omp did not load ${PROJECT_CONFIG}; ${cleanHint}`,
+      `omp config get ${SETTINGS.tierOverrides} in ${refusalField(project)} does not show the tier of ${lost.length} written agents, for example ${lost[0]}: omp did not load ${PROJECT_CONFIG}; ${cleanHint}`,
     );
   }
   if (value(SETTINGS.enableEffort) === true) {
     fail(
-      `${SETTINGS.enableEffort} is true in ${project}, so the effort of a task would replace the ${EFFORT_KEY} of an agent; set it to false, then run agents again (${cleanHint})`,
+      `${SETTINGS.enableEffort} is true in ${refusalField(project)}, so the effort of a task would replace the ${EFFORT_KEY} of an agent; set it to false, then run agents again (${cleanHint})`,
     );
   }
   const structured = value(SETTINGS.structured);
-  console.log(
-    `omp settings in ${project}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
+  if (typeof structured !== 'boolean') {
+    fail(`omp config get ${SETTINGS.structured} --json printed ${refusalField(JSON.stringify(structured))}, not true or false`);
+  }
+  say(
+    `omp settings in ${refusalField(project)}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
   );
 }
 
@@ -3195,16 +3269,17 @@ function prepareBundledAgents(options, repo, { run }) {
   const found = otherSetup(project);
   if (found.length) {
     fail(
-      `agents --bundled would replace the setup of another agents run in ${project}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${project}`,
+      `agents --bundled would replace the setup of another agents run in ${refusalField(project)}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${shellQuote(project)}`,
     );
   }
-  const ompVersion = ompVersionCheck({ run });
+  const ompVersion = ompVersionCheck({ run, cwd: project });
   if (ompVersion !== BUNDLED_OMP_VERSION) {
+    const installed = refusalField(ompVersion);
     fail(
-      `omp ${ompVersion} is installed, but ${BUNDLED_DIR} holds the bundled agents of omp ${BUNDLED_OMP_VERSION}; run agents --bundled with omp ${BUNDLED_OMP_VERSION}, or vendor the agents of omp ${ompVersion} as SOURCE.md in that folder tells`,
+      `omp ${installed} is installed, but ${BUNDLED_DIR} holds the bundled agents of omp ${BUNDLED_OMP_VERSION}; run agents --bundled with omp ${BUNDLED_OMP_VERSION}, or vendor the agents of omp ${installed} as SOURCE.md in that folder tells`,
     );
   }
-  checkModelEfforts(configs, { run });
+  checkModelEfforts(configs, { run, cwd: project });
   const sources = Object.entries(BUNDLED_AGENTS).map(([role, name]) => {
     const file = path.join(BUNDLED_DIR, name);
     if (!fs.existsSync(file)) fail(`${file} is missing; restore the vendored agents of omp ${BUNDLED_OMP_VERSION}`);
@@ -3225,7 +3300,7 @@ function prepareBundledAgents(options, repo, { run }) {
   for (const [name, text] of agentFiles) fs.writeFileSync(path.join(agentDir, `${name}.md`), text);
   writeJson(path.join(agentDir, CONFIGS_FILE), { configs, bundled: { ompVersion: BUNDLED_OMP_VERSION }, ompVersion });
   const names = configs.map((config) => config.name).join(', ');
-  console.log(`wrote ${agentFiles.length} bundled agent files of omp ${BUNDLED_OMP_VERSION} to ${agentDir} for ${names}`);
+  say(`wrote ${agentFiles.length} bundled agent files of omp ${BUNDLED_OMP_VERSION} to ${agentDir} for ${names}`);
   writeTierOverrides(project, overrides);
   checkProjectSettings(project, overrides, { run });
 }
@@ -3246,8 +3321,8 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
   const fixer = parseHelper(options, 'fixer', FIXER_DEFAULTS);
   const manager = parseHelper(options, 'manager', fixer);
   const project = projectDir(options, repo);
-  const ompVersion = ompVersionCheck({ run });
-  checkModelEfforts([...configs, fixer, manager], { run });
+  const ompVersion = ompVersionCheck({ run, cwd: project });
+  checkModelEfforts([...configs, fixer, manager], { run, cwd: project });
   let baselineDir;
   if (options['baseline-dir']) baselineDir = path.resolve(options['baseline-dir']);
   else if (options.out) baselineDir = path.resolve(options.out, '..', 'baseline-plugin');
@@ -3340,13 +3415,13 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     const modes = variant.delta ? 'full and delta mode' : 'full mode only';
     const overlay = variant.contractDiff ? ', contract overlay' : '';
     const commit = variant.sha.slice(0, 12);
-    console.log(`variant ${variant.name}: ${variant.ref} at ${commit}, ${modes}${overlay}, in ${variant.dir}`);
+    say(`variant ${variant.name}: ${variant.ref} at ${commit}, ${modes}${overlay}, in ${variant.dir}`);
   }
   for (const root of roots) {
-    const origin = root.sha ? `${root.source} at ${root.sha.slice(0, 12)}` : 'the working tree';
-    console.log(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
+    const origin = root.sha ? `${refusalField(root.source)} at ${root.sha.slice(0, 12)}` : 'the working tree';
+    say(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
   }
-  console.log(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${baselineDir}`);
+  say(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${refusalField(baselineDir)}`);
   removeGenerated(project);
   fs.mkdirSync(agentDir, { recursive: true });
   for (const [name, text] of agentFiles) fs.writeFileSync(path.join(agentDir, `${name}.md`), text);
@@ -3368,12 +3443,12 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
   });
   const names = configs.map((config) => config.name).join(', ');
   const perConfig = sources.length + 1 + roots.length;
-  console.log(`wrote ${configs.length * perConfig} agent files to ${agentDir} for ${names}`);
+  say(`wrote ${configs.length * perConfig} agent files to ${agentDir} for ${names}`);
   // A model in no tier family drops the --tiers list. The line makes that visible.
   for (const model of models.filter((item) => familyTiers(item) === null)) {
     const dropped = `--tiers ${tiers.join(',')} does not apply to it`;
     const families = Object.keys(TIER_FAMILIES).join(', ');
-    console.log(
+    say(
       `${model} gets the tier null: omp sets a service tier only for a model of a tier family (${families}), so ${dropped}`,
     );
   }
@@ -3382,7 +3457,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     ['manager', MANAGER_AGENT, manager],
   ]) {
     const tier = setting.tier === null ? '' : `, tier ${setting.tier}`;
-    console.log(`wrote the ${label} agent ${agentFile}: ${setting.model}, effort ${setting.effort}${tier}`);
+    say(`wrote the ${label} agent ${agentFile}: ${setting.model}, effort ${setting.effort}${tier}`);
   }
   writeTierOverrides(project, overrides);
   checkProjectSettings(project, overrides, { run });
@@ -3393,11 +3468,13 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
 // `score.mjs transcripts` takes only a transcript whose task names a path in the case folder. The probe changes no
 // file, so its full.diff is empty: `transcripts` reads full.diff for the read scope of a code run. The manager has one
 // setting for every configuration, so the run of the first configuration also gets one manager prompt with the same
-// task, and its meta.json records the manager setting as `managerConfig`. The omp version check (see ompVersionCheck)
-// runs first; `run` runs omp (see runOmp).
+// task, and its meta.json records the manager setting as `managerConfig`. Each meta.json also records the reviewer
+// that the run expects (`expectedReviewers`), before its prompt, so `score.mjs settings` checks that reviewer also when
+// its prompt or transcript is missing. The omp version check (see ompVersionCheck) runs first; `run` runs omp (see
+// runOmp).
 export function prepareProbe(options, repo, { run = runOmp } = {}) {
   if (!options.out) fail('probe needs --out <workspace dir>');
-  ompVersionCheck({ run });
+  ompVersionCheck({ run, cwd: projectDir(options, repo) });
   const { configs, manager, bundled } = selectConfigs(options, repo);
   if (bundled) fail('probe runs the candidate code agent, and a project of agents --bundled has only the bundled agents');
   const caseDir = path.join(path.resolve(options.out), PROBE_CASE.id);
@@ -3409,8 +3486,9 @@ export function prepareProbe(options, repo, { run = runOmp } = {}) {
   writeRuns(
     configs.map((config, index) => {
       const agent = armAgent('code', ARMS.code[PROBE_ARM].side, config.name);
-      const meta = index === 0 && manager ? { config, managerConfig: manager } : { config };
-      return { dir: runDir(config), meta, prompts: [{ reviewer: 'full', text: task(agent, runDir(config)) }] };
+      const expected = { config, expectedReviewers: [PROBE_REVIEWER] };
+      const meta = index === 0 && manager ? { ...expected, managerConfig: manager } : expected;
+      return { dir: runDir(config), meta, prompts: [{ reviewer: PROBE_REVIEWER, text: task(agent, runDir(config)) }] };
     }),
   );
   if (manager) {
@@ -3419,10 +3497,8 @@ export function prepareProbe(options, repo, { run = runOmp } = {}) {
     fs.writeFileSync(path.join(managerDir, `${MANAGER_NAME}.txt`), task(MANAGER_AGENT, runDir(configs[0])));
   }
   const managerNote = manager ? `, and one manager prompt in ${armFolder(PROBE_ARM, configs[0].name)}` : '';
-  console.log(
-    `prepared ${caseDir}: one prompt for each of ${configs.map((config) => config.name).join(', ')}${managerNote}`,
-  );
-  console.log(DISPATCH_NOTE);
+  say(`prepared ${caseDir}: one prompt for each of ${configs.map((config) => config.name).join(', ')}${managerNote}`);
+  say(DISPATCH_NOTE);
 }
 
 const PROJECT_OPTION = { project: { type: 'string' } };
@@ -3480,6 +3556,8 @@ const COMMANDS = {
   manager: { run: prepareManager, options: { ws: { type: 'string' } } },
   'sequential-plan': {
     run: sequentialPlan,
+    // The PATH_OPTIONS of the command whose value is a comma list of paths.
+    pathLists: ['cases'],
     options: {
       cases: { type: 'string' },
       reference: { type: 'string' },
@@ -3516,14 +3594,42 @@ const USAGE = `usage:
 
 function main(argv) {
   const [name, ...args] = argv;
-  const command = Object.hasOwn(COMMANDS, name ?? '') ? COMMANDS[name] : fail(USAGE);
+  const command = Object.hasOwn(COMMANDS, name ?? '') ? COMMANDS[name] : fail(USAGE.split('\n'));
   let values;
   try {
     ({ values } = parseArgs({ args, options: command.options, strict: true, allowPositionals: false }));
   } catch (error) {
-    fail(`${error.message}\n${USAGE}`);
+    fail([error.message, ...USAGE.split('\n')]);
+  }
+  requirePlainPath('the script path', SCRIPT_PATH);
+  // A comma list of paths of the command (pathLists) by member, which the command reads trimmed, and each other path
+  // whole, since a comma can be part of a path.
+  for (const option of PATH_OPTIONS) {
+    const value = values[option];
+    if (typeof value !== 'string') continue;
+    if (!command.pathLists?.includes(option)) requirePlainPath(`--${option}`, value);
+    else for (const member of value.split(',')) requirePlainPath(`--${option}`, member, member.trim());
   }
   command.run(values, repoRoot());
+}
+
+// The options of prepare.mjs whose value is a path, or a comma list of paths where a command lists it in pathLists.
+const PATH_OPTIONS = ['baseline-dir', 'case', 'cases', 'fixer-patch', 'keys', 'out', 'project', 'run', 'ws'];
+
+// Stops on a path argument that holds a control or bidi character (score.mjs hasDisplayControl), as the operator wrote
+// it (`raw`), which path.resolve can change with `..`, or as the command uses it (`used`, resolved), which can add a
+// working folder with such a character: the display sink shows such a character as an escape, so a recovery command
+// that names the path, such as the `pin` command of a case, would name another file. So every path that a stop names
+// below an accepted path argument is free of these characters, but for the names that the scripts read from the
+// folders, which the stops show as fields.
+function requirePlainPath(label, raw, used = raw) {
+  for (const shown of [raw, path.resolve(used)]) {
+    if (hasDisplayControl(shown)) {
+      fail(
+        `${label} ${refusalField(shown)} holds a control or bidi character, so no command can name it as printed; move it to a path without one`,
+      );
+    }
+  }
 }
 
 function isEntryPoint() {
@@ -3538,8 +3644,12 @@ if (isEntryPoint()) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    if (!(error instanceof UsageError)) throw error;
-    console.error(`prepare.mjs: ${error.message}`);
+    // An ordinary stop prints its lines through the display sink and no stack: a UsageError of this script, and the
+    // plain Error with which omp.mjs and score.mjs refuse. Another error, such as the TypeError of a bug, keeps the
+    // report of the runtime.
+    if (!(error instanceof UsageError) && error?.constructor !== Error) throw error;
+    const [first, ...rest] = error.lines ?? [error.message];
+    warn([`prepare.mjs: ${first}`, ...rest]);
     process.exit(1);
   }
 }

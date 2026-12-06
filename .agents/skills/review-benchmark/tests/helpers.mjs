@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
-import { EFFORT_LEVELS, PROJECT_CONFIG } from '../scripts/omp.mjs';
+import { EFFORT_LEVELS, ompPins, PROJECT_CONFIG } from '../scripts/omp.mjs';
 import * as prepare from '../scripts/prepare.mjs';
 import * as score from '../scripts/score.mjs';
 import { blindId, findingsCommand, parseTranscript } from '../scripts/score.mjs';
@@ -48,20 +48,34 @@ export function onBun(script, name, args, { env = process.env, cwd } = {}) {
 
 // The omp release that the fake omp names by default: the `verified` pin of SoT/toolchain.json, so the preflight
 // gives no warning.
-export const VERIFIED_OMP = prepare.ompPins(REPO_ROOT).verified;
+export const VERIFIED_OMP = ompPins(REPO_ROOT).verified;
+// The advice of each omp drift stop of `prepare.mjs case` and `score.mjs report`.
+export const PIN_ADVICE = `score.mjs and the omp fixtures of this checkout were made for omp ${VERIFIED_OMP}, the verified pin of SoT/toolchain.json; run omp ${VERIFIED_OMP}, or raise the pin first as the Pin bump section of .agents/skills/verify/SKILL.md says`;
 
-// A fake `omp` command for the preflight of `prepare.mjs agents` and `probe` (see prepare.mjs runOmp), so no test runs
-// the omp of the user. It is a Bun script in a new scratch folder and answers like omp 19:
-// - `--version`: `omp/<version>`;
+// A fake `omp` command for the preflight of `prepare.mjs agents`, `probe`, and `case` (see prepare.mjs runOmp), so no
+// test runs the omp of the user. It is a Bun script in the folder `dir` (by default a new scratch folder) and answers
+// like omp 19:
+// - `--version`: `omp/<version>`, or `omp/<text>` when the working folder has a file `omp-version` with that text, as
+//   a version manager picks the omp of a folder; with `hang`, it ignores SIGTERM and answers after a minute, as an omp
+//   that waits; with `versionError`, it prints that text to stderr and exits with status 1;
 // - `models find <model> --json`: one model with the efforts `thinking`;
 // - `config get <key> --json`: `{ key, value }`. The tier overrides are the merged `task.agentServiceTierOverrides` of
 //   `.omp/settings.json` and `.omp/config.yml` (over it) in the working folder, as omp merges the project files;
 //   `loadsConfig: false` leaves config.yml out, as an omp that does not load it. `task.enableEffort` is `enableEffort`
-//   and `task.structured` is false.
-// The result gives the folder of the command and an environment with the folder first on PATH.
-export function fakeOmp({ version = VERIFIED_OMP, thinking = EFFORT_LEVELS, enableEffort = false, loadsConfig = true } = {}) {
-  const dir = path.join(scratch(), 'bin');
-  const facts = { version, thinking, enableEffort, loadsConfig, projectConfig: PROJECT_CONFIG };
+//   and `task.structured` is `structured` (by default false).
+// The result gives the folder of the command and an environment with the folder first on PATH. The setup file puts a
+// fake omp of VERIFIED_OMP first on the PATH of every test (see beginFixtureEnvironment).
+export function fakeOmp({
+  version = VERIFIED_OMP,
+  thinking = EFFORT_LEVELS,
+  enableEffort = false,
+  loadsConfig = true,
+  hang = false,
+  versionError,
+  structured = false,
+  dir = path.join(scratch(), 'bin'),
+} = {}) {
+  const facts = { version, thinking, enableEffort, loadsConfig, hang, versionError, structured, projectConfig: PROJECT_CONFIG };
   const source = `#!${BUN_RUNTIME}
 import fs from 'node:fs';
 const facts = ${JSON.stringify(facts)};
@@ -72,9 +86,17 @@ const settings = () => ({
   ...overrides('.omp/settings.json', JSON.parse),
   ...(facts.loadsConfig ? overrides(facts.projectConfig, (text) => Bun.YAML.parse(text)) : {}),
 });
-const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => false };
+const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => facts.structured };
 if (command === '--version') {
-  console.log('omp/' + facts.version);
+  if (facts.hang) {
+    process.on('SIGTERM', () => {});
+    await Bun.sleep(60_000);
+  }
+  if (facts.versionError !== undefined) {
+    console.error(facts.versionError);
+    process.exit(1);
+  }
+  console.log('omp/' + (fs.existsSync('omp-version') ? fs.readFileSync('omp-version', 'utf8').trim() : facts.version));
 } else if (command === 'models' && sub === 'find') {
   const [provider, ...id] = key.split('/');
   console.log(JSON.stringify({ models: [{ provider, id: id.join('/'), selector: key, thinking: facts.thinking }] }));
@@ -333,12 +355,19 @@ export function scoringFixture() {
       },
     },
     'code-7/B0/run-1': { reviewers: { full: { seconds: 200, tokens: 9000 } } },
+    // Run 3 has no time and tokens, but `transcripts` recorded the omp version of its correctness reviewer.
+    'code-7/C3/run-3': { reviewers: { correctness: {} } },
   };
+  // Each run has no configuration, so it proves only the omp version of its transcripts (score.mjs scoreRun).
+  for (const meta of Object.values(metas)) {
+    for (const entry of Object.values(meta.reviewers)) entry.ompVersion = VERIFIED_OMP;
+  }
   const pairs = { cases: [{ case: 'code-7', kind: 'code', known: CODE_KNOWN, runs: [] }] };
   return { findings: { blocks, findings }, pairs, judgments, metas };
 }
 // One C3 arm of code-7 with the given known defects. Each run is a list of findings of one correctness block;
-// each finding is `{ matches: { D1: verdict }, rating }`, and a cost is `{ seconds, tokens }`.
+// each finding is `{ matches: { D1: verdict }, rating }`, and a cost is `{ seconds, tokens }` or a reviewer entry. Each
+// reviewer entry names the verified omp release unless its cost names another.
 export function judgedArm(known, runs, costs = []) {
   const blocks = [];
   const findings = [];
@@ -355,7 +384,7 @@ export function judgedArm(known, runs, costs = []) {
       verdict: 'pass',
       findings: 0,
     });
-    if (costs[index]) metas[`code-7/C3/${run}`] = { reviewers: { correctness: costs[index] } };
+    metas[`code-7/C3/${run}`] = { reviewers: { correctness: { ompVersion: VERIFIED_OMP, ...costs[index] } } };
     for (const [n, { matches = {}, rating }] of list.entries()) {
       const id = `code-7/C3/${run}/correctness#${n + 1}`;
       const blind = blindId(id);
@@ -495,7 +524,7 @@ export function roundWorkspace(runs) {
 }
 // Runs of `<arm>-<config>` arm folders, as scoreRuns gets them. `cases` maps a case id to its split, known ids, kind
 // (default `code`), and optional seeded flag, which workspaceScores reads from case.json. Each run is { case, config,
-// arm, run, rounds, single }: arm defaults to `C1` and run to 1, so
+// arm, reviewer, run, rounds, single }: arm defaults to `C1`, reviewer to `full`, and run to 1, so
 // without them a fixture has one run per case and config. Each round is [seconds, tokens, mode, fixer seconds,
 // answers]. A run has round folders; a run with `single: true` is a single review: its one round has no round folder.
 // An answer is a finding: the known id that it matches, or the rating of a finding without a match. Each round of a
@@ -515,6 +544,7 @@ export function gridFixture(cases, runs) {
     const kind = cases[spec.case].kind ?? 'code';
     const arm = `${spec.arm ?? 'C1'}-${config.name}`;
     const run = `run-${spec.run ?? 1}`;
+    const reviewer = spec.reviewer ?? 'full';
     const fixed = new Set();
     for (const [index, [seconds, tokens, mode, fixer, answers]] of spec.rounds.entries()) {
       const inRound = spec.single ? {} : { round: index + 1 };
@@ -526,7 +556,7 @@ export function gridFixture(cases, runs) {
         arm,
         run,
         ...inRound,
-        reviewer: 'full',
+        reviewer,
         verdict,
         findings: answers.length,
       });
@@ -535,14 +565,14 @@ export function gridFixture(cases, runs) {
         mode,
         ...(!spec.single && index === 0 ? { fixerConfig: FIXER_SETTING } : {}),
         ...(fixer ? { fixer: { seconds: fixer } } : {}),
-        reviewers: { full: provenCost(config, seconds, tokens) },
+        reviewers: { [reviewer]: provenCost(config, seconds, tokens) },
       };
       const matched = [];
       const extras = [];
       for (const [n, answer] of answers.entries()) {
-        const id = `${folder}/full#${n + 1}`;
+        const id = `${folder}/${reviewer}#${n + 1}`;
         const blind = blindId(id);
-        findings.push({ id, blind, case: spec.case, arm, run, ...inRound, reviewer: 'full', n: n + 1 });
+        findings.push({ id, blind, case: spec.case, arm, run, ...inRound, reviewer, n: n + 1 });
         if (['valid', 'wrong', 'unknown'].includes(answer)) {
           judgments.adjudications.push({ finding: blind, rating: answer, reason: 'Read the snapshot.' });
           if (answer === 'valid') extras.push(id);
@@ -558,7 +588,7 @@ export function gridFixture(cases, runs) {
         metas[folder].fixer = {
           ...metas[folder].fixer,
           agents: { 'fixer-1': provenCost(FIXER_SETTING, fixer, 0) },
-          replies: Object.fromEntries(answers.map((_, n) => [`${folder}/full#${n + 1}`, 'repaired'])),
+          replies: Object.fromEntries(answers.map((_, n) => [`${folder}/${reviewer}#${n + 1}`, 'repaired'])),
         };
       }
       const present = matched.filter((known) => fixed.has(known));
@@ -663,8 +693,9 @@ export const LOOP_PASS_3 = '### Code review round 3\n\nCode-review: pass\n\nNone
 const KEPT_ENV = /^(?:PATH|TMPDIR|TMP|TEMP|LANG|LC_ALL|TZ|SYSTEMROOT|NODE_ENV|FORCE_COLOR|TEST|VITEST\w*)$/;
 let fixtureGit;
 // The fixture state of the current test, which the setup file of the test project makes before each test
-// (beginFixtureEnvironment) and removes after it: a home, an empty configuration folder, a global git config whose
-// init.templateDir is an empty template folder, and the environment of the process before the test.
+// (beginFixtureEnvironment) and removes after it: a home with a fake omp of VERIFIED_OMP in its `bin` folder, an empty
+// configuration folder, a global git config whose init.templateDir is an empty template folder, and the environment of
+// the process before the test.
 function fixtureGitFolders() {
   if (fixtureGit === undefined) throw new Error('the setup file of the review-benchmark tests did not run');
   return fixtureGit;
@@ -707,9 +738,10 @@ export function fixtureTemplateSetting() {
 /** The empty template folder of the current test. */
 export const fixtureTemplate = () => fixtureGitFolders().template;
 /**
- * The setup file runs this before each test: the fixture folders and the isolated environment of the process. The
- * folder name holds `#`, so a config value written without git's quoting would not read back. A setup that fails
- * removes its folder and leaves the environment as it was.
+ * The setup file runs this before each test: the fixture folders and the isolated environment of the process, whose
+ * PATH starts with the folder of a fake omp of VERIFIED_OMP (see fakeOmp), so `prepare.mjs case` passes its omp drift
+ * check. The folder name holds `#`, so a config value written without git's quoting would not read back. A setup that
+ * fails removes its folder and leaves the environment as it was.
  */
 export function beginFixtureEnvironment() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-git-#'));
@@ -720,18 +752,20 @@ export function beginFixtureEnvironment() {
     template: path.join(home, 'template'),
     inherited: { ...process.env },
   };
+  let omp;
   try {
     fs.mkdirSync(folders.config);
     fs.mkdirSync(folders.template);
     fs.writeFileSync(folders.global, '');
     fixtureGit = folders;
     setFixtureTemplate(folders.template);
+    omp = fakeOmp({ dir: path.join(home, 'bin') });
   } catch (error) {
     fixtureGit = undefined;
     fs.rmSync(home, { recursive: true, force: true });
     throw error;
   }
-  replaceEnvironment(isolatedGitEnv(folders.inherited));
+  replaceEnvironment({ ...isolatedGitEnv(folders.inherited), PATH: omp.env.PATH });
 }
 /**
  * The setup file runs this as the last test-finished callback of each test: the environment of the process comes
@@ -953,11 +987,24 @@ export function toolTranscript(caseDir, seconds, calls, agent = 'review-bench-ca
     ...toolResults,
   ]);
 }
-// The `key: value` lines of the frontmatter of an agent file.
+// The file name without extension that omp 19.4.1 and 19.4.5 give the page that a grep of a web URL caches in the
+// `url-search/` folder of its session (materializeReadUrlToFile in packages/coding-agent/src/tools/fetch.ts): the
+// `Bun.hash` of each key, `rendered:<url>` or `raw:<url>`, in base 36. Vitest runs on Node, so a Bun child hashes.
+export function urlSearchNames(keys) {
+  const code = 'console.log(JSON.stringify(JSON.parse(process.argv[1]).map((key) => Bun.hash(key).toString(36))))';
+  const child = spawnSync(BUN_RUNTIME, ['-e', code, JSON.stringify(keys)], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+// The `key: value` lines of the frontmatter of an agent file. A value in double quotes, as renderAgent writes a string
+// (JSON text with YAML escapes that JSON shares), gives that string.
+export const frontmatterValue = (value) => (value.startsWith('"') ? JSON.parse(value) : value);
 export function frontmatter(file) {
   const [, block] = /^---\n([\s\S]*?)\n---\n/.exec(readText(file));
   return Object.fromEntries(
-    block.split('\n').map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1).trim()]),
+    block
+      .split('\n')
+      .map((line) => [line.slice(0, line.indexOf(':')), frontmatterValue(line.slice(line.indexOf(':') + 1).trim())]),
   );
 }
 // Runs `agents` for the efforts low and high and the tiers priority and default on a git repository whose head holds
@@ -990,15 +1037,18 @@ export function selfReviewAgents(projectFolder = 'project', options = {}) {
   const { lines } = agentsOnBun(agentsOptions, repo);
   return { root, project, agentDir: path.join(project, '.omp', 'agents'), lines };
 }
-// The result of `fn` and the lines that it logs with console.log.
+// The result of `fn` and the lines that it prints to stdout through the display sink (score.mjs writeDisplay).
 export function logged(fn) {
   const lines = [];
-  const log = console.log;
-  console.log = (...args) => lines.push(args.join(' '));
+  const write = process.stdout.write;
+  process.stdout.write = (chunk) => {
+    lines.push(...String(chunk).replace(/\n$/, '').split('\n'));
+    return true;
+  };
   try {
     return { result: fn(), lines };
   } finally {
-    console.log = log;
+    process.stdout.write = write;
   }
 }
 // The options of `agents` at the effort low and the tier default in the project and scratch folder of
@@ -1049,7 +1099,7 @@ export function policyLoops(count, arms = Object.keys(POLICY_ARMS)) {
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: POLICY_FIXER });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: POLICY_FIXER });
   const seeded = { category: 'bug', source: 'seeded' };
   const caseData = {
     id: 'code-7',
@@ -1288,7 +1338,7 @@ export function codeDeltaCase() {
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   const caseData = {
     id: 'code-8',
     kind: 'code-delta',

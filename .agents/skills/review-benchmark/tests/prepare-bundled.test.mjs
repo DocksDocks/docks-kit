@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'vitest';
 import { isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
-import { PROJECT_CONFIG } from '../scripts/omp.mjs';
+import { ompPins, PROJECT_CONFIG } from '../scripts/omp.mjs';
 import * as prepare from '../scripts/prepare.mjs';
 import { BUNDLED_DIR, BUNDLED_OMP_VERSION, bundledSchema } from '../scripts/score.mjs';
 import {
@@ -18,6 +18,7 @@ import {
   gitIn,
   MODEL,
   neutralScratch,
+  onBun,
   projectConfig,
   promptFileParts,
   put,
@@ -56,13 +57,14 @@ function olderRelease() {
   return `${MAJOR - 1}.0.0`;
 }
 const OLDER_OMP = olderRelease();
-const OMP_FLOOR = prepare.ompPins(REPO_ROOT).floor;
+const OMP_FLOOR = ompPins(REPO_ROOT).floor;
 const AGENT_FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 
-// The vendored file `name` and the rendered agent `file`: the top-level frontmatter lines and the body of each.
+// The vendored file `name` and the rendered agent `file`: the frontmatter record of each as omp 19.4.1 reads it
+// (omp.mjs ompFrontmatter, on Bun), and the body.
 function agentParts(text) {
-  const [whole, lines] = AGENT_FRONTMATTER.exec(text);
-  return { lines: lines.split('\n'), body: text.slice(whole.length) };
+  const [whole, metadata] = AGENT_FRONTMATTER.exec(text);
+  return { record: onBun('omp.mjs', 'ompFrontmatter', [metadata]).result, body: text.slice(whole.length) };
 }
 
 // Runs `prepare.mjs agents` of this checkout on Bun with the command-line arguments `args` and a fake omp (see
@@ -126,15 +128,14 @@ test('agents --bundled renders both bundled agents per configuration in structur
       assert.equal(fields.structured, 'true');
       assert.equal(fields.tools, tools[role]);
       assert.equal(fields.spawns, undefined);
-      // Every other line of the vendored file stays: the description, the output schema, and the body.
+      // Every other entry of the vendored file keeps its value: the description and the output schema. The body
+      // stays byte for byte.
       const rendered = agentParts(readText(file));
       const vendored = agentParts(readText(path.join(BUNDLED_DIR, files[role])));
       assert.equal(rendered.body, vendored.body);
-      const changed = /^(?:name|model|thinking-level|structured|tools|spawns):/;
-      assert.deepEqual(
-        rendered.lines.filter((line) => !changed.test(line)),
-        vendored.lines.filter((line) => !changed.test(line)),
-      );
+      const changed = new Set(['name', 'model', 'thinkingLevel', 'structured', 'tools', 'spawns']);
+      const others = ({ record }) => Object.entries(record).filter(([key]) => !changed.has(key));
+      assert.deepEqual(others(rendered), others(vendored));
     }
   }
   // With --tiers, each agent gets the tier override of its configuration. The run replaces the earlier bundled setup.
@@ -149,7 +150,7 @@ test('agents --bundled refuses another omp version and the options of the other 
   const root = neutralScratch();
   const project = path.join(root, 'project');
   const configsFile = path.join(project, '.omp', 'agents', 'review-bench-configs.json');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
   const before = readText(configsFile);
   const args = ['--bundled', '--model', MODEL, '--efforts', 'high', '--project', project];
   assert.equal(
@@ -186,7 +187,7 @@ test('agents --bundled needs its own --project and does not replace the setup of
   assert.deepEqual(fs.readdirSync(path.join(root, '.omp', 'agents')), ['review-bench-candidate-code-low.md']);
   // A project with the list of configurations, an agent file, or a tier override of another agents run.
   const setups = {
-    configs: (project) => put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] }),
+    configs: (project) => put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] }),
     agent: (project) => put(project, '.omp/agents/review-bench-baseline-code-low.md', '---\nname: x\n---\n'),
     tier: (project) => put(project, PROJECT_CONFIG, 'task:\n  agentServiceTierOverrides:\n    review-bench-candidate-code-low-fast: priority\n'),
   };
@@ -201,7 +202,7 @@ test('agents --bundled needs its own --project and does not replace the setup of
     write(project);
     const files = fs.readdirSync(project, { recursive: true }).sort();
     assert.throws(() => agentsOnBun({ ...options, project }, root), {
-      message: `agents --bundled would replace the setup of another agents run in ${project}: ${found[kind](project)}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${project}`,
+      message: `agents --bundled would replace the setup of another agents run in ${project}: ${found[kind](project)}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project '${project}'`,
     });
     assert.deepEqual(fs.readdirSync(project, { recursive: true }).sort(), files, `${kind}: the refused run changed a file`);
   }
@@ -257,7 +258,7 @@ function bundledRepo() {
   // case reads the repository of the checkout that holds the script, so the scripts go into the case repository.
   const script = copyScripts(repo);
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
   const writeCase = (id, { security = true, seed, fix, folder = 'bundled' }) => {
     const dir = path.join(root, 'cases', folder);
     const known = {
@@ -427,12 +428,12 @@ test('case refuses a bundled arm without the configurations of agents --bundled,
   assert.throws(() => prepare.prepareCase({ case: casePath, arms: 'C1', runs: '1', out: path.join(root, 'a'), project }, repo), {
     message: `${configsFile} holds the configurations of agents --bundled, whose project has only the bundled agents; use the arms R1, V1, or the --project of another agents run for C1`,
   });
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   assert.throws(() => prepare.prepareCase({ case: casePath, arms: 'V1', runs: '1', out: path.join(root, 'b'), project }, repo), {
     message: `arm V1 runs a bundled agent, and ${configsFile} holds no bundled configurations; run prepare.mjs agents --bundled with a --project of its own, and give case that --project`,
   });
   // A project whose bundled agents another omp release rendered: the scorer of this checkout would refuse its runs.
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled: { ompVersion: NEWER_OMP } });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled: { ompVersion: NEWER_OMP } });
   assert.throws(() => prepare.prepareCase({ case: casePath, arms: 'R1', runs: '1', out: path.join(root, 'c'), project }, repo), {
     message: `arm R1 runs a bundled agent of omp ${NEWER_OMP} (${configsFile}), but this checkout vendors the bundled agents of omp ${BUNDLED_OMP_VERSION}; run prepare.mjs agents --bundled in that project again`,
   });
@@ -458,7 +459,7 @@ test('case refuses a bundled case whose seed edits a file that the snapshot and 
   // case hides the skill folder of the checkout that holds the script, so the scripts go into the case repository.
   const script = copyScripts(repo);
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled: { ompVersion: BUNDLED_OMP_VERSION } });
   const id = 'bundled-sec-09';
   const dir = path.join(root, 'cases', 'bundled');
   const known = {
@@ -542,7 +543,7 @@ function bundledWorkspace() {
   const prepared = runCase(caseA, 'R1', ws);
   assert.equal(prepared.status, 0, prepared.stderr);
   const plain = path.join(root, 'plain');
-  put(plain, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(plain, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   const caseB = writeCase(CASE_B, { seed, fix, folder: 'dev' });
   const cli = (...args) => spawnSync(BUN_RUNTIME, [script, ...args], { encoding: 'utf8' });
   const runDir = path.join(ws, STALE_RUN);
@@ -964,7 +965,7 @@ test('case refuses a bundled arm of a project whose bundled agents another or no
   const { root, project, script, writeCase, runCase, seed, fix } = bundledRepo();
   const casePath = writeCase(CASE_A, { seed, fix });
   const refuses = (name, bundled, dir = project) => {
-    put(dir, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], bundled });
+    put(dir, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], bundled });
     const out = path.join(root, `ws-${name}`);
     const args = ['case', '--case', casePath, '--arms', 'R1', '--runs', '1', '--out', out, '--project', dir];
     const result = spawnSync(BUN_RUNTIME, [script, ...args], { encoding: 'utf8' });
@@ -994,14 +995,14 @@ test('case refuses a bundled arm of a project whose bundled agents another or no
     const error = refuses(name, bundled);
     assert.ok(error.includes('missing or non-string ompVersion'), `${name}: ${error}`);
   }
-  // A control character of the project path prints as an escape too, in each refusal of the recorded version.
+  // A project path with a control character stops before any read of the project, with the path as one escaped field
+  // (plan #399, plan review round 13: every path option of prepare.mjs).
   const forgedProject = path.join(root, `project${forged}`);
-  const olderAt = refuses('control-path-older', { ompVersion: OLDER_OMP }, forgedProject);
-  assert.ok(olderAt.includes(OLDER_OMP), olderAt);
-  const missingAt = refuses('control-path-missing', {}, forgedProject);
-  assert.ok(missingAt.includes('missing or non-string ompVersion'), missingAt);
+  const refusedPath = refuses('control-path', { ompVersion: OLDER_OMP }, forgedProject);
+  assert.ok(refusedPath.includes(`--project ${JSON.stringify(forgedProject)} holds a control or bidi character`), refusedPath);
   // The vendored release prepares the same case.
   put(project, '.omp/agents/review-bench-configs.json', {
+    ompVersion: VERIFIED_OMP,
     configs: [CONFIGS.low],
     bundled: { ompVersion: BUNDLED_OMP_VERSION },
   });

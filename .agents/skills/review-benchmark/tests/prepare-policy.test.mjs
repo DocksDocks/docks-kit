@@ -44,6 +44,7 @@ import {
   syncFile,
   tableAfter,
   transcriptEntry,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 test('loop follows the round policy that the run meta.json records and refuses a run without a known policy', () => {
@@ -535,7 +536,7 @@ test('case --loop records the fixer setting in round 1 of each loop and stops wi
   put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
   put(cases, 'dev/code-7.D1.fix.patch', patches.D1);
   const configsFile = path.join(project, '.omp', 'agents', 'review-bench-configs.json');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low] });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
   const options = {
     case: path.join(cases, 'dev', 'code-7.json'),
     arms: 'C1',
@@ -551,7 +552,7 @@ test('case --loop records the fixer setting in round 1 of each loop and stops wi
     new RegExp(`${escapeRegExp(configsFile)} has no fixer setting; run prepare.mjs agents again`),
   );
   assert.equal(fs.existsSync(path.join(ws, 'code-7')), false);
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   prepare.prepareCase(options, repo);
   for (const run of ['run-1', 'run-2']) {
     const meta = readJson(path.join(ws, 'code-7', 'C1-low', run, 'round-1', 'meta.json'));
@@ -586,9 +587,15 @@ test('a loop whose fixer ran another model, effort, or served tier than the fixe
     scores.runs.map((run) => [run.run, run.invalid]),
     [
       ['run-1', []],
-      ['run-2', ['round-2/fixer-1: model anthropic/claude-opus-5-5, not openai-codex/gpt-6.1-sol']],
+      [
+        'run-2',
+        [
+          'round-2/fixer-1: model anthropic/claude-opus-5-5, not openai-codex/gpt-6.1-sol',
+          'round-2/fixer-1: no message served at tier priority',
+        ],
+      ],
       ['run-3', ['round-2/fixer-1: effort low, not high']],
-      ['run-4', ['round-2/fixer-1: served tier default, not priority']],
+      ['run-4', ['round-2/fixer-1: served tier default, not priority', 'round-2/fixer-1: no message served at tier priority']],
       ['run-5', ['round-1/fixer-1: no fixer setting', 'round-2/fixer-1: no fixer setting']],
     ],
   );

@@ -25,6 +25,7 @@ import {
   treeState,
   V7_BLOCK,
   workspace,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // The links of the base commit of instructionRepo: each path, its target, and its MANIFEST line. The benchmark
@@ -106,7 +107,7 @@ function instructionCase() {
   const ws = path.join(root, 'ws');
   const cases = path.join(root, 'cases');
   const project = path.join(root, 'project');
-  put(project, '.omp/agents/review-bench-configs.json', { configs: [CONFIGS.low], fixer: FIXER_SETTING });
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low], fixer: FIXER_SETTING });
   const caseData = { id: 'code-7', kind: 'code', split: 'dev', issue: 7, round: 1, plan: 'code-7-plan.md', base, head };
   put(cases, 'dev/code-7.json', { ...caseData, known: [] });
   put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
@@ -404,6 +405,9 @@ test('agents refuses bad self-review roots before it writes a file', () => {
     ['Rel=rel', '--self-review-roots: the root name Rel has a character other than a-z and 0-9'],
     ['rel', '--self-review-roots: rel is not <name>=<git ref> or <name>=worktree'],
     ['a=rel,a=worktree', '--self-review-roots: the root name a occurs two times'],
+    // A line feed of an entry or of its ref stays one escaped field of a one-line refusal.
+    ['rel\nforged', '--self-review-roots: "rel\\nforged" is not <name>=<git ref> or <name>=worktree'],
+    ['rel=main\nforged', '--self-review-roots: the ref "main\\nforged" of root rel holds a control or bidi character'],
   ]) {
     assert.throws(() => agentsOnBun({ ...options, 'self-review-roots': roots }, repo), { message });
     assert.deepEqual(treeState(root), state);

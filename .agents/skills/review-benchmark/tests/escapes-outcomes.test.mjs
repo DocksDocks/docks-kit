@@ -1078,9 +1078,7 @@ test('score corpus counts the cases with known defects by reviewer and split, al
     `The cases of the corpus <cases>, by count only. Held-out cases without a key file: ${missing}.`,
   ];
   const run = (...args) =>
-    main(['corpus', '--cases', cases, ...args])
-      .replaceAll(cases, '<cases>')
-      .split('\n');
+    main(['corpus', '--cases', cases, ...args]).map((line) => line.replaceAll(cases, '<cases>'));
   assert.deepEqual(
     run(),
     table(

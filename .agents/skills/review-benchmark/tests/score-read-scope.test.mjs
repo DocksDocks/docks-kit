@@ -33,6 +33,7 @@ import {
   SCRIPTS_DIR,
   SKILL_DIR,
   toolTranscript,
+  urlSearchNames,
   VERIFIED_OMP,
 } from './helpers.mjs';
 
@@ -633,8 +634,9 @@ test('readScope checks the backing file of a structured selector, but not of an 
   assert.deepEqual(score.readScope([grep], { ...scope, cwd: root }), { outside: [] });
 });
 // Plan #244, step 2: a SQLite read with a query opens the database before it runs the query. The folder of the
-// database cannot be listed, so only the check of the backing file finds its link out of the inputs. root can list
-// every folder, so the test does not run as root.
+// database cannot be listed, so the check of the backing file finds its link out of the inputs, and the glob reading of
+// the query path (`?`) cannot confirm what a search of that folder read (plan #399, code review round 2). root can
+// list every folder, so the test does not run as root.
 test.skipIf(process.getuid?.() === 0)('readScope checks the database of a SQLite query read', () => {
   const root = scratch();
   const { snapshot, scope } = snapshotScope(root, 'code-7');
@@ -645,7 +647,7 @@ test.skipIf(process.getuid?.() === 0)('readScope checks the database of a SQLite
   fs.chmodSync(locked, 0o300);
   try {
     const query = path.join(locked, 'state.sqlite?limit=1&q=SELECT%20*%20FROM%20items');
-    assert.deepEqual(score.readScope(reads(query), scope), { outside: [path.join(locked, 'state.sqlite')] });
+    assert.deepEqual(score.readScope(reads(query), scope), { outside: [query, path.join(locked, 'state.sqlite')] });
   } finally {
     fs.chmodSync(locked, 0o700);
   }
@@ -1097,7 +1099,8 @@ test('transcripts on the probe workspace writes the effort and the served tier o
   const sessions = path.join(root, 'sessions');
   const project = path.join(root, 'project');
   const configs = [CONFIGS['low-fast'], CONFIGS.high];
-  put(project, '.omp/agents/review-bench-configs.json', { configs });
+  // `agents` records the omp that wrote the list, so the probe fixture records the verified release too.
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs });
   const script = path.join(SCRIPTS_DIR, 'prepare.mjs');
   const probe = spawnSync(BUN_RUNTIME, [script, 'probe', '--out', ws, '--project', project], {
     encoding: 'utf8',
@@ -1145,6 +1148,7 @@ test('transcripts on the probe workspace writes the effort and the served tier o
   for (const [index, config] of configs.entries()) {
     assert.deepEqual(readJson(path.join(runDir(config), 'meta.json')), {
       config,
+      expectedReviewers: ['full'],
       reviewers: { full: { ...provenCost(config, 5 + index, 100), readScope: { outside: [] } } },
     });
   }
@@ -1446,4 +1450,450 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
   const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
   assert.deepEqual(readJson(path.join(run, 'meta.json')).reviewers.plan.readScope, { outside: [] });
+});
+
+// Plan #399, T1: omp 19.4.1 and 19.4.5 cache each web page that a grep reads in the `url-search/` folder of the session
+// (fetch.ts materializeReadUrlToFile), as `<Bun.hash of rendered:<url> or raw:<url>, base 36><ext>`, and the grep
+// result names that file. The run is E1 of the plan: the transcript at `<sessions>/<parent>/<name>.jsonl`, the cache in
+// `<sessions>/<parent>/url-search/`. `transcripts` gets the session folder through a symbolic link, while the results
+// name the cache files by their real path. `calls(folders)` gives the tool calls of the reviewer and the result files
+// of each, as [[name, arguments, files]]; a result file that the call made itself, such as a link, stays as it is, and
+// so does a missing file that the call adds to `folders.absent`, a file that is gone at replay. With `underSnapshot`,
+// the session folder lies in the allowed `snapshot/` folder of the case; with `flat`, the transcript and its cache
+// lie directly in the session folder, so the link names the transcript folder itself; `cwd` is the working folder of
+// the transcript (null: none), and `agent` the agent of its `session_init`; with `linkTranscript`, the transcript file
+// is a link to a copy outside the session folder. `parentName` names the folder of the transcript under the session
+// folder, and with `malformed` the first line of the transcript is no JSON. Each step that the calls add to
+// `folders.beforeRun` runs just before `transcripts`. urlSearchRun gives the `transcripts` process on Bun, the run
+// folder, the session folder link, and the path of the transcript through it; urlSearchScope gives the read scope that
+// a successful `transcripts` writes.
+function urlSearchRun(calls, options = {}) {
+  const { underSnapshot = false, flat = false, cwd = LIVE, agent, linkTranscript = false } = options;
+  const { parentName = 'parent-1', malformed = false } = options;
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const caseDir = path.join(ws, 'code-7');
+  const sessions = underSnapshot ? path.join(caseDir, 'snapshot', 'sessions') : path.join(root, 'sessions');
+  const transcriptDir = flat ? sessions : path.join(sessions, parentName);
+  const run = path.join(caseDir, 'C1-low', 'run-1');
+  put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
+  put(caseDir, 'full.diff', '');
+  put(caseDir, 'snapshot/src/sync.mjs', 'export const lock = 1;\n');
+  put(run, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
+  put(run, 'meta.json', { config: CONFIGS.low });
+  const absent = new Set();
+  const beforeRun = [];
+  const folders = { root, sessions, caseDir, absent, beforeRun, cache: path.join(transcriptDir, 'url-search') };
+  const list = calls(folders);
+  const results = {};
+  for (const [index, [, , files]] of list.entries()) {
+    if (!files) continue;
+    for (const file of files) {
+      if (absent.has(file) || fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined) continue;
+      put(path.dirname(file), path.basename(file), '# Page\n');
+    }
+    results[`call-${index + 1}`] = { files };
+  }
+  const [{ name }] = namesCommand(ws);
+  const toolCalls = list.map(([tool, args]) => [tool, args]);
+  const transcriptText = toolTranscript(caseDir, 30, toolCalls, agent, { results, cwd });
+  const text = malformed ? `{not json\n${transcriptText}` : transcriptText;
+  if (linkTranscript) {
+    // The transcript file is a link to a copy outside the session folder.
+    put(path.join(root, 'elsewhere'), `${name}.jsonl`, text);
+    fs.mkdirSync(transcriptDir, { recursive: true });
+    fs.symlinkSync(path.join(root, 'elsewhere', `${name}.jsonl`), path.join(transcriptDir, `${name}.jsonl`));
+  } else {
+    put(transcriptDir, `${name}.jsonl`, text);
+  }
+  const linked = path.join(root, 'sessions-link');
+  fs.symlinkSync(sessions, linked);
+  for (const step of beforeRun) step();
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', linked];
+  const transcript = path.join(linked, path.relative(sessions, transcriptDir), `${name}.jsonl`);
+  return { cli: spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' }), run, linked, transcript };
+}
+function urlSearchScope(calls, options) {
+  const { cli, run } = urlSearchRun(calls, options);
+  assert.equal(cli.status, 0, cli.stderr);
+  return readJson(path.join(run, 'meta.json')).reviewers.full.readScope;
+}
+// The path of the page `key` in the cache folder `cache`, with the extension `ext`.
+const cachedPage = (cache, key, ext = '.md') => path.join(cache, `${urlSearchNames([key])[0]}${ext}`);
+const SITE = 'https://docs.example.org';
+
+test('transcripts allows a url-search file whose name proves an allowed grep URL', () => {
+  const scope = urlSearchScope(({ cache }) => {
+    // Each grep path, the key of the page that omp 19.4.1 cached for it, and the extension of the cache file: omp drops
+    // a last `:conflicts`, then `:raw` and one line range in either order, by its selector grammar and bounds, and
+    // hashes the URL as its HTTP fetch serializes it.
+    const pages = [
+      [`${SITE}/manual`, `rendered:${SITE}/manual`],
+      [`${SITE}/one;https://two.example.org/b`, 'rendered:https://two.example.org/b'],
+      [`${SITE}/page:raw`, `raw:${SITE}/page`],
+      [`${SITE}/page:10-20`, `rendered:${SITE}/page`],
+      [`${SITE}/plus:5+3`, `rendered:${SITE}/plus`],
+      [`${SITE}/list:1-5,9`, `rendered:${SITE}/list`],
+      [`${SITE}/both:raw:10-20`, `raw:${SITE}/both`],
+      [`${SITE}/both:10-20:raw`, `raw:${SITE}/both`],
+      [`${SITE}/manual:conflicts:raw`, `raw:${SITE}/manual:conflicts`],
+      [`${SITE}/manual:conflicts:10-20`, `rendered:${SITE}/manual:conflicts`],
+      [`${SITE}/last:raw:conflicts`, `raw:${SITE}/last`],
+      ['https://EXAMPLE.org/manual:raw', 'raw:https://example.org/manual'],
+      // Line 0 is no selector of omp, so `:0` stays in the URL.
+      [`${SITE}/zero:0:raw`, `raw:${SITE}/zero:0`],
+      // omp takes every trailing `:raw`.
+      [`${SITE}/twice:raw:raw`, `raw:${SITE}/twice`],
+      // A count without a number is no selector, so `:5+` stays in the URL.
+      [`${SITE}/count:5+`, `rendered:${SITE}/count:5+`],
+      // A colon inside one comma list writes the range dash, so the list is one range list.
+      [`${SITE}/folded:20:40,85:100`, `rendered:${SITE}/folded`],
+      // omp keeps the extension `.tar.gz` whole.
+      [`${SITE}/archive.tar.gz`, `rendered:${SITE}/archive.tar.gz`, '.tar.gz'],
+      // `:raw` follows the URL grammar of the fetch, so a query keeps it, unlike a plain line range.
+      [`${SITE}/search?q=lock:raw`, `raw:${SITE}/search?q=lock`],
+    ];
+    return pages.map(([url, key, ext]) => ['grep', { pattern: 'lock', path: url }, [cachedPage(cache, key, ext)]]);
+  });
+  assert.deepEqual(scope, { outside: [] });
+});
+
+test('transcripts keeps every other read of a url-search file outside', () => {
+  const benchmark = 'https://github.com/DocksDocks/docks-kit/blob/main/README.md';
+  const redirected = 'https://pkg.go.dev/github.com/cli/cli/v2/api?tab=doc:raw';
+  // A whole URL with a literal `…` and an encoded owner: only a cited URL that a search result cut gets the rule of a
+  // cut URL, so this one is read as its decoded URL, which names the benchmark repository.
+  const encoded = 'https://mirror.example.org/…/%44ocksDocks/docks-kit';
+  const undecodable = 'https://mirror.example.org/%44ocksDocks/docks-kit/%E0%A4%A';
+  const malformed = 'https://[bad';
+  const expected = [];
+  const scope = urlSearchScope(({ root, cache, sessions, caseDir }) => {
+    const manual = cachedPage(cache, `rendered:${SITE}/manual`);
+    const grep = (target, file) => ['grep', { pattern: 'lock', path: target }, [file]];
+    const snapshot = path.join(caseDir, 'snapshot');
+    // A cache file that is a link to a page outside the transcript folder.
+    const away = path.join(root, 'away.md');
+    put(root, 'away.md', '# Away\n');
+    const linkedPage = cachedPage(cache, `rendered:${SITE}/linked`);
+    fs.mkdirSync(cache, { recursive: true });
+    fs.symlinkSync(away, linkedPage);
+    const calls = [
+      // A read of the live checkout.
+      ['read', { path: `${LIVE}/src/sync.mjs` }],
+      // A read of a cached page: only a grep of web URLs shows one.
+      ['read', { path: manual }],
+      // A cached page in the result of a grep of the snapshot, and of a grep of a URL and the snapshot.
+      grep(snapshot, manual),
+      grep(`${SITE}/mixed;${snapshot}`, cachedPage(cache, `rendered:${SITE}/mixed`)),
+      // A page of the benchmark repository.
+      grep(benchmark, cachedPage(cache, `rendered:${benchmark}`)),
+      // omp hashed the URL after a redirect (E6), which no part of the path gives.
+      grep(redirected, cachedPage(cache, 'raw:https://pkg.go.dev/github.com/cli/cli/v2@v2.90.0/api')),
+      // omp removes a JSON filter before the fetch, so it hashed another URL than the path gives.
+      grep(`${SITE}/data.json?q=.a`, cachedPage(cache, `rendered:${SITE}/data.json`, '.json')),
+      // The page of another session, and a file in a subfolder of the cache.
+      grep(`${SITE}/manual`, cachedPage(path.join(sessions, 'parent-2', 'url-search'), `rendered:${SITE}/manual`)),
+      grep(`${SITE}/manual`, cachedPage(path.join(cache, 'sub'), `rendered:${SITE}/manual`)),
+      // A link out of the transcript folder, with the name of an allowed page.
+      grep(`${SITE}/linked`, linkedPage),
+      // A list with a part that `new URL` refuses allows no file, also the page of its other part.
+      grep(`${SITE}/fine;${malformed}`, cachedPage(cache, `rendered:${SITE}/fine`)),
+      grep(encoded, cachedPage(cache, `rendered:${new URL(encoded).href}`)),
+      // omp refuses the line 0, so the grep fetched nothing.
+      grep(`${SITE}/zero:0`, cachedPage(cache, `rendered:${SITE}/zero:0`)),
+      // omp writes the extension in lowercase.
+      grep(`${SITE}/manual`, cachedPage(cache, `rendered:${SITE}/manual`, '.TXT')),
+      // An encoded repository name beside a bad escape: `new URL` keeps both, but the name check cannot decode them.
+      grep(undecodable, cachedPage(cache, `rendered:${new URL(undecodable).href}`)),
+      // omp reads the `?` of a query as a glob character and refuses a plain line range on a glob path.
+      grep(`${SITE}/search?q=lock:10-20`, cachedPage(cache, `rendered:${SITE}/search?q=lock`)),
+    ];
+    const result = ([, , [file]]) => `grep result: ${file}`;
+    expected.push(
+      `${LIVE}/src/sync.mjs`,
+      manual,
+      result(calls[2]),
+      result(calls[3]),
+      result(calls[4]),
+      benchmark,
+      result(calls[5]),
+      result(calls[6]),
+      result(calls[7]),
+      result(calls[8]),
+      result(calls[9]),
+      result(calls[10]),
+      malformed,
+      result(calls[11]),
+      encoded,
+      result(calls[12]),
+      result(calls[13]),
+      result(calls[14]),
+      undecodable,
+      result(calls[15]),
+    );
+    return calls;
+  });
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, T1: the cache rule comes before the folder rules, so a session folder under the allowed `snapshot/` of the
+// case gives no other way to its cache: only a grep of an allowed web URL proves a cache file.
+test('transcripts proves a url-search file under an allowed snapshot only by its grep', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir }) => {
+      const manual = cachedPage(cache, `rendered:${SITE}/manual`);
+      const snapshot = path.join(caseDir, 'snapshot');
+      const calls = [
+        ['read', { path: manual }],
+        ['grep', { pattern: 'lock', path: snapshot }, [manual]],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [manual]],
+      ];
+      // The search of the snapshot walks the cache folder too (see the skip test below).
+      expected.push(manual, `grep result: ${manual}`, snapshot);
+      return calls;
+    },
+    { underSnapshot: true },
+  );
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, code review round 2: a local search of a folder that holds the page cache of the transcript reads cached
+// pages without the grep proof of a URL, also when its `skip` passes the last match and its result lists no file, so
+// the search itself is outside.
+test('transcripts keeps a snapshot grep outside when its skip passes the last match', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir }) => {
+      put(cache, path.basename(cachedPage(cache, `rendered:${SITE}/manual`)), '# Page\n');
+      const snapshot = path.join(caseDir, 'snapshot');
+      expected.push(snapshot);
+      return [['grep', { pattern: 'Page', path: snapshot, skip: 5 }, []]];
+    },
+    { underSnapshot: true },
+  );
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, T1 and the third and fourth Stall rule records: when the transcript file, its folder, or its
+// `url-search/` entry is a link, also a dangling one, no spelling of the cache can prove a read, so `transcripts`
+// refuses the whole transcript with one named reason and changes no meta.json. Each row gives the calls of the
+// reviewer and the link that the refusal names (`link(linked, transcript)`, for the session folder link `linked` and
+// the path of the transcript through it). The inventory of the session folder classifies each link before its name
+// (code review rounds 3 and 4), so a link in the session folder that reaches a folder or no target that can be read
+// (`reached`) gets the session entry refusal of the inventory; the per-transcript refusal names a transcript file link
+// that reaches a file, and a session folder that is a link.
+const entryRefusal = (entry, reached) =>
+  `transcripts: refused the session entry ${entry}: it is a symbolic link that ${reached === 'folder' ? 'reaches a folder' : 'reaches no target that can be read'}, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
+test.each([
+  {
+    label: 'a url-search link into the snapshot',
+    options: {},
+    reached: 'folder',
+    calls: ({ cache, caseDir }) => {
+      const pages = path.join(caseDir, 'snapshot', 'pages');
+      fs.mkdirSync(pages, { recursive: true });
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(pages, cache);
+      return [
+        ['read', { path: cachedPage(pages, `rendered:${SITE}/manual`) }],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+      ];
+    },
+    link: (linked) => path.join(linked, 'parent-1', 'url-search'),
+  },
+  {
+    label: 'a dangling url-search link',
+    options: {},
+    reached: 'unknown',
+    calls: ({ cache, caseDir, absent }) => {
+      // The destination under the snapshot is gone at replay, so only lstat shows the link.
+      const pages = path.join(caseDir, 'snapshot', 'pages');
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(pages, cache);
+      const named = cachedPage(pages, `rendered:${SITE}/manual`);
+      const shown = cachedPage(cache, `rendered:${SITE}/manual`);
+      absent.add(shown);
+      return [
+        ['read', { path: named }],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [shown]],
+      ];
+    },
+    link: (linked) => path.join(linked, 'parent-1', 'url-search'),
+  },
+  {
+    label: 'a flat session folder given as a link',
+    options: { flat: true },
+    calls: ({ cache }) => [
+      ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+    ],
+    link: (linked) => linked,
+  },
+  {
+    label: 'a transcript file that is a link',
+    options: { linkTranscript: true },
+    calls: ({ cache }) => [
+      ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+    ],
+    link: (_linked, transcript) => transcript,
+  },
+  {
+    // The copy is gone at replay, so the inventory cannot tell what the link reached and refuses it before any pick.
+    label: 'a dangling transcript file link',
+    options: { linkTranscript: true },
+    reached: 'unknown',
+    calls: ({ root, beforeRun }) => {
+      beforeRun.push(() => fs.rmSync(path.join(root, 'elsewhere'), { recursive: true }));
+      return [['read', { path: `${LIVE}/src/sync.mjs` }]];
+    },
+    link: (_linked, transcript) => transcript,
+  },
+])('transcripts refuses $label', ({ options, calls, link, reached }) => {
+  const { cli, run, linked, transcript } = urlSearchRun(calls, options);
+  assert.equal(cli.status, 1, cli.stdout);
+  if (reached) {
+    assert.equal(cli.stderr, entryRefusal(link(linked, transcript), reached));
+  } else {
+    assert.match(cli.stderr, /^transcripts: refused \S+\.jsonl: /);
+    const reason = `: ${link(linked, transcript)} is a symbolic link, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
+    assert.ok(cli.stderr.endsWith(reason), cli.stderr);
+  }
+  assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
+// Plan #399, code review rounds 2 to 4: the inventory classifies a link of the session folder before the name rules of
+// transcripts and of the page cache. A link to a folder, whatever its name, and a link whose target cannot be read
+// (`removed`: the folder is gone at replay), also one named like a transcript, holds the transcript of one dispatch;
+// the inventory refuses it before the transcript of the other dispatch, in a plain session folder, writes its
+// meta.json. `--omp-sessions` names the session folder directly or through a link to it (`alias`).
+test.each([
+  { label: 'an ordinary name', name: 'linked-child', alias: false, removed: false },
+  { label: 'an ordinary name, root alias', name: 'linked-child', alias: true, removed: false },
+  { label: 'the name url-search', name: 'url-search', alias: false, removed: false },
+  { label: 'a transcript name', name: 'linked.jsonl', alias: false, removed: false },
+  { label: 'a transcript name, removed target', name: 'linked.jsonl', alias: true, removed: true },
+])('transcripts refuses a folder link of $label', ({ name, alias, removed }) => {
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const caseDir = path.join(ws, 'code-7');
+  put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
+  put(caseDir, 'full.diff', '');
+  put(caseDir, 'snapshot/src/sync.mjs', 'export const lock = 1;\n');
+  const runs = ['run-1', 'run-2'].map((run) => path.join(caseDir, 'C1-low', run));
+  for (const run of runs) {
+    put(run, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
+    put(run, 'meta.json', { config: CONFIGS.low });
+  }
+  const [plain, hidden] = namesCommand(ws).map((entry) => entry.name);
+  const transcript = toolTranscript(caseDir, 30, [['read', { path: `${LIVE}/src/sync.mjs` }]]);
+  const sessions = path.join(root, 'sessions');
+  put(path.join(sessions, 'parent-1'), `${plain}.jsonl`, transcript);
+  put(path.join(root, 'elsewhere'), `${hidden}.jsonl`, transcript);
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(sessions, name));
+  if (removed) fs.rmSync(path.join(root, 'elsewhere'), { recursive: true });
+  const given = alias ? path.join(root, 'sessions-link') : sessions;
+  if (alias) fs.symlinkSync(sessions, given);
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', given];
+  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(cli.stderr, entryRefusal(path.join(given, name), removed ? 'unknown' : 'folder'));
+  for (const run of runs) assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
+// Plan #399, plan review round 13: a path is a field of a diagnostic too, so a malformed transcript in a session
+// folder whose name holds a line feed gives one diagnostic line, with the path as one escaped field.
+test('transcripts names a malformed transcript of a session folder with a line feed on one line', () => {
+  const { cli, transcript } = urlSearchRun(() => [['read', { path: `${LIVE}/src/sync.mjs` }]], {
+    parentName: 'parent\nforged',
+    malformed: true,
+  });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(cli.stderr, `${JSON.stringify(transcript)} line 1 is not JSON\n`);
+});
+
+// Plan #399, plan review round 14: the check reads a path argument as the operator wrote it, so a `..` after the line
+// feed, which path.resolve drops with it, does not hide the line feed.
+test('transcripts refuses an --omp-sessions value with a line feed before a ..', () => {
+  const root = scratch();
+  const sessions = `${root}/sessions\nforged/../sessions`;
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', path.join(root, 'ws'), '--omp-sessions', sessions];
+  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(
+    cli.stderr,
+    `--omp-sessions ${JSON.stringify(sessions)} holds a control or bidi character; move it to a path without one\n`,
+  );
+});
+
+// Plan #399, third and fourth Stall rule records: the agent of a transcript is untrusted text, so the refusal of an
+// agent that the prompt does not name shows it as one escaped field: a bidi control or a line feed of it cannot
+// reorder the line or forge another line.
+test.each([
+  { label: 'a bidi control', agent: 'evil\u202eagent', shown: '"evil\\u202eagent"' },
+  { label: 'a line feed', agent: 'evil\nforged line', shown: '"evil\\nforged line"' },
+])('transcripts shows an agent with $label as one field', ({ agent, shown }) => {
+  const { cli } = urlSearchRun(() => [['read', { path: `${LIVE}/src/sync.mjs` }]], { agent });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.ok(cli.stderr.includes(`: agent ${shown}, not review-bench-candidate-code-low;`), cli.stderr);
+  assert.equal(cli.stderr.split('\n').length, 2, cli.stderr);
+  assert.ok(!cli.stderr.includes('\u202e'), cli.stderr);
+});
+
+// Plan #399, T1 and the fourth Stall rule record: a lookup that fails for another cause than a missing entry, here
+// EACCES under a folder made unsearchable at replay, cannot confirm where an alias under the allowed `snapshot/` led,
+// so its read stays outside instead of counting as a read of the snapshot. root can search any folder, so the test
+// runs only as another user.
+test.skipIf(process.getuid() === 0)('transcripts keeps a read outside when its lookup fails', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir, beforeRun }) => {
+      fs.mkdirSync(cache, { recursive: true });
+      const locked = path.join(caseDir, 'snapshot', 'locked');
+      fs.mkdirSync(locked);
+      fs.symlinkSync(cache, path.join(locked, 'alias'));
+      const target = cachedPage(path.join(locked, 'alias'), `rendered:${SITE}/manual`);
+      expected.push(target);
+      beforeRun.push(() => fs.chmodSync(locked, 0o000));
+      onTestFinished(() => fs.chmodSync(locked, 0o755));
+      put(cache, path.basename(target), '# Page\n');
+      return [['read', { path: target }]];
+    },
+    { underSnapshot: true },
+  );
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, T1 and the second Stall rule record: an alias under the allowed `snapshot/` that points into the cache
+// keeps its target when the file that the run read is gone at replay, so its read and its grep result stay outside.
+test('transcripts keeps a cache alias outside when its file is gone', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir, absent }) => {
+      fs.mkdirSync(cache, { recursive: true });
+      const alias = path.join(caseDir, 'snapshot', 'alias');
+      fs.symlinkSync(cache, alias);
+      const gone = cachedPage(alias, `rendered:${SITE}/gone`);
+      absent.add(gone);
+      expected.push(gone, `grep result: ${gone}`, path.join(caseDir, 'snapshot'));
+      return [
+        ['read', { path: gone }],
+        ['grep', { pattern: 'lock', path: path.join(caseDir, 'snapshot') }, [gone]],
+      ];
+    },
+    { underSnapshot: true },
+  );
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, T1: a transcript without a working folder cannot place a relative read, which stays outside as before,
+// and the cache rule still proves the cache file of an allowed web grep.
+test('transcripts keeps a relative read outside without a working folder', () => {
+  const scope = urlSearchScope(
+    ({ cache }) => [
+      ['read', { path: 'src/sync.mjs' }],
+      ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [cachedPage(cache, `rendered:${SITE}/manual`)]],
+    ],
+    { cwd: null },
+  );
+  assert.deepEqual(scope, { outside: ['src/sync.mjs'] });
 });

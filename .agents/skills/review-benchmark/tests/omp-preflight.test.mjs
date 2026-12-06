@@ -9,12 +9,17 @@ import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
 import {
   agentsOnBun,
+  CONFIGS,
+  copyScripts,
   fakeOmp,
+  frontmatterValue,
   gitIn,
   KIT_ROOT,
+  loopRepo,
   MODEL,
   neutralScratch,
   onBun,
+  PIN_ADVICE,
   PREPARE_SCRIPT,
   projectConfig,
   put,
@@ -49,10 +54,10 @@ const PINS = readJson(path.join(REPO_ROOT, 'SoT', 'toolchain.json')).tools.omp;
 
 // A git repository whose head and working tree hold the reviewer agents and the kit skills of the working tree of this
 // checkout, in the kit layout, and an empty project folder.
-function kitRepo() {
+function kitRepo(projectName = 'project') {
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
-  const project = path.join(root, 'project');
+  const project = path.join(root, projectName);
   fs.mkdirSync(project);
   gitIn(root, 'init', '-q', '-b', 'main', repo);
   const source = path.join(REPO_ROOT, KIT_ROOT);
@@ -73,7 +78,7 @@ function kitRepo() {
   return { root, repo, project, options, agentDir: path.join(project, '.omp', 'agents') };
 }
 
-// The frontmatter of an agent file: each top-level `key: value` line.
+// The frontmatter of an agent file: each top-level `key: value` line, its value read as frontmatterValue reads it.
 function frontmatterOf(file) {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(readText(file));
   assert.ok(match, `${file} has no frontmatter`);
@@ -82,7 +87,7 @@ function frontmatterOf(file) {
       .split('\n')
       .map((line) => /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line))
       .filter(Boolean)
-      .map(([, key, value]) => [key, value]),
+      .map(([, key, value]) => [key, frontmatterValue(value)]),
   );
 }
 
@@ -195,16 +200,16 @@ test('the preflight refuses an omp below the floor before it writes and warns ab
   const { repo, project, options, agentDir } = kitRepo();
   const below = '18.12.0';
   assert.throws(() => agentsOnBun(options, repo, fakeOmp({ version: below })), {
-    message: `omp ${below} is below the omp floor ${PINS.floor} of SoT/toolchain.json; update omp`,
+    message: `omp ${below} is below the omp floor ${PINS.floor} of SoT/toolchain.json; install omp ${PINS.verified}, the verified pin`,
   });
   assert.equal(fs.existsSync(path.join(project, '.omp')), false);
   const above = '99.0.0';
   const { stderr } = agentsOnBun(options, repo, fakeOmp({ version: above }));
-  assert.match(
-    stderr,
-    new RegExp(
-      `warning: omp ${above} is newer than omp ${PINS.verified.replaceAll('.', '\\.')}, the release that SoT/toolchain.json verified; run the probe before a benchmark run`,
+  assert.ok(
+    stderr.includes(
+      `warning: omp ${above} is newer than omp ${PINS.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified\n`,
     ),
+    stderr,
   );
   assert.equal(readJson(path.join(agentDir, 'review-bench-configs.json')).ompVersion, above);
   // probe runs the same version check.
@@ -214,6 +219,125 @@ test('the preflight refuses an omp below the floor before it writes and warns ab
   });
   assert.equal(probe.status, 1, probe.stdout);
   assert.match(probe.stderr, new RegExp(`omp ${below} is below the omp floor`));
+});
+
+// Plan #399, T3: `case` builds runs only with the verified omp release, as the omp that its dispatch project runs and
+// as the release that `agents` recorded in the list of configurations, so every run that `report` compares used the
+// release that the scorer and its fixtures were made for.
+test('case stops on an omp other than the verified pin', () => {
+  const { root, repo, base, head, patches } = loopRepo();
+  const script = copyScripts(repo);
+  const project = path.join(root, 'project');
+  const cases = path.join(root, 'cases');
+  const ws = path.join(root, 'ws');
+  const known = { id: 'D1', locator: 'src/sync.mjs:5', category: 'bug', source: 'seeded', summary: 'v5 is 0.' };
+  const caseData = { id: 'code-7', kind: 'code', split: 'dev', issue: 7, round: 1, plan: 'code-7-plan.md', base, head };
+  put(cases, 'dev/code-7.json', { ...caseData, known: [{ ...known, fix: 'code-7.D1.fix.patch' }] });
+  put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
+  put(cases, 'dev/code-7.D1.fix.patch', patches.D1);
+  const configsFile = path.join(project, '.omp', 'agents', 'review-bench-configs.json');
+  const folderVersion = path.join(project, 'omp-version');
+  const runCase = (installed, recorded) => {
+    const list = { configs: [CONFIGS.low], ...(recorded === undefined ? {} : { ompVersion: recorded }) };
+    put(path.dirname(configsFile), path.basename(configsFile), list);
+    const args = ['case', '--case', path.join(cases, 'dev', 'code-7.json'), '--arms', 'C1', '--runs', '1'];
+    return spawnSync(BUN_RUNTIME, [script, ...args, '--out', ws, '--project', project], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: fakeOmp({ version: installed }).env,
+    });
+  };
+  // With the verified omp installed, only the record is old: the stop tells to record it again with `agents`.
+  const rerun = `; omp ${VERIFIED_OMP} is installed, so run prepare.mjs agents again with --project '${project}', which records it`;
+  // Each row: the omp on PATH, the recorded release, the omp of the project folder, the installed release and the
+  // record that the stop names, and the advice after the pin advice.
+  for (const [installed, recorded, inProject, named, record, advice] of [
+    ['99.0.0', VERIFIED_OMP, undefined, '99.0.0', `omp ${VERIFIED_OMP}`, ''],
+    [VERIFIED_OMP, '99.0.0', undefined, VERIFIED_OMP, 'omp 99.0.0', rerun],
+    [VERIFIED_OMP, undefined, undefined, VERIFIED_OMP, 'no omp version', rerun],
+    // A recorded release is a refusalField, so a control character in it shows as an escape.
+    [VERIFIED_OMP, '99.0.0\u0085', undefined, VERIFIED_OMP, 'omp "99.0.0\\u0085"', rerun],
+    // `case` runs omp in the project folder, whose version manager picks another release than the one on PATH.
+    [VERIFIED_OMP, VERIFIED_OMP, '99.0.0', '99.0.0', `omp ${VERIFIED_OMP}`, ''],
+  ]) {
+    if (inProject === undefined) fs.rmSync(folderVersion, { force: true });
+    else put(project, 'omp-version', `${inProject}\n`);
+    const stopped = runCase(installed, recorded);
+    assert.equal(stopped.status, 1, stopped.stdout);
+    const message = `prepare.mjs: omp ${named} is installed and ${configsFile} records ${record}, but ${PIN_ADVICE}${advice}\n`;
+    assert.ok(stopped.stderr.endsWith(message), stopped.stderr);
+    assert.equal(fs.existsSync(ws), false);
+  }
+  fs.rmSync(folderVersion);
+  const built = runCase(VERIFIED_OMP, VERIFIED_OMP);
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(fs.existsSync(path.join(ws, 'code-7', 'C1-low', 'run-1')));
+});
+
+// Plan #399, T3: no omp command of the preflight needs a model call, so one that does not end stops the preflight
+// after its deadline instead of holding the command, also when the omp or its version manager wrapper keeps running on
+// SIGTERM: the fake omp ignores it.
+test('the preflight stops an omp command that does not end in time', () => {
+  const { env } = fakeOmp({ hang: true });
+  assert.throws(() => onBun('prepare.mjs', 'runOmp', [['--version'], { timeout: 300 }], { env }), {
+    message:
+      'omp --version did not end within 0.3 s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again',
+  });
+});
+
+// Plan #399, T3: the version output, the error output, and the parsed JSON output of omp are untrusted text, so each
+// stop shows them as a refusalField: a C1 control character, which JSON.stringify keeps raw, reaches the terminal only
+// as an escape. A parsed value of another shape than omp gives, such as a non-boolean `task.structured`, stops too.
+test.each([
+  {
+    label: 'a version below the floor',
+    omp: { version: '1.0.0\u009b2J' },
+    message: () =>
+      `omp "1.0.0\\u009b2J" is below the omp floor ${PINS.floor} of SoT/toolchain.json; install omp ${PINS.verified}, the verified pin`,
+  },
+  {
+    label: 'a malformed version line',
+    omp: { version: 'x\u009b2J' },
+    message: () => 'omp --version printed "omp/x\\u009b2J", not omp/<version>',
+  },
+  {
+    label: 'the stderr of a failed command',
+    omp: { versionError: 'boom\u009b2J' },
+    message: (project) => `omp --version in ${project} failed with status 1: "boom\\u009b2J"`,
+  },
+  {
+    label: 'an effort that omp lists',
+    omp: { thinking: ['high', 'x\u009b2J'] },
+    message: () => `${MODEL} does not take the effort low: omp lists high, "x\\u009b2J" for it`,
+  },
+  {
+    label: 'a bidi control in a listed effort',
+    omp: { thinking: ['high', 'x\u202ey'] },
+    message: () => `${MODEL} does not take the effort low: omp lists high, "x\\u202ey" for it`,
+  },
+  {
+    label: 'an effort list of another shape',
+    omp: { thinking: 'high\u009b2J' },
+    message: () => `omp models find ${MODEL} --json lists the efforts "\\"high\\u009b2J\\"", not a list of effort names`,
+  },
+  {
+    label: 'a task.structured that is no boolean',
+    omp: { structured: 'on\u009b2J' },
+    message: () => 'omp config get task.structured --json printed "\\"on\\u009b2J\\"", not true or false',
+  },
+])('the preflight escapes $label', ({ omp, message }) => {
+  const { repo, project, options } = kitRepo();
+  assert.throws(() => agentsOnBun(options, repo, fakeOmp(omp)), { message: message(project) });
+});
+
+// Plan #399, T3: each command of the preflight runs omp in the `--project` folder, so a folder that does not exist
+// stops before omp runs, with the recovery.
+test('the preflight stops on a --project folder that does not exist', () => {
+  const { root, repo, options } = kitRepo();
+  const missing = path.join(root, 'missing');
+  assert.throws(() => agentsOnBun({ ...options, project: missing }, repo), {
+    message: `--project ${missing} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`,
+  });
 });
 
 test('the preflight refuses an effort that omp does not list for the model, before it writes', () => {
@@ -230,7 +354,7 @@ test('the preflight refuses an effort that omp does not list for the model, befo
 
 test('the preflight refuses a written tier override that omp does not load and task.enableEffort true', () => {
   const { repo, project, options } = kitRepo();
-  const hint = `the agent files stay; run prepare.mjs clean --project ${project} to remove them`;
+  const hint = `the agent files stay; run prepare.mjs clean --project '${project}' to remove them`;
   assert.throws(() => agentsOnBun(options, repo, fakeOmp({ loadsConfig: false })), (error) => {
     assert.match(
       error.message,
@@ -249,4 +373,40 @@ test('the preflight refuses a written tier override that omp does not load and t
     lines.some((line) => /^omp settings in .+: \d+ tier overrides loaded, task\.enableEffort false, task\.structured false$/.test(line)),
     lines.join('\n'),
   );
+});
+
+// Plan #399, code review round 2: the recovery command of a stop quotes its arguments for a shell, so the command that
+// the operator copies gets a project folder with a space as one argument.
+test('the clean command of a refused preflight keeps a project folder with a space as one argument', () => {
+  const { repo, project, options } = kitRepo('my project');
+  let message = '';
+  assert.throws(
+    () => agentsOnBun(options, repo, fakeOmp({ enableEffort: true })),
+    (error) => ((message = error.message), true),
+  );
+  const command = /run (prepare\.mjs clean --project .+) to remove them\)$/.exec(message)?.[1];
+  assert.ok(command, message);
+  // The shell reads the copied command: its words after `--project` are the project folder.
+  const words = spawnSync('sh', ['-c', `printf '%s\\n' ${command}`], { encoding: 'utf8' });
+  assert.equal(words.stdout, ['prepare.mjs', 'clean', '--project', project, ''].join('\n'));
+});
+
+// Plan #399, code review round 3: git allows a bidi control in a ref name, which the display sink shows as an escape, so
+// a fetch command with that ref would fetch another ref when pasted: the advice for such a ref names no command to
+// copy, and a plain ref keeps its copyable fetch command.
+test.each([
+  {
+    label: 'a plain ref',
+    ref: 'no-such-ref',
+    advice: "--baseline-ref no-such-ref is not a commit in this repository; fetch it first, for example: git fetch origin -- 'no-such-ref'",
+  },
+  {
+    label: 'a ref with a bidi control',
+    ref: 'no-such\u202eref',
+    advice:
+      '--baseline-ref "no-such\\u202eref" is not a commit in this repository; fetch it first with git, naming the ref as its source writes it: it holds a control or bidi character, which this message shows only as an escape',
+  },
+])('agents gives fetch advice for $label', ({ ref, advice }) => {
+  const { repo, options } = kitRepo();
+  assert.throws(() => agentsOnBun({ ...options, 'baseline-ref': ref }, repo), { message: advice });
 });

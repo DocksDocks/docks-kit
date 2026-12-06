@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.25: one follow-up issue per review phase
+
+### Changed
+
+- A plan files at most one follow-up issue for each review phase. A later
+  pass that would file again names the issue of the earlier filing.
+- A code-review round stops when a committed `.gitattributes` file holds a
+  byte order mark, because Git reads its first rule there in another way
+  than in the checkout.
+
 ## 2026-12-06 - docks-kit 0.33.24: plan helper and skill fixes
 
 ### Fixed

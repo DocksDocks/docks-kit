@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "6d460d5cdec1ede89bce52878c25bed517d7879c5393e7c95178669ab17355fa"
+  content_hash: "8ae0bd697e072c26c83acd50678ebeb04884f08fb2306047a197c4c1858c6894"
 ---
 
 # Plan Manager
@@ -136,8 +136,9 @@ each open finding and completes the pass only when all stay `LOW`.
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
 When the pass completed with open findings, the final report also holds the
 `Open findings` entry of `references/run-summary.md`: each finding with its
-rating and the follow-up issue URL. Do not create a branch or pull request, or
-implement, without a new instruction.
+rating and the follow-up issue URL, or `not filed (follow-up reuse)` as that
+entry says. Do not create a branch or pull request, or implement, without a new
+instruction.
 
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
 plan review done for verified and current review evidence. On a resume, the
@@ -216,6 +217,27 @@ block above, update the branch from the default branch and commit when the new
 tip is not an ancestor of HEAD, set the commits again, build the
 base-instructions folder again, and run `review-inputs` again before any
 dispatch.
+
+Before each dispatch, run this stop check on the reviewed head:
+
+```bash
+leading_bom() {
+  git ls-tree -r -z --full-tree --name-only "$head" > "$scratch/attr-paths" || return 2
+  while IFS= read -r -d '' p; do
+    case $p in .gitattributes|*/.gitattributes) ;; *) continue ;; esac
+    git cat-file blob "$head:$p" > "$scratch/attr-file" || return 2
+    first=$(head -c 3 "$scratch/attr-file") || return 2
+    if [ "$first" = "$(printf '\357\273\277')" ]; then printf '%s\n' "$p"; fi
+  done < "$scratch/attr-paths"
+}
+marked=$(leading_bom) && [ -z "$marked" ] ||
+  { echo "review inputs: a read failed, or a committed .gitattributes starts with a byte order mark: $marked" >&2; false; }
+```
+
+Git strips the mark at the start of a `.gitattributes` file of the checkout but
+not of a committed one, which the patches read (`--attr-source`), so its first
+rule would differ. When the check fails, dispatch nothing: remove the mark,
+commit, and set the commits again, or repair the failed read.
 
 Build the base-instructions folder for every round too. It holds
 the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the

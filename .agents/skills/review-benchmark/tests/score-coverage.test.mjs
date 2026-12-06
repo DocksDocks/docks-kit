@@ -20,6 +20,7 @@ import {
   scratch,
   tableAfter,
   toolTranscript,
+  VERIFIED_OMP,
 } from './helpers.mjs';
 
 // Plan #119 step coverage: API note for the tests below (decision 2, read coverage).
@@ -405,13 +406,18 @@ test('report.md gives the mean diff coverage of the valid runs and the lowest di
     block('L1', 'run-1', 'full', { round: 1 }),
     block('L1', 'run-1', 'delta', { round: 2 }),
   ];
-  // A meta.json whose reviewers have the diffCoverage `values`; a null value gives an entry without the field.
+  // A meta.json whose reviewers have the diffCoverage `values`; a null value gives an entry without the field. Each
+  // entry names the verified omp release, which a run without a configuration must show.
   const meta = (values) => ({
     reviewers: Object.fromEntries(
-      Object.entries(values).map(([reviewer, value]) => [reviewer, value === null ? {} : { diffCoverage: value }]),
+      Object.entries(values).map(([reviewer, value]) => [
+        reviewer,
+        { ompVersion: VERIFIED_OMP, ...(value === null ? {} : { diffCoverage: value }) },
+      ]),
     ),
   });
   const metas = {
+    'code-7/B0/run-1': meta({ full: null }),
     'code-7/C3/run-1': meta({ correctness: 0.5, 'spec-and-tests': 1, 'text-and-safety': 0.25 }),
     'code-7/C3/run-2': meta({ correctness: 1, 'spec-and-tests': null, 'text-and-safety': 0.8 }),
     'code-7/C3/run-3': meta({ correctness: null }),

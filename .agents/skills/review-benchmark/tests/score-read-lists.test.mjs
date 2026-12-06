@@ -526,7 +526,7 @@ test('a failed request without a served tier stays out of the model and tier che
   // The time of the failed requests is real wall time: the seconds run to the last failed request, also of another
   // model. The tokens count the messages of the configured model only.
   assert.deepEqual(parseTranscript(failingEntries, 'failing.jsonl', MODEL), { seconds: 60, tokens: 20 });
-  // Every request failed: no model served the reviewer.
+  // Every request failed: no model served the reviewer, so no message of it was served at the configured tier either.
   const noReply = jsonl([...head, error(reply(5, null))]);
   // A message that stopped on an error but has a served tier was served, so the checks keep it.
   const servedError = jsonl([...head, reply(5, 'priority'), error(reply(9, 'default'))]);
@@ -538,7 +538,7 @@ test('a failed request without a served tier stays out of the model and tier che
     scores.runs.map((run) => [run.run, run.invalid]),
     [
       ['run-1', []],
-      ['run-2', ['correctness: no served assistant message']],
+      ['run-2', ['correctness: no served assistant message', 'correctness: no message served at tier priority']],
       ['run-3', ['correctness: served tier default, not priority']],
     ],
   );
@@ -546,6 +546,67 @@ test('a failed request without a served tier stays out of the model and tier che
   const decision = tableAfter(renderReport(scores, { configs: ['xhigh-fast'] }), '### Decision: -');
   assert.ok(decision.includes(`| Model | ${MODEL} |`));
   assert.ok(decision.includes('| Served tier | priority |'));
+});
+// Plan #399, T2: omp records a request that a rule or the user interrupted as an assistant message with the stop reason
+// `aborted` and no served tier (E2). No tier served it, so it stays out of the served-tier check, but its model and
+// effort still show the agent that ran, also when no message of the agent was served.
+test('an aborted request stays out of the served-tier check only', () => {
+  const config = CONFIGS['xhigh-fast'];
+  const head = [
+    { type: 'thinking_level_change', timestamp: isoAt(0), thinkingLevel: 'xhigh' },
+    { type: 'service_tier_change', timestamp: isoAt(0), serviceTier: { openai: 'priority' } },
+    { type: 'message', timestamp: isoAt(1), message: { role: 'user' } },
+  ];
+  const reply = (second, tier, provider = 'openai-codex', model = 'gpt-6.1-sol') =>
+    assistantLine(second, provider, model, tier, { input: 10 });
+  const aborted = (line) => {
+    line.message.stopReason = 'aborted';
+    return line;
+  };
+  const other = 'anthropic/claude-opus-5-5';
+  const otherReply = (second, tier) => reply(second, tier, 'anthropic', 'claude-opus-5-5');
+  const effortChange = (second, thinkingLevel) => ({ type: 'thinking_level_change', timestamp: isoAt(second), thinkingLevel });
+  const amongServed = jsonl([...head, reply(5, 'priority'), aborted(reply(40, null))]);
+  assert.deepEqual(score.transcriptFacts(score.transcriptEntries(amongServed, 'aborted.jsonl')).messages, [
+    { model: MODEL, effort: 'xhigh', servedTier: 'priority' },
+    { model: MODEL, effort: 'xhigh', servedTier: null, aborted: true },
+  ]);
+  const costs = [
+    transcriptEntry(amongServed),
+    // Every request of the agent was aborted: no tier served it.
+    transcriptEntry(jsonl([...head, aborted(reply(5, null))])),
+    // The configured model only sent an aborted request; a fallback model served the agent without a tier.
+    transcriptEntry(jsonl([...head, aborted(reply(5, null)), otherReply(9, null)])),
+    // An aborted request of another model still shows that model.
+    transcriptEntry(jsonl([...head, reply(5, 'priority'), aborted(otherReply(9, null))])),
+    // An aborted request at another effort still shows that effort.
+    transcriptEntry(jsonl([...head, reply(5, 'priority'), effortChange(20, 'high'), aborted(reply(40, null))])),
+    // Every request was aborted, at another model: the model shows too.
+    transcriptEntry(jsonl([...head, aborted(otherReply(5, null))])),
+  ];
+  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[], [], [], [], [], []], costs);
+  for (const meta of Object.values(fixture.metas)) meta.config = config;
+  const scores = scoreRuns(fixture);
+  assert.deepEqual(
+    scores.runs.map((run) => [run.run, run.invalid]),
+    [
+      ['run-1', []],
+      ['run-2', ['correctness: no served assistant message', 'correctness: no message served at tier priority']],
+      ['run-3', [`correctness: model ${other}, not ${MODEL}`, 'correctness: no message served at tier priority']],
+      ['run-4', [`correctness: model ${other}, not ${MODEL}`]],
+      ['run-5', ['correctness: effort high, not xhigh']],
+      [
+        'run-6',
+        [
+          'correctness: no served assistant message',
+          `correctness: model ${other}, not ${MODEL}`,
+          'correctness: no message served at tier priority',
+        ],
+      ],
+    ],
+  );
+  const decision = tableAfter(renderReport(scores, { configs: ['xhigh-fast'] }), '### Decision: -');
+  assert.ok(decision.includes('| Served tier | priority |'), decision.join('\n'));
 });
 test('findings removes the judge answers of each finding whose text changed or that is gone', () => {
   const { ws, cases } = workspace();
@@ -565,7 +626,7 @@ test('findings removes the judge answers of each finding whose text changed or t
   // block of B0/run-1/full is removed for a new dispatch. The ids stay the same, so the old answers would apply.
   put(ws, 'code-7/C3/run-1/blocks/correctness.md', CORRECTNESS_BLOCK.replace('on every call', 'for each call'));
   fs.rmSync(path.join(ws, 'code-7/B0/run-1/blocks/full.md'));
-  const output = main(['findings', ws]).split('\n');
+  const output = main(['findings', ws]);
   assert.equal(
     output[1],
     `removed the judge answers of 2 findings whose text changed or that are gone: ${gone}, ${changed}`,
@@ -582,6 +643,6 @@ test('findings removes the judge answers of each finding whose text changed or t
   const others = findings.map((finding) => finding.id).filter((id) => id !== changed && id !== gone);
   for (const id of others) assert.deepEqual(answersOf(first, id), answersOf(judgments, id));
   // A second call finds nothing stale and prints no removal.
-  assert.equal(main(['findings', ws]).split('\n').length, 1);
+  assert.equal(main(['findings', ws]).length, 1);
   assert.deepEqual(findingsCommand(ws).removed, []);
 });

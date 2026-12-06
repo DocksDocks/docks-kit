@@ -2,9 +2,9 @@
 // validates each redacted copy, and publishes the checked copies, and it decides at each step whether a stop ends the
 // capture first. capture.mjs gives it the processes and the files as seams, so a test runs the sequence with no
 // process, file, or signal. publishCopies writes the checked copies to `--out`; a test gives it a failing write.
-// untrustedFolder is the one trust walk of an output path, for the `--out` of capture.mjs and the output of
-// redact.mjs, and of the scratch base of capture.mjs. movedPaths gives the moved paths of each capture for the root
-// rule (rootsProblem) of both scripts.
+// untrustedPart is the one trust walk of a path, for the `--out` of capture.mjs and the output of redact.mjs (through
+// untrustedFolder), and for the scratch base of capture.mjs. movedPaths gives the moved paths of each capture for the
+// root rule (rootsProblem) of both scripts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,8 +15,8 @@ import { FIXTURE_KINDS, fixtureHomePaths, jsonlRecords, SCRIPTED_PATHS } from '.
 export class CaptureError extends Error {}
 
 // The sticky bit of a folder: only the owner of an entry, of the folder, or root can rename or remove the entry.
-export const STICKY = 0o1000;
-export const GROUP_OR_OTHER_WRITE = 0o022;
+const STICKY = 0o1000;
+const GROUP_OR_OTHER_WRITE = 0o022;
 // The tracked fixtures of FIXTURE_KINDS, which a capture replaces.
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'fixtures', 'omp');
 
@@ -39,36 +39,88 @@ export async function movedPaths() {
 /** True when the path `target`, as given, has a `.` or `..` part: path.resolve would drop it before untrustedFolder. */
 export const hasDotPart = (target) => target.split('/').some((part) => part === '.' || part === '..');
 
-/** The lstat entry of `target`, or undefined when it does not exist or cannot be read (such as EACCES). */
-function entryOf(target) {
-  try {
-    return fs.lstatSync(target, { throwIfNoEntry: false });
-  } catch {
-    return undefined;
+/**
+ * The first part of `parts`, absolute paths from `/` down, each the folder of the next, that the walk refuses, as
+ * `{ part, cause }`; undefined when there is none. The cause is one of:
+ * - `unsafe`: another user can replace a part of the path (rename(2)) through `part`. Each part, read with `lstat` (a
+ *   symbolic link is refused), must be a folder that belongs to root or to this user and that its group and others
+ *   cannot write, unless it has the sticky bit and its next part belongs to root or to this user; the sticky bit keeps
+ *   the entries that exist, not a free name. The path that the caller makes below the last part is its own, so that
+ *   part may be sticky. A missing part is refused, or with `missingOk` ends the walk, as the parts below it are
+ *   missing too, unless the part above it is sticky with a group or other write: another user could make the missing
+ *   part first.
+ * - `unsearchable`: the lstat of the next part failed with EACCES, so this user cannot search `part`, the part above.
+ * - `failed`: the lstat of `part` failed with another error, such as ENAMETOOLONG; `error` is its message.
+ * The parts are read from `/` down, so no lookup passes a part that is not yet checked, such as a symbolic link loop.
+ * The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ */
+export function untrustedPart(parts, { missingOk = false, lstat = fs.lstatSync } = {}) {
+  const uid = process.getuid();
+  const trusted = (entry) => entry.uid === 0 || entry.uid === uid;
+  const unsafe = (part) => ({ part, cause: 'unsafe' });
+  // The part before, when it is sticky with a group or other write: the entry of its next part decides.
+  let sticky;
+  for (const [index, part] of parts.entries()) {
+    let entry;
+    try {
+      entry = lstat(part, { throwIfNoEntry: false });
+    } catch (error) {
+      if (error.code === 'EACCES') return { part: parts[index - 1] ?? part, cause: 'unsearchable' };
+      if (error.code !== 'ENOENT') return { part, cause: 'failed', error: error.message };
+    }
+    if (entry === undefined) {
+      if (!missingOk) return unsafe(part);
+      return sticky === undefined ? undefined : unsafe(sticky);
+    }
+    if (sticky !== undefined && !trusted(entry)) return unsafe(sticky);
+    if (!entry.isDirectory() || !trusted(entry)) return unsafe(part);
+    sticky = undefined;
+    if ((entry.mode & GROUP_OR_OTHER_WRITE) !== 0) {
+      if ((entry.mode & STICKY) === 0) return unsafe(part);
+      sticky = part;
+    }
   }
+  return undefined;
 }
 
 /**
- * The first folder above the absolute path `target`, from `/` down to its parent, through which another user can
- * replace a part of the path (rename(2)), or that cannot be read; undefined when there is none. Each part, read with
- * lstat (a symbolic link is refused), must be a folder that belongs to root or to this user and that its group and
- * others cannot write, unless it has the sticky bit and its next part on the path belongs to root or to this user;
- * `target` itself is made by the run. Each part is judged on its own entry first; the next part is read only for the
- * sticky bit. The parts are read from `/` down, before `target`, so no lookup passes a part that is not yet checked,
- * such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ * The stop of a part that untrustedPart or untrustedFolder could not verify: for the cause `unsearchable`, the advice
+ * to get search permission; for `failed`, the error of the lookup, which no permission repairs. Undefined for no
+ * refusal and for the cause `unsafe`, whose stop each caller words.
  */
-export function untrustedFolder(target) {
-  const uid = process.getuid();
-  const trusted = (entry) => entry !== undefined && (entry.uid === 0 || entry.uid === uid);
-  const chain = [target];
-  for (let dir = path.dirname(target); dir !== chain[0]; dir = path.dirname(dir)) chain.unshift(dir);
-  for (let index = 0; index < chain.length - 1; index++) {
-    const entry = entryOf(chain[index]);
-    if (!entry?.isDirectory() || !trusted(entry)) return chain[index];
-    if ((entry.mode & GROUP_OR_OTHER_WRITE) === 0) continue;
-    if ((entry.mode & STICKY) === 0) return chain[index];
-    const next = index + 2 < chain.length ? entryOf(chain[index + 1]) : { uid };
-    if (!trusted(next)) return chain[index];
+export function unverifiedFolder(refusal) {
+  if (refusal?.cause === 'unsearchable') {
+    return (
+      `the folder ${refusal.part} could not be verified, because you cannot search it; give yourself search permission ` +
+      'on it (chmod u+x), or name a path below folders that you can search'
+    );
+  }
+  if (refusal?.cause === 'failed') return `the path ${refusal.part} could not be verified: ${refusal.error}`;
+  return undefined;
+}
+
+/** The folders of the absolute path `target` from `/` down to `target` itself. */
+export function pathParts(target) {
+  const parts = [target];
+  for (let dir = path.dirname(target); dir !== parts[0]; dir = path.dirname(dir)) parts.unshift(dir);
+  return parts;
+}
+
+/**
+ * The first folder above the absolute path `target`, from `/` down to its parent, that untrustedPart refuses; a
+ * missing folder is refused. `target` itself is made by the run, so the walk does not read it, but the run looks it up
+ * in its parent: a parent that this user cannot search (`access` with X_OK fails with EACCES) is `unsearchable`, and
+ * another error of that check is `failed`.
+ */
+export function untrustedFolder(target, { lstat = fs.lstatSync, access = fs.accessSync } = {}) {
+  const parent = path.dirname(target);
+  const refusal = untrustedPart(pathParts(parent), { lstat });
+  if (refusal !== undefined) return refusal;
+  try {
+    access(parent, fs.constants.X_OK);
+  } catch (error) {
+    if (error.code === 'EACCES') return { part: parent, cause: 'unsearchable' };
+    return { part: parent, cause: 'failed', error: error.message };
   }
   return undefined;
 }

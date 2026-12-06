@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
@@ -7,6 +8,7 @@ import { blindId, main } from '../scripts/score.mjs';
 import {
   gridFixture,
   oneKnownCases,
+  PIN_ADVICE,
   put,
   readJson,
   readText,
@@ -25,7 +27,7 @@ import {
 //   50 known of the column and of the reference column on the cases that both ran, from the same per-case means and
 //   known-defect weights as the interval.
 // - report: a bundled run that `transcripts` made invalid because its transcript shows another omp version than its
-//   vendored agents (`bundledOmp`) stays in the invalid runs, but its version does not join the version check.
+//   vendored agents (`bundledOmp`) stops the report when that version is not the verified pin (plan #399, T3).
 
 const location = (file, start, end) => ({ path: file, start_line: start, ...(end ? { end_line: end } : {}) });
 const securityFinding = (title, locations) => ({
@@ -82,7 +84,7 @@ test('pairs pairs a security finding with a known defect on its second location 
       ['HIGH', 'injection', 'src/log.mjs:7'],
     ],
   );
-  assert.equal(main(['pairs', ws, '--cases', cases]), 'pairs.json: 1 candidate pairs in 1 cases');
+  assert.deepEqual(main(['pairs', ws, '--cases', cases]), ['pairs.json: 1 candidate pairs in 1 cases']);
   const [entry] = readJson(path.join(ws, 'pairs.json')).cases;
   assert.deepEqual(entry.known, [known]);
   const [run] = entry.runs;
@@ -131,11 +133,15 @@ test('report gives the escaped defects per 50 known of each column on the cases 
   );
 });
 
-// A single review of the arm R1 at the configuration `config` on `caseId`, run `run`, that finds D1 or not.
-const bundledRun = (config, caseId, run, found) => ({
+// The reviewer of each bundled arm, as prepare.mjs names it in the block roster and in meta.json.
+const BUNDLED_REVIEWER = { R1: 'reviewer', V1: 'security-reviewer' };
+
+// A single review of the bundled arm `arm` at the configuration `config` on `caseId`, run `run`, that finds D1 or not.
+const bundledRun = (config, caseId, run, found, arm = 'R1') => ({
   case: caseId,
   config,
-  arm: 'R1',
+  arm,
+  reviewer: BUNDLED_REVIEWER[arm],
   run,
   single: true,
   rounds: [[60, 600, null, 0, found ? ['D1'] : []]],
@@ -165,36 +171,40 @@ test('report gives the shared-case escaped rates from the per-case means, also w
   );
 });
 
-test('report leaves a bundled run of another omp version out of the version check and keeps it invalid', () => {
+test('report stops on a bundled run of another omp version', () => {
   const OTHER_OMP = '19.0.0';
-  const runs = [
-    bundledRun('low', 'code-1', 1, true),
-    bundledRun('low', 'code-2', 1, true),
-    bundledRun('xhigh-fast', 'code-1', 1, false),
-    bundledRun('xhigh-fast', 'code-2', 1, true),
-  ];
-  const fixture = gridFixture(oneKnownCases(2), runs);
-  for (const meta of Object.values(fixture.metas)) meta.bundledOmp = VERIFIED_OMP;
-  // transcripts made this run invalid: its transcript shows another omp than the vendored agents.
-  const rejected = 'code-2/R1-low/run-1';
-  const replyError = `the transcript shows omp ${OTHER_OMP}, not omp ${VERIFIED_OMP} of the vendored agents`;
-  Object.assign(fixture.metas[rejected].reviewers.full, { ompVersion: OTHER_OMP, replyError });
-  const ws = path.join(scratch(), 'ws');
-  writeFixture(ws, fixture);
-  const report = (folder) => main(['report', folder, '--arms', 'R1-low,R1-xhigh-fast', '--reference', 'R1-xhigh-fast']);
-  assert.equal(report(ws), 'report.md: 4 runs');
-  const text = readText(path.join(ws, 'report.md'));
-  assert.ok(text.includes(`full: ${replyError}`), 'the invalid-run reasons name the omp version of the run');
-  // A run that is eligible to compare still joins the check: a run whose transcript shows the omp version of its own
-  // vendored agents, but another version than the other runs, stops the report.
-  const mixed = path.join(scratch(), 'ws');
-  const eligible = gridFixture(oneKnownCases(2), runs);
-  for (const meta of Object.values(eligible.metas)) meta.bundledOmp = VERIFIED_OMP;
-  eligible.metas[rejected].bundledOmp = OTHER_OMP;
-  eligible.metas[rejected].reviewers.full.ompVersion = OTHER_OMP;
-  writeFixture(mixed, eligible);
-  assert.throws(
-    () => report(mixed),
-    /^Error: report: the runs of .* used more than one omp version: omp 19\.0\.0 \(code-2\/R1-low\/run-1\)/,
-  );
+  for (const [arm, reviewer] of Object.entries(BUNDLED_REVIEWER)) {
+    const runs = (rejectedFound) => [
+      bundledRun('low', 'code-1', 1, true, arm),
+      bundledRun('low', 'code-2', 1, rejectedFound, arm),
+      bundledRun('xhigh-fast', 'code-1', 1, false, arm),
+      bundledRun('xhigh-fast', 'code-2', 1, true, arm),
+    ];
+    const rejected = `code-2/${arm}-low/run-1`;
+    const report = (folder) =>
+      main(['report', folder, '--arms', `${arm}-low,${arm}-xhigh-fast`, '--reference', `${arm}-xhigh-fast`]);
+    // transcripts made this run invalid: its transcript shows another omp than the vendored agents, so it wrote the
+    // reply error and a missing block without findings.
+    const fixture = gridFixture(oneKnownCases(2), runs(false));
+    for (const meta of Object.values(fixture.metas)) meta.bundledOmp = VERIFIED_OMP;
+    const replyError = `the transcript shows omp ${OTHER_OMP}, not omp ${VERIFIED_OMP} of the vendored agents`;
+    Object.assign(fixture.metas[rejected].reviewers[reviewer], { ompVersion: OTHER_OMP, replyError });
+    const block = fixture.findings.blocks.find((entry) => `${entry.case}/${entry.arm}/${entry.run}` === rejected);
+    block.verdict = 'missing';
+    const ws = path.join(scratch(), 'ws');
+    writeFixture(ws, fixture);
+    assert.throws(() => report(ws), { message: `report: the runs of ${ws} used omp ${OTHER_OMP}, but ${PIN_ADVICE}` });
+    // A run that is eligible to compare joins the check of one version: a run whose transcript shows the omp version
+    // of its own vendored agents, but another version than the other runs, stops the report on the two versions.
+    const mixed = path.join(scratch(), 'ws');
+    const eligible = gridFixture(oneKnownCases(2), runs(true));
+    for (const meta of Object.values(eligible.metas)) meta.bundledOmp = VERIFIED_OMP;
+    eligible.metas[rejected].bundledOmp = OTHER_OMP;
+    eligible.metas[rejected].reviewers[reviewer].ompVersion = OTHER_OMP;
+    writeFixture(mixed, eligible);
+    assert.throws(() => report(mixed), {
+      message: new RegExp(`^report: the runs of .* used more than one omp version: omp 19\\.0\\.0 \\(${rejected}\\)`),
+    });
+    for (const folder of [ws, mixed]) assert.equal(fs.existsSync(path.join(folder, 'report.md')), false);
+  }
 });

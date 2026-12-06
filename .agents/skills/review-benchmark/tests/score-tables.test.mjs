@@ -310,7 +310,7 @@ test('report --arms gives one column per arm folder and compares it with the nam
   judgeAll(ws, (_, known) => (known === 'D1' ? 'match' : 'no'));
   assert.throws(() => main(['report', ws, '--configs', 'low', '--arms', 'C1-low']), /not both$/);
   assert.throws(() => main(['report', ws, '--lead', 'C1-low']), /^Error: report takes --lead and --lead-ref together$/);
-  assert.equal(
+  assert.deepEqual(
     main([
       'report',
       ws,
@@ -323,7 +323,7 @@ test('report --arms gives one column per arm folder and compares it with the nam
       '--lead-ref',
       'C1-low-fast',
     ]),
-    'report.md: 2 runs',
+    ['report.md: 2 runs'],
   );
   const written = fs.readFileSync(path.join(ws, 'report.md'), 'utf8');
   assert.equal(tableAfter(written, '### Decision: dev')[0], '| Measure | C1-low-fast | C1-low |');

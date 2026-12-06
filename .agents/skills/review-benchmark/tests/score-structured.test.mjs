@@ -14,6 +14,7 @@ import {
   scoreRuns,
   structuredReply,
   transcriptEntries,
+  writeDisplay,
 } from '../scripts/score.mjs';
 import {
   assistantLine,
@@ -415,7 +416,12 @@ test('transcripts marks invalid a bundled run with an unreadable reply, and find
   for (const id of ['bundled-bug-02', 'bundled-bug-03', 'bundled-bug-06', 'bundled-bug-07', 'bundled-bug-08']) {
     assert.deepEqual(invalid[id], ['reviewer: no review (unreadable)', `reviewer: ${expected[id]}`], id);
   }
-  assert.deepEqual(invalid['bundled-bug-04'], ['reviewer: no review (missing)', `reviewer: ${expected['bundled-bug-04']}`]);
+  // A transcript of another omp than the verified pin also fails the pin rule of `report` (plan #399, pinReasons).
+  assert.deepEqual(invalid['bundled-bug-04'], [
+    'reviewer: no review (missing)',
+    `reviewer: ${expected['bundled-bug-04']}`,
+    `reviewer: omp 19.0.0, not omp ${VERIFIED_OMP}, the verified pin`,
+  ]);
   assert.deepEqual(invalid['bundled-bug-05'], []);
   assert.ok(readText(path.join(runDir('bundled-bug-05'), 'blocks', 'reviewer.md')).endsWith('}\n'));
 });
@@ -561,6 +567,16 @@ test('refusalField escapes DEL and each C1 control character as the only control
     const escape = `\\u${code.toString(16).padStart(4, '0')}`;
     assert.equal(refusalField(`19.0.0${String.fromCodePoint(code)}`), `"19.0.0${escape}"`);
   }
+});
+
+// Plan #399, plan review round 16: the line breaks and the tabs of the output come only from the lines and the cells
+// that the caller gives, so no line feed, tab, or other control of a value adds a line or a column.
+test('writeDisplay breaks lines only between the given lines and tabs only between the given cells', () => {
+  const chunks = [];
+  const stream = { write: (chunk) => chunks.push(chunk) };
+  writeDisplay(stream, 'one\nforged\tcell\u202e');
+  writeDisplay(stream, ['two\r', ['cell\t1', 'cell\n2']]);
+  assert.equal(chunks.join(''), 'one\\u000aforged\\u0009cell\\u202e\ntwo\\u000d\ncell\\u00091\tcell\\u000a2\n');
 });
 
 test('findings and transcripts refuse a vendored output schema of a form that the scorer does not check', () => {
