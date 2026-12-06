@@ -44,10 +44,10 @@ const SANDBOX_CONFIG = 'export default {cacheDir:".cache",test:{globals:true}}';
 /**
  * A sandbox configuration with two projects that both run `twin.check.js`; only the worker of
  * `twin-b` dies after the result of its file, so the json report holds two rows with one path and
- * different completion.
+ * different completion. Both projects set `PROBE_TWIN_CRASH`, so no inherited value changes it.
  */
 const TWIN_CONFIG =
-  'export default {cacheDir:".cache",test:{projects:[{test:{name:"twin-a",globals:true,include:["twin.check.js"]}},{test:{name:"twin-b",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"1"}}}]}}';
+  'export default {cacheDir:".cache",test:{projects:[{test:{name:"twin-a",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"0"}}},{test:{name:"twin-b",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"1"}}}]}}';
 
 /**
  * Run `use` in a sandbox with a `selected` test file and an `unrelated` one
@@ -490,7 +490,6 @@ describe("SDK check cache", () => {
     );
     return {
       runs: field(["run"]),
-      keys,
       paths: field(["with", "path"]),
       cacheDirs: field(["env", "BUN_INSTALL_CACHE_DIR"]),
       conditions: field(["if"]),

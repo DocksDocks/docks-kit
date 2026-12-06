@@ -2098,6 +2098,10 @@ describe.skipIf(WINDOWS)(
       ]);
       expect(removed.filter((path) => existsSync(path))).toEqual([]);
       const report = parseJson(readFileSync(reportPath, "utf8"));
+      const heldCall = {
+        held: "it was in flight when the run was interrupted",
+        runner: expect.stringContaining("stopped by its caller"),
+      };
       expect(report).toMatchObject({
         exitCode: 130,
         interrupted: {
@@ -2105,11 +2109,21 @@ describe.skipIf(WINDOWS)(
           problems: [
             {
               call: "scratch new omp-qualify-plugin",
-              held: "it was in flight when the run was interrupted",
-              runner: expect.stringContaining("stopped by its caller"),
+              ...heldCall,
               folder: "not known: the call printed no folder path",
             },
           ],
+        },
+        // The snapshot result keeps the output of the call, its runner failure, and its hold reason apart.
+        checks: {
+          smoke: {
+            details: {
+              snapshot: {
+                reason: "./docks-kit scratch new failed for the plugin snapshot",
+                details: { created: { exit: null, stdout: "", stderr: "", ...heldCall } },
+              },
+            },
+          },
         },
       });
 

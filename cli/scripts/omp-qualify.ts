@@ -669,7 +669,8 @@ function launcherCall(
  * failed, timed out, was held, or printed no absolute path, with the folder that it printed, if any; or `unusable`,
  * a call that exited 0 with a folder that the gate cannot use (`problem`): the bounded check refused it, or an
  * interruption came before or during that check. `launcher` keeps the exit status and both output streams of the
- * call as it gave them; why the runner failed or held the call is in its `runner` field.
+ * call as it gave them; the failure of its runner, if any, is in its `runner` field, and why the gate holds the call
+ * (a process group that was not confirmed empty, or an interruption that found it in flight) is in its `held` field.
  */
 type Provision =
   | { readonly kind: "made"; readonly folder: string }
