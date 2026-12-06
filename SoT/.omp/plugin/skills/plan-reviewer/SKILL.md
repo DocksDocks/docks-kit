@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "7427fed0ec8482bc4e9916272788d432e3b6e7535fcb1018b40c303244d2bfaa"
+  updated: "2026-12-06"
+  content_hash: "28a4c9164a03beb02295f9f498ad4d048ab813a685156bb0de0ec67d93468ad3"
 ---
 
 # Plan Reviewer
@@ -113,6 +113,19 @@ result. The verdict table below decides the verdict.
 - Tell an absent source apart from a source that contradicts the plan.
 - When one root cause has several symptoms, or one defect repeats in several
   places, report one finding that names every locator and gives one fix.
+
+## Threat model
+
+Read the threat-model line in Research, and apply these rules in order:
+
+1. A refusal that the plan, the plan contract, or the code lists and that
+   claims to catch an input keeps the normal rating of a finding that it
+   misses.
+2. A scenario that needs deliberate tampering with a trusted input, the
+   comments of the sole assignee or the run's own checkout, does not meet the
+   finding bar: report no finding.
+3. Every other input, also an input whose source the plan does not
+   establish, keeps its normal kind and rating, `security_risk` included.
 
 ## Severity
 

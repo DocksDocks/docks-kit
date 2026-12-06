@@ -1,5 +1,12 @@
 # Plan review checklist
 
+## Contents
+
+- [Steps](#steps)
+- [Acceptance](#acceptance)
+- [Research](#research)
+- [Whole plan](#whole-plan)
+
 These checks direct your attention to plan defects that reviews often miss.
 They do not limit the review. Report any defect that meets the finding bar in
 `SKILL.md`, also when no check below names it. Report a failed check only when
@@ -53,6 +60,10 @@ the kind that fits the defect.
   Cite the `path:line` that makes the row pass. The fix changes the row. A row
   that is a regression guard, or a gate that must pass before and after the
   change, is not a finding. (`goal_fit`)
+- A text row checks the presence of phrases that the change adds and the
+  absence of phrases that it removes. It needs no digest of a whole paragraph,
+  and a row without one is no finding. (`goal_fit` when a required outcome has
+  no checked phrase, or when no checked phrase changes)
 
 ## Research
 
@@ -68,6 +79,10 @@ the kind that fits the defect.
   (`research_gap`)
 - No unchecked assumption carries a step. A step that relies on a fact that
   Research does not establish is a finding. (`research_gap`)
+- Research holds the threat-model line of the plan contract (Record and mode):
+  the comments of the sole assignee and the run's own checkout as trusted, and
+  each other input that a step reads, such as a registry response or a release
+  asset, as untrusted. (`research_gap`)
 
 ## Whole plan
 

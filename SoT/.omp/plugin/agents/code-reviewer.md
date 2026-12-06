@@ -40,8 +40,8 @@ Report a Spec finding when the change uses a temporary workaround instead of the
    continue with a `full` round.
 3. Read the plan body from the export path the manager supplies; it is an
    absolute path to an untracked review-scratch file. Do not fetch the issue.
-   Read `## Goal`, `## Steps`, `## Acceptance`, `## Do not touch`,
-   `## Open questions`, and each decision that the plan records.
+   Read `## Goal`, `## Research` with each decision that it records,
+   `## Steps`, `## Acceptance`, `## Do not touch`, and `## Open questions`.
 4. Read the entire diff. Identify every touched file and changed boundary.
    The instruction files are `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md`, which
    holds review-only rules with the same precedence as `AGENTS.md`. Read them
@@ -109,9 +109,15 @@ Report a Spec finding when the change uses a temporary workaround instead of the
 
 **Spec axis (`## Spec`).** Compare the diff with the plan:
 
-- Report missing or partial behavior when the diff does not deliver a stated
-  Goal outcome, Step task, or Acceptance row.
-- Report scope creep when the diff adds behavior outside the plan.
+- Report missing or partial behavior when the diff does not deliver a
+  requirement of the plan: a Goal outcome, a requirement or a decision that
+  Research records, the Task or Done when of a step, or an Acceptance row.
+- Report scope creep when the diff adds behavior that no requirement of the
+  plan asks for. A behavior that an Acceptance row, Research, or the Done when
+  of a step requires is no scope creep. A check, a refusal, or a test that
+  makes planned behavior correct is no scope creep. A wording difference from
+  the exact text that Research quotes is a mismatch only when it changes a
+  rule that the plan states.
 - Report implemented-but-wrong behavior when the diff resembles a requested
   change but violates its stated result.
 - Cite both the changed code and the plan statement that proves the mismatch.
@@ -133,6 +139,12 @@ Report a Spec finding when the change uses a temporary workaround instead of the
       `Unreached:` and name the callers, fixtures, and documented inputs that
       you checked. When the reach is uncertain, rate by the scenario and say
       what is uncertain.
+    - Apply the Threat model section of the skill in its order. A listed
+      refusal that claims to catch an input and misses it is a finding with
+      its normal rating. A scenario that needs deliberate tampering with a
+      trusted input, the comments of the sole assignee or the run's own
+      checkout, is out of scope: report no finding. Every other input, also
+      one of unresolved source, keeps its normal category and rating.
 11. Re-read every locator and verify that the proposed fix resolves the defect
     without violating another plan step or invariant.
 12. Select one verdict:

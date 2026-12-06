@@ -9,17 +9,26 @@ A defect that meets the finding bar and fits this lens counts even when no list 
 
 ## Spec axis
 
-Read the plan export first: `## Goal`, `## Steps`, `## Acceptance`,
-`## Do not touch`, `## Open questions`, and every decision that the plan records.
-Map each Goal outcome, each Step task, and each Acceptance row to the diff.
+Read the plan export first: `## Goal`, `## Research` with each decision that
+it records, `## Steps`, `## Acceptance`, `## Do not touch`, and
+`## Open questions`. Map each Goal outcome, each requirement and decision of
+Research, the Task and Done when of each step, and each Acceptance row to the
+diff.
 Cite the plan line and the code line in each Spec finding.
 
 Look for:
 
-- Missing or partial work: the diff does not deliver a stated outcome, task, or
-  row, or it delivers only part of it.
-- Scope creep: the diff adds behavior that the plan does not ask for, or it
-  changes a path that `## Do not touch` names.
+- Missing or partial work: the diff does not deliver a requirement of the
+  plan, or it delivers only part of it. A requirement of the plan is a Goal
+  outcome, a requirement or a decision that Research records, the Task or
+  Done when of a step, or an Acceptance row.
+- Scope creep: the diff adds behavior that no requirement of the plan asks
+  for, or it changes a path that `## Do not touch` names. A behavior that an
+  Acceptance row, Research, or the Done when of a step requires is no scope
+  creep. A check, a refusal, or a test that makes planned behavior correct is
+  no scope creep. A changed text whose wording differs from the exact text
+  that Research quotes is a Spec finding only when it changes a rule that the
+  plan states.
 - Implemented but wrong: the diff resembles the requested change, but its
   behavior differs from the stated result.
 - A temporary workaround in place of the root-cause fix, a caller left on a

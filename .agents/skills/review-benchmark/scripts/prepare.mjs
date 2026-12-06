@@ -191,7 +191,8 @@ The task names a repository snapshot root, a plan export, the review findings of
 
 Do not change files under the snapshot root, repair a finding, dispatch another agent, or ask a question.
 `;
-// plan-contract.md, Code-review rounds: a round is a panel round when its full diff changes this many lines or more.
+// The historical rule of plan-contract.md (Code-review rounds) before docks-kit 0.33.19: a round is a panel round when
+// its full diff changes this many lines or more.
 const PANEL_LINES = 50;
 // A review round completed when every block has one of these verdicts. `loop` refuses a round that did not complete
 // and names each reviewer to dispatch again with the reason of its block.
@@ -221,8 +222,8 @@ const MODE_REVIEWERS = { full: ['full'], panel: LENSES, delta: ['delta'] };
 
 // The round policies of a review loop. `panel` tells if the size rule can give a `panel` round, and `delta` tells if a
 // later round can be a `delta` round (see roundMode).
-// - `panel-delta`: the rules of plan-lifecycle 0.17.1 (plan-contract.md, Code-review rounds). This is the production
-//   loop.
+// - `panel-delta`: the rules of plan-lifecycle 0.17.1 (plan-contract.md, Code-review rounds). It was the production
+//   loop before docks-kit 0.33.19.
 // - `full-delta`: the same rules with one full reviewer: a `full` round where these rules give a `panel` round.
 // - `full`: the policy of plan-lifecycle 0.16.0, which had no panel round and no delta round. Every round is a `full`
 //   round on the full diff.
@@ -719,10 +720,11 @@ export function buildPromptFile({
   return `agent: ${agent}\n\n${prompt}`;
 }
 
-// The mode of a code-review round of a loop with the round policy `policy` (LOOP_POLICIES), by the rules of
-// plan-contract.md, Code-review rounds. Sizes count added plus removed lines: fullLines of the full diff of the round's
-// reviewed head, deltaLines of the diff from the reviewed head of the previous round. The size rule gives `panel` from
-// PANEL_LINES lines, else `full`; a policy without `panel` gives `full`. Round 1 follows the size rule. A later round
+// The mode of a code-review round of a loop with the round policy `policy` (LOOP_POLICIES), by the policy table of
+// SKILL.md (Review loop, step 1), which keeps the historical rules of plan-contract.md (Code-review rounds) before
+// docks-kit 0.33.19. Sizes count added plus removed lines: fullLines of the full diff of the round's reviewed head,
+// deltaLines of the diff from the reviewed head of the previous round. The size rule gives `panel` from PANEL_LINES
+// (50) changed lines, else `full`; a policy without `panel` gives `full`. Round 1 follows the size rule. A later round
 // is `delta` only when the policy has `delta`, the previous round completed (every reviewer returned a block with a
 // verdict line, and none returned `blocked`), every change since its head repairs one of its findings (repairsOnly),
 // the change is not a merge of the default branch, and the delta diff is at most half the full diff. Otherwise the

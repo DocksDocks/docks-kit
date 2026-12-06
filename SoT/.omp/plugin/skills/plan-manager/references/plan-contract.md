@@ -85,6 +85,20 @@ its `--version` output with the date, or a repository pin, such as a lockfile,
 run commands, so this record lets them check a flag or a behavior against the
 documentation of that version.
 
+Research also holds one threat-model line:
+`Threat model: <trusted inputs>; <untrusted inputs that a step reads>`.
+The trusted inputs are the comments of the sole assignee and the run's own
+checkout. Name each other input as untrusted, such as a comment of another
+author, a pull request from a fork, a registry response, or a release asset,
+or write `none`. The reviewer skills apply these rules in order. A refusal
+that the plan, this contract, or the code lists and that claims to catch an
+input keeps the normal rating of a finding that it misses. Otherwise, a
+finding that needs deliberate tampering with a trusted input, such as the
+trusted run posting malformed data or a checkout prepared on purpose, is out
+of scope: the reviewers report no finding for it. A finding on any other
+input, also on an input whose source the plan does not establish, keeps its
+normal rating.
+
 The helper reads v3, v4, and v5 records. It ignores the old Review section and drops
 it on write. It inserts missing sections empty. Section headings and table
 headers match without case sensitivity after trimming. The helper writes the
@@ -121,6 +135,12 @@ assert the total count of tests, so a test that a repair adds does not change
 the row. A gate that the repository instructions require for every change is not
 a test row. The practices Test rows (`practices.md`) gives the rule and a Vitest
 example.
+
+A text row, an Acceptance row that proves a changed text such as a skill or a
+changelog, checks the presence or the absence of the phrases that a behavior
+depends on. It pins no whole paragraph by a digest, because each word that a
+repair changes would then need a new pin, a plan edit, and a plan-review
+round. The practices Text rows gives the rule and an example.
 
 When a step's Files cell changes the code or configuration of a surface that a
 user or another program drives, such as a CLI command, a hook, a service, or a
@@ -196,11 +216,12 @@ the Task or Done when cell of a row prints
 `advice: check for new scope; move new work into a child plan (new --parent <n>)`.
 The helper cannot tell new scope from a repair, so it does not block. A fix
 under Repairs, or a step for a new decision (Repairs item 4), is a repair: make
-it, and say in its Repaired line why it is a repair. On the advice
-`split into child plans: <reason>` (Normalization, advice, and refusals), move
-the work that has not started into child plans, and set each moved step
-`skipped`, with its child number in the record. A started plan that adds
-children keeps its own landing pull request, and archives with `--pr`.
+it, and say in its Repaired line why it is a repair. A code repair that adds
+no decision edits no Steps row (Repairs item 4), so it gets no such advice. On
+the advice `split into child plans: <reason>` (Normalization, advice, and
+refusals), move the work that has not started into child plans, and set each
+moved step `skipped`, with its child number in the record. A started plan that
+adds children keeps its own landing pull request, and archives with `--pr`.
 
 Mutations refuse foreign assignees. An unassigned plan is claimed by the acting
 login inside the same write. Each write that claims a plan refuses with
@@ -382,7 +403,10 @@ plan reviewer offers it, with a plan diff from the export that the pass
 reviewed. Run that round before the first code that depends on an edit, or
 before the next code-review round when that comes first. In recorded plans,
 one round for each edit after a pass was a main cause of extra rounds, and
-most of those rounds found nothing. These edits need no round:
+most of those rounds found nothing. A code repair that adds no decision makes
+no such edit (Repairs item 4), so it needs no plan-review round; a plan repair,
+also a correction of Research or a Files cell, keeps this round. These edits
+need no round:
 
 - An edit that only sets the Mode line or adds the delegation line (Yolo runs)
   that a yolo invocation decides.
@@ -507,9 +531,27 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    that lands, or a plan pass that completes, needs no repair and no rejection
    for its open findings; Code pass and Plan pass say what its pass response
    records.
-4. When an edit adds a decision, add the step that carries it out, or extend
-   the Task and Done when of a step that is not done yet. The helper keeps a
-   done step done, so a decision that changes done work gets a new step.
+4. A code repair that adds no decision edits only paths that a Files cell
+   lists, and it changes no plan section except Verification Results. Record
+   it in the `Repaired` list of the manager response (item 2) with its
+   commit. That record applies to a repair of a numbered review round. A fix
+   that the self-review before round 1 makes keeps its record, with its
+   commit, in the `Self-review` comment (practices Self-review in code
+   review), because no round has a manager response yet. Record in
+   Verification Results each check result that it changes, and, when the
+   reviewed head changes and the Checklist needs evidence for the new head,
+   the renewed result, also when it did not change. It adds no
+   step, no Research text, and no plan-review round. A code repair that
+   rewords an exact change that Research quotes, but changes no rule, leaves
+   Research as it is. A repair that needs a path that no Files cell lists is a
+   plan repair: add the path to the Files cell of its step, and review that
+   edit as Phases and review comments says. A plan repair keeps items 1 and
+   2: it edits the plan and cites the plan line. A decision changes what the
+   plan requires: a Goal outcome, a requirement that Research lists, the Task
+   or Done when of a step, an Acceptance row, or Do not touch. When an edit
+   adds a decision, add the step that carries it out, or extend the Task and
+   Done when of a step that is not done yet. The helper keeps a done step
+   done, so a decision that changes done work gets a new step.
 
 The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
@@ -575,12 +617,13 @@ parent folder of a changed path of the full diff, and a `MANIFEST` of the
 checked paths. The `plan-manager` skill (phase 6) builds it. The
 `code-reviewer` skill defines what each lens and the delta round check.
 
-Round 1 is a `panel` round when the full diff changes 50 or more lines. Below
-that, round 1 is a `full` round. A runtime that cannot run subagents at the
-same time uses `full`. In the plugin's benchmark, a panel found more defects
-than one reviewer in about the same round time, for about twice the tokens.
-When the user asks to save tokens, round 1 is a `full` round. Count the size of
-a diff as added plus removed lines, for example the sums of `git diff --numstat`.
+Round 1 is a `panel` round, whatever the size of the full diff. It is a `full`
+round only in a runtime that cannot run three reviewers at the same time. In
+the plugin's benchmark, a panel found more defects than one reviewer in about
+the same round time, for about twice the tokens. In plan #367, the panel of
+round 1 found 18 findings, and each later delta round found 2 to 7, at about
+the same repair cost per round. Count the size of a diff as added plus removed
+lines, for example the sums of `git diff --numstat`.
 
 Start every panel dispatch with the same shared text: the paths, the issue
 number, the round number, and the plan export. Put the lens line last, so the
@@ -607,9 +650,10 @@ A later round k is a `delta` round only when all of these hold:
 - No finding of round k-1 has both a `Repaired` and a `Rejected` line.
 - The delta diff is at most half the size of the full diff.
 
-Otherwise round k is a `panel` or a `full` round by the size rule of round 1. A
-merge of the default branch into the linked branch always gets a `panel` or a
-`full` round.
+Otherwise round k is a `panel` round when the full diff changes 50 or more
+lines and the runtime can run three reviewers at the same time, and a `full`
+round otherwise. A merge of the default branch into the linked branch always
+gets a `panel` or a `full` round.
 
 When a reviewer fails or returns no block with a verdict line, dispatch it
 again before you post the round.
