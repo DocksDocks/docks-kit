@@ -107,16 +107,19 @@ const clockReaders = Effect.gen(function* () {
 });
 
 /**
- * The milliseconds of `window` left at `now`: its length less the largest of the times that the three clocks counted
- * since its start, the uptime with its allowance, so that neither a change of the system time nor a suspended host
- * extends it.
+ * The whole milliseconds of `window` left at `now`, rounded down: its length less the largest of the times that the
+ * three clocks counted since its start, the uptime with its allowance, so that neither a change of the system time nor
+ * a suspended host extends it. Below one millisecond the window has closed, as a child timeout of zero would mean no
+ * timeout.
  */
 const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
-  window.milliseconds -
-  Math.max(
-    Number(now.monotonic - window.start.monotonic) / NANOS_PER_MILLI,
-    now.wall - window.start.wall,
-    (now.uptime - window.start.uptime) * 1_000 + UPTIME_ALLOWANCE_MS,
+  Math.floor(
+    window.milliseconds -
+      Math.max(
+        Number(now.monotonic - window.start.monotonic) / NANOS_PER_MILLI,
+        now.wall - window.start.wall,
+        (now.uptime - window.start.uptime) * 1_000 + UPTIME_ALLOWANCE_MS,
+      ),
   );
 
 export interface ProcessOptions {
@@ -215,7 +218,7 @@ export class PlanProcess extends Context.Service<
           if (window !== undefined) ranOut = false;
         });
       const windowClosed = (window: PublicationWindow) =>
-        Effect.map(clockReaders, (readers) => ranOut || windowLeft(window, readers.check()) <= 0);
+        Effect.map(clockReaders, (readers) => ranOut || windowLeft(window, readers.check()) < 1);
       const spawnOptions = (
         options: ProcessOptions,
         timeout: number | undefined,
@@ -263,7 +266,7 @@ export class PlanProcess extends Context.Service<
         return yield* Effect.try({
           try: (): ProcessResult => {
             const left = windowLeft(window, readers.check());
-            if (left <= 0) {
+            if (left < 1) {
               ranOut = true;
               return {
                 status: null,
@@ -272,16 +275,10 @@ export class PlanProcess extends Context.Service<
                 error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
               };
             }
-            // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child
-            // that the window bounds gets the time left rounded up and one millisecond more. A child that this bound
-            // ends ran out of the window, which `windowClosed` then reports.
-            const bounded = Math.ceil(left) + 1;
-            const byWindow = deadline === undefined || bounded < deadline;
-            const result = spawn(
-              command,
-              argv,
-              spawnOptions(options, byWindow ? bounded : deadline),
-            );
+            // A child that the window bounds gets the whole milliseconds left as its timeout. A child that this bound
+            // ends ran out of the window, which `windowClosed` then reports, though the clocks may not show it yet.
+            const byWindow = deadline === undefined || left < deadline;
+            const result = spawn(command, argv, spawnOptions(options, byWindow ? left : deadline));
             if (byWindow && result.error?.code === "ETIMEDOUT") ranOut = true;
             return result;
           },
@@ -316,7 +313,7 @@ export class PlanProcess extends Context.Service<
         // The check and the spawn are one synchronous step: nothing can run between them.
         return yield* Effect.try({
           try: () => {
-            if (windowLeft(window, readers.check()) <= 0)
+            if (windowLeft(window, readers.check()) < 1)
               throw new LateStartError({
                 message: `${command} did not start: its publication window had closed`,
               });

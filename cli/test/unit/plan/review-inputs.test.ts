@@ -44,7 +44,13 @@ import {
   sha256,
   shellQuote,
 } from "../../lib/plan/harness";
-import { deniedListing, identityOf, replacedOnFirstRead } from "../../lib/plan/folderSwap";
+import {
+  deniedFirstRead,
+  deniedListing,
+  identityOf,
+  replacedOnFirstRead,
+  replacedOnListing,
+} from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const REFUSED = "review-inputs: refused: ";
@@ -1143,7 +1149,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
   });
 
-  it("rebuilds an inputs folder replaced during the reads of a rerun", async () => {
+  // A plan inputs folder written in a fresh review folder, and a rerun of the same write on the file service `files`.
+  async function inputsRerun() {
     const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
     onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
     const write = (files: Layer.Layer<PlanFiles>) =>
@@ -1159,33 +1166,42 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         ).pipe(Effect.provide(files)),
       );
     const folder = await write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer)));
+    return { folder, rerun: write };
+  }
+
+  it("rebuilds an inputs folder replaced during the reads of a rerun", async () => {
+    const { folder, rerun } = await inputsRerun();
     // A real copy with the same files takes the name of the folder at the first file read of the rerun.
     const swap = replacedOnFirstRead(folder);
-    expect(await write(swap.layer)).toBe(folder);
+    expect(await rerun(swap.layer)).toBe(folder);
     expect(swap.copy(), "the folder was replaced").toBeDefined();
     expect(identityOf(folder), "the rerun wrote the folder again").not.toBe(swap.copy());
     expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
   });
 
   it("rebuilds an inputs folder that a link replaced during its listing", async () => {
-    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
-    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
-    const write = (files: Layer.Layer<PlanFiles>) =>
-      Effect.runPromise(
-        writeInputs(
-          reviews,
-          "plan-review",
-          7,
-          1,
-          ["review-inputs 1"],
-          [{ name: "export.md", bytes: Buffer.from(body()) }],
-          [],
-        ).pipe(Effect.provide(files)),
-      );
-    const folder = await write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer)));
+    const { folder, rerun } = await inputsRerun();
     // The final listing of the rerun replaces the folder with a link to a folder that it may not list.
-    expect(await write(deniedListing(folder, true))).toBe(folder);
+    expect(await rerun(deniedListing(folder, true))).toBe(folder);
     expect(lstatSync(folder).isDirectory(), "the rerun wrote a real folder again").toBe(true);
+    expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
+  });
+
+  it("rebuilds an inputs folder that a link replaced during a failed read", async () => {
+    const { folder, rerun } = await inputsRerun();
+    // The first file read of the rerun replaces the folder with a link to a folder that it may not read, and fails.
+    expect(await rerun(deniedFirstRead(folder))).toBe(folder);
+    expect(lstatSync(folder).isDirectory(), "the rerun wrote a real folder again").toBe(true);
+    expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
+  });
+
+  it("rebuilds an inputs folder replaced during a successful listing", async () => {
+    const { folder, rerun } = await inputsRerun();
+    // The final listing of the rerun replaces the folder with a real copy and counts the files of the copy.
+    const swap = replacedOnListing(folder);
+    expect(await rerun(swap.layer)).toBe(folder);
+    expect(swap.copy(), "the folder was replaced").toBeDefined();
+    expect(identityOf(folder), "the rerun wrote the folder again").not.toBe(swap.copy());
     expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
   });
 

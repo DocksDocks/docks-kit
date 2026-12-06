@@ -49,7 +49,13 @@ import {
   shellQuote,
 } from "../../lib/plan/harness";
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
-import { deniedListing, LISTING_DENIED, replacedOnFirstRead } from "../../lib/plan/folderSwap";
+import {
+  ACCESS_DENIED,
+  deniedFirstRead,
+  deniedListing,
+  replacedOnFirstRead,
+  replacedOnListing,
+} from "../../lib/plan/folderSwap";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
@@ -1723,7 +1729,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       },
       comments: [],
       comment: undefined,
-      ended: WINDOW.start,
     };
     const unknown = new UnknownPostError({ message: "unknown" });
     return postRoundComment(
@@ -1843,7 +1848,72 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const error = await Effect.runPromise(
         readPlanInputs(number, folder, deniedListing(folder, false)).pipe(Effect.flip),
       );
-      expect(error).toBe(LISTING_DENIED);
+      expect(error).toBe(ACCESS_DENIED);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder that a link replaced during a failed read",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The first file read replaces the folder with a link to a folder that it may not read, and fails.
+      const inputs = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedFirstRead(folder)),
+      );
+      expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
+      expect(inputs, "a changed input, not the read error").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed an inputs folder replaced during a successful listing",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      // The final listing replaces the folder with a real copy and counts the files of the copy, the same count.
+      const swap = replacedOnListing(folder);
+      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
+      expect(swap.copy(), "the folder was replaced").toBeDefined();
+      expect(inputs, "a changed input").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "ends a git child when the uptime leaves the window less time",
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "plan-child-bound-"));
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+      const started = join(folder, "started");
+      const finished = join(folder, "finished");
+      // On these clocks the uptime leaves 3 s of the window, 10 s counted with its allowance of 2 s, while the
+      // monotonic and the wall clock leave all 15 s. The child would finish after 5 s, between the two.
+      const clocks: Clocks = { monotonicMs: 0, wallMs: 0, uptimeS: 10 };
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          yield* processes.setWindow(WINDOW);
+          const result = yield* processes.run("sh", [
+            "-c",
+            'touch "$1"; sleep 5 </dev/null >/dev/null 2>&1; touch "$2"',
+            "sh",
+            started,
+            finished,
+          ]);
+          return { result, closed: yield* processes.windowClosed(WINDOW) };
+        }).pipe(Effect.provide(PlanProcess.layer), onClocks(clocks)),
+      );
+      expect(existsSync(started), "the child started").toBe(true);
+      expect(outcome.result.error?.code).toBe("ETIMEDOUT");
+      expect(outcome.closed, "the window reports the expiry").toBe(true);
+      // Past the 5 s at which the child would have written its completion marker had it run on.
+      pause(3_000);
+      expect(existsSync(finished), "the window ended the child").toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );

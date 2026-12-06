@@ -30,7 +30,12 @@ import {
   roundGit,
   type CodeRound,
 } from "./roundGit";
-import { commentSource, postedComment, postRoundComment, readRoundIssue } from "./roundPost";
+import {
+  commentSource,
+  postedComment,
+  postRoundComment,
+  readAuthorizingRoundIssue,
+} from "./roundPost";
 import {
   fileLine,
   instructionFiles,
@@ -244,14 +249,17 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
             Effect.flatMap((matches) => (matches ? Effect.void : Effect.fail(refused(CHANGED)))),
           );
     const pinned = yield* pinRepository(options.target, refused);
-    const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined, recheck);
+    const { read, ended } = yield* readAuthorizingRoundIssue(
+      pinned,
+      number,
+      PREFIX,
+      reviewed !== undefined,
+      recheck,
+    );
     // The publication window opens at the end of the final read (D19), on the clocks read in the step of its gh call:
     // the checks below and the start of the mutation fit in it, or the command refuses and posts nothing, as the read
     // cannot be made atomic with the post.
-    const window: PublicationWindow = {
-      start: read.ended,
-      milliseconds: yield* roundPublicationWindow,
-    };
+    const window: PublicationWindow = { start: ended, milliseconds: yield* roundPublicationWindow };
     const closed = refused(expired(window.milliseconds));
     const processes = yield* PlanProcess;
     // A refusal after the read stands only while the window is open; once it has closed, the expiry comes first, so a

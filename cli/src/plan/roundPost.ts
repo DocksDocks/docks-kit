@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import { refusal } from "./gateGit";
 import {
   parseJson,
+  readAuthorizingIssue,
   readPinnedIssue,
   type PinnedIssue,
   type PinnedReadOptions,
@@ -31,6 +32,18 @@ export const commentSource = (read: PinnedIssue): CommentSource => ({
   comments: read.comments,
 });
 
+/** The options of the pinned read of a round command, with its refusals after `prefix`. */
+const roundReadOptions = (
+  prefix: string,
+  defaultBranch: boolean,
+  afterPages?: PinnedReadOptions["afterPages"],
+) => ({
+  refuse: (reason: string): PlanRefusal => refusal(reason, prefix),
+  nodeId: true as const,
+  defaultBranch,
+  afterPages,
+});
+
 /**
  * The pinned read of a round command, with its refusals after `prefix`; `afterPages` runs after the last comments
  * page and before the final read, which the result holds.
@@ -40,15 +53,30 @@ export const readRoundIssue = Effect.fn("plan.roundPost.readRoundIssue")(functio
   number: number,
   prefix: string,
   defaultBranch: boolean,
-  afterPages?: PinnedReadOptions["afterPages"],
 ) {
-  return yield* readPinnedIssue(pinned, number, {
-    refuse: (reason: string): PlanRefusal => refusal(reason, prefix),
-    nodeId: true,
-    defaultBranch,
-    afterPages,
-  });
+  return yield* readPinnedIssue(pinned, number, roundReadOptions(prefix, defaultBranch));
 });
+
+/**
+ * `readRoundIssue` for the read that authorizes a round comment, with the clocks read when the gh call of its final
+ * read ended: the start of the publication window. `afterPages` runs after the last comments page and before the
+ * final read.
+ */
+export const readAuthorizingRoundIssue = Effect.fn("plan.roundPost.readAuthorizingRoundIssue")(
+  function* (
+    pinned: PinnedRepository,
+    number: number,
+    prefix: string,
+    defaultBranch: boolean,
+    afterPages?: PinnedReadOptions["afterPages"],
+  ) {
+    return yield* readAuthorizingIssue(
+      pinned,
+      number,
+      roundReadOptions(prefix, defaultBranch, afterPages),
+    );
+  },
+);
 
 /**
  * The posted comment of a mutation response: its ID when the response holds no `errors` and its node names the viewer

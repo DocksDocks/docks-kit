@@ -16,7 +16,7 @@ import { reviewPath } from "./repository";
 import type { ReviewKind } from "./reviews";
 import { roundGit, type InputFile } from "./roundGit";
 import { PlanFiles } from "./services";
-import { attempt } from "./types";
+import { attempt, type FileError } from "./types";
 
 const RECORD_VERSION = "review-inputs 1";
 /** The file that holds the record of an inputs folder. */
@@ -148,6 +148,26 @@ export const fileLine = (file: InputFile): string =>
   `file ${sha256(file.bytes)} ${file.name}${file.lines === undefined ? "" : ` ${file.lines} lines`}`;
 
 /**
+ * `operation` on the inputs folder `folder` of `identity`, such as the read of an artifact or the listing: when it fails
+ * and `lstat` shows that another folder or a link replaced the folder, or that it is gone, the result is undefined, a
+ * changed input; a failure of the same folder stays.
+ */
+function unlessReplaced<A, R>(
+  folder: Buffer,
+  identity: string,
+  operation: Effect.Effect<A, FileError, R>,
+): Effect.Effect<A | undefined, FileError, R | PlanFiles> {
+  return operation.pipe(
+    Effect.catchTag("FileError", (error) =>
+      Effect.gen(function* () {
+        const now = yield* (yield* PlanFiles).folderIdentity(folder);
+        return now === identity ? yield* error : undefined;
+      }),
+    ),
+  );
+}
+
+/**
  * The number of entries of the inputs folder `folder` while it is still the real folder of `identity`, which its
  * identity before the listing and after the listing attempt show, also when the listing fails. Undefined when another
  * folder or a link replaced it, or it is gone: a changed input. A listing error of the same folder stays.
@@ -158,15 +178,7 @@ const entriesOf = Effect.fn("plan.roundRecord.entriesOf")(function* (
 ) {
   const files = yield* PlanFiles;
   if ((yield* files.folderIdentity(folder)) !== identity) return undefined;
-  const entries = yield* files
-    .folderEntryCount(folder)
-    .pipe(
-      Effect.catchTag("FileError", (error) =>
-        Effect.flatMap(files.folderIdentity(folder), (now) =>
-          now === identity ? Effect.fail(error) : Effect.undefined,
-        ),
-      ),
-    );
+  const entries = yield* unlessReplaced(folder, identity, files.folderEntryCount(folder));
   if (entries === undefined || (yield* files.folderIdentity(folder)) !== identity) return undefined;
   return entries;
 });
@@ -177,7 +189,8 @@ const entriesOf = Effect.fn("plan.roundRecord.entriesOf")(function* (
  * folder, which a failed write or rename removes, keeping the failure. Identical takes the kind rule that
  * `readInputs` checks before a post: one real folder, the same before and after its files are read, that holds
  * exactly the files, each a regular file with the recorded bytes, so a link, a pipe, or a folder in place of a file
- * is replaced; other I/O failures stay. Returns the folder, as one character per byte.
+ * is replaced, as is a folder that another folder or a link replaced while a read failed; other I/O failures stay.
+ * Returns the folder, as one character per byte.
  */
 export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   reviews: string,
@@ -199,13 +212,20 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   const at = (base: string, name: string): Buffer => Buffer.from(path.join(base, name), "latin1");
   const target = Buffer.from(folder, "latin1");
   const held = yield* files.folderIdentity(target);
-  let same = held !== undefined;
-  for (const file of all) {
-    if (!same) break;
-    const bytes = yield* files.regularFileBytes(at(folder, file.name));
-    same = bytes !== undefined && bytes.equals(file.bytes);
+  let same = false;
+  if (held !== undefined) {
+    same = true;
+    for (const file of all) {
+      const bytes = yield* unlessReplaced(
+        target,
+        held,
+        files.regularFileBytes(at(folder, file.name)),
+      );
+      same = bytes !== undefined && bytes.equals(file.bytes);
+      if (!same) break;
+    }
+    if (same) same = (yield* entriesOf(target, held)) === all.length;
   }
-  if (same && held !== undefined) same = (yield* entriesOf(target, held)) === all.length;
   if (same) return folder;
   const part = Buffer.from(`${folder}.part`, "latin1");
   yield* files.removeFolder(part);
@@ -233,7 +253,8 @@ export interface InputsRecord {
  * folder, the same before and after its files are read, and each file a regular file, neither a link nor a pipe.
  * Returns the record, the names of its files, and the bytes of the dispatched export (`export.md` of a plan round,
  * `plan.md` of a code round); no other file is kept after its digest. Undefined when anything differs, a file or the
- * folder that is gone, replaced, or of another kind included; other I/O failures stay.
+ * folder that is gone, replaced, or of another kind included, also when a read fails while the folder was replaced;
+ * other I/O failures stay.
  */
 export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   prefix: string,
@@ -251,8 +272,10 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   const target = Buffer.from(folder, "latin1");
   const held = yield* files.folderIdentity(target);
   if (named === null || held === undefined) return undefined;
-  const record = yield* files.regularFileBytes(
-    Buffer.from(path.join(folder, RECORD_FILE), "latin1"),
+  const record = yield* unlessReplaced(
+    target,
+    held,
+    files.regularFileBytes(Buffer.from(path.join(folder, RECORD_FILE), "latin1")),
   );
   if (record === undefined || sha256(record) !== named[1]) return undefined;
   const lines = record.toString("utf8").replace(/\n$/, "").split("\n");
@@ -272,8 +295,10 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
     if (key === "instruction") instructions.push(line);
     else if (key === "file") {
       const [digest, file] = rest;
-      const bytes = yield* files.regularFileBytes(
-        Buffer.from(path.join(folder, file ?? ""), "latin1"),
+      const bytes = yield* unlessReplaced(
+        target,
+        held,
+        files.regularFileBytes(Buffer.from(path.join(folder, file ?? ""), "latin1")),
       );
       if (file === undefined || bytes === undefined || sha256(bytes) !== digest) return undefined;
       fileLines.push(line);

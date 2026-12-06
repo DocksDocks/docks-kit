@@ -490,8 +490,7 @@ export interface PinnedFacts<Id extends string | undefined = string | undefined>
 
 /**
  * What a pinned read shows: the facts of its final read, every comment of its pages (none with `comment`, whose read
- * keeps only the named comment), the named comment, and the clocks read when the gh call of the final read ended, in
- * the step of its spawn, where the publication window of `round-comment` starts.
+ * keeps only the named comment), and the named comment.
  */
 export interface PinnedIssue<Id extends string | undefined = string | undefined> {
   readonly facts: PinnedFacts<Id>;
@@ -500,7 +499,6 @@ export interface PinnedIssue<Id extends string | undefined = string | undefined>
   readonly comment:
     | { readonly paged: NamedComment; readonly final: NamedComment | null }
     | undefined;
-  readonly ended: ClockReading;
 }
 
 const factChanges = (left: PinnedFacts, right: PinnedFacts): ReadonlyArray<string> =>
@@ -513,108 +511,125 @@ const factChanges = (left: PinnedFacts, right: PinnedFacts): ReadonlyArray<strin
     left.defaultBranch !== right.defaultBranch && "default branch",
   ].filter((change): change is string => change !== false);
 
-const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
+/**
+ * The pinned read of `readPinnedIssue`, whose final request runs through `finalRead`, which also gives what it
+ * observed beside the data, such as the clocks when gh ended.
+ */
+function pinnedReadIssue<Observed>(
   target: PinnedRepository,
   number: number,
   options: PinnedReadOptions,
-) {
-  const expected = `${target.owner}/${target.name}`;
-  const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
-  const { refuse } = options;
-  // The facts that every request selects: the viewer, the repository, and the issue URL, body, and assigned actors
-  // with their count, with the issue node ID and the default branch on request.
-  const facts = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner${options.defaultBranch ? " defaultBranchRef{name}" : ""} issue(number:$number){${options.nodeId ? "id " : ""}number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
-  const commentFields =
-    options.comment === undefined ? PINNED_COMMENT_FIELDS : NAMED_COMMENT_FIELDS;
-  const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){${facts} comments(first:100,after:$after){nodes{${commentFields}} ${PAGE_INFO}}}}}`;
-  const finalQuery =
-    options.comment === undefined
-      ? `query($owner:String!,$name:String!,$number:Int!){${facts}}}}`
-      : `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${facts}}} node(id:$id){... on IssueComment{${NAMED_COMMENT_FIELDS}}}}`;
-  const readFacts = Effect.fn("plan.readPinnedFacts")(function* (data: unknown) {
-    const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
-    const repo = field(data, "repository");
-    const repository = yield* decodePinnedRepository(repo);
-    if (repository.nameWithOwner.toLowerCase() !== expected.toLowerCase())
-      return yield* refuse(`${target.host}/${expected} resolves to ${repository.nameWithOwner}`);
-    const rawIssue = field(repo, "issue");
-    const issue = yield* decodePinnedIssue(rawIssue);
-    if (issue.number !== number || (options.nodeId === true && issue.id === undefined))
-      return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
-    if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
-      return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
-    const actors = yield* decodePinnedActors(field(rawIssue, "assignedActors"));
-    const read: PinnedFacts = {
-      login,
-      body: issue.body,
-      actorCount: actors.totalCount,
-      actors: actors.nodes.map((actor) => actor.login),
-      id: issue.id,
-      defaultBranch: repository.defaultBranchRef?.name,
+  finalRead: (
+    fields: ReadonlyArray<string>,
+    processOptions: ProcessOptions,
+  ) => Effect.Effect<
+    { readonly data: unknown; readonly observed: Observed },
+    GhFailure,
+    GhServices
+  >,
+): Effect.Effect<
+  { readonly read: PinnedIssue; readonly observed: Observed },
+  GhFailure | PlanRefusal,
+  GhServices
+> {
+  return Effect.gen(function* () {
+    const expected = `${target.owner}/${target.name}`;
+    const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
+    const { refuse } = options;
+    // The facts that every request selects: the viewer, the repository, and the issue URL, body, and assigned actors
+    // with their count, with the issue node ID and the default branch on request.
+    const facts = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner${options.defaultBranch ? " defaultBranchRef{name}" : ""} issue(number:$number){${options.nodeId ? "id " : ""}number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
+    const commentFields =
+      options.comment === undefined ? PINNED_COMMENT_FIELDS : NAMED_COMMENT_FIELDS;
+    const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){${facts} comments(first:100,after:$after){nodes{${commentFields}} ${PAGE_INFO}}}}}`;
+    const finalQuery =
+      options.comment === undefined
+        ? `query($owner:String!,$name:String!,$number:Int!){${facts}}}}`
+        : `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${facts}}} node(id:$id){... on IssueComment{${NAMED_COMMENT_FIELDS}}}}`;
+    const readFacts = Effect.fn("plan.readPinnedFacts")(function* (data: unknown) {
+      const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
+      const repo = field(data, "repository");
+      const repository = yield* decodePinnedRepository(repo);
+      if (repository.nameWithOwner.toLowerCase() !== expected.toLowerCase())
+        return yield* refuse(`${target.host}/${expected} resolves to ${repository.nameWithOwner}`);
+      const rawIssue = field(repo, "issue");
+      const issue = yield* decodePinnedIssue(rawIssue);
+      if (issue.number !== number || (options.nodeId === true && issue.id === undefined))
+        return yield* new GraphqlError({ message: "gh api graphql returned malformed plan issue" });
+      if (issue.url.toLowerCase() !== expectedUrl.toLowerCase())
+        return yield* refuse(`plan #${number} reads as ${issue.url}, not ${expectedUrl}`);
+      const actors = yield* decodePinnedActors(field(rawIssue, "assignedActors"));
+      const read: PinnedFacts = {
+        login,
+        body: issue.body,
+        actorCount: actors.totalCount,
+        actors: actors.nodes.map((actor) => actor.login),
+        id: issue.id,
+        defaultBranch: repository.defaultBranchRef?.name,
+      };
+      return { facts: read, rawIssue };
+    });
+    const changed = (first: PinnedFacts, next: PinnedFacts) => {
+      const changes = factChanges(first, next);
+      return changes.length
+        ? Effect.fail(refuse(`plan #${number} changed during the read (${changes.join(", ")})`))
+        : Effect.void;
     };
-    return { facts: read, rawIssue };
-  });
-  const changed = (first: PinnedFacts, next: PinnedFacts) => {
-    const changes = factChanges(first, next);
-    return changes.length
-      ? Effect.fail(refuse(`plan #${number} changed during the read (${changes.join(", ")})`))
-      : Effect.void;
-  };
-  // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
-  const comments: Array<PinnedComment> = [];
-  let named: NamedComment | undefined;
-  // Decode the comments of one page, keep them or the named comment, and return the page info.
-  const takeComments = Effect.fn("plan.readPinnedComments")(function* (raw: unknown) {
-    if (options.comment === undefined) {
-      const page = yield* decodePinnedComments(raw);
-      comments.push(...page.nodes);
+    // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
+    const comments: Array<PinnedComment> = [];
+    let named: NamedComment | undefined;
+    // Decode the comments of one page, keep them or the named comment, and return the page info.
+    const takeComments = Effect.fn("plan.readPinnedComments")(function* (raw: unknown) {
+      if (options.comment === undefined) {
+        const page = yield* decodePinnedComments(raw);
+        comments.push(...page.nodes);
+        return page.pageInfo;
+      }
+      const page = yield* decodeNamedComments(raw);
+      named ??= page.nodes.find((entry) => entry.fullDatabaseId === options.comment);
       return page.pageInfo;
+    });
+    const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
+      const data = yield* graphqlData(
+        pinnedFields(target, pageQuery, after === undefined ? { number } : { number, after }),
+        { env: target.env },
+      );
+      const { facts: pageFacts, rawIssue } = yield* readFacts(data);
+      return { facts: pageFacts, pageInfo: yield* takeComments(field(rawIssue, "comments")) };
+    });
+    const first = yield* readPage(undefined);
+    const seen = new Set<string>();
+    for (let pageInfo = first.pageInfo; pageInfo.hasNextPage;) {
+      const cursor = pageInfo.endCursor;
+      if (!cursor || seen.has(cursor))
+        return yield* new GraphqlError({
+          message: "gh api graphql returned malformed comments cursor",
+        });
+      seen.add(cursor);
+      const next = yield* readPage(cursor);
+      yield* changed(first.facts, next.facts);
+      pageInfo = next.pageInfo;
     }
-    const page = yield* decodeNamedComments(raw);
-    named ??= page.nodes.find((entry) => entry.fullDatabaseId === options.comment);
-    return page.pageInfo;
-  });
-  const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
-    const data = yield* graphqlData(
-      pinnedFields(target, pageQuery, after === undefined ? { number } : { number, after }),
+    if (options.comment !== undefined && named === undefined)
+      return yield* refuse(`plan #${number} has no comment ${options.comment}`);
+    if (options.afterPages !== undefined) yield* options.afterPages;
+    const { data, observed } = yield* finalRead(
+      pinnedFields(target, finalQuery, named === undefined ? { number } : { number, id: named.id }),
       { env: target.env },
     );
-    const { facts: pageFacts, rawIssue } = yield* readFacts(data);
-    return { facts: pageFacts, pageInfo: yield* takeComments(field(rawIssue, "comments")) };
-  });
-  const first = yield* readPage(undefined);
-  const seen = new Set<string>();
-  for (let pageInfo = first.pageInfo; pageInfo.hasNextPage;) {
-    const cursor = pageInfo.endCursor;
-    if (!cursor || seen.has(cursor))
-      return yield* new GraphqlError({
-        message: "gh api graphql returned malformed comments cursor",
-      });
-    seen.add(cursor);
-    const next = yield* readPage(cursor);
-    yield* changed(first.facts, next.facts);
-    pageInfo = next.pageInfo;
-  }
-  if (options.comment !== undefined && named === undefined)
-    return yield* refuse(`plan #${number} has no comment ${options.comment}`);
-  if (options.afterPages !== undefined) yield* options.afterPages;
-  const { data, ended } = yield* timedGraphqlData(
-    pinnedFields(target, finalQuery, named === undefined ? { number } : { number, id: named.id }),
-    { env: target.env },
-  );
-  const final = yield* readFacts(data);
-  yield* changed(first.facts, final.facts);
-  const read: PinnedIssue = {
-    facts: final.facts,
-    comments,
-    comment:
-      named === undefined
-        ? undefined
-        : { paged: named, final: yield* decodeFinalComment(field(data, "node") ?? null) },
-    ended,
-  };
-  return read;
-});
+    const final = yield* readFacts(data);
+    yield* changed(first.facts, final.facts);
+    const read: PinnedIssue = {
+      facts: final.facts,
+      comments,
+      comment:
+        named === undefined
+          ? undefined
+          : { paged: named, final: yield* decodeFinalComment(field(data, "node") ?? null) },
+    };
+    return { read, observed };
+  }).pipe(Effect.withSpan("plan.readPinnedIssue"));
+}
 
 /**
  * The pinned read of a plan, on the host and repository of `target`, with every request bound to them. The paginated
@@ -640,7 +655,46 @@ export function readPinnedIssue(
   number: number,
   options: PinnedReadOptions,
 ): Effect.Effect<PinnedIssue, GhFailure | PlanRefusal, GhServices> {
-  return pinnedReadIssue(target, number, options);
+  return Effect.map(
+    pinnedReadIssue(target, number, options, (fields, processOptions) =>
+      Effect.map(graphqlData(fields, processOptions), (data) => ({ data, observed: undefined })),
+    ),
+    ({ read }) => read,
+  );
+}
+
+/**
+ * `readPinnedIssue` with the issue node ID for a read that authorizes a round comment, and the clocks read right
+ * after the gh call of its final read ended, in the step of its spawn: the start of the publication window. Only this
+ * read takes the clock sample.
+ */
+export function readAuthorizingIssue(
+  target: PinnedRepository,
+  number: number,
+  options: PinnedReadOptions & { readonly nodeId: true },
+): Effect.Effect<
+  { readonly read: PinnedIssue<string>; readonly ended: ClockReading },
+  GhFailure | PlanRefusal,
+  GhServices
+>;
+export function readAuthorizingIssue(
+  target: PinnedRepository,
+  number: number,
+  options: PinnedReadOptions,
+): Effect.Effect<
+  { readonly read: PinnedIssue; readonly ended: ClockReading },
+  GhFailure | PlanRefusal,
+  GhServices
+> {
+  return Effect.map(
+    pinnedReadIssue(target, number, options, (fields, processOptions) =>
+      Effect.map(timedGraphqlData(fields, processOptions), ({ data, ended }) => ({
+        data,
+        observed: ended,
+      })),
+    ),
+    ({ read, observed }) => ({ read, ended: observed }),
+  );
 }
 
 /** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
