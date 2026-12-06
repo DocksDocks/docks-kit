@@ -156,7 +156,8 @@ function blockHeadingKind(rawLine: string): string | undefined {
     .exec((heading[1] ?? "").replace(/[*_`]/g, ""))?.[1]
     .toLowerCase();
 }
-const VERDICT_SEVERITY: Readonly<Record<Verdict, number>> = {
+/** The strictness of each verdict: the most severe block verdict of a comment is its verdict. */
+export const VERDICT_SEVERITY: Readonly<Record<Verdict, number>> = {
   pass: 0,
   repair: 1,
   "fixes-required": 1,
@@ -173,6 +174,9 @@ function verdictFor(kind: ReviewKind, alias: string): Verdict | undefined {
 // manager writes the heading at the first column, outside a fence: so only such a line counts, and a heading that a
 // block quotes in a quote, in a list item, indented, or in a first-column fence cannot cut off a later block.
 const MANAGER_RESPONSE_HEADING = /^#### Manager response to round \d+[ \t]*$/;
+/** Whether `line` is a manager response heading, the line at which the review parser stops reading review text. */
+export const isManagerResponseHeading = (line: string): boolean =>
+  MANAGER_RESPONSE_HEADING.test(line);
 
 // A fence that opens at the first column of a line is top-level, so the GFM rules for it are short: it opens with three
 // or more backticks or tildes (a backtick fence has no backtick in its info string), and it closes at a line of at
@@ -186,20 +190,30 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 // A line that can open a raw HTML block in GFM: `<` at the first four columns, then a tag name, `/`, `!`, or `?`.
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
-function fencedLines(rawLines: ReadonlyArray<string>): Array<boolean> {
-  let open: { readonly char: string; readonly length: number } | undefined;
-  return rawLines.map((line) => {
+/** The fence mask of `rawLines`, and the index of the opening line of a fence that is still open after the last line. */
+function scanFences(rawLines: ReadonlyArray<string>): {
+  readonly fenced: Array<boolean>;
+  readonly open: number | undefined;
+} {
+  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
+  const fenced: Array<boolean> = [];
+  for (const [index, line] of rawLines.entries()) {
     if (open !== undefined) {
       const close = FENCE_CLOSE.exec(line);
       if (close && close[1][0] === open.char && close[1].length >= open.length) open = undefined;
-      return true;
+      fenced.push(true);
+      continue;
     }
     const fence = FENCE_OPEN.exec(line);
-    if (!fence || (fence[1][0] === "`" && fence[2].includes("`"))) return false;
-    open = { char: fence[1][0], length: fence[1].length };
-    return true;
-  });
+    const opens = fence !== null && !(fence[1][0] === "`" && fence[2].includes("`"));
+    if (opens) open = { char: fence[1][0], length: fence[1].length, line: index };
+    fenced.push(opens);
+  }
+  return { fenced, open: open?.line };
 }
+
+const fencedLines = (rawLines: ReadonlyArray<string>): Array<boolean> =>
+  scanFences(rawLines).fenced;
 
 export function parseReviewComment(
   body: unknown,
@@ -209,7 +223,7 @@ export function parseReviewComment(
   // A fenced example holds no heading or verdict. Severity still reads every line, as the contract says.
   const fencedComment = fencedLines(commentLines);
   const response = commentLines.findIndex(
-    (line, index) => index > 0 && !fencedComment[index] && MANAGER_RESPONSE_HEADING.test(line),
+    (line, index) => index > 0 && !fencedComment[index] && isManagerResponseHeading(line),
   );
   const rawLines = response < 0 ? commentLines : commentLines.slice(0, response);
   const fenced = fencedComment.slice(0, rawLines.length);
@@ -265,6 +279,23 @@ export function parseReviewComment(
     verdict = "fixes-required";
   if (kind === "plan" && verdict === "pass" && !planPassStands(allLines)) verdict = "repair";
   return { kind, verdict };
+}
+
+/**
+ * Whether a line is one that the review grammar reads: after `reviewText` and the nested quote and list markers, a
+ * review heading, a verdict line, a plan finding record, a severe finding, or a rated plan finding, or a block heading
+ * of either kind. A manager response that `round-comment` posts holds no such line after its heading.
+ */
+export function reviewGrammarLine(line: string): boolean {
+  const text = reviewText(line).replace(NESTED_MARKERS, "");
+  return (
+    REVIEW_HEADING.test(text) ||
+    REVIEW_VERDICT.test(text) ||
+    PLAN_RECORD.test(text) ||
+    severeFinding(text) ||
+    ratedPlanFinding(line) !== undefined ||
+    blockHeadingKind(line) !== undefined
+  );
 }
 
 // The comments that the trust rule accepts, oldest first: the issue has one assignee, and that assignee wrote them.
@@ -406,13 +437,11 @@ export function evidenceLines(
   });
 }
 
-/**
- * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
- * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
- */
-export function unsafeMarkup(text: string): number | undefined {
-  const lines = textLines(text);
-  const fenced = fencedLines(lines);
+// The first line outside every top-level fence of the scanned `lines` that can hide an example (`unsafeMarkup`).
+function markupLine(
+  lines: ReadonlyArray<string>,
+  fenced: ReadonlyArray<boolean>,
+): number | undefined {
   // An indented backtick run whose line holds another backtick is an inline code span, not a fence (GFM).
   const indentedFence = (line: string): boolean => {
     const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -422,6 +451,33 @@ export function unsafeMarkup(text: string): number | undefined {
     (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
   return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
+ * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
+ */
+export function unsafeMarkup(text: string): number | undefined {
+  const lines = textLines(text);
+  return markupLine(lines, fencedLines(lines));
+}
+
+/** What can hide an example of a review block, with its 1-based line. */
+export type HiddenExample =
+  | { readonly kind: "markup"; readonly line: number }
+  | { readonly kind: "open fence"; readonly line: number };
+
+/**
+ * The first thing in the review block `text` that can hide an example, from one fence scan: markup as `unsafeMarkup`
+ * reads it first, else the first-column fence that the block leaves open at its end, which would hide the text that
+ * the round comment joins after the block. Undefined when the block holds neither.
+ */
+export function blockHiddenExample(text: string): HiddenExample | undefined {
+  const lines = textLines(text);
+  const { fenced, open } = scanFences(lines);
+  const markup = markupLine(lines, fenced);
+  if (markup !== undefined) return { kind: "markup", line: markup };
+  return open === undefined ? undefined : { kind: "open fence", line: open + 1 };
 }
 
 /**
@@ -460,6 +516,38 @@ export interface DecidingRecord {
 }
 
 /**
+ * The round and the suffix of a review comment of `kind`: the round number at its one position of the first non-blank
+ * line, right after `### Plan review round ` or `### Code review round `, a positive decimal with no leading zero, then
+ * the line end or a documented suffix such as `, delta`, `, full`, or `, lens <name>`; the suffix is the rest of that
+ * line. `round 3.5` names no round, also when a suffix names another. Undefined when the line names no round.
+ */
+export function reviewRound(
+  body: string,
+  kind: ReviewKind,
+): { readonly round: number; readonly suffix: string } | undefined {
+  const firstLine = textLines(body).find((line) => !isBlank(line)) ?? "";
+  const match = new RegExp(`^### ${kind} review round ([1-9][0-9]*)(?=,|[ \\t]*$)`, "i").exec(
+    firstLine,
+  );
+  return match ? { round: Number(match[1]), suffix: firstLine.slice(match[0].length) } : undefined;
+}
+
+/** The latest trusted comment that `parseReviewComment` reads as `kind` and whose `reviewRound` is `round`. */
+export function priorReview(
+  issue: CommentSource,
+  kind: ReviewKind,
+  round: number,
+): IssueComment | undefined {
+  return trustedComments(issue)
+    .filter(
+      (comment) =>
+        parseReviewComment(comment.body)?.kind === kind &&
+        reviewRound(comment.body, kind)?.round === round,
+    )
+    .at(-1);
+}
+
+/**
  * The latest trusted review of `kind` and the one record candidate of its window, of either phase (`recordCandidate`);
  * two candidates are ambiguous. Undefined when the plan has no such review.
  */
@@ -475,13 +563,7 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
   const review = trusted[at];
   const next = reviews.findIndex((entry, index) => index > at && entry !== undefined);
   const window = trusted.slice(at + 1, next < 0 ? undefined : next);
-  const firstLine = textLines(review.body).find((line) => !isBlank(line)) ?? "";
-  // The round number at its one position, right after `### Plan review round ` or `### Code review round ` of `kind`:
-  // a positive decimal with no leading zero, then the line end or a documented suffix such as `, delta`, `, full`, or
-  // `, lens <name>`. `round 3.5` names no round, also when a suffix names another.
-  const round = new RegExp(`^### ${kind} review round ([1-9][0-9]*)(?:,|[ \\t]*$)`, "i").exec(
-    firstLine,
-  )?.[1];
+  const round = reviewRound(review.body, kind)?.round;
   const records = window.flatMap((comment) => {
     const lines = recordCandidate(comment.body);
     return lines === undefined ? [] : [{ comment, lines }];
@@ -489,7 +571,7 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
   return {
     review,
     verdict: parsed.verdict,
-    round: round === undefined ? undefined : Number(round),
+    round,
     window,
     record: records.length === 0 ? "none" : records.length === 1 ? records[0] : "ambiguous",
   };
@@ -530,13 +612,21 @@ export const decisionLines = (text: string): Array<string> =>
 const REVIEWED_HEAD_LINE =
   /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
 
+/** The `Reviewed head:` record of a code-review round comment, with its 0-based line index. */
+export interface ReviewedHead {
+  readonly head: string;
+  readonly baseTip: string;
+  readonly index: number;
+}
+
 /**
- * The head of the `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads
- * it: of all lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and
- * that candidate is the footer, with only blank lines after it up to the end of the comment or up to the first
- * unfenced `#### Manager response to round <j>` heading. Undefined when the comment has no record.
+ * The `Reviewed head:` record of a code-review round comment, as the contract's Code-review rounds reads it: of all
+ * lines, exactly one candidate, a whole unfenced line with blank lines or the comment bounds around it, and that
+ * candidate is the footer, with only blank lines after it up to the end of the comment or up to the first unfenced
+ * `#### Manager response to round <j>` heading. Its head, its base tip, and its 0-based line index; undefined when the
+ * comment has no record.
  */
-export function reviewedHead(body: string): string | undefined {
+export function reviewedHead(body: string): ReviewedHead | undefined {
   const lines = textLines(body);
   const fenced = fencedLines(lines);
   const candidates = lines.flatMap((line, index) => {
@@ -546,18 +636,65 @@ export function reviewedHead(body: string): string | undefined {
     return match &&
       (before === undefined || isBlank(before)) &&
       (after === undefined || isBlank(after))
-      ? [{ index, head: match[1] }]
+      ? [{ index, head: match[1], baseTip: match[2] }]
       : [];
   });
   if (candidates.length !== 1) return undefined;
-  const boundary = lines.findIndex(
-    (line, index) => index > 0 && !fenced[index] && MANAGER_RESPONSE_HEADING.test(line),
-  );
+  const boundary = responseBoundary(lines, fenced);
   const end = boundary < 0 ? lines.length : boundary;
   const [candidate] = candidates;
   return candidate.index < end && lines.slice(candidate.index + 1, end).every(isBlank)
-    ? candidate.head
+    ? candidate
     : undefined;
+}
+
+// The index of the first unfenced `#### Manager response to round <j>` heading after the first line, or -1.
+const responseBoundary = (lines: ReadonlyArray<string>, fenced: ReadonlyArray<boolean>): number =>
+  lines.findIndex((line, index) => index > 0 && !fenced[index] && isManagerResponseHeading(line));
+
+/** The raw text of `body` above its first unfenced manager response heading, or the whole body without one. */
+export function reviewPart(body: string): string {
+  const lines = textLines(body);
+  const boundary = responseBoundary(lines, fencedLines(lines));
+  if (boundary < 0) return body;
+  const breaks = /\r\n|\r|\n/g;
+  let offset = 0;
+  for (let line = 0; line < boundary; line += 1) {
+    const found = breaks.exec(body);
+    if (found === null) return body;
+    offset = found.index + found[0].length;
+  }
+  return body.slice(0, offset);
+}
+
+/**
+ * The 1-based number of the first line of a review block that only the manager writes: an unfenced manager response
+ * heading, an evidence line that starts `Reviewed export:` or `Reviewed head:`, a line that starts `Plan pass:` or
+ * `Landing:` at any line start that record discovery reads, or an unfenced line after the first nonblank line that
+ * opens a block of either review kind. The fence mask and the first line are those of `parseReviewComment`, which
+ * reads the trimmed comment, so a heading that a first-column fence quotes opens no block. Undefined when the block
+ * holds none.
+ */
+export function managerOwnedLine(body: string): number | undefined {
+  const lines = textLines(body);
+  const fenced = fencedLines(lines);
+  const first = lines.findIndex((line) => line.trim() !== "");
+  const evidence = new Set(
+    evidenceLines(body)
+      .filter(
+        (entry) =>
+          entry.line.startsWith("Reviewed export:") || entry.line.startsWith("Reviewed head:"),
+      )
+      .map((entry) => entry.index),
+  );
+  const index = lines.findIndex(
+    (line, position) =>
+      (!fenced[position] && isManagerResponseHeading(line)) ||
+      evidence.has(position) ||
+      RECORD_DISCOVERY.test(line) ||
+      (position > first && !fenced[position] && blockHeadingKind(line) !== undefined),
+  );
+  return index < 0 ? undefined : index + 1;
 }
 
 // A line break that the JavaScript line match and GitHub can read in different ways (contract, Disposition gate):
@@ -604,8 +741,11 @@ export function filingReceipts(
   return receiptCandidates(deciding.window.slice(from + 1, to < 0 ? undefined : to));
 }
 
-// The line of a pending response, which `follow-up` requires in the comment that `--pending` names.
+// The line of a pending response, which `follow-up` requires in the comment that `--pending` names, and which the
+// filing check of `land-check` reads on trimmed lines.
 const PENDING_LINE = "Follow-up issue: pending";
+/** Whether a line, trimmed, is the pending line of a filing pass response. */
+export const isPendingFilingLine = (line: string): boolean => line.trim() === PENDING_LINE;
 /** Where a pending response breaks its form: in the pending header, or with a later pass or pending line. */
 export interface PendingMismatch {
   readonly kind: "header" | "extra";
@@ -643,7 +783,7 @@ export function pendingResponseMismatch(
   const header = checks.findIndex((check, at) => !check(lines[at]));
   if (header >= 0) return { kind: "header", line: header + 1 };
   const extra = lines.findIndex(
-    (line, index) => index >= 5 && (isDecisionLine(line.trim()) || line.trim() === PENDING_LINE),
+    (line, index) => index >= 5 && (isDecisionLine(line.trim()) || isPendingFilingLine(line)),
   );
   return extra < 0 ? undefined : { kind: "extra", line: extra + 1 };
 }
@@ -654,7 +794,7 @@ export function pendingResponseMismatch(
  * that there is one and that its value is an issue URL.
  */
 export function inlineFollowUps(response: IssueComment): Array<string> {
-  if (textLines(response.body).some((line) => line.trim() === PENDING_LINE)) return [];
+  if (textLines(response.body).some(isPendingFilingLine)) return [];
   return evidenceLines(response.body)
     .map((entry) => entry.line)
     .filter((line) => FOLLOW_UP_FIELD.test(line));
@@ -669,15 +809,34 @@ export const landingRecord = (pr: number): string => `Archived with landing pull
 const isReopenComment = (comment: IssueComment): boolean =>
   comment.body.trim().startsWith("Reopened: ");
 
+/** The archive record that a line, trimmed, holds: a parent record, a landing record, or none. */
+export function isArchiveRecordLine(line: string): "parent" | "landing" | undefined {
+  const text = line.trim();
+  if (/^Archived as parent: children #\d+(?:, #\d+)*$/.test(text)) return "parent";
+  return /^Archived with landing pull request #\d+$/.test(text) ? "landing" : undefined;
+}
+
+/**
+ * The 1-based number of the first line of `text`, at CRLF, LF, or a bare CR and fenced lines included, that the
+ * filing check or the archive rule reads: a pending line, an archive record, or a `Follow-up issue:` field line.
+ */
+export function filingOrArchiveLine(text: string): number | undefined {
+  const index = textLines(text).findIndex(
+    (line) =>
+      isPendingFilingLine(line) ||
+      isArchiveRecordLine(line) !== undefined ||
+      FOLLOW_UP_FIELD.test(line.trim()),
+  );
+  return index < 0 ? undefined : index + 1;
+}
+
 export function archiveKind(issue: CommentSource): "parent" | "landing" | undefined {
   let kind: "parent" | "landing" | undefined;
   for (const comment of trustedComments(issue)) {
-    const lines = comment.body.split(/\r?\n/).map((line) => line.trim());
+    const kinds = comment.body.split(/\r?\n/).map(isArchiveRecordLine);
     if (isReopenComment(comment)) kind = undefined;
-    if (lines.some((line) => /^Archived as parent: children #\d+(?:, #\d+)*$/.test(line)))
-      kind = "parent";
-    if (lines.some((line) => /^Archived with landing pull request #\d+$/.test(line)))
-      kind = "landing";
+    if (kinds.includes("parent")) kind = "parent";
+    if (kinds.includes("landing")) kind = "landing";
   }
   return kind;
 }

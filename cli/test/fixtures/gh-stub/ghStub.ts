@@ -10,6 +10,7 @@
  * fields that the query selects, so a query that selects too little fails as
  * it would on GitHub.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
 import type {
@@ -93,6 +94,14 @@ function die(message: string): never {
   process.exit(1);
 }
 
+// Store the state, then answer nothing until the caller kills this process at its deadline, as a request that stalls.
+// A caller without a deadline gets a failure after 30 s instead of an answer.
+function stall(): never {
+  save();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+  die("the stalled request was not killed");
+}
+
 function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 }
@@ -153,10 +162,10 @@ function issueByNumber(number: number): StubIssue {
   return issue;
 }
 
-// Node ids are opaque to the helper, as on GitHub. An issue id names the issue number, a label id the
-// lowercase label name (repository labels are unique by case-insensitive name), and a user id the login.
+// Node ids are opaque to the helper, as on GitHub. An issue id names the issue number unless the fixture sets one, a
+// label id the lowercase label name (repository labels are unique by case-insensitive name), and a user id the login.
 function issueNodeId(issue: StubIssue): string {
-  return `I_${issue.number}`;
+  return issue.nodeId ?? `I_${issue.number}`;
 }
 
 function labelNodeId(name: string): string {
@@ -244,8 +253,18 @@ function validateJsonFields(fields: string | undefined, allowed: ReadonlySet<str
 // `gh api graphql` fields as cli/cli pkg/cmd/api/fields.go reads them: gh reads every -f field before any -F
 // field. A -f value stays raw. An `@<path>` -F value is the file's bytes. Any other -F value becomes an
 // integer, true, false, or null, or else gets its {owner}, {repo}, {branch}, :owner, :repo, and :branch
-// placeholders filled from the repository. `key[]=value` fields build an array; a bare `key[]` is empty.
+// placeholders filled from the repository. `key[]=value` fields build an array; a bare `key[]` is empty. With
+// `--input <file>` (`-` for stdin), the request body is that file, a JSON object with the query and its variables, and
+// `inputs` records its bytes.
 function graphqlFields(): VariableRecord {
+  const input = value("--input");
+  if (input !== undefined) {
+    if (values("-f").length > 0 || values("-F").length > 0) die("--input takes no -f or -F field");
+    const text = fs.readFileSync(input === "-" ? 0 : input, "utf8");
+    (state.inputs ??= []).push(text);
+    const request = JSON.parse(text) as { query?: Variable; variables?: VariableRecord };
+    return { query: request.query, ...request.variables };
+  }
   const [owner, repo] = state.repo.nameWithOwner.split("/");
   const placeholders: Record<string, string | undefined> = {
     owner,
@@ -864,6 +883,7 @@ function respondMutation(query: string, variables: VariableRecord): never {
   const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
   const data: GqlObject = {};
   const errors: Array<StubGraphqlErrorEntry> = [];
+  let failedWithNode: StubState["addCommentFailsWithNodeOnce"];
   for (const field of fields) {
     const input = graphqlValue(field.args.get("input") ?? "null", variables);
     if (!input || typeof input !== "object" || Array.isArray(input))
@@ -913,6 +933,24 @@ function respondMutation(query: string, variables: VariableRecord): never {
       const commentBody = input["body"];
       if (typeof commentBody !== "string" || !commentBody)
         die("AddCommentInput.body must be a non-empty string");
+      // `addCommentFailsWithNodeOnce` posts nothing and still answers with the node of the comment that it would post.
+      if (state.addCommentFailsWithNodeOnce) {
+        failedWithNode = state.addCommentFailsWithNodeOnce;
+        delete state.addCommentFailsWithNodeOnce;
+        const unposted: StubComment = {
+          id: state.nextComment ?? 1,
+          body: commentBody,
+          author: state.viewerLogin,
+          createdAt: issue.updatedAt,
+        };
+        if (failedWithNode.error !== undefined)
+          errors.push({ path: [field.key], message: failedWithNode.error });
+        data[field.key] = mutationPayload(field, {
+          subject: issueObject(issue, variables),
+          commentEdge: { node: commentJson(unposted, issue) },
+        });
+        continue;
+      }
       if (state.addCommentErrorOnce) {
         data[field.key] = null;
         errors.push({ path: [field.key], message: state.addCommentErrorOnce });
@@ -936,9 +974,16 @@ function respondMutation(query: string, variables: VariableRecord): never {
         delete state.addCommentErrorAfterPostOnce;
         continue;
       }
+      // `addCommentEdgeOnce` answers with other fields of the comment node than the posted comment has.
+      const node = commentJson(comment, issue);
+      const edge = state.addCommentEdgeOnce;
+      delete state.addCommentEdgeOnce;
+      if (edge?.fullDatabaseId !== undefined) node["fullDatabaseId"] = edge.fullDatabaseId;
+      if (edge?.body !== undefined) node["body"] = edge.body;
+      if (edge?.author !== undefined) node["author"] = edge.author === null ? null : { login: edge.author };
       data[field.key] = mutationPayload(field, {
         subject: issueObject(issue, variables),
-        commentEdge: { node: commentJson(comment, issue) },
+        commentEdge: { node },
       });
       continue;
     }
@@ -977,6 +1022,20 @@ function respondMutation(query: string, variables: VariableRecord): never {
     const { issue: number, ...change } = state.afterMutationOnce;
     delete state.afterMutationOnce;
     applyChange(issueByNumber(number), change);
+  }
+  if (state.viewerAfterMutationOnce !== undefined) {
+    state.viewerLogin = state.viewerAfterMutationOnce;
+    delete state.viewerAfterMutationOnce;
+  }
+  if (state.stallOnce === "post" && fields.some((field) => field.name === "addComment")) {
+    delete state.stallOnce;
+    stall();
+  }
+  if (failedWithNode !== undefined) {
+    emit(JSON.stringify(errors.length ? { data, errors } : { data }));
+    save();
+    if (failedWithNode.exit !== 0) console.error("gh: the request failed");
+    process.exit(failedWithNode.exit);
   }
   if (errors.length) failGraphql(data, errors);
   respondGraphql(data, "mutation");
@@ -1173,8 +1232,10 @@ if (group === "api" && command === "graphql") {
   // A mutation addresses nodes by id, so it names no repository.
   if (/^\s*mutation\b/.test(query)) respondMutation(query, variables);
   const requested = `${String(variables["owner"])}/${String(variables["name"])}`;
-  // GitHub resolves an earlier name of a renamed repository to the repository under its current name.
-  if (requested !== state.repo.nameWithOwner && !state.repo.formerNames?.includes(requested))
+  // GitHub resolves names without case, and an earlier name of a renamed repository to the repository under its
+  // current name.
+  const known = [state.repo.nameWithOwner, ...(state.repo.formerNames ?? [])];
+  if (!known.some((name) => name.toLowerCase() === requested.toLowerCase()))
     die(`repository not found: ${requested}`);
   if (state.repoError) die(state.repoError);
   if (query.includes("viewer") && state.viewerError) die(state.viewerError);
@@ -1195,6 +1256,17 @@ if (group === "api" && command === "graphql") {
     if (issue.readError) die(issue.readError);
     if (stage === "snapshot") observeIssue(issue);
     readIssue(issue);
+    const onRead = state.commandOnReadOnce;
+    if (onRead !== undefined) {
+      delete state.commandOnReadOnce;
+      const [program = "", ...rest] = onRead;
+      const ran = spawnSync(program, rest, { encoding: "utf8" });
+      if (ran.status !== 0) die(`commandOnReadOnce failed: ${ran.stderr || String(ran.error)}`);
+    }
+    if (state.stallOnce === "read") {
+      delete state.stallOnce;
+      stall();
+    }
   } else if (
     objectSelection.length === 0 &&
     issuesSelection.length === 0 &&

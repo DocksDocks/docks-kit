@@ -26,6 +26,7 @@ import {
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
+  pinRepository,
   readFollowUpIssue,
   readSnapshot,
   readWriteSnapshot,
@@ -58,6 +59,7 @@ import {
   parseIssueNumber,
   parseOptions,
   parsePlan,
+  parseRepoTarget,
   PLAN_STATUSES,
   plannedWorkChanges,
   refuseMalformedSteps,
@@ -99,6 +101,8 @@ import {
 } from "./reviews";
 import { dispositions } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
+import { roundComment } from "./roundComment";
+import { reviewInputs } from "./roundInputs";
 import {
   authorityLine,
   inForce,
@@ -146,7 +150,7 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -1153,8 +1157,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(
       "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, and --reviewed-blob",
     );
-  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(repo);
-  if (!target) return yield* refuse(`invalid --repo: ${repo} (use <host>/<owner>/<repo>)`);
+  const target = yield* attempt(() => parseRepoTarget(repo));
   if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
   if (phase !== "plan" && phase !== "code")
     return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
@@ -1166,13 +1169,8 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
   if (phase === "code" && reviewedBlob !== "-")
     return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
-  const [, host, owner, name] = target;
-  const credential = (yield* runGh(["auth", "token", "--hostname", host])).trim();
-  if (!credential)
-    return yield* refuse(`gh auth token printed no token for ${host}; no issue created`);
-  // GH_TOKEN authenticates github.com and ghe.com, GH_ENTERPRISE_TOKEN other hosts; both outrank stored logins.
-  const env = { ...process.env, GH_TOKEN: credential, GH_ENTERPRISE_TOKEN: credential };
-  const read = yield* readFollowUpIssue({ host, owner, name, env }, number, pending);
+  const pinned = yield* pinRepository(target, (reason) => refuse(`${reason}; no issue created`));
+  const read = yield* readFollowUpIssue(pinned, number, pending);
   if (!contractVersion(read.body)) return yield* refuse(`unreadable plan contract: #${number}`);
   const { login, actors, actorCount, comment } = read;
   if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
@@ -1203,7 +1201,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
       );
   }
   const argv = ["issue", "create", "--title", title, "--body-file", bodyFile, "--repo", repo];
-  yield* printLine(yield* createFollowUp(argv, env));
+  yield* printLine(yield* createFollowUp(argv, pinned.env));
 });
 
 // Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
@@ -1599,6 +1597,8 @@ const COMMANDS: Readonly<
   dispositions,
   "land-check": landCheck,
   "land-confirm": landConfirm,
+  "review-inputs": reviewInputs,
+  "round-comment": roundComment,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
@@ -1606,8 +1606,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown exits 3. `base-blob` and `checkout-state` keep
- * the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown and a `round-comment` whose post is unknown
+ * exit 3. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
@@ -1629,6 +1629,7 @@ export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<stri
       FileError: printFailure,
       SpawnError: printFailure,
       UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
+      UnknownPostError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
     }),
   );
 });

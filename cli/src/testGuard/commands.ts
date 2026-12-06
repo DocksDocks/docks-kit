@@ -17,7 +17,7 @@ const UNSUPPORTED_FORM = "unsupported test API";
 const SKIPPED_FOLDERS: ReadonlySet<string> = new Set(["node_modules", ".git"]);
 
 /** An input that the guard refuses: an empty, linked, unreadable, or unparsable path, or no test file. */
-export class TestGuardRefusal extends Schema.TaggedError<
+class TestGuardRefusal extends Schema.TaggedError<
   TestGuardRefusal,
   { readonly brand: unique symbol }
 >()("TestGuardRefusal", { message: Schema.String }) {}
@@ -31,7 +31,7 @@ const isControl = (code: number): boolean =>
   code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
 
 /** Text for one output line: each control character or line separator as `\uXXXX`, other text as it is. */
-export function escapeText(text: string): string {
+function escapeText(text: string): string {
   let escaped = "";
   for (const character of text) {
     const code = character.codePointAt(0) ?? 0;
@@ -74,7 +74,7 @@ function folderBase(path: string): string {
   let base = path;
   for (;;) {
     if (base.length > root && isSeparator(base.at(-1))) base = base.slice(0, -1);
-    else if (base.length > root + 1 && base.endsWith(".") && isSeparator(base.at(-2))) {
+    else if (base.length > root && base.endsWith(".") && isSeparator(base.at(-2))) {
       base = base.slice(0, -1);
     } else return base;
   }

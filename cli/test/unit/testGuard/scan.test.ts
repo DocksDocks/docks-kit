@@ -31,6 +31,29 @@ const found = (line: number, column: number, form: string): Expected => ({
   findings: [{ line, column, form }],
 });
 
+/** One `form` finding at each `[line, column]`, in that order. */
+const foundEach = (
+  form: string,
+  ...positions: ReadonlyArray<readonly [number, number]>
+): Expected => ({ findings: positions.map(([line, column]) => ({ line, column, form })) });
+
+const NONE: Expected = { findings: [] };
+
+/** The result that each row of `table` expects, in the shape of `scanRows`. */
+const expectedRows = (table: ReadonlyArray<readonly [Row, Expected]>) =>
+  table.map(([row, result]) => ({ row: row.lines.join(" / "), result }));
+
+/** The scan result of each row as written, without the prefix. */
+const scanWritten = (table: ReadonlyArray<readonly [Row, Expected]>) =>
+  table.map(([row]) => ({
+    row: row.lines.join(" / "),
+    result: scanTestSource(row.lines.join("\n"), "a.test.ts"),
+  }));
+
+/** The finding of a `var` with a runner initializer that is no direct statement of its `var` scope. */
+const offScopeVar = (name: string): string =>
+  `unsupported test API: var ${name} outside the direct body of its var scope`;
+
 it("refuses each form that guards no defect, at the position of its root name", () => {
   const literal = "literal-only assertion";
   const count = "assertion-count mark";
@@ -109,10 +132,6 @@ it("refuses each form that guards no defect, at the position of its root name", 
     [{ lines: ['test.describe("g", opts, (t) => t.only("a", f))'] }, found(3, 33, focus)],
     [{ lines: ['test("a", opts, ({ expect }) => expect(1).toBe(1))'] }, found(3, 33, literal)],
     [{ lines: ['test("a", ({ expect }) => expect(1).toBe(1), ...t)'] }, found(3, 27, literal)],
-    [
-      { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
-      found(3, 21, focus),
-    ],
     [{ lines: ['describe("g", f).test.skipIf(true)("a", f)'] }, found(3, 1, skip)],
     [{ lines: ['namespace N { var it = f; } it.only("a", f);'] }, found(3, 29, focus)],
     [{ lines: ['it("a", ({ ["expect"]: e }) => e(1).toBe(1));'] }, found(3, 32, literal)],
@@ -133,7 +152,8 @@ it("passes each form whose effect depends on the code or the environment", () =>
     { lines: ['it.skipIf(process.platform === "win32")("a", f)'] },
     { lines: ['const onLinux = it.runIf(process.platform === "linux");'] },
     { lines: ['it("a", f, 5000)'] },
-    { lines: ['it("a", f, { timeout: 5 })'] },
+    { lines: ['it("a", { timeout: 5 }, f)'] },
+    { lines: [BUN_IMPORT, 'bt("a", f, { timeout: 5 });'] },
     { lines: ['test("a", (() => expect(f()).toBe(1)) as () => void)'] },
     { lines: ['test("a", g)'] },
     { lines: ['test(...["a", () => expect(readValue()).toBe("ok")])'] },
@@ -215,6 +235,204 @@ it("names each unsupported test API", () => {
   expect(table.map(([text]) => scanTestSource(text, "a.test.ts"))).toEqual(
     table.map(([, column, api]) => found(1, column, `unsupported test API: ${api}`)),
   );
+});
+
+it("reports a registration through a Bun skip alias as one unconditional skip", () => {
+  const skip = "unconditional skip";
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      { lines: ['import { xit as skip } from "bun:test";', 'skip("example", f);'] },
+      found(4, 1, skip),
+    ],
+    [
+      {
+        lines: ['import { xtest, xdescribe as xd } from "bun:test";', 'xtest("a", f); xd("g", f);'],
+      },
+      foundEach(skip, [4, 1], [4, 16]),
+    ],
+    [
+      { lines: ['import * as b from "bun:test";', 'b.xit("a", f); b.xdescribe("g", f);'] },
+      foundEach(skip, [4, 1], [4, 16]),
+    ],
+    [
+      { lines: ['import * as b from "bun:test";', "const run = b.xit;", 'run("case", f);'] },
+      found(5, 1, skip),
+    ],
+  ];
+  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
+});
+
+it("names a Jasmine global called as a static member of globalThis", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [{ lines: ['globalThis.xit("a", f);'] }, found(1, 1, "unsupported test API: global xit")],
+    [
+      { lines: ['globalThis["fdescribe"]("g", f);'] },
+      found(1, 1, "unsupported test API: global fdescribe"),
+    ],
+  ];
+  expect(scanWritten(table)).toEqual(expectedRows(table));
+});
+
+it("passes an imported fail under any local name", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      {
+        lines: [
+          'import { fail as missingError } from "node:assert/strict";',
+          'missingError("expected an error");',
+        ],
+      },
+      NONE,
+    ],
+    [{ lines: ['import { fail } from "node:assert";', 'fail("x");'] }, NONE],
+  ];
+  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
+});
+
+it("lets no erased ambient declaration hide a test global", () => {
+  const literal = "literal-only assertion";
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      { lines: ['declare const expect: typeof import("vitest").expect;', "expect(1).toBe(1);"] },
+      found(2, 1, literal),
+    ],
+    [
+      { lines: ["declare function expect(value: unknown): void;", "expect(1).toBe(1);"] },
+      found(2, 1, literal),
+    ],
+    [
+      { lines: ["namespace expect { export type Input = string; }", "expect(1).toBe(1);"] },
+      found(2, 1, literal),
+    ],
+    [
+      { lines: ['it("a", () => { declare var expect: unknown; expect(1).toBe(1); });'] },
+      found(1, 46, literal),
+    ],
+    [{ lines: ["namespace expect { export const x = 1; }", "expect(1).toBe(1);"] }, NONE],
+    [{ lines: ['module "fixture";', "expect(1).toBe(1);"] }, found(2, 1, literal)],
+    [
+      { lines: ['import type expect = require("node:assert");', "expect(1).toBe(1);"] },
+      found(2, 1, literal),
+    ],
+    [
+      {
+        lines: [
+          "namespace expect.assert { export function ok(value: boolean) { return value; } }",
+          "expect.assert.ok(true);",
+        ],
+      },
+      NONE,
+    ],
+  ];
+  expect(scanWritten(table)).toEqual(expectedRows(table));
+});
+
+it("names a var with a test runner initializer off the top of its function as unsupported", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      {
+        lines: [
+          'describe("g", () => custom.only("a", f)); { const local = test.extend({}); var custom = local; }',
+        ],
+      },
+      found(3, 80, offScopeVar("custom")),
+    ],
+    [
+      {
+        lines: ['custom?.only("a", f); { const local = test.extend({}); var custom = local; }'],
+      },
+      found(3, 60, offScopeVar("custom")),
+    ],
+    [
+      {
+        lines: [
+          'import { xit } from "bun:test";',
+          'function register(t) { t("runs", f); { const local = xit; var t = local; } }',
+        ],
+      },
+      found(4, 63, offScopeVar("t")),
+    ],
+    [
+      { lines: ['describe("g", (t) => { t.only("a", f); var t = test.extend({}); });'] },
+      found(3, 24, "focus mark"),
+    ],
+    [
+      {
+        lines: ['function register(t) { (() => t("runs", f))(); var t = test.extend({}); }'],
+      },
+      NONE,
+    ],
+    [{ lines: ["if (enabled) var run = test;"] }, found(3, 18, offScopeVar("run"))],
+    [
+      {
+        lines: [
+          'class Cases { static { const local = test; if (enabled) var run = local; run?.("case", f); } }',
+        ],
+      },
+      found(3, 61, offScopeVar("run")),
+    ],
+    [{ lines: ["{ var n = 1; }"] }, NONE],
+    [
+      { lines: ['if (enabled) { var { describe: suite } = test; } suite?.only("group", f);'] },
+      found(3, 20, offScopeVar("suite")),
+    ],
+    [
+      { lines: ["if (enabled) var { only: focused } = test;"] },
+      found(3, 18, offScopeVar("focused")),
+    ],
+    [
+      { lines: ["{ const local = test; var { skip: register } = local; }"] },
+      found(3, 27, offScopeVar("register")),
+    ],
+    [{ lines: ["if (debug) { var description = test.toString(); }"] }, NONE],
+    [{ lines: ["if (enabled) var label = test.name;"] }, NONE],
+    [{ lines: ["if (enabled) var label = test.toLocaleString();"] }, NONE],
+    [{ lines: ["if (enabled) var proto = test.prototype;"] }, NONE],
+    [
+      { lines: ["if (enabled) var choose = describe.skipIf;"] },
+      found(3, 18, offScopeVar("choose")),
+    ],
+    [
+      { lines: ["{ const pick = describe.runIf; var choose = pick; }"] },
+      found(3, 36, offScopeVar("choose")),
+    ],
+    [
+      { lines: ["const choose = describe.skipIf; if (enabled) var run = choose(true);"] },
+      // The alias keeps the `skipIf` method, so its call also reads the literal condition.
+      {
+        findings: [
+          { line: 3, column: 50, form: offScopeVar("run") },
+          { line: 3, column: 56, form: "unconditional skip" },
+        ],
+      },
+    ],
+    [
+      { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
+      found(3, 49, offScopeVar("custom")),
+    ],
+  ];
+  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
+});
+
+it("reports a todo suite whose result registers a child", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [{ lines: ['describe("group").test("case", f)'] }, found(3, 1, "unconditional skip")],
+    [{ lines: ['describe("group", f).test("case", f)'] }, NONE],
+    [{ lines: ['describe("group", null, () => {}).test("case", f)'] }, NONE],
+    [{ lines: ['describe("group", null, f).test("case", f)'] }, NONE],
+  ];
+  expect(scanRows(table.map(([row]) => row))).toEqual(expectedRows(table));
+});
+
+it("reads assert.strict of node:assert as the assert", () => {
+  const table: ReadonlyArray<readonly [Row, Expected]> = [
+    [
+      { lines: ['import assert from "node:assert";', "assert.strict.equal(1, 1);"] },
+      found(2, 1, "literal-only assertion"),
+    ],
+    [{ lines: ['import assert from "node:assert";', 'assert.strict.fail("x");'] }, NONE],
+  ];
+  expect(scanWritten(table)).toEqual(expectedRows(table));
 });
 
 it("reports a file that does not parse with the parser message and position", () => {
