@@ -66,9 +66,13 @@ lookup prints `lookup failed: <reason>` and the command still exits 0.
 
 ## Qualify an omp release before a pin change
 
-Run this command from a checkout on Linux or macOS before a plan raises the
-omp `verified` pin. It tests one omp release binary against the kit and needs
-no login, no model call, and no live omp home.
+For a pin bump, follow the pin procedure of topic `omp-models`: check the
+checksum, run the bundled SDK catalog check, and then run this command with
+`--checks config,rules,discovery,smoke`. It tests one omp release binary
+against the kit and needs no login, no model call, and no live omp home.
+Without `--checks`, the command runs every check, `catalog` included; that
+default run is a diagnostic and not a pass (see the exit codes of topic
+`toolchain` below). Run it from a checkout on Linux or macOS.
 
 The gate runs the binary, so check the checksum first. Download the release
 asset and run the chained command of the Pin bump section of
@@ -219,7 +223,9 @@ the exit status and both output streams of each failed program, and an `effectiv
 to value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
 or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
-pass.
+pass. In a run that finishes without a signal, a report that `--report` asks
+for and that cannot be written makes the command exit 1, which overrides
+exit 0 and exit 3; an interrupted run keeps 130 or 143.
 
 The `approval` check covers the SDK package of the release that
 `cli/sdk-check/package.json` pins, not the compiled binary, and its install
@@ -227,8 +233,17 @@ needs the npm registry. For another release, the check reports
 `UNAVAILABLE approval`.
 
 The catalog check runs without credentials, so a home without logins has no
-`anthropic` or `openai-codex` rows: those selectors are `unavailable`, and the
-check cannot show that they exist. A pin needs `exact` for every required
-selector. Get those rows from a logged-in catalog of the same release with the
-same shipped `config.yml` and `models.yml` that sync deployed (topic
-`omp-models`).
+`anthropic` or `openai-codex` rows: those selectors are `unavailable`, and
+the check cannot show that they exist. The check then reports
+`UNAVAILABLE catalog` only when no invalid result or mismatch takes
+precedence, which a failed control run or a rejected shipped configuration
+gives as `INVALID catalog` or `MISMATCH catalog`. It
+does not qualify a pin. The pin procedure reads the selectors from the
+bundled SDK catalog instead (topic `omp-models`): with `cli/sdk-check`
+installed at the incoming release, the model of each non-web selector of
+`modelRoles` and `retry.fallbackChains` must be a row of the
+`@oh-my-pi/pi-catalog` that the installed `@oh-my-pi/pi-coding-agent`
+resolves, and, only when the selector names an effort, that effort must be
+among the row's supported efforts. That check needs no login and runs no omp
+binary against a live home; `--checks config,rules,discovery,smoke` then
+checks the binary.
