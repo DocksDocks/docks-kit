@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.20: plan helpers for review rounds
+
+### Added
+
+- `docks-kit plan review-inputs` writes the inputs of a plan or code review
+  round: the plan export with its blob and plan diff, or the patches of the
+  given commits and the digests of the base-instructions folder.
+- `docks-kit plan round-comment` checks those inputs and the comment with the
+  grammar of the disposition gate, posts it, and reports the post as refused,
+  posted, or unknown.
+- Plan runs need docks-kit 0.33.20 or later and Git 2.45 or later.
+
 ## 2026-12-05 - docks-kit 0.33.19: fewer review rounds per plan
 
 ### Changed

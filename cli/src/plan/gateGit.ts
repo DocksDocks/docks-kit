@@ -43,8 +43,9 @@ export function escapeControls(text: string): string {
 
 /** The start of each refusal of the gate; `land-check` names only the reason after it. */
 export const DISPOSITIONS_REFUSED = "dispositions: refused: ";
-export const refusal = (reason: string): PlanRefusal =>
-  refuse(`${DISPOSITIONS_REFUSED}${escapeControls(reason)}`);
+/** A refusal of a command: `prefix`, the gate's by default, and the reason with control characters escaped. */
+export const refusal = (reason: string, prefix = DISPOSITIONS_REFUSED): PlanRefusal =>
+  refuse(`${prefix}${escapeControls(reason)}`);
 export const refused = (reason: string): never => {
   throw refusal(reason);
 };
@@ -61,19 +62,31 @@ const NO_PROGRAMS = [
   `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
 ];
 
+/** The refusal prefix of a git call and the bytes that it gets on stdin. */
+export interface GitCallOptions {
+  readonly prefix?: string;
+  readonly input?: Uint8Array;
+}
+
 /**
  * A git call whose exit status is one of `accepted` and whose stderr is empty, or a refusal that names the call and its
- * last error line or its diagnostic. Every call runs with `NO_PROGRAMS`; `env` is the environment of the child, and the
- * gate never changes its own.
+ * last error line or its diagnostic, after `options.prefix` (the gate's by default). Every call runs with
+ * `NO_PROGRAMS`; `env` is the environment of the child, and the gate never changes its own; `options.input` is the
+ * stdin of the child.
  */
 export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
   args: ReadonlyArray<string>,
   encoding: "utf8" | "latin1",
   accepted: ReadonlyArray<number>,
   env: NodeJS.ProcessEnv = GIT_ENV,
+  options: GitCallOptions = {},
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], { env, encoding });
+  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], {
+    env,
+    encoding,
+    input: options.input,
+  });
   const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
   if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
     const detail =
@@ -83,7 +96,7 @@ export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
         .filter((line) => line.trim() !== "")
         .at(-1) ??
       `exit ${result.status}`;
-    return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`);
+    return yield* refusal(`git ${args.join(" ")} failed: ${detail.trim()}`, options.prefix);
   }
   // Any stderr byte, a lone line break included, is a diagnostic, so no warning passes with a result.
   if (stderr.length > 0) {
@@ -92,7 +105,7 @@ export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
         .split("\n")
         .find((entry) => entry.trim() !== "")
         ?.trim() ?? stderr;
-    return yield* refusal(`git ${args.join(" ")} reported: ${line}`);
+    return yield* refusal(`git ${args.join(" ")} reported: ${line}`, options.prefix);
   }
   return result;
 });
@@ -100,6 +113,26 @@ export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
 export const runGit = Effect.fn("plan.gateGit.runGit")(function* (
   args: ReadonlyArray<string>,
   encoding: "utf8" | "latin1" = "utf8",
+  prefix?: string,
 ) {
-  return (yield* gitResult(args, encoding, [0])).stdout;
+  return (yield* gitResult(args, encoding, [0], GIT_ENV, { prefix })).stdout;
+});
+
+/**
+ * Refuse, after `prefix`, a Git older than 2.`minor`, before any other git call: `what` names the command that needs
+ * it. Git 2.45 is the first that honors `GIT_NO_LAZY_FETCH`; an older Git could fetch a missing object of a partial
+ * clone during a read.
+ */
+export const requireGit = Effect.fn("plan.gateGit.requireGit")(function* (
+  minor: number,
+  what: string,
+  prefix?: string,
+) {
+  const version = (yield* runGit(["--version"], "utf8", prefix)).trim();
+  const found = /^git version (\d+)\.(\d+)/.exec(version);
+  if (found === null || Number(found[1]) * 1000 + Number(found[2]) < 2000 + minor)
+    return yield* refusal(
+      `${what} needs Git 2.${minor} or later, and git reports ${version === "" ? "no version" : version}`,
+      prefix,
+    );
 });
