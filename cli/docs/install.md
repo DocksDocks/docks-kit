@@ -176,7 +176,7 @@ package data.
 
 - Bun for every install: the checkout launchers and the npm package both run on Bun
 - npm for an npm-installed kit
-- jq is optional doctor/test tooling; sync has no jq runtime dependency
+- jq is optional doctor tooling; the unit tests need it on Linux and macOS. Sync has no jq runtime dependency
 - curl is needed only to download Bun's upstream installer when Bun is absent:
   by the POSIX `docks-kit` launcher, by the POSIX `install.sh`, and by sync's
   Bun bootstrap on every host

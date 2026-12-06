@@ -246,7 +246,11 @@ interface RunResult {
 
 /**
  * A failed program, as the local report keeps it: the exit status, both output streams, and for a program of the
- * gate what the gate sent to its process and why it could not stop it, when it could not.
+ * gate what the gate sent to its process and why it could not stop it, when it could not. For a launcher call,
+ * `runner` gives the failure of its runner (a timeout, a stop, or a call that did not start after an interruption),
+ * and `held` why the gate holds the call (a process group that was not confirmed empty, or an interruption that
+ * found it in flight). In a provisioning record (`provisionFolder`) the output streams stay as the call wrote them;
+ * a removal record (`removeScratch`) appends a lookup that did not confirm the removal to standard error.
  */
 interface Failure {
   readonly exit: ExitStatus;
@@ -254,6 +258,8 @@ interface Failure {
   readonly stderr: string;
   readonly sent?: string;
   readonly stopReason?: string;
+  readonly runner?: string;
+  readonly held?: string;
 }
 
 function failure(run: RunResult): Failure {
@@ -266,11 +272,14 @@ function failure(run: RunResult): Failure {
   };
 }
 
-/** The failure record of a launcher call through `runBounded`; a runner failure goes after the standard error text. */
+/**
+ * The failure record of a launcher call through `runBounded`: its exit status and output streams as the call gave
+ * them, and the failure of the runner, if any, in `runner`.
+ */
 function launcherFailure(result: BoundedResult): Failure {
   return result.ok
     ? { exit: result.code, stdout: result.stdout, stderr: result.stderr }
-    : { exit: null, stdout: result.stdout, stderr: `${result.stderr}${result.failure}` };
+    : { exit: null, stdout: result.stdout, stderr: result.stderr, runner: result.failure };
 }
 
 /**
@@ -299,7 +308,8 @@ interface LiveProgram {
  * A launcher call of the gate (`launcherCall`): its command (`label`), its stop (`abort`), its settlement, and the
  * folder that it printed, once it settled. `held` is set when the call ends with a process group that its runner did
  * not confirm empty (a live group, a failed probe, or a wait cut short), or when an interruption finds it in flight,
- * also when it settles later; `reason` says why. The gate never removes a folder that a held call made.
+ * also when it settles later; `reason` says why. `runner` is the failure of its runner, once it settled with one. The
+ * gate never removes a folder that a held call made.
  */
 interface LauncherCall {
   readonly label: string;
@@ -307,6 +317,7 @@ interface LauncherCall {
   readonly settled: Promise<BoundedResult>;
   held: boolean;
   reason: string;
+  runner?: string;
   folder?: string;
 }
 
@@ -639,6 +650,7 @@ function launcherCall(
     held: false,
     reason: "",
     settled: run.settled.then((result) => {
+      if (!result.ok) call.runner = result.failure;
       if (!result.groupEmpty && !call.held) {
         call.held = true;
         call.reason = `its process group was not confirmed empty${result.ok ? "" : `: ${result.failure}`}`;
@@ -653,19 +665,36 @@ function launcherCall(
 }
 
 /**
+ * The result of `provisionFolder`: `made`, a folder that the gate can use; `launcher`, a `scratch new` call that
+ * failed, timed out, was held, or printed no absolute path, with the folder that it printed, if any; or `unusable`,
+ * a call that exited 0 with a folder that the gate cannot use (`problem`): the bounded check refused it, or an
+ * interruption came before or during that check. `launcher` keeps the exit status and both output streams of the
+ * call as it gave them; the failure of its runner, if any, is in its `runner` field, and why the gate holds the call
+ * (a process group that was not confirmed empty, or an interruption that found it in flight) is in its `held` field.
+ */
+type Provision =
+  | { readonly kind: "made"; readonly folder: string }
+  | { readonly kind: "launcher"; readonly folder?: string; readonly launcher: Failure }
+  | {
+      readonly kind: "unusable";
+      readonly folder: string;
+      readonly launcher: Failure;
+      readonly problem: string;
+    };
+
+/**
  * Makes one folder with `./docks-kit scratch new <label>` (`launcherCall`). The folder goes into `shutdown.folders`
  * as soon as the call settles with its path, before the gate handles a failed, late, or stopped call; when the call
  * is held, the folder goes into `shutdown.held` too. The printed absolute path is taken without a lookup, so the
  * settle of the call, which an interruption waits for, reads no metadata. The folder counts as made only after a
  * bounded lookup in the main flow (`folderProblem`, `FOLDER_CHECK_MS`) shows a directory, and only while the run is
- * not interrupted; otherwise the result is a failure and the caller releases the folder. Returns the folder that the
- * launcher printed, if any, and the failure, if any; a held call is a failure.
+ * not interrupted; otherwise the folder is unusable and the caller releases it.
  */
-async function provisionFolder(label: string): Promise<{ folder?: string; failure?: Failure }> {
+async function provisionFolder(label: string): Promise<Provision> {
   let folder: string | undefined;
-  let held = false;
+  let heldReason: string | undefined;
   const created = await launcherCall(["scratch", "new", label], (result, call) => {
-    held = call.held;
+    if (call.held) heldReason = call.reason;
     const path = result.stdout.trim().split("\n").pop();
     if (path && isAbsolute(path)) {
       folder = path;
@@ -675,18 +704,30 @@ async function provisionFolder(label: string): Promise<{ folder?: string; failur
       if (call.held) hold(path, `the launcher call that made it is held: ${call.reason}`);
     }
   });
-  if (folder === undefined || !created.ok || created.code !== 0 || held)
-    return { ...(folder === undefined ? {} : { folder }), failure: launcherFailure(created) };
+  const record = launcherFailure(created);
+  if (heldReason !== undefined)
+    return {
+      kind: "launcher",
+      ...(folder === undefined ? {} : { folder }),
+      launcher: { ...record, held: heldReason },
+    };
+  if (folder === undefined || !created.ok || created.code !== 0)
+    return { kind: "launcher", ...(folder === undefined ? {} : { folder }), launcher: record };
   const problem = shutdown.cancelled
     ? "the run was interrupted before the folder was checked"
     : ((await folderProblem(folder, Date.now() + FOLDER_CHECK_MS)) ??
       (shutdown.cancelled ? "the run was interrupted while the folder was checked" : undefined));
-  if (problem === undefined) return { folder };
-  const record = launcherFailure(created);
-  return {
-    folder,
-    failure: { ...record, stderr: `${record.stderr}the printed folder cannot be used: ${problem}` },
-  };
+  return problem === undefined
+    ? { kind: "made", folder }
+    : { kind: "unusable", folder, launcher: record, problem };
+}
+
+/**
+ * The reason of a folder that `./docks-kit scratch new` printed and that the gate cannot use: the bounded check
+ * refused it, or an interruption came before or during that check.
+ */
+function unusableFolder(problem: string): string {
+  return `the folder that ./docks-kit scratch new printed cannot be used: ${problem}`;
 }
 
 /** The provisioning result of a smoke mode that an interruption stopped before its driver started. */
@@ -734,51 +775,57 @@ let homeCount = 0;
  * Runs `body` in a disposable home that `./docks-kit scratch new` creates (`provisionFolder`) and `releaseFolders`
  * removes after the sweep of each process with the run marker of the home (`<runId>-home-<n>`) or with its HOME. A
  * setup error, an error of `body`, or an interruption still releases it. A folder that stays makes the check invalid.
+ * A failed launcher call or an unusable printed folder makes the check invalid with its own reason and launcher
+ * record; the gate releases the printed folder, and a problem of that release goes to `release` beside them.
  */
 async function withHome(
   label: string,
   body: (home: Home) => Promise<CheckOutcome>,
 ): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
-  const { folder, failure: created } = await provisionFolder(`omp-qualify-${label}`);
-  if (folder === undefined) return invalid("./docks-kit scratch new failed", created);
+  const provision = await provisionFolder(`omp-qualify-${label}`);
+  switch (provision.kind) {
+    case "launcher": {
+      const failed = invalid("./docks-kit scratch new failed", provision.launcher);
+      return provision.folder === undefined ? failed : releasedAfter(failed, provision.folder);
+    }
+    case "unusable":
+      return releasedAfter(
+        invalid(unusableFolder(provision.problem), { launcher: provision.launcher }),
+        provision.folder,
+      );
+    case "made":
+      return inScratchFolder(provision.folder, (owner) => body(setUpHome(provision.folder, owner)));
+  }
+}
+
+/** The owner of the next home, whose folder is the scratch folder `folder`. */
+function nextHomeOwner(folder: string): Owner {
   homeCount += 1;
-  const owner: Owner = { marker: `${runId}-home-${String(homeCount)}`, folders: [folder] };
+  return { marker: `${runId}-home-${String(homeCount)}`, folders: [folder] };
+}
+
+/**
+ * Releases `folder`, which a failed provisioning printed, and gives the invalid outcome `failed` of that
+ * provisioning, with the problems of the release, if any, in `release`.
+ */
+async function releasedAfter(failed: CheckOutcome, folder: string): Promise<CheckOutcome> {
+  const release = await releaseFolders([folder], [nextHomeOwner(folder).marker]);
+  return release.length === 0 ? failed : { ...failed, release };
+}
+
+/**
+ * Runs `run` with the owner of the next home, whose folder is the scratch folder `folder`, and then releases that
+ * folder (`releaseFolders`), also after an error of `run`. A folder that stays makes the outcome invalid.
+ */
+async function inScratchFolder(
+  folder: string,
+  run: (owner: Owner) => Promise<CheckOutcome>,
+): Promise<CheckOutcome> {
+  const owner = nextHomeOwner(folder);
   let outcome: CheckOutcome = invalid("the check did not end");
   try {
-    if (created !== undefined) outcome = invalid("./docks-kit scratch new failed", created);
-    else {
-      const homeDir = join(folder, "home");
-      const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
-      const workDir = join(folder, "work");
-      for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
-        mkdirSync(dir, { recursive: true });
-      const env: NodeJS.ProcessEnv = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
-          env[key] = value;
-      }
-      Object.assign(env, {
-        HOME: homeDir,
-        PI_CONFIG_DIR: CONFIG_DIR_NAME,
-        XDG_STATE_HOME: join(folder, "state"),
-        TMPDIR: join(folder, "tmp"),
-      });
-      outcome = await body({
-        folder,
-        agentDir,
-        workDir,
-        env,
-        owner,
-        omp: (argv, stdin) =>
-          runProgram(omp, argv, {
-            cwd: workDir,
-            env,
-            owner,
-            ...(stdin === undefined ? {} : { stdin }),
-          }),
-      });
-    }
+    outcome = await run(owner);
   } catch (error) {
     outcome = invalid(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -794,6 +841,40 @@ async function withHome(
       };
   }
   return outcome;
+}
+
+/** Makes the folders of a disposable home in the scratch folder `folder` and gives its environment and omp runner. */
+function setUpHome(folder: string, owner: Owner): Home {
+  const homeDir = join(folder, "home");
+  const agentDir = join(homeDir, CONFIG_DIR_NAME, "agent");
+  const workDir = join(folder, "work");
+  for (const dir of [agentDir, workDir, join(folder, "state"), join(folder, "tmp")])
+    mkdirSync(dir, { recursive: true });
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && (ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
+      env[key] = value;
+  }
+  Object.assign(env, {
+    HOME: homeDir,
+    PI_CONFIG_DIR: CONFIG_DIR_NAME,
+    XDG_STATE_HOME: join(folder, "state"),
+    TMPDIR: join(folder, "tmp"),
+  });
+  return {
+    folder,
+    agentDir,
+    workDir,
+    env,
+    owner,
+    omp: (argv, stdin) =>
+      runProgram(omp, argv, {
+        cwd: workDir,
+        env,
+        owner,
+        ...(stdin === undefined ? {} : { stdin }),
+      }),
+  };
 }
 
 /**
@@ -1046,6 +1127,8 @@ interface CheckOutcome {
   readonly counts: Readonly<Record<string, number>>;
   readonly reason?: string;
   readonly details?: unknown;
+  /** The problems of the release of a folder that a failed provisioning printed; `reason` stays its reason. */
+  readonly release?: ReleaseProblem[];
 }
 
 function invalid(reason: string, details?: unknown): CheckOutcome {
@@ -1621,6 +1704,11 @@ interface SmokeMode {
   readonly stopReason?: string;
   readonly provision?: Failure | string;
   /**
+   * The `scratch new` call of a scratch folder that the gate cannot use: the bounded check refused it, or an
+   * interruption came before or during that check.
+   */
+  readonly launcher?: Failure;
+  /**
    * One `present after driver exit <path>` line for each folder of the driver that still exists, and one
    * `not confirmed gone after driver exit <path> (<code>)` line for each folder whose lookup failed.
    */
@@ -1648,17 +1736,27 @@ async function smokeMode(
 ): Promise<SmokeMode> {
   const marker = `${runId}-smoke-${mode}`;
   const scratchFolder = await provisionFolder("omp-smoke");
-  if (scratchFolder.folder === undefined || scratchFolder.failure !== undefined) {
-    const release = await releaseFolders(
-      scratchFolder.folder === undefined ? [] : [scratchFolder.folder],
-      [marker],
-    );
-    return {
-      mode,
-      status: "invalid",
-      provision: scratchFolder.failure ?? "./docks-kit scratch new gave no folder",
-      ...(release.length === 0 ? {} : { release }),
-    };
+  switch (scratchFolder.kind) {
+    case "launcher":
+    case "unusable": {
+      const release = await releaseFolders(
+        scratchFolder.folder === undefined ? [] : [scratchFolder.folder],
+        [marker],
+      );
+      return {
+        mode,
+        status: "invalid",
+        ...(scratchFolder.kind === "launcher"
+          ? { provision: scratchFolder.launcher }
+          : {
+              provision: unusableFolder(scratchFolder.problem),
+              launcher: scratchFolder.launcher,
+            }),
+        ...(release.length === 0 ? {} : { release }),
+      };
+    }
+    case "made":
+      break;
   }
   // After an interruption the registry step reads nothing and makes no folder (`provisionRegistry`); its result
   // settles with no step in between at which the signal handler could run, so a made folder means no interruption.
@@ -1851,11 +1949,27 @@ function copyPluginTree(source: string, target: string, at: string = source): st
  * smoke mode links or copies this snapshot. Returns the snapshot and its scratch folder, or the invalid outcome.
  */
 async function pluginSnapshot(plugin: string): Promise<Snapshot | CheckOutcome> {
-  const { folder, failure: created } = await provisionFolder("omp-qualify-plugin");
-  if (folder === undefined || created !== undefined) {
-    const release = folder === undefined ? [] : await releaseFolders([folder], [runId]);
-    return invalid("./docks-kit scratch new failed for the plugin snapshot", { created, release });
+  const provision = await provisionFolder("omp-qualify-plugin");
+  switch (provision.kind) {
+    case "launcher": {
+      const release =
+        provision.folder === undefined ? [] : await releaseFolders([provision.folder], [runId]);
+      return invalid("./docks-kit scratch new failed for the plugin snapshot", {
+        created: provision.launcher,
+        release,
+      });
+    }
+    case "unusable": {
+      const release = await releaseFolders([provision.folder], [runId]);
+      return invalid(
+        `the plugin snapshot folder that ./docks-kit scratch new printed cannot be used: ${provision.problem}`,
+        { launcher: provision.launcher, release },
+      );
+    }
+    case "made":
+      break;
   }
+  const { folder } = provision;
   const copy = join(folder, "plugin");
   let problem: string | undefined;
   try {
@@ -2083,11 +2197,13 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
     call.abort(Date.now() + GRACE_MS);
   }
   await Promise.allSettled(calls.map((call) => call.settled));
-  // Each held call is a problem. A `scratch new` that printed no folder can have made one whose path is not known.
+  // Each held call is a problem, with the failure of its runner apart from the hold reason. A `scratch new` that
+  // printed no folder can have made one whose path is not known.
   for (const call of shutdown.calls)
     problems.push({
       call: call.label,
       held: call.held ? call.reason : "it was still in flight after its stop",
+      ...(call.runner === undefined ? {} : { runner: call.runner }),
       ...(call.folder !== undefined
         ? { folder: call.folder }
         : call.label.startsWith("scratch new ")

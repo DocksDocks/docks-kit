@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.22: corrected install and flags guides
+
+### Fixed
+
+- `docks-kit docs install` says that the unit tests need `jq` on Linux and
+  macOS, as the README does.
+- `docks-kit docs flags` says that a writing sync exits 1 when the omp data
+  root that it resolves after the plugins differs from the root that it
+  locked, for example after an XDG candidate appeared, and that a dry run
+  skips this check.
+
 ## 2026-12-06 - docks-kit 0.33.21: test guard and launcher fixes
 
 ### Fixed
