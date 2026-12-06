@@ -12,8 +12,6 @@ import { DISPOSITIONS_REFUSED, GIT_ENV, gitResult, refusal } from "./gateGit";
 import { BRANCH_NAME } from "./landing";
 import type { PlanFailure } from "./types";
 
-/** A commit or blob ID of a SHA-1 or a SHA-256 repository. */
-export const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The lenses of a panel round, in the order of their blocks (contract, Code-review rounds). */
 export const LENS_ORDER = ["correctness", "spec-and-tests", "text-and-safety"] as const;
 export type Lens = (typeof LENS_ORDER)[number];

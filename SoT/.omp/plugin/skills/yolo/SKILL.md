@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "8efc9f929dfc20907a1dda79e69eb2955de7b15bfbea824b39ed6c1de2b98bdf"
+  content_hash: "a872a18a9fadd228c732c88ba5cdbfab53af52c7ac601bf41e7c169791ad6d37"
 ---
 
 # Yolo
@@ -225,7 +225,7 @@ comments says. The helper advises when an edit needs that round.
 
 | Verdict | Yolo action |
 |---|---|
-| Plan `repair` | Run item 4 of the contract's review loop: apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
+| Plan `repair` | Run item 4 of the contract's review loop: for a plan that is not a parent and holds more than one independent area, apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
 | Plan `pass` | Apply the contract's Plan pass; it decides whether the pass completes and what follows |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |

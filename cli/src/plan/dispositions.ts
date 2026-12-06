@@ -11,6 +11,7 @@ import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
+import { OBJECT_ID } from "./objectId";
 import { currentRepository, readSnapshot } from "./github";
 import { printLine, refuse } from "./output";
 import {
@@ -72,8 +73,8 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--results",
 ]);
 const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
-  "--head": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
-  "--export-blob": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
+  "--head": OBJECT_ID,
+  "--export-blob": OBJECT_ID,
   "--round": /^[1-9][0-9]{0,5}$/,
 };
 // The Plan pass items that complete a plan pass, and the Code pass items that land.

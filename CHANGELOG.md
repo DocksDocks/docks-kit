@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.23: plan helper and skill fixes
+
+### Fixed
+
+- `yolo`: the `Plan repair` row applies Split by area only to a plan that is
+  not a parent, as the plan contract does.
+- Plan contract: item 1 of the follow-up filing refers to item 2 for the start
+  that `docks-kit plan follow-up` accepts.
+- `docks-kit plan` checks each object ID with one grammar: 40 or 64 lowercase
+  hex digits.
+
 ## 2026-12-06 - docks-kit 0.33.22: corrected install and flags guides
 
 ### Fixed

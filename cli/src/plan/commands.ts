@@ -85,6 +85,7 @@ import {
 } from "./records";
 import { argumentBytes, asBytes } from "./bytes";
 import { reviewDirectory } from "./repository";
+import { OBJECT_ID } from "./objectId";
 import {
   archiveKind,
   cycleComments,
@@ -160,8 +161,6 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--body-file",
   "--reviewed-blob",
 ]);
-// An object ID of a SHA-1 or a SHA-256 repository: a blob ID or a commit.
-const BLOB_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 // The provenance file of an export is the plan file with this suffix.
 const ORIGIN_SUFFIX = Buffer.from(".origin");
@@ -1095,7 +1094,7 @@ const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
       message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
     });
   const oid = result.stdout.trim();
-  if (!BLOB_ID.test(oid))
+  if (!OBJECT_ID.test(oid))
     return yield* new GitError({ message: "git hash-object printed no blob ID" });
   return oid;
 });
@@ -1165,7 +1164,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber) || roundNumber < 3)
     return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
   const round = roundValue;
-  if (phase === "plan" && !BLOB_ID.test(reviewedBlob))
+  if (phase === "plan" && !OBJECT_ID.test(reviewedBlob))
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);
   if (phase === "code" && reviewedBlob !== "-")
     return yield* refuse(`--phase code requires --reviewed-blob -, not ${reviewedBlob}`);
