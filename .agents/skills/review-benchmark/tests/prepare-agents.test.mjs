@@ -467,13 +467,35 @@ test('renderAgent drops a merged removed key and refuses a prototype key', () =>
     /the agent copy has no description that omp reads as nonempty text/,
   );
 });
-// Plan #399, code review round 2: a key path of the refusal comes from the source, so a quoted ancestor key with a line
-// break shows as one escaped field, and the refusal stays one line.
-test('renderAgent shows a quoted ancestor key with a line break as one field of a one-line refusal', () => {
-  assert.throws(() => renderCopy(reviewerAgent('"x\\nforged":', '  __proto__:', '    autoloadSkills: plan-reviewer')), {
-    message:
-      'the agent copy holds the frontmatter key "x\\nforged.__proto__", which sets an object prototype when omp reads it',
-  });
+// Plan #399, code review rounds 2 and 3: a key path of the refusal comes from the source, so a quoted ancestor key with
+// a line break shows as one escaped field. `agents` prints the refusal through the display sink as one line, with no
+// stack of the runtime, and exits with status 1.
+test('agents CLI refuses a quoted ancestor key with a line break in one escaped line', () => {
+  const root = neutralScratch();
+  const repo = path.join(root, 'repo');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  gitIn(root, 'init', '-q', '-b', 'main', repo);
+  for (const role of ['code', 'plan']) {
+    const skill = `${role}-reviewer`;
+    const keys = role === 'code' ? ['"x\\nforged":', '  __proto__:', `    autoloadSkills: ${skill}`] : [];
+    put(repo, `${KIT_ROOT}/agents/${skill}.md`, reviewerAgent(...keys).replace('plan-reviewer', skill));
+    put(repo, `${KIT_ROOT}/skills/${skill}/SKILL.md`, `# ${skill}\n`);
+  }
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'agents');
+  const script = copyScripts(repo);
+  const args = ['agents', '--baseline-ref', 'HEAD', '--baseline-dir', path.join(root, 'baseline-plugin')];
+  const result = spawnSync(
+    BUN_RUNTIME,
+    [script, ...args, '--model', MODEL, '--efforts', 'high', '--tiers', 'default', '--project', project],
+    { encoding: 'utf8', env: fakeOmp().env },
+  );
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(
+    result.stderr,
+    'prepare.mjs: the agent copy holds the frontmatter key "x\\nforged.__proto__", which sets an object prototype when omp reads it\n',
+  );
 });
 // Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it quotes a plain value that holds
 // `: ` (the code reviewer), reads each tab as two spaces (the plan reviewer), and ends the frontmatter at the first line

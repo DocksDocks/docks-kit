@@ -1679,11 +1679,15 @@ test('transcripts keeps a snapshot grep outside when its skip passes the last ma
 // `url-search/` entry is a link, also a dangling one, no spelling of the cache can prove a read, so `transcripts`
 // refuses the whole transcript with one named reason and changes no meta.json. Each row gives the calls of the
 // reviewer and the link that the refusal names (`link(linked, transcript)`, for the session folder link `linked` and
-// the path of the transcript through it).
+// the path of the transcript through it). The inventory of the session folder classifies a link before its name, so a
+// `url-search` link in the session folder (`folderLink`) gets the session folder refusal (code review round 3).
+const folderRefusal = (folder) =>
+  `transcripts: refused the session folder ${folder}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
 test.each([
   {
     label: 'a url-search link into the snapshot',
     options: {},
+    folderLink: true,
     calls: ({ cache, caseDir }) => {
       const pages = path.join(caseDir, 'snapshot', 'pages');
       fs.mkdirSync(pages, { recursive: true });
@@ -1699,6 +1703,7 @@ test.each([
   {
     label: 'a dangling url-search link',
     options: {},
+    folderLink: true,
     calls: ({ cache, caseDir, absent }) => {
       // The destination under the snapshot is gone at replay, so only lstat shows the link.
       const pages = path.join(caseDir, 'snapshot', 'pages');
@@ -1740,12 +1745,16 @@ test.each([
     },
     link: (_linked, transcript) => transcript,
   },
-])('transcripts refuses $label', ({ options, calls, link }) => {
+])('transcripts refuses $label', ({ options, calls, link, folderLink = false }) => {
   const { cli, run, linked, transcript } = urlSearchRun(calls, options);
   assert.equal(cli.status, 1, cli.stdout);
-  assert.match(cli.stderr, /^transcripts: refused \S+\.jsonl: /);
-  const reason = `: ${link(linked, transcript)} is a symbolic link, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
-  assert.ok(cli.stderr.endsWith(reason), cli.stderr);
+  if (folderLink) {
+    assert.equal(cli.stderr, folderRefusal(link(linked, transcript)));
+  } else {
+    assert.match(cli.stderr, /^transcripts: refused \S+\.jsonl: /);
+    const reason = `: ${link(linked, transcript)} is a symbolic link, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
+    assert.ok(cli.stderr.endsWith(reason), cli.stderr);
+  }
   assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
 });
 
@@ -1762,11 +1771,39 @@ test('transcripts refuses a linked child session folder before it writes', () =>
     return [['read', { path: `${LIVE}/src/sync.mjs` }]];
   });
   assert.equal(cli.status, 1, cli.stdout);
-  assert.equal(
-    cli.stderr,
-    `transcripts: refused the session folder ${path.join(linked, 'parent-1')}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`,
-  );
+  assert.equal(cli.stderr, folderRefusal(path.join(linked, 'parent-1')));
   assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
+// Plan #399, code review round 3: the inventory classifies a link before the name rules of transcripts and of the page
+// cache, so a linked folder named `url-search` or `<name>.jsonl` that holds the transcript of a dispatch is refused
+// before the transcript of the other dispatch, in a plain session folder, writes its meta.json.
+test.each([
+  { label: 'named url-search', name: 'url-search' },
+  { label: 'named like a transcript', name: 'linked.jsonl' },
+])('transcripts refuses a linked folder $label before it writes', ({ name }) => {
+  const root = scratch();
+  const ws = path.join(root, 'ws');
+  const caseDir = path.join(ws, 'code-7');
+  put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
+  put(caseDir, 'full.diff', '');
+  put(caseDir, 'snapshot/src/sync.mjs', 'export const lock = 1;\n');
+  const runs = ['run-1', 'run-2'].map((run) => path.join(caseDir, 'C1-low', run));
+  for (const run of runs) {
+    put(run, 'prompts/full.txt', 'agent: review-bench-candidate-code-low\n\nReview.\n');
+    put(run, 'meta.json', { config: CONFIGS.low });
+  }
+  const [plain, hidden] = namesCommand(ws).map((entry) => entry.name);
+  const transcript = toolTranscript(caseDir, 30, [['read', { path: `${LIVE}/src/sync.mjs` }]]);
+  const sessions = path.join(root, 'sessions');
+  put(path.join(sessions, 'parent-1'), `${plain}.jsonl`, transcript);
+  put(path.join(root, 'elsewhere'), `${hidden}.jsonl`, transcript);
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(sessions, name));
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', sessions];
+  const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(cli.stderr, folderRefusal(path.join(sessions, name)));
+  for (const run of runs) assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
 });
 
 // Plan #399, plan review round 13: a path is a field of a diagnostic too, so a malformed transcript in a session

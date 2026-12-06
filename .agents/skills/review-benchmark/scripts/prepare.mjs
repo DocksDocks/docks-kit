@@ -969,12 +969,16 @@ function commitOf(repo, ref) {
   return result.status === 0 ? result.stdout.toString().trim() : null;
 }
 
+// The commit of `ref`, else a stop that tells to fetch it. The fetch command names the ref as a shell word only when the
+// display sink shows the ref as it is: a ref with a control or bidi character, which git allows, would show as an
+// escape inside the quotes, and a pasted command would fetch another ref, so the advice then names no ref to copy.
 function resolveCommit(repo, ref, label) {
   const commit = commitOf(repo, ref);
   if (!commit) {
-    fail(
-      `${label} ${refusalField(ref)} is not a commit in this repository; fetch it first, for example: git fetch origin -- ${shellQuote(ref)}`,
-    );
+    const fetch = hasDisplayControl(ref)
+      ? 'fetch it first with git, naming the ref as its source writes it: it holds a control or bidi character, which this message shows only as an escape'
+      : `fetch it first, for example: git fetch origin -- ${shellQuote(ref)}`;
+    fail(`${label} ${refusalField(ref)} is not a commit in this repository; ${fetch}`);
   }
   return commit;
 }

@@ -390,3 +390,23 @@ test('the clean command of a refused preflight keeps a project folder with a spa
   const words = spawnSync('sh', ['-c', `printf '%s\\n' ${command}`], { encoding: 'utf8' });
   assert.equal(words.stdout, ['prepare.mjs', 'clean', '--project', project, ''].join('\n'));
 });
+
+// Plan #399, code review round 3: git allows a bidi control in a ref name, which the display sink shows as an escape, so
+// a fetch command with that ref would fetch another ref when pasted: the advice for such a ref names no command to
+// copy, and a plain ref keeps its copyable fetch command.
+test.each([
+  {
+    label: 'a plain ref',
+    ref: 'no-such-ref',
+    advice: "--baseline-ref no-such-ref is not a commit in this repository; fetch it first, for example: git fetch origin -- 'no-such-ref'",
+  },
+  {
+    label: 'a ref with a bidi control',
+    ref: 'no-such\u202eref',
+    advice:
+      '--baseline-ref "no-such\\u202eref" is not a commit in this repository; fetch it first with git, naming the ref as its source writes it: it holds a control or bidi character, which this message shows only as an escape',
+  },
+])('agents gives fetch advice for $label', ({ ref, advice }) => {
+  const { repo, options } = kitRepo();
+  assert.throws(() => agentsOnBun({ ...options, 'baseline-ref': ref }, repo), { message: advice });
+});

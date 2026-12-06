@@ -4119,17 +4119,12 @@ function searchLeavesScope(root, rules, installedRoot) {
   return reachedRoot === null || leaves(reachedRoot) || walk(reachedRoot);
 }
 
-// True when the folder `dir` is the page cache folder `cache` of the transcript (see urlSearchCache) or lies in it, by
-// its spelling or by its real path; a folder whose real path cannot be read counts as one. No cache (null) holds none.
+// True when the folder `dir` of a search walk is the page cache folder `cache` of the transcript (see urlSearchCache)
+// or lies in it. The walk starts at the real path of its root (linkedPath), joins the names of plain child folders, and
+// resolves each link before it walks on, so `dir` is a real path, and the real cache folder (`cache.real`) decides
+// without another lookup. No cache (null) holds none.
 function inPageCache(dir, cache) {
-  if (cache === null) return false;
-  const under = (item) => cache.roots.some((root) => isUnder(root, item));
-  if (under(dir)) return true;
-  try {
-    return under(fs.realpathSync(dir));
-  } catch (error) {
-    return !isMissingError(error);
-  }
+  return cache !== null && isUnder(cache.real, dir);
 }
 
 // A relative path resolves against the working directory, so without one it is outside. A path inside the live
@@ -5230,33 +5225,39 @@ export function readScope(
   return scope;
 }
 
-// The `.jsonl` files under the session folder `dir`, at any depth. A link named `.jsonl` is listed, and the pick of a
-// dispatch refuses it (see linkedTranscriptPath), and so is a `url-search/` link beside a picked transcript. Any other
-// link to a folder, also a dangling one or one whose target cannot be read, stops the command before any meta.json
-// changes: a transcript under it lies outside the session folder that the operator gave, so no read of its page cache
-// can be proven. A link to another file holds no transcript.
+// The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any
+// name rule: a link to a folder, whatever its name (also `url-search` or `<name>.jsonl`), and a link whose target cannot
+// be read, stops the command before any meta.json changes, because a transcript or a page cache under it lies outside
+// the session folder that the operator gave, so no read of its page cache can be proven. A dangling or unreadable link
+// named `.jsonl` is listed instead, and the pick of a dispatch refuses it by name (see linkedTranscriptPath), as it
+// refuses a link to a file named `.jsonl`; a link to another file holds no transcript.
 function transcriptFiles(dir) {
   if (!fs.existsSync(dir)) fail(`omp session directory not found: ${refusalField(dir)}`);
   const files = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...transcriptFiles(file));
-    else if (entry.name.endsWith('.jsonl')) files.push(file);
-    else if (entry.isSymbolicLink() && entry.name !== URL_SEARCH_DIR && !linksToFile(file)) {
-      fail(
-        `transcripts: refused the session folder ${refusalField(file)}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
-      );
-    }
+    const transcriptName = entry.name.endsWith('.jsonl');
+    if (entry.isSymbolicLink()) {
+      const target = linkTarget(file);
+      if (target === 'folder' || (target === 'unknown' && !transcriptName)) {
+        fail(
+          `transcripts: refused the session folder ${refusalField(file)}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
+        );
+      }
+      if (transcriptName) files.push(file);
+    } else if (entry.isDirectory()) files.push(...transcriptFiles(file));
+    else if (transcriptName) files.push(file);
   }
   return files;
 }
 
-// True when the link `file` reaches a file that is no folder.
-function linksToFile(file) {
+// What the link `file` reaches: a `folder`, a `file` that is no folder, or `unknown` when the lookup fails (a dangling
+// link, or a target that cannot be read).
+function linkTarget(file) {
   try {
-    return !fs.statSync(file).isDirectory();
+    return fs.statSync(file).isDirectory() ? 'folder' : 'file';
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 
@@ -5823,8 +5824,12 @@ export function namesCommand(ws) {
 // (`managerConfig`), from the meta.json of the folder or of round 1 of its run. So an expected reviewer without a prompt
 // or a transcript gets its reasons too, as when the probe stopped after it wrote meta.json. A folder without a
 // configuration gets the reason `no configuration`, and an `expectedReviewers` that is no list of names the reason
-// `expectedReviewers is not a list of reviewer names`. The probe uses it, so the probe accepts a configuration with the
-// rules of `report`. Each entry is `{ folder, reasons }`, `folder` relative to `ws`.
+// `expectedReviewers is not a list of reviewer names`. A folder with no reviewer to check, neither a recorded one nor a
+// prompt, as a probe that a script without `expectedReviewers` wrote and that stopped before its prompt, gets the
+// reason NO_REVIEWER: no reviewer proves its configuration. The probe uses it, so the probe accepts a configuration
+// with the rules of `report`. Each entry is `{ folder, reasons }`, `folder` relative to `ws`.
+const NO_REVIEWER =
+  'no reviewer: the folder has no reviewer prompt and its meta.json records no expectedReviewers; prepare the probe again in a new --out folder';
 export function settingsCommand(ws) {
   const metaIn = (dir) => {
     const file = path.join(dir, 'meta.json');
@@ -5839,7 +5844,9 @@ export function settingsCommand(ws) {
     const reasons = config === null ? ['no configuration'] : [];
     const named = Array.isArray(expected) && expected.every((name) => typeof name === 'string');
     if (!named) reasons.push('expectedReviewers is not a list of reviewer names');
-    for (const reviewer of distinct([...prompts, ...(named ? expected : [])]).sort(byReviewer)) {
+    const reviewers = distinct([...prompts, ...(named ? expected : [])]).sort(byReviewer);
+    if (named && reviewers.length === 0) reasons.push(NO_REVIEWER);
+    for (const reviewer of reviewers) {
       reasons.push(...reviewerReasons(config, reviewer, meta.reviewers?.[reviewer]));
     }
     if (managerConfig !== null) {

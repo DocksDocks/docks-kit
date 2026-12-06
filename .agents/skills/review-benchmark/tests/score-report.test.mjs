@@ -1972,3 +1972,23 @@ test('settings refuses an interrupted probe run that has no prompt of its expect
     ].join('\n'),
   );
 });
+
+// Plan #399, code review round 3: a probe of a `prepare.mjs` without `expectedReviewers` that stopped before its prompt
+// has no reviewer to check, so settings refuses the run and tells to prepare the probe again.
+test('settings refuses an old interrupted probe run without a recorded reviewer or a prompt', () => {
+  const ws = path.join(scratch(), 'probe-ws');
+  const caseDir = path.join(ws, 'probe');
+  put(caseDir, 'case.json', { id: 'probe', kind: 'code', split: 'dev' });
+  put(caseDir, 'C1-low/run-1/meta.json', { config: CONFIGS.low });
+  fs.mkdirSync(path.join(caseDir, 'C1-low/run-1/prompts'));
+  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(
+    cli.stderr,
+    [
+      'settings: 1 of 1 folders have a reason that makes a run invalid in report:',
+      'probe/C1-low/run-1: no reviewer: the folder has no reviewer prompt and its meta.json records no expectedReviewers; prepare the probe again in a new --out folder',
+      '',
+    ].join('\n'),
+  );
+});
