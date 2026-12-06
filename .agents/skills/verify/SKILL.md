@@ -16,7 +16,7 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.4.1` |
+| omp at the toolchain floor | `omp --version` | `omp/19.4.5` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher (V6 scratch folders and the scratch `docks-kit` script) | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path to create and remove each scratch folder, and puts a scratch `bin` folder first on the `PATH` of each omp process, with only a `docks-kit` script that runs it, so no `docks-kit` from `PATH` is needed |
 

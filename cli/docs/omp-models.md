@@ -140,6 +140,11 @@ on 19.4.1; it fails on 19.2.1 (DocksDocks/docks-kit#322), so the floor moved
 too. omp 19.4 lowered the `task.maxRecursionDepth` default to 1, and the kit
 keeps the omp default.
 
+On 2026-12-06, omp 19.4.5 became both the floor and the verified pin. Its
+bundled SDK catalog lists each of the 12 non-web model selectors with its
+level, and the v19.4.5 binary passed the `config`, `rules`, `discovery`, and
+`smoke` checks of `omp-qualify.ts`.
+
 The gate runs the release binary, so first check its checksum with the
 chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
 which runs the binary only after the checksum of that exact asset matched.

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  consumerAddArgs,
   consumerSdkScopeFolders,
   installedPackageDirs,
   sdkBoundaryFindings,
@@ -323,4 +324,18 @@ describe("source map check", () => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
     expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);
   });
+});
+
+describe("consumer install arguments", () => {
+  const tarball = "/w/docks-kit-1.0.0.tgz";
+  it.each([
+    ["unset", {}, ["add", tarball]],
+    ["0", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "0" }, ["add", tarball]],
+    ["1", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "1" }, ["add", "--prefer-offline", tarball]],
+  ])(
+    "adds --prefer-offline only for a truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE (%s)",
+    (_label, env, args) => {
+      expect(consumerAddArgs(tarball, env)).toEqual(args);
+    },
+  );
 });

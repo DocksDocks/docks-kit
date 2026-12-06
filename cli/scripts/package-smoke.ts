@@ -157,6 +157,17 @@ function resolveTarball(
   return { path: packedPath, packed: true };
 }
 
+/**
+ * The arguments of the consumer `bun add`. A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then
+ * resolves from its cache whatever the age of the cached metadata and fetches only what is missing, so a replay
+ * without network after an online run of the smoke reads no registry. Without it, Bun refetches expired metadata.
+ */
+export function consumerAddArgs(tarball: string, env: NodeJS.ProcessEnv): ReadonlyArray<string> {
+  const preferOffline =
+    TRUTHY_FLAG_VALUES[(env.DOCKS_KIT_SMOKE_PREFER_OFFLINE ?? "").toLowerCase()] === true;
+  return preferOffline ? ["add", "--prefer-offline", tarball] : ["add", tarball];
+}
+
 // The consumer project carries no lockfile, so the registry resolves the
 // tarball's declared ranges exactly as a global install does. That is the only
 // way to catch a caret over a prerelease pulling in a mismatched transitive.
@@ -167,7 +178,9 @@ function installConsumer(workDir: string, tarball: string): string {
     join(consumerDir, "package.json"),
     `${JSON.stringify({ name: "docks-kit-package-smoke", version: "0.0.0", private: true }, null, 2)}\n`,
   );
-  const install = spawnSync("bun", ["add", tarball], {
+  const args = consumerAddArgs(tarball, process.env);
+  console.log(`[package-smoke] consumer bun ${args.join(" ")}`);
+  const install = spawnSync("bun", args, {
     cwd: consumerDir,
     encoding: "utf8",
     env: CHILD_ENV,

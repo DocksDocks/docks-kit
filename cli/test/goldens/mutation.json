@@ -3075,7 +3075,7 @@
       "argvLog": "bun\t--version\ncurl\t--version\ngit\t--version\njq\t--version\nnpm\t--version\nomp\t--version\n",
       "command": ["toolchain", "check"],
       "exitCode": 0,
-      "output": "TOOL                         KIND      INSTALLED      FLOOR     VERIFIED  STATUS\nbun                          managed   1.4.5          1.4.5     1.4.5     ok\ncurl                         check     ?              -         -         unknown\ngit                          check     2.43.0         -         -         ok\njq                           check     1.7.1          -         -         ok\nnpm                          check     ?              -         -         unknown\nomp                          check     19.4.1         19.4.1    19.4.1    ok\n",
+      "output": "TOOL                         KIND      INSTALLED      FLOOR     VERIFIED  STATUS\nbun                          managed   1.4.5          1.4.5     1.4.5     ok\ncurl                         check     ?              -         -         unknown\ngit                          check     2.43.0         -         -         ok\njq                           check     1.7.1          -         -         ok\nnpm                          check     ?              -         -         unknown\nomp                          check     19.4.5         19.4.5    19.4.5    ok\n",
       "tree": {
         ".bashrc": "sha256:5461960202d63cb2b4eb32e0c26c061954d832f1cc33d4016d071b49584ceabb"
       }
