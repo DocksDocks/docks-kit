@@ -1148,7 +1148,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     !repo ||
     !pending ||
     !phase ||
-    !roundValue ||
+    roundValue === undefined ||
     !title?.trim() ||
     !bodyFile ||
     reviewedBlob === undefined
@@ -1161,8 +1161,11 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   if (phase !== "plan" && phase !== "code")
     return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
   const roundNumber = Number(roundValue);
-  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber) || roundNumber < 3)
-    return yield* refuse(`invalid --round: ${roundValue} (a filing pass is round 3 or later)`);
+  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber))
+    return yield* refuse(`invalid --round: ${roundValue}`);
+  // A plan pass files only from round 3 (contract, Plan pass item 3); a code pass files in any round.
+  if (phase === "plan" && roundNumber < 3)
+    return yield* refuse(`invalid --round: ${roundValue} (a plan filing pass is round 3 or later)`);
   const round = roundValue;
   if (phase === "plan" && !OBJECT_ID.test(reviewedBlob))
     return yield* refuse(`--phase plan requires --reviewed-blob <oid>, not ${reviewedBlob}`);

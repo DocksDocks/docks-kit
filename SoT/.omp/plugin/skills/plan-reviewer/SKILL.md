@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "28a4c9164a03beb02295f9f498ad4d048ab813a685156bb0de0ec67d93468ad3"
+  content_hash: "6c7ba153fec3618053e3d7309fb3db3d0684f2d0e62fe051cbba2f20e0053f76"
 ---
 
 # Plan Reviewer
@@ -55,8 +55,9 @@ The dispatch names the mode. Run a `full` review when it names no mode.
 | `full` | The export, the issue number, and the round number | The whole plan |
 | `delta` | The plan diff, the previous round's comment file, the rejection comment file if any, the current export, the issue number, and the round number | The changed lines and the sections that depend on them, as [references/delta.md](references/delta.md) defines |
 
-In both modes, use [references/checklist.md](references/checklist.md) to direct
-your attention. The checklist does not limit the review.
+In a `full` round, use [references/checklist.md](references/checklist.md) to
+direct your attention; the checklist does not limit the review. A `delta` round
+uses [references/delta.md](references/delta.md) alone.
 
 ## Finding kinds
 
@@ -182,8 +183,8 @@ Plan-review: <pass|repair|blocked>
 
 - Use the round number that the manager supplies.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
-  and add the previous-findings list that the plan-reviewer skill's
-  `references/delta.md` defines.
+  and add the previous-findings list and the `Notes:` list that the
+  plan-reviewer skill's `references/delta.md` defines.
 - Write the verdict line as plain text on its own line. Do not add bold, a list
   marker, a code span, or other words.
 - Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or

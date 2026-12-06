@@ -65,7 +65,9 @@ Report a Spec finding when the change uses a temporary workaround instead of the
    `check: T<n>` inside the defect text. A row does not lower the finding bar.
 6. Read the touched files around each hunk. Trace each changed function to its
    callers and callees, imports, tests, and error paths.
-7. Report every defect that meets this bar, in one pass, also a `LOW` one. An
+7. Report every defect that meets this bar, in one pass, also a `LOW` one. In a
+   `delta` round, the skill's delta routing rule decides which of them are
+   findings, and the others go under `## Notes`. An
    empty review is a valid result, and there is no limit on the number of
    findings. The manager reproduces each finding before it acts, so report an
    evidenced finding whose reach is uncertain and say what is uncertain.
@@ -74,7 +76,7 @@ Report a Spec finding when the change uses a temporary workaround instead of the
    - The change introduces it, or the change relies on it.
    - It names the affected code and the input or scenario that shows the
      effect. State an assumption that the finding rests on, and mark an
-     inferred step with the word `inference`.
+     inferred step with `Hypothesis:` (item 10).
    - The plan does not record it as an intentional change. A recorded decision
      settles the choice. It does not settle the facts that it relies on, or an
      effect that breaks an instruction file, the plan contract, or code outside
@@ -137,8 +139,16 @@ Report a Spec finding when the change uses a temporary workaround instead of the
     - A fault that no current caller, fixture, or documented input reaches is
       `LOW`, whatever its impact would be. Start its defect text with
       `Unreached:` and name the callers, fixtures, and documented inputs that
-      you checked. When the reach is uncertain, rate by the scenario and say
-      what is uncertain.
+      you checked. A failure that needs an inferred step, such as scheduling,
+      ID reuse, a signal window, a clock boundary, a platform difference, or an
+      outside actor, is a hypothesis: start its defect text with
+      `Hypothesis:`, name the inferred step, and rate it at most `MEDIUM` in
+      every round, unless a caller, a test, a fixture, a CI log, or a
+      Verification Results line shows that step. A race names its two actors.
+      The attacker that the skill's threat model allows is no inferred step.
+      When a finding needs both marks, start its defect text with `Unreached:`
+      and then `Hypothesis:`, rate it `LOW` as an unreached fault, and name the
+      callers, fixtures, and inputs that you checked and the inferred step.
     - Apply the Threat model section of the skill in its order. A listed
       refusal that claims to catch an input and misses it is a finding with
       its normal rating. A scenario that needs deliberate tampering with a
@@ -199,8 +209,8 @@ None.
 - Write a bracketed severity only at the start of a finding line. The plan
   helper reads the verdict from these lines and turns a pass into
   fixes-required when `[CRITICAL]` or `[HIGH]` appears on any line.
-- A delta block adds the `## Previous findings` section that the skill's delta
-  reference defines.
+- A delta block adds the `## Previous findings` and `## Notes` sections that the
+  skill's delta reference defines, and loads no lens reference.
 
 ## Anti-Hallucination Checks
 

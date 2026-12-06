@@ -76,6 +76,10 @@ Look for:
 - Stale comments, comments that narrate mechanics in place of reasons, and
   names that mislead.
 
+A `Security` finding whose path needs an inferred step other than the attacker
+that the threat model allows is a `Hypothesis:` finding, at most `MEDIUM`; it
+keeps the `Security` category, so it never goes to a follow-up issue.
+
 ## With the docks skills installed
 
 When the docks skills are installed, also read

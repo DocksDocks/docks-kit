@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "8ae0bd697e072c26c83acd50678ebeb04884f08fb2306047a197c4c1858c6894"
+  content_hash: "481c77b3da8b128b95c75b60ff4a6dd315db3453d7e53fcc93e0c530e4c1ceec"
 ---
 
 # Plan Manager
@@ -47,10 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.20 or later, whose `review-inputs` and `round-comment` commands build and
+0.33.28 or later, whose `review-inputs` and `round-comment` commands build and
 post each review round, and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.20, stop and tell the user
+`git --version`. When docks-kit is older than 0.33.28, stop and tell the user
 to run `docks-kit update`; when Git is older than 2.45, stop and tell the user
 to upgrade Git. These checks cover every plan of the run. Never copy a helper
 into the project or recreate it when the command is unavailable.
@@ -339,9 +339,15 @@ dispatch of a round and of its repairs.
 
 After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response
-follows it as its own comment, as the contract's review loop says. Before the
-next round, fix or reject every finding of the round, as the contract's
-Repairs says. When a finding returns after a repair, redesign the fix yourself,
+follows it as its own comment, as the contract's review loop says. A code
+pass that enters Code pass item 5 is a repair round: repair or reject its
+findings as for any repair round; land only on a `pass` that `show <n>`
+derives, after a fresh round when you reject a posted HIGH or CRITICAL
+finding, a delta round only when the contract's Code-review rounds allows
+one. After
+`fixes-required`, or a pass that Code pass item 6 keeps open, fix or reject
+every finding of the round before the next round, as the contract's Repairs
+says. When a finding returns after a repair, redesign the fix yourself,
 in the practices Redesign order when it returned after two different approaches,
 and ask the user only in the cases that item 5 of the contract's review loop
 names. Record a code repair that adds no decision as the contract's Repairs

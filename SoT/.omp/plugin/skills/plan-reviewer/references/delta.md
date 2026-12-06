@@ -30,12 +30,17 @@ full review and use the full heading.
    class, check each instance that the repair record lists, and search the
    export for instances that the list leaves out. An instance that still has
    the defect keeps the finding `open`, with that instance as a locator.
-2. Review every changed line of the plan diff with the finding bar and the
-   checklist. Also review the sections that depend on a changed line, because
-   a repair can break a part of the plan that the diff does not change. For
-   example, a new path in a Files cell can need a new Acceptance check, and a
-   changed Research claim can remove the support for a step.
-3. Do not verify an unchanged claim again when no changed line affects it.
+2. Review every changed line of the plan diff with the finding bar of
+   `SKILL.md` and this file alone: load no checklist. Report a new finding only
+   when it cites a changed line, or a line that a change made false, and quote
+   that change; for example, a changed Research claim can make a step false.
+3. Do not verify an unchanged claim again when no changed line affects it, and
+   report no `research_gap` on unchanged Research. Research that a change made
+   false is not unchanged Research for this duty: duty 2 covers it. This limit
+   covers only a new finding: an open finding of the previous round, a
+   `research_gap` included, stays under duty 1 until the repair resolves it.
+   Write each other observation in the `Notes:` list, never a `security_risk`
+   finding.
 4. Do not repeat a finding that the manager rejected with evidence. Mark it
    `rejected`.
 
@@ -57,8 +62,15 @@ Previous findings:
 - Round-<k> finding on <locator>: resolved - <evidence from the current export>
 - Round-<k> finding on <locator>: open - repeated above
 - Round-<k> finding on <locator>: rejected - not repeated
+
+Notes:
+
+- Note: <observation that is no finding>
 ```
 
 Write one previous-findings line for each finding of the previous round, where
 `<k>` is that round's number and `<locator>` is the locator of that finding.
-The other output rules of `SKILL.md` (Output Format) apply.
+The other output rules of `SKILL.md` (Output Format) apply. Start each note with
+`Note:` after its list marker, and write in it no bracketed severity and no
+`Severity` word with a colon, so that the plan helper reads no note as a
+finding; write `None.` under `Notes:` when there is no note.

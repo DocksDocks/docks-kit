@@ -79,7 +79,7 @@ const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
 };
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
 const COMPLETING_PLAN_ITEMS: ReadonlySet<number> = new Set([1, 3]);
-const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, 4, 5]);
+const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, 4]);
 // The record fields that a record holds at most once. `Reopened:` repeats, once per rejected ID or part.
 const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
   ["Reviewed export", RECEIPT_FIELD],
@@ -732,9 +732,6 @@ function checkCodeRecord(
   const reviewedPlan = oneField(record.lines, REVIEWED_PLAN_FIELD, "Reviewed plan");
   if (!LANDING_CODE_ITEMS.has(Number(landing[1])))
     refused(`the Landing line reads item ${landing[1]}, which does not land`);
-  // A filing pass counts only from round 3 (contract, Code pass item 4).
-  if (Number(landing[1]) === 4 && round < 3)
-    refused(`Code pass item 4 counts only from round 3, not round ${round}`);
   if (landing[2] !== head) refused(`the Landing line names ${landing[2]}, not ${head}`);
   if (reviewedPlan[1] !== blob)
     refused(`code round ${round} evaluated reviewed plan ${reviewedPlan[1]}, not ${blob}`);

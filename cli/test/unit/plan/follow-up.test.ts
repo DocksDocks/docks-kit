@@ -111,25 +111,62 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // One plan per head width: the contract allows one follow-up issue per pass.
+  // One plan per case: the code phase files only one follow-up issue, and a later pass reuses it. A code pass files
+  // in any round (contract, Code pass item 4), and each head width files. `%s` prints the whole title, which the plan's
+  // test row names.
   it.each([
-    ["40", HEAD],
-    ["64", HEAD_256],
-  ])(
-    "files a code pass with a reviewed head of %s hex digits",
-    (_digits, head) => {
+    ["files a code pass with a reviewed head of 40 hex digits", 5, HEAD],
+    ["files a code pass with a reviewed head of 64 hex digits", 5, HEAD_256],
+    ["files a code pass of round 1", 1, HEAD],
+  ] as const)(
+    "%s",
+    (_title, round, head) => {
       const context = planCliContext();
       const plan = context.createPlan("reviewed code");
       const codeResult = followUp(context, plan, {
-        pending: comment(context, plan, codePending(5, head)),
+        pending: comment(context, plan, codePending(round, head)),
         phase: "code",
+        round,
         blob: "-",
       });
-      expectSuccess(codeResult, `follow-up of a code pass, head of ${head.length}`);
+      expectSuccess(
+        codeResult,
+        `follow-up of a code pass of round ${round}, head of ${head.length}`,
+      );
       expect(context.loadState().issues.at(-1)).toMatchObject({
-        title: `Follow-up review findings (#${plan}, code pass round 5)`,
+        title: `Follow-up review findings (#${plan}, code pass round ${round})`,
       });
       expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a plan pass before round 3 and a malformed round",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("early plan");
+      const blob = exportedBlob(context, plan);
+      const early = comment(context, plan, planPending(2));
+      // Each row: the phase, the --round value, and the exact refusal. A plan filing needs round 3 or later; a code
+      // filing has no round floor, so only the malformed-round check refuses its round 0.
+      const cases: ReadonlyArray<readonly ["plan" | "code", string, string]> = [
+        ["plan", "2", "invalid --round: 2 (a plan filing pass is round 3 or later)"],
+        ["plan", "9007199254740993", "invalid --round: 9007199254740993"],
+        // A numeric spelling that is not decimal digits is a malformed round.
+        ["plan", "3e0", "invalid --round: 3e0"],
+        // An empty value is a malformed round, not a missing option.
+        ["plan", "", "invalid --round: "],
+        ["code", "0", "invalid --round: 0"],
+      ];
+      for (const [phase, round, error] of cases) {
+        const reviewedBlob = phase === "plan" ? blob : "-";
+        refuse(
+          followUp(context, plan, { pending: early, phase, round, blob: reviewedBlob }),
+          error,
+        );
+      }
+      expect(issueCount(context)).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -289,14 +326,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       refuse(
         followUp(context, plan, { pending: codeResponse, phase: "code", blob }),
         `--phase code requires --reviewed-blob -, not ${blob}`,
-      );
-      refuse(
-        followUp(context, plan, { pending: planResponse, round: 2, blob }),
-        "invalid --round: 2 (a filing pass is round 3 or later)",
-      );
-      refuse(
-        followUp(context, plan, { pending: planResponse, round: "9007199254740993", blob }),
-        "invalid --round: 9007199254740993 (a filing pass is round 3 or later)",
       );
       refuse(
         followUp(context, plan, { pending: planResponse, phase: "landing", blob }),
