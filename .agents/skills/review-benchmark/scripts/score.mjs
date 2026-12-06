@@ -285,8 +285,11 @@ function selfReviewAgentFiles(text) {
   return instructionPaths(text).filter((file) => SELF_REVIEW_AGENT_PATH.test(file));
 }
 
+// Stops with `message`: one line, or an array of lines. `lines` keeps the lines apart, so the display sink
+// (writeDisplay) breaks the output only between them; `message` joins them for a reader of the error.
 function fail(message) {
-  throw new Error(message);
+  const lines = [message].flat();
+  throw Object.assign(new Error(lines.join('\n')), { lines });
 }
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -659,7 +662,7 @@ function checkBundledRuns(command, folders) {
       `${command}: ${others.length} bundled runs were prepared for the vendored agents of another omp release than omp ${BUNDLED_OMP_VERSION} of this score.mjs, whose output schemas can differ: ${others.join(', ')}; score them with the score.mjs of their omp release`,
     );
   }
-  if (lines.length) fail(lines.join('\n'));
+  if (lines.length) fail(lines);
 }
 
 function bundledReleaseStatus(recorded) {
@@ -685,12 +688,15 @@ export const escapeDisplay = (text) => text.replace(DISPLAY_CONTROL, escapeChar)
 const ANY_DISPLAY_CONTROL = new RegExp(`[${DISPLAY_CONTROLS}]`, 'u');
 export const hasDisplayControl = (text) => ANY_DISPLAY_CONTROL.test(text);
 
-// The one display sink of score.mjs and prepare.mjs: writes `text` and a line end to `stream`, with each
-// DISPLAY_CONTROLS character but the tab and the line feed, which keep the columns and the lines of the output, as an
-// escape. So no field of a transcript, of omp output, or of a path rewrites or reorders a line of the terminal.
-export function writeDisplay(stream, text) {
-  const inert = String(text).replace(DISPLAY_CONTROL, (char) => (char === '\t' || char === '\n' ? char : escapeChar(char)));
-  stream.write(`${inert}\n`);
+// The one display sink of score.mjs and prepare.mjs: writes each line of `lines` (one line as a string, or an array of
+// lines) with a line end, and each DISPLAY_CONTROLS character of a line as an escape, the line feed and the tab too. A
+// line that is an array of cells joins its escaped cells with a tab. So the line breaks and the tabs of the output come
+// only from the structure of `lines`: no field of a transcript, of omp output, or of a path adds a line or a column, or
+// rewrites or reorders a line of the terminal.
+export function writeDisplay(stream, lines) {
+  const inert = (text) => escapeDisplay(String(text));
+  const shown = [lines].flat().map((line) => (Array.isArray(line) ? line.map(inert).join('\t') : inert(line)));
+  stream.write(shown.map((line) => `${line}\n`).join(''));
 }
 
 // A run label or a recorded release in a line of a refusal: the text as it is when it is not empty and has no comma,
@@ -5615,7 +5621,7 @@ export function corpusCounts(casesDir, { keys } = {}) {
 // split (see corpusCounts). It needs no workspace, so it counts a corpus before any pilot runs.
 export function corpusCommand(casesDir, { keys } = {}) {
   const corpus = corpusCounts(casesDir, { keys });
-  const text = [
+  const lines = [
     row(['Reviewer', 'Split', 'Cases with known defects', 'Distinct plans']),
     '|---|---|---:|---:|',
     ...Object.entries(FAMILY_REVIEWERS).flatMap(([family, reviewer]) =>
@@ -5625,8 +5631,8 @@ export function corpusCommand(casesDir, { keys } = {}) {
     ),
     '',
     `The cases of the corpus ${refusalField(casesDir)}, by count only.${corpus.missingKeys ? ` Held-out cases without a key file: ${corpus.missingKeys}.` : ''}`,
-  ].join('\n');
-  return { ...corpus, text };
+  ];
+  return { ...corpus, lines };
 }
 
 // The corpus of this skill, which `power` counts when it gets no --cases.
@@ -5653,7 +5659,7 @@ function deciderReviewer(reviewer, shared, caseKinds) {
 // key folder `keys`), and the simulated sample sizes of each margin (see simulatedSampleSizes). The simulation takes
 // the detection rate of each known defect of the shared cases (the share of the runs of both arms that found it) and
 // the known defects of the deciding corpus only: the cases of `split` (default held-out) of `reviewer` (default the
-// reviewer of the pilot cases). `text` is the printed plan.
+// reviewer of the pilot cases). `lines` are the lines of the printed plan.
 export function powerCommand(
   ws,
   {
@@ -5696,7 +5702,7 @@ export function powerCommand(
     );
   }
   const sizes = simulatedSampleSizes({ rates, knownCounts, margins, simulations });
-  const text = [
+  const lines = [
     `A/A comparison: ${first} against ${second}, ${noise.cases} cases, ${oneDecimal(noise.runs)} runs per arm and case, ${noise.known} known defects`,
     `Cases with a difference: ${noise.differing} of ${noise.cases}`,
     `Escaped per 50 known difference (W): ${ratio(noise.estimate)}, standard error ${ratio(noise.se)}`,
@@ -5721,8 +5727,8 @@ export function powerCommand(
     ...sizes.map((entry) => row([entry.margin, ...entry.cases.map((count) => count ?? `> ${MAX_SIMULATED_CASES}`)])),
     '',
     `A cell gives the smallest number of cases with known defects at which at least ${PLAN_POWER * 100}% of ${simulations} seeded neutral paths pass the not-worse betting test at that margin. A simulated case draws its known defects from a case of the deciding corpus, and each of its defects draws its detection rate from the ${rates.length} known defects of the A/A comparison, the same for both arms. The sample of n cases is the first n cases of each path, so a path that passes at n also passes at more cases.`,
-  ].join('\n');
-  return { ...noise, first, second, rates, corpus, reviewer: decider, split, knownCounts, sizes, text };
+  ];
+  return { ...noise, first, second, rates, corpus, reviewer: decider, split, knownCounts, sizes, lines };
 }
 
 // Writes `<ws>/second-sample.json`, the answers of judgments.json that the second judge answers again (see
@@ -6005,6 +6011,8 @@ function parseOptions(args, { required = [], optional = [], switches = [] }) {
   return options;
 }
 
+// The commands of score.mjs. `run` gives the printed lines: an array whose items the display sink (writeDisplay) prints
+// as separate lines, a line of `names` as an array of tab-separated cells.
 const COMMANDS = {
   findings: {
     run: (ws) => {
@@ -6019,7 +6027,7 @@ const COMMANDS = {
           `removed the judge answers of ${removed.length} findings whose text changed or that are gone: ${removed.join(', ')}`,
         );
       }
-      return lines.join('\n');
+      return lines;
     },
   },
   pairs: {
@@ -6031,7 +6039,7 @@ const COMMANDS = {
         (result, entry) => result + entry.runs.reduce((runTotal, run) => runTotal + run.pairs.length, 0),
         0,
       );
-      return `pairs.json: ${count} candidate pairs in ${cases.length} cases`;
+      return [`pairs.json: ${count} candidate pairs in ${cases.length} cases`];
     },
   },
   report: {
@@ -6049,7 +6057,7 @@ const COMMANDS = {
         lead: nameList(options['--lead']),
         leadRef: options['--lead-ref'],
       });
-      return `report.md: ${scores.runs.length} runs`;
+      return [`report.md: ${scores.runs.length} runs`];
     },
   },
   power: {
@@ -6066,7 +6074,7 @@ const COMMANDS = {
         cases,
         reviewer: options['--reviewer'],
         split: options['--split'],
-      }).text;
+      }).lines;
     },
   },
   sample: {
@@ -6075,12 +6083,14 @@ const COMMANDS = {
       const seed = options['--seed'] === undefined ? undefined : numberOption(options['--seed'], '--seed', 0);
       if (seed !== undefined && !Number.isInteger(seed)) fail(`--seed needs a whole number, not ${fieldOf(options['--seed'])}`);
       const { pairs, protectedPairs, findings } = sampleCommand(ws, { seed });
-      return `second-sample.json: ${pairs.length} pairs, ${protectedPairs.length} protected pairs, ${findings.length} findings`;
+      return [
+        `second-sample.json: ${pairs.length} pairs, ${protectedPairs.length} protected pairs, ${findings.length} findings`,
+      ];
     },
   },
   transcripts: {
     required: ['--omp-sessions'],
-    run: (ws, options) => `meta.json: ${transcriptsCommand(ws, options['--omp-sessions']).length} reviewers updated`,
+    run: (ws, options) => [`meta.json: ${transcriptsCommand(ws, options['--omp-sessions']).length} reviewers updated`],
   },
   // One line per folder, `ok` or its reasons, as inert text (escapeDisplay); any reason stops with status 1.
   settings: {
@@ -6091,22 +6101,19 @@ const COMMANDS = {
       );
       const failing = results.filter(({ reasons }) => reasons.length).length;
       if (failing) {
-        fail(`settings: ${failing} of ${results.length} folders have a reason that makes a run invalid in report:\n${lines.join('\n')}`);
+        fail([`settings: ${failing} of ${results.length} folders have a reason that makes a run invalid in report:`, ...lines]);
       }
-      return lines.join('\n');
+      return lines;
     },
   },
   names: {
-    run: (ws) =>
-      namesCommand(ws)
-        .map(({ prompt, name }) => `${prompt}\t${name}`)
-        .join('\n'),
+    run: (ws) => namesCommand(ws).map(({ prompt, name }) => [prompt, name]),
   },
   corpus: {
     workspace: false,
     required: ['--cases'],
     optional: ['--keys'],
-    run: (options) => corpusCommand(path.resolve(options['--cases']), { keys: options['--keys'] }).text,
+    run: (options) => corpusCommand(path.resolve(options['--cases']), { keys: options['--keys'] }).lines,
   },
 };
 
@@ -6154,7 +6161,7 @@ if (invokedDirectly()) {
   try {
     writeDisplay(process.stdout, main(process.argv.slice(2)));
   } catch (error) {
-    writeDisplay(process.stderr, error.message);
+    writeDisplay(process.stderr, error.lines ?? error.message);
     process.exitCode = 1;
   }
 }

@@ -434,7 +434,7 @@ test('each sequential look runs the betting test at the error that it spends, wi
   const cliRuns = [...singleRuns('B0', 12, 2, always), ...singleRuns('C1', 12, 2, always)];
   writeFixture(ws, gridFixture(oneKnownCases(12), cliRuns));
   const cli = ['report', ws, '--arms', arms.join(','), '--reference', 'B0-xhigh-fast'];
-  assert.equal(main([...cli, '--sequential', '--margin', '4']), 'report.md: 48 runs');
+  assert.deepEqual(main([...cli, '--sequential', '--margin', '4']), ['report.md: 48 runs']);
   const noFile = lookRows(readText(path.join(ws, 'report.md')));
   assert.deepEqual(
     noFile.map((row) => [row[1], row[11], row[12]]),
@@ -773,7 +773,7 @@ test('power prints the noise, the neutral-data limit, the corpus cases per revie
   // The pilot cases are code cases, so the simulation draws from the held-out code-reviewer cases only: the plan case
   // with 14 known defects stays out. The detection rates of the 4 pilot defects are 0.5, 0.5, 1, and 1 (one run of
   // each arm per case). The seeded simulation gives the same table each time.
-  const lines = main(['power', ws, '--cases', cases]).replace(cases, '<cases>').split('\n');
+  const lines = main(['power', ws, '--cases', cases]).map((line) => line.replace(cases, '<cases>'));
   assert.deepEqual(lines, [
     'A/A comparison: AB3-xhigh-fast against B3-xhigh-fast, 4 cases, 1.0 runs per arm and case, 4 known defects',
     'Cases with a difference: 2 of 4',
@@ -819,7 +819,7 @@ test('power prints the noise, the neutral-data limit, the corpus cases per revie
     message: 'power --reviewer takes code-reviewer or plan-reviewer, not judge',
   });
   const explicit = main(['power', ws, '--arms', 'B3-xhigh-fast,AB3-xhigh-fast', '--margins', '3', '--cases', cases]);
-  assert.ok(explicit.split('\n').includes('| 3 | 49 |'));
+  assert.ok(explicit.includes('| 3 | 49 |'));
   assert.throws(() => main(['power', ws, '--margins', '0']), { message: '--margins needs margins above 0' });
   assert.throws(() => main(['power', ws, '--margins', '50']), { message: '--margins needs margins below 50' });
   // Without a control arm, power needs --arms.
@@ -871,7 +871,7 @@ test('the second-judge sample holds every match answer and a seeded tenth of the
   };
   put(ws, 'judgments.json', judgments);
   // 3 match answers and 2 of the 20 others; 1 reargued match and 1 of the 5 others; 2 of the 15 ratings.
-  assert.equal(main(['sample', ws, '--seed', '3']), 'second-sample.json: 5 pairs, 2 protected pairs, 2 findings');
+  assert.deepEqual(main(['sample', ws, '--seed', '3']), ['second-sample.json: 5 pairs, 2 protected pairs, 2 findings']);
   const sample = readJson(path.join(ws, 'second-sample.json'));
   for (const n of [1, 2, 3]) assert.ok(sample.pairs.some((pair) => pair.finding === id(n) && pair.known === 'D1'));
   assert.equal(sample.pairs.filter((pair) => pair.known === 'D2').length, 2);

@@ -471,7 +471,7 @@ test('report --reference compares every arm column with the named folder, and re
   assert.ok(report().includes('The reference column is C1-low-fast.'));
   // The command line takes the same option.
   reportCommand(ws, { arms, reference: 'C1-low' });
-  assert.equal(main(['report', ws, '--arms', arms.join(','), '--reference', 'C1-low-fast']), 'report.md: 2 runs');
+  assert.deepEqual(main(['report', ws, '--arms', arms.join(','), '--reference', 'C1-low-fast']), ['report.md: 2 runs']);
   assert.deepEqual(compared(), named);
 });
 test('a case with show_benchmark gets the benchmark skill folder without its cases folder in the snapshot', () => {

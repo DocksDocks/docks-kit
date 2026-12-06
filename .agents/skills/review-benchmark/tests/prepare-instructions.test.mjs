@@ -405,6 +405,9 @@ test('agents refuses bad self-review roots before it writes a file', () => {
     ['Rel=rel', '--self-review-roots: the root name Rel has a character other than a-z and 0-9'],
     ['rel', '--self-review-roots: rel is not <name>=<git ref> or <name>=worktree'],
     ['a=rel,a=worktree', '--self-review-roots: the root name a occurs two times'],
+    // A line feed of an entry or of its ref stays one escaped field of a one-line refusal.
+    ['rel\nforged', '--self-review-roots: "rel\\nforged" is not <name>=<git ref> or <name>=worktree'],
+    ['rel=main\nforged', '--self-review-roots: the ref "main\\nforged" of root rel holds a control or bidi character'],
   ]) {
     assert.throws(() => agentsOnBun({ ...options, 'self-review-roots': roots }, repo), { message });
     assert.deepEqual(treeState(root), state);

@@ -1364,7 +1364,7 @@ test('a run with round folders keeps scores and timing per round, and the report
     [loop.seconds, loop.tokens, loop.found, loop.recall, loop.validExtras, loop.roundVerdict],
     [200, 2000, ['D1'], 1 / 3, 1, 'pass'],
   );
-  assert.equal(main(['report', ws, '--configs', 'low-fast,low', '--reference', 'low']), 'report.md: 3 runs');
+  assert.deepEqual(main(['report', ws, '--configs', 'low-fast,low', '--reference', 'low']), ['report.md: 3 runs']);
   const table = tableAfter(fs.readFileSync(path.join(ws, 'report.md'), 'utf8'), '### Code loops: dev');
   for (const row of [
     '| Measure | low-fast | low |',
@@ -1393,7 +1393,7 @@ test('report refuses a configured run whose transcript facts name no omp version
   findingsCommand(ws);
   main(['pairs', ws, '--cases', cases]);
   judgeAll(ws, () => 'no');
-  assert.equal(main(['report', ws]), 'report.md: 2 runs');
+  assert.deepEqual(main(['report', ws]), ['report.md: 2 runs']);
   fs.rmSync(path.join(ws, 'report.md'));
   const meta = path.join(ws, 'code-7/C1-low/run-2/round-1/meta.json');
   const original = readJson(meta);
@@ -1858,7 +1858,7 @@ test('pairs and report read held-out keys from --keys instead of the cases folde
     /the known defects of bad-1 must be a list of items with a string id/,
   );
   findingsCommand(ws);
-  assert.match(main(['pairs', ws, '--cases', cases, '--keys', keys]), /^pairs\.json: \d+ candidate pairs in 2 cases$/);
+  assert.match(main(['pairs', ws, '--cases', cases, '--keys', keys]).join('\n'), /^pairs\.json: \d+ candidate pairs in 2 cases$/);
   // The dev case keeps its inline known defects; the held-out case takes the key of the --keys folder.
   assert.deepEqual(
     readJson(path.join(ws, 'pairs.json')).cases.map((entry) => [entry.case, entry.known]),
@@ -1868,7 +1868,7 @@ test('pairs and report read held-out keys from --keys instead of the cases folde
     ],
   );
   judgeAll(ws, () => 'no');
-  assert.equal(main(['report', ws, '--keys', keys]), 'report.md: 4 runs');
+  assert.deepEqual(main(['report', ws, '--keys', keys]), ['report.md: 4 runs']);
   // A key that changed after pairs.json stops the report.
   put(keys, 'plan-3.key.json', { known: [...outside, { id: 'K8', title: 'Late defect', locator: 'Steps 5' }] });
   assert.throws(

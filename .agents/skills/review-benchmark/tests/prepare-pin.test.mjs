@@ -410,6 +410,13 @@ test('every case with a commit that origin/main does not reach names its pull re
   );
 });
 
+// A path as one field of a refusal, as score.mjs refusalField documents it, apart from the formatter of the scripts:
+// a JSON string, in which each control character that JSON.stringify keeps raw (DEL and the C1 controls), each line or
+// paragraph separator, and each bidi control is a `\uXXXX` escape too.
+const RAW_CONTROL = /[\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const pathField = (text) =>
+  JSON.stringify(text).replace(RAW_CONTROL, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`);
+
 // Plan #399, fourth Stall rule record: the display sink shows a control or bidi character of a path as an escape, so a
 // recovery command that named such a path would name another file. `pin` and `case` refuse such a case path before
 // they read it, and name the path whole as one escaped field: --case is one path, so a comma does not split it.
@@ -422,7 +429,7 @@ test.each([
   const caseFile = path.join(REPO_ROOT, folder, 'code-7.json');
   const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, command, '--case', caseFile], { encoding: 'utf8' });
   assert.equal(stopped.status, 1, stopped.stdout);
-  const shown = JSON.stringify(caseFile).replace('\u202e', '\\u202e');
+  const shown = pathField(caseFile);
   assert.equal(
     stopped.stderr,
     `prepare.mjs: --case ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
@@ -450,7 +457,8 @@ test.each([
   fs.mkdirSync(cwd);
   const stopped = spawnSync(BUN_RUNTIME, args, { cwd, encoding: 'utf8' });
   assert.equal(stopped.status, 1, stopped.stdout);
-  assert.equal(stopped.stderr, refusal(JSON.stringify(path.join(cwd, relative))));
+  // The scripts resolve against the working folder that the system gives them: its real path.
+  assert.equal(stopped.stderr, refusal(pathField(path.join(fs.realpathSync(cwd), relative))));
 });
 
 // Plan #399, round 14: the check reads each member of a path list as the operator wrote it, so a `..` after the
@@ -460,7 +468,7 @@ test('sequential-plan refuses a --cases member with a bidi control', () => {
   const cases = `${path.join(REPO_ROOT, 'code-8.json')},${member}`;
   const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, 'sequential-plan', '--cases', cases], { encoding: 'utf8' });
   assert.equal(stopped.status, 1, stopped.stdout);
-  const shown = JSON.stringify(member).replace('\u202e', '\\u202e');
+  const shown = pathField(member);
   assert.equal(
     stopped.stderr,
     `prepare.mjs: --cases ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,

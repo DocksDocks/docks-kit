@@ -84,7 +84,7 @@ test('pairs pairs a security finding with a known defect on its second location 
       ['HIGH', 'injection', 'src/log.mjs:7'],
     ],
   );
-  assert.equal(main(['pairs', ws, '--cases', cases]), 'pairs.json: 1 candidate pairs in 1 cases');
+  assert.deepEqual(main(['pairs', ws, '--cases', cases]), ['pairs.json: 1 candidate pairs in 1 cases']);
   const [entry] = readJson(path.join(ws, 'pairs.json')).cases;
   assert.deepEqual(entry.known, [known]);
   const [run] = entry.runs;

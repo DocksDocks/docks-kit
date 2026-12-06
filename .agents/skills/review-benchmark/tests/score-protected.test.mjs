@@ -507,7 +507,7 @@ test('findings removes the reargued answers of each finding whose text changed o
   for (const id of [changed, gone, kept]) assert.ok(answersOf(judgments, id).length > 0, `${id} has no answer`);
   put(ws, 'code-7/C3/run-1/blocks/correctness.md', CORRECTNESS_BLOCK.replace('on every call', 'for each call'));
   fs.rmSync(path.join(ws, 'code-7/B0/run-1/blocks/full.md'));
-  const output = main(['findings', ws]).split('\n');
+  const output = main(['findings', ws]);
   assert.equal(
     output[1],
     `removed the judge answers of 2 findings whose text changed or that are gone: ${gone}, ${changed}`,
@@ -521,7 +521,7 @@ test('findings removes the reargued answers of each finding whose text changed o
   assert.deepEqual(answersOf(second, kept), answersOf(judgments, kept));
   const others = findings.map((finding) => finding.id).filter((id) => id !== changed && id !== gone);
   for (const id of others) assert.deepEqual(answersOf(first, id), answersOf(judgments, id));
-  assert.equal(main(['findings', ws]).split('\n').length, 1);
+  assert.equal(main(['findings', ws]).length, 1);
 });
 test('report --keys refuses a key whose protected decisions changed after pairs', () => {
   const { ws, cases } = protectedWorkspace();
@@ -533,7 +533,7 @@ test('report --keys refuses a key whose protected decisions changed after pairs'
   judgeAll(ws, () => 'no');
   judgeProtected(ws, () => 'no');
   const reportFile = path.join(ws, 'report.md');
-  assert.equal(main(['report', ws, '--keys', keys]), 'report.md: 4 runs');
+  assert.deepEqual(main(['report', ws, '--keys', keys]), ['report.md: 4 runs']);
   fs.rmSync(reportFile);
   const message = (ids) =>
     `pairs.json is out of date for plan-3: its key has the protected decisions ${ids}, but pairs.json has U1, U2; run score.mjs pairs again`;
@@ -550,7 +550,7 @@ test('report --keys refuses a key whose protected decisions changed after pairs'
   }
   // The same protected ids in another order do not stop the report.
   put(keys, 'plan-3.key.json', { known: PLAN_KEY, protected: [decisions[1], decisions[0]] });
-  assert.equal(main(['report', ws, '--keys', keys]), 'report.md: 4 runs');
+  assert.deepEqual(main(['report', ws, '--keys', keys]), ['report.md: 4 runs']);
 });
 // Plan #216, R55: with --keys, every held-out key comes from the keys folder, so a held-out key that is missing there
 // stops the report. The dev case code-7 has inline known defects and needs no key file. The protected workspace with
@@ -564,7 +564,7 @@ function missingKeyWorkspace() {
   judgeAll(ws, () => 'no');
   judgeProtected(ws, () => 'no');
   const reportFile = path.join(ws, 'report.md');
-  assert.equal(main(['report', ws, '--keys', keys]), 'report.md: 4 runs');
+  assert.deepEqual(main(['report', ws, '--keys', keys]), ['report.md: 4 runs']);
   fs.rmSync(reportFile);
   const keyFile = path.join(keys, 'plan-3.key.json');
   fs.rmSync(keyFile);

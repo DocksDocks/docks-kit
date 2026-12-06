@@ -344,8 +344,11 @@ const CONFIG_FILE = /\.(json|ya?ml|toml)$/i;
 
 class UsageError extends Error {}
 
+// Stops with `message`: one line, or an array of lines. `lines` keeps the lines apart, so the display sink
+// (writeDisplay) breaks the output only between them; `message` joins them for a reader of the error.
 function fail(message) {
-  throw new UsageError(message);
+  const lines = [message].flat();
+  throw Object.assign(new UsageError(lines.join('\n')), { lines });
 }
 
 const isPlanKind = (kind) => kind === 'plan' || kind === 'plan-delta';
@@ -967,7 +970,9 @@ function commitOf(repo, ref) {
 function resolveCommit(repo, ref, label) {
   const commit = commitOf(repo, ref);
   if (!commit) {
-    fail(`${label} ${ref} is not a commit in this repository; fetch it first, for example: git fetch origin ${ref}`);
+    fail(
+      `${label} ${refusalField(ref)} is not a commit in this repository; fetch it first, for example: git fetch origin ${refusalField(ref)}`,
+    );
   }
   return commit;
 }
@@ -1995,7 +2000,7 @@ function fromScore(read) {
   try {
     return read();
   } catch (error) {
-    fail(error.message);
+    fail(error.lines ?? error.message);
   }
 }
 
@@ -3002,6 +3007,10 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
       fail(`--self-review-roots: the root name ${refusalField(name)} has a character other than a-z and 0-9`);
     }
     const source = entry.slice(at + 1);
+    // A source is a git ref or `worktree`, not a path: git takes no control character in a ref name.
+    if (hasDisplayControl(source)) {
+      fail(`--self-review-roots: the ref ${refusalField(source)} of root ${name} holds a control or bidi character`);
+    }
     const dir =
       source === WORKTREE_ROOT
         ? path.join(repo, ...WORKTREE_LAYOUT.selfReviewRoot.split('/'))
@@ -3030,7 +3039,7 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
       );
   }
   return roots.map((root) => {
-    const label = `self-review root ${root.name} (${root.source})`;
+    const label = `self-review root ${root.name} (${refusalField(root.source)})`;
     let sha = null;
     let files;
     let pluginPath = WORKTREE_LAYOUT.selfReviewRoot;
@@ -3401,7 +3410,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
     say(`variant ${variant.name}: ${variant.ref} at ${commit}, ${modes}${overlay}, in ${variant.dir}`);
   }
   for (const root of roots) {
-    const origin = root.sha ? `${root.source} at ${root.sha.slice(0, 12)}` : 'the working tree';
+    const origin = root.sha ? `${refusalField(root.source)} at ${root.sha.slice(0, 12)}` : 'the working tree';
     say(`self-review root ${root.name}: ${origin}, in ${root.dir}`);
   }
   say(`baseline ${options['baseline-ref']} at ${sha.slice(0, 12)}: ${baselineLayout.name} layout, in ${refusalField(baselineDir)}`);
@@ -3574,22 +3583,21 @@ const USAGE = `usage:
 
 function main(argv) {
   const [name, ...args] = argv;
-  const command = Object.hasOwn(COMMANDS, name ?? '') ? COMMANDS[name] : fail(USAGE);
+  const command = Object.hasOwn(COMMANDS, name ?? '') ? COMMANDS[name] : fail(USAGE.split('\n'));
   let values;
   try {
     ({ values } = parseArgs({ args, options: command.options, strict: true, allowPositionals: false }));
   } catch (error) {
-    fail(`${escapeDisplay(error.message)}\n${USAGE}`);
+    fail([error.message, ...USAGE.split('\n')]);
   }
   requirePlainPath('the script path', SCRIPT_PATH);
-  // A comma list of paths of the command (pathLists) by member, and each other path whole, since a comma can be part
-  // of a path.
+  // A comma list of paths of the command (pathLists) by member, which the command reads trimmed, and each other path
+  // whole, since a comma can be part of a path.
   for (const option of PATH_OPTIONS) {
     const value = values[option];
     if (typeof value !== 'string') continue;
-    for (const file of command.pathLists?.includes(option) ? value.split(',') : [value]) {
-      requirePlainPath(`--${option}`, file);
-    }
+    if (!command.pathLists?.includes(option)) requirePlainPath(`--${option}`, value);
+    else for (const member of value.split(',')) requirePlainPath(`--${option}`, member, member.trim());
   }
   command.run(values, repoRoot());
 }
@@ -3597,14 +3605,14 @@ function main(argv) {
 // The options of prepare.mjs whose value is a path, or a comma list of paths where a command lists it in pathLists.
 const PATH_OPTIONS = ['baseline-dir', 'case', 'cases', 'fixer-patch', 'keys', 'out', 'project', 'run', 'ws'];
 
-// Stops on a path that holds a control or bidi character (score.mjs hasDisplayControl), as the operator wrote it, which
-// path.resolve can change with `..`, or as the scripts use it, which can add a working folder with such a character:
-// the display sink would show it escaped, so a recovery command that names it, such as the `pin` command of a case,
-// would name another file, and a line break of it would split a stop message. So every path that a stop names below
-// an accepted path argument is free of these characters, but for the names that the scripts read from the folders,
-// which the stops show as fields.
-function requirePlainPath(label, file) {
-  for (const shown of [file, path.resolve(file)]) {
+// Stops on a path argument that holds a control or bidi character (score.mjs hasDisplayControl), as the operator wrote
+// it (`raw`), which path.resolve can change with `..`, or as the command uses it (`used`, resolved), which can add a
+// working folder with such a character: the display sink shows such a character as an escape, so a recovery command
+// that names the path, such as the `pin` command of a case, would name another file. So every path that a stop names
+// below an accepted path argument is free of these characters, but for the names that the scripts read from the
+// folders, which the stops show as fields.
+function requirePlainPath(label, raw, used = raw) {
+  for (const shown of [raw, path.resolve(used)]) {
     if (hasDisplayControl(shown)) {
       fail(
         `${label} ${refusalField(shown)} holds a control or bidi character, so no command can name it as printed; move it to a path without one`,
@@ -3626,7 +3634,8 @@ if (isEntryPoint()) {
     main(process.argv.slice(2));
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
-    warn(`prepare.mjs: ${error.message}`);
+    const [first, ...rest] = error.lines;
+    warn([`prepare.mjs: ${first}`, ...rest]);
     process.exit(1);
   }
 }
