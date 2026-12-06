@@ -467,6 +467,14 @@ test('renderAgent drops a merged removed key and refuses a prototype key', () =>
     /the agent copy has no description that omp reads as nonempty text/,
   );
 });
+// Plan #399, code review round 2: a key path of the refusal comes from the source, so a quoted ancestor key with a line
+// break shows as one escaped field, and the refusal stays one line.
+test('renderAgent shows a quoted ancestor key with a line break as one field of a one-line refusal', () => {
+  assert.throws(() => renderCopy(reviewerAgent('"x\\nforged":', '  __proto__:', '    autoloadSkills: plan-reviewer')), {
+    message:
+      'the agent copy holds the frontmatter key "x\\nforged.__proto__", which sets an object prototype when omp reads it',
+  });
+});
 // Plan #340: omp 19.4.1 loads an agent whose frontmatter fails a plain YAML parse: it quotes a plain value that holds
 // `: ` (the code reviewer), reads each tab as two spaces (the plan reviewer), and ends the frontmatter at the first line
 // that starts with `---`. The copy keeps the closing line and the body of the source, and loses each removed key, also

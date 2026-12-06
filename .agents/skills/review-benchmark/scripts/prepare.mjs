@@ -155,6 +155,8 @@ const DISPATCH_NOTE = `dispatch at most ${DISPATCH_CAP} agents at a time, so tha
 // The probe is a case folder that score.mjs reads like a case: one run per configuration with one short prompt.
 const PROBE_CASE = { id: 'probe', kind: 'code' };
 const PROBE_ARM = 'C1';
+// The one reviewer of the probe arm (ARMS.code.C1).
+const PROBE_REVIEWER = 'full';
 const PROBE_TASK =
   'This message checks the reviewer setup. It is not a review. Read no files, run no tools, and load no skills. Reply with one line: `ready`.';
 const MAX_OUTPUT = 512 * 1024 * 1024;
@@ -754,7 +756,7 @@ export function roundMode({
 // Replaces a `git diff --no-index` header, which names absolute paths, with a header for `name`.
 export function relabelDiff(diffText, name) {
   const hunk = diffText.indexOf('\n@@');
-  if (hunk < 0) throw new Error('the diff has no hunk');
+  if (hunk < 0) fail('the diff has no hunk');
   return `--- a/${name}\n+++ b/${name}${diffText.slice(hunk)}`;
 }
 
@@ -796,7 +798,7 @@ function yamlFlow(value) {
   if (typeof value === 'object') {
     return `{${Object.entries(value).map(([key, item]) => `${yamlString(key)}: ${yamlFlow(item)}`).join(', ')}}`;
   }
-  throw new Error(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
+  fail(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
 }
 
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
@@ -806,26 +808,26 @@ const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 // `source`, the record that renderAgent read from the agent it copies: the copy holds no key that sets a prototype
 // (PROTOTYPE_KEYS), no removed key, also one that a merged mapping brings, its pins read as `pins`, it has the
 // nonempty string description that omp needs to load an agent, also after a parse recovery, each other key has the
-// value of the source, and its body is `body`.
+// value of the source, and its body is `body`. A key path of the source shows as a refusalField.
 function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
   const copyParts = ompFrontmatterParts(copyText);
   const copy = ompFrontmatter(copyParts.metadata);
   const inherited = prototypeKeyPaths(copy);
   if (inherited.length > 0) {
-    throw new Error(
-      `the agent copy holds the frontmatter key ${inherited.join(', ')}, which sets an object prototype when omp reads it`,
+    fail(
+      `the agent copy holds the frontmatter key ${inherited.map(refusalField).join(', ')}, which sets an object prototype when omp reads it`,
     );
   }
   const left = Object.keys(copy).filter((key) => removed(key) && !PINNED_KEYS.includes(key));
   if (left.length > 0) {
-    throw new Error(
-      `the agent copy still holds the removed frontmatter key ${left.join(', ')}; a YAML merge or another construct of the source brings it back`,
+    fail(
+      `the agent copy still holds the removed frontmatter key ${left.map(refusalField).join(', ')}; a YAML merge or another construct of the source brings it back`,
     );
   }
   const wrongPins = PINNED_KEYS.filter((key) => copy[key] !== pins[key]);
-  if (wrongPins.length > 0) throw new Error(`the agent copy does not pin ${wrongPins.join(', ')}`);
+  if (wrongPins.length > 0) fail(`the agent copy does not pin ${wrongPins.join(', ')}`);
   if (typeof copy.description !== 'string' || copy.description === '') {
-    throw new Error('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
+    fail('the agent copy has no description that omp reads as nonempty text, so omp would not load it');
   }
   const kept = (fields) => Object.entries(fields).filter(([key]) => !removed(key) && !PINNED_KEYS.includes(key));
   const expected = Object.fromEntries(kept(source));
@@ -833,8 +835,8 @@ function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
   const changed = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].filter(
     (key) => !Bun.deepEquals(expected[key], actual[key]),
   );
-  if (changed.length > 0) throw new Error(`the agent copy changed the frontmatter entry ${changed.join(', ')}`);
-  if (copyParts.body !== body) throw new Error('the agent copy changed the body that omp reads');
+  if (changed.length > 0) fail(`the agent copy changed the frontmatter entry ${changed.map(refusalField).join(', ')}`);
+  if (copyParts.body !== body) fail('the agent copy changed the body that omp reads');
 }
 
 // Copies a plugin agent under `name` and pins its model and effort (EFFORT_KEY). It reads the record of the agent as
@@ -848,9 +850,9 @@ function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
 // read it, so the rest of the closing line is body text too.
 export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const parts = ompFrontmatterParts(source);
-  if (!parts) throw new Error('the agent file has no frontmatter');
+  if (!parts) fail('the agent file has no frontmatter');
   const record = ompFrontmatter(parts.metadata);
-  if (!Object.hasOwn(record, 'name')) throw new Error('the agent frontmatter has no name');
+  if (!Object.hasOwn(record, 'name')) fail('the agent frontmatter has no name');
   const removedKeys = new Set([...MODEL_KEYS, ...(pluginRoot === undefined ? [] : AUTOLOAD_KEYS)].map(ompKey));
   const removed = (key) => removedKeys.has(ompKey(key));
   const modelValue = /^[A-Za-z0-9][\w./+-]*$/.test(model) ? model : JSON.stringify(model);
@@ -971,7 +973,7 @@ function resolveCommit(repo, ref, label) {
   const commit = commitOf(repo, ref);
   if (!commit) {
     fail(
-      `${label} ${refusalField(ref)} is not a commit in this repository; fetch it first, for example: git fetch origin ${refusalField(ref)}`,
+      `${label} ${refusalField(ref)} is not a commit in this repository; fetch it first, for example: git fetch origin -- ${shellQuote(ref)}`,
     );
   }
   return commit;
@@ -1242,7 +1244,9 @@ const INCOMING_REF = `${BENCH_REFS}incoming/`;
 const MAIN_REF = 'refs/remotes/origin/main';
 const FORK_NOTE = 'case and pin fetch from origin; when origin is a fork, set origin to the remote of DocksDocks/docks-kit';
 
-// Quotes `text` for a POSIX shell: single quotes keep each character as it is, and `'\''` gives a single quote.
+// Quotes `text` for a POSIX shell: single quotes keep each character as it is, and `'\''` gives a single quote. Each
+// argument of a recovery command that a stop prints goes through it, so a copied command keeps its arguments;
+// refusalField is for the prose around the command.
 function shellQuote(text) {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
@@ -3145,7 +3149,7 @@ function requireVerifiedOmp(installed, lists, { verified } = ompPins()) {
   const recorded = typeof lists.ompVersion === 'string' ? `omp ${refusalField(lists.ompVersion)}` : 'no omp version';
   const rerun =
     installed === verified
-      ? `; omp ${verified} is installed, so run prepare.mjs agents again with --project ${lists.project}, which records it`
+      ? `; omp ${verified} is installed, so run prepare.mjs agents again with --project ${shellQuote(lists.project)}, which records it`
       : '';
   fail(
     `omp ${refusalField(installed)} is installed and ${lists.file} records ${recorded}, but ${verifiedPinAdvice(verified)}${rerun}`,
@@ -3188,7 +3192,7 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
   };
   const merged = value(SETTINGS.tierOverrides);
   const lost = Object.keys(overrides).filter((name) => !isObject(merged) || merged[name] !== overrides[name]);
-  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${refusalField(project)} to remove them`;
+  const cleanHint = `the agent files stay; run prepare.mjs clean --project ${shellQuote(project)} to remove them`;
   if (lost.length) {
     fail(
       `omp config get ${SETTINGS.tierOverrides} in ${refusalField(project)} does not show the tier of ${lost.length} written agents, for example ${lost[0]}: omp did not load ${PROJECT_CONFIG}; ${cleanHint}`,
@@ -3261,7 +3265,7 @@ function prepareBundledAgents(options, repo, { run }) {
   const found = otherSetup(project);
   if (found.length) {
     fail(
-      `agents --bundled would replace the setup of another agents run in ${refusalField(project)}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${refusalField(project)}`,
+      `agents --bundled would replace the setup of another agents run in ${refusalField(project)}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${shellQuote(project)}`,
     );
   }
   const ompVersion = ompVersionCheck({ run, cwd: project });
@@ -3460,8 +3464,10 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
 // `score.mjs transcripts` takes only a transcript whose task names a path in the case folder. The probe changes no
 // file, so its full.diff is empty: `transcripts` reads full.diff for the read scope of a code run. The manager has one
 // setting for every configuration, so the run of the first configuration also gets one manager prompt with the same
-// task, and its meta.json records the manager setting as `managerConfig`. The omp version check (see ompVersionCheck)
-// runs first; `run` runs omp (see runOmp).
+// task, and its meta.json records the manager setting as `managerConfig`. Each meta.json also records the reviewer
+// that the run expects (`expectedReviewers`), before its prompt, so `score.mjs settings` checks that reviewer also when
+// its prompt or transcript is missing. The omp version check (see ompVersionCheck) runs first; `run` runs omp (see
+// runOmp).
 export function prepareProbe(options, repo, { run = runOmp } = {}) {
   if (!options.out) fail('probe needs --out <workspace dir>');
   ompVersionCheck({ run, cwd: projectDir(options, repo) });
@@ -3476,8 +3482,9 @@ export function prepareProbe(options, repo, { run = runOmp } = {}) {
   writeRuns(
     configs.map((config, index) => {
       const agent = armAgent('code', ARMS.code[PROBE_ARM].side, config.name);
-      const meta = index === 0 && manager ? { config, managerConfig: manager } : { config };
-      return { dir: runDir(config), meta, prompts: [{ reviewer: 'full', text: task(agent, runDir(config)) }] };
+      const expected = { config, expectedReviewers: [PROBE_REVIEWER] };
+      const meta = index === 0 && manager ? { ...expected, managerConfig: manager } : expected;
+      return { dir: runDir(config), meta, prompts: [{ reviewer: PROBE_REVIEWER, text: task(agent, runDir(config)) }] };
     }),
   );
   if (manager) {
@@ -3633,8 +3640,11 @@ if (isEntryPoint()) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    if (!(error instanceof UsageError)) throw error;
-    const [first, ...rest] = error.lines;
+    // An ordinary stop prints its lines through the display sink and no stack: a UsageError of this script, and the
+    // plain Error with which omp.mjs and score.mjs refuse. Another error, such as the TypeError of a bug, keeps the
+    // report of the runtime.
+    if (!(error instanceof UsageError) && error?.constructor !== Error) throw error;
+    const [first, ...rest] = error.lines ?? [error.message];
     warn([`prepare.mjs: ${first}`, ...rest]);
     process.exit(1);
   }

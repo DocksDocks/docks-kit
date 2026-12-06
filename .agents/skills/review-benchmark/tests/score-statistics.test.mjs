@@ -935,6 +935,14 @@ test('a read of a missing path with an error result counts as a missing read and
   const decision = tableAfter(renderReport(scores, { arms, reference: arms[0] }), '### Decision: dev');
   assert.ok(decision.includes('| Reads of missing paths | 0 | 2 |'));
 });
+// Plan #399, code review round 2: only ENOENT or ENOTDIR confirms a missing path. A lookup that fails with
+// ENAMETOOLONG cannot tell where the read landed, so its failed read stays outside.
+test('a failed read whose lookup fails with ENAMETOOLONG stays outside', () => {
+  const root = scratch();
+  const overlong = path.join(root, 'x'.repeat(300), 'sync.mjs');
+  const scope = { runDir: `${SCOPE_CASE}/C3-low/run-1`, cwd: LIVE, pluginRoots: [LIVE_PLUGIN] };
+  assert.deepEqual(score.readScope([{ name: 'read', path: overlong, error: true }], scope), { outside: [overlong] });
+});
 test('probe gives the manager a prompt, and transcripts records the served tier of the manager', () => {
   const root = neutralScratch();
   const ws = path.join(root, 'ws');
@@ -952,9 +960,12 @@ test('probe gives the manager a prompt, and transcripts records the served tier 
   // The probe prints the dispatch cap of omp.mjs DISPATCH_CAP, below the 9 agents from which omp moves runs to workers.
   assert.match(probe.stdout, /^dispatch at most 8 agents at a time, so that every arm runs the same way$/m);
   const runDir = path.join(ws, 'probe', 'C1-low-fast', 'run-1');
-  // The manager has one setting for every configuration, so only the run of the first configuration records it.
-  assert.deepEqual(readJson(path.join(runDir, 'meta.json')), { config, managerConfig: manager });
-  assert.deepEqual(readJson(path.join(ws, 'probe', 'C1-high', 'run-1', 'meta.json')), { config: CONFIGS.high });
+  // The manager has one setting for every configuration, so only the run of the first configuration records it. Each
+  // run records its reviewer before its prompt, so `settings` checks it also when the prompt is missing.
+  const expectedReviewers = ['full'];
+  assert.deepEqual(readJson(path.join(runDir, 'meta.json')), { config, expectedReviewers, managerConfig: manager });
+  const highMeta = readJson(path.join(ws, 'probe', 'C1-high', 'run-1', 'meta.json'));
+  assert.deepEqual(highMeta, { config: CONFIGS.high, expectedReviewers });
   const prompt = promptFileParts(path.join(runDir, 'manager', 'manager-1.txt'));
   assert.equal(prompt.agent, 'agent: review-bench-manager');
   assert.ok(prompt.body.includes(`Run folder: ${runDir}`));

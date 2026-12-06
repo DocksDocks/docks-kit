@@ -202,7 +202,7 @@ test('agents --bundled needs its own --project and does not replace the setup of
     write(project);
     const files = fs.readdirSync(project, { recursive: true }).sort();
     assert.throws(() => agentsOnBun({ ...options, project }, root), {
-      message: `agents --bundled would replace the setup of another agents run in ${project}: ${found[kind](project)}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${project}`,
+      message: `agents --bundled would replace the setup of another agents run in ${project}: ${found[kind](project)}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project '${project}'`,
     });
     assert.deepEqual(fs.readdirSync(project, { recursive: true }).sort(), files, `${kind}: the refused run changed a file`);
   }

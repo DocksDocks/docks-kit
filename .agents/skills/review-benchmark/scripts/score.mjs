@@ -3757,8 +3757,13 @@ function isUnder(folder, target) {
 // and the run folder or each round folder up to `round`. The tree copies are those of the rounds up to `round`. A
 // reviewer with an agent file of its own is the self-review agent. A `bundled` reviewer (see isBundledReviewer) has
 // only the inputs that its prompt names (BUNDLED_INPUT_FOLDERS and BUNDLED_INPUT_FILES of the case folder), no
-// instruction file, and no skill read. `probe` is the file probe of the transcript (see cachedProbe).
-function scopeRules(runDir, round, { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe }) {
+// instruction file, and no skill read. `probe` is the file probe of the transcript (see cachedProbe), and `urlCache`
+// the page cache folder beside it (see urlSearchCache), or null.
+function scopeRules(
+  runDir,
+  round,
+  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null },
+) {
   const armDir = path.dirname(runDir);
   const caseDir = path.dirname(armDir);
   const [caseId, arm, run] = [caseDir, armDir, runDir].map((dir) => path.basename(dir));
@@ -3791,6 +3796,7 @@ function scopeRules(runDir, round, { pluginRoots, agentFiles, skillRoots, heldSk
     walkBudget: { left: MAX_WALK_ENTRIES },
     realRoots: undefined,
     probe,
+    urlCache,
   };
 }
 
@@ -4060,7 +4066,12 @@ function installedLandingAllowed(reached, rules, installedRoot) {
 // - the folder that `root` reaches (see linkedPath) is inside the live benchmark folder or holds it (an ancestor such
 //   as `.agents/skills`), or does not land inside the allowed inputs (see landsInScope);
 // - a symbolic link at any depth under it reaches the benchmark folder, an ancestor of it, or a path outside the
-//   allowed inputs.
+//   allowed inputs;
+// - a folder at any depth under it is the page cache folder of the transcript or lies in it (see inPageCache): a
+//   search of it reads cached pages without the grep proof of a URL, also when its result lists no file, as when its
+//   `skip` passes the last match;
+// - a folder under it cannot be listed, or a link under it cannot be followed, for another reason than a missing
+//   entry (ENOENT or ENOTDIR): the walk cannot confirm what the search read.
 // A search follows the links of the tree that it walks, so the walk follows each link to a folder too, and lists each
 // real folder once (`rules.linkWalks`, per real folder and installed root). Each listed entry takes one unit of
 // `rules.walkBudget`; a walk that uses up the budget counts as a search outside the scope, so a search of a large tree
@@ -4069,19 +4080,26 @@ function installedLandingAllowed(reached, rules, installedRoot) {
 const MAX_WALK_ENTRIES = 50_000;
 const holdsOrInBenchmark = (target) =>
   BENCHMARK_DIRS.some((dir) => isUnder(dir, target) || isUnder(target, dir));
+const isMissingError = (error) => MISSING_ENTRY.has(error?.code);
 function searchLeavesScope(root, rules, installedRoot) {
   const leaves = (reached) => holdsOrInBenchmark(reached) || !landsInScope(reached, rules, installedRoot);
   const walk = (dir) => {
     const key = `${dir}\0${installedRoot ?? ''}`;
     if (rules.linkWalks.has(key)) return rules.linkWalks.get(key);
     rules.linkWalks.set(key, false);
-    let entries = [];
+    const found = inPageCache(dir, rules.urlCache) || walkEntries(dir);
+    rules.linkWalks.set(key, found);
+    return found;
+  };
+  const walkEntries = (dir) => {
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true, recursive: false });
-    } catch {
-      // No folder, or a folder that the walk cannot list: no search reads under it.
+    } catch (error) {
+      // A missing folder holds nothing that a search reads; a folder that the walk cannot list is unconfirmed.
+      return !isMissingError(error);
     }
-    const found = entries.some((entry) => {
+    return entries.some((entry) => {
       rules.walkBudget.left -= 1;
       if (rules.walkBudget.left < 0) return true;
       const entryPath = path.join(dir, entry.name);
@@ -4089,19 +4107,29 @@ function searchLeavesScope(root, rules, installedRoot) {
       if (!entry.isSymbolicLink()) return false;
       const linked = linkedPath(entryPath);
       if (linked === null || leaves(linked)) return true;
-      let isFolder = false;
       try {
-        isFolder = fs.statSync(linked).isDirectory();
-      } catch {
-        // A dangling link reaches no folder.
+        return fs.statSync(linked).isDirectory() && walk(linked);
+      } catch (error) {
+        // A dangling link reaches no folder; a link that the walk cannot follow is unconfirmed.
+        return !isMissingError(error);
       }
-      return isFolder && walk(linked);
     });
-    rules.linkWalks.set(key, found);
-    return found;
   };
   const reachedRoot = linkedPath(root);
   return reachedRoot === null || leaves(reachedRoot) || walk(reachedRoot);
+}
+
+// True when the folder `dir` is the page cache folder `cache` of the transcript (see urlSearchCache) or lies in it, by
+// its spelling or by its real path; a folder whose real path cannot be read counts as one. No cache (null) holds none.
+function inPageCache(dir, cache) {
+  if (cache === null) return false;
+  const under = (item) => cache.roots.some((root) => isUnder(root, item));
+  if (under(dir)) return true;
+  try {
+    return under(fs.realpathSync(dir));
+  } catch (error) {
+    return !isMissingError(error);
+  }
 }
 
 // A relative path resolves against the working directory, so without one it is outside. A path inside the live
@@ -4523,6 +4551,9 @@ function splitSelector(rawPath, fold = true) {
 // other check), and asks `fs.existsSync` once only for a link or an `unknown` check. transcriptsCommand gives one
 // probe to the changed-files read, the skill inventory, the list inference, the read scope, and the diff coverage of a
 // transcript, so they check each file once (the files do not change while the command runs).
+// `probe.confirmedMissing(target)` is stricter than a `missing` probe: true only when `lstat` failed with ENOENT or
+// ENOTDIR (MISSING_ENTRY). omp counts ENAMETOOLONG as missing when it decides how to read a path, but that lookup does
+// not confirm that the reviewer read nothing, so the read scope (see pathMissing) counts such a path as unverified.
 const MISSING_CODES = ['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'];
 function cachedProbe(cwd) {
   const seen = new Map();
@@ -4532,12 +4563,12 @@ function cachedProbe(cwd) {
     const key = keyOf(target);
     if (!seen.has(key)) {
       const file = ompFile(target, cwd);
-      let found = { probe: 'missing' };
+      let found = { probe: 'missing', confirmed: false };
       if (typeof file === 'string') {
         try {
-          found = { probe: 'exists', link: fs.lstatSync(file).isSymbolicLink() };
+          found = { probe: 'exists', link: fs.lstatSync(file).isSymbolicLink(), confirmed: false };
         } catch (error) {
-          found = { probe: MISSING_CODES.includes(error?.code) ? 'missing' : 'unknown' };
+          found = { probe: MISSING_CODES.includes(error?.code) ? 'missing' : 'unknown', confirmed: isMissingError(error) };
         }
       }
       seen.set(key, found);
@@ -4555,6 +4586,10 @@ function cachedProbe(cwd) {
       followed.set(key, typeof file === 'string' && fs.existsSync(file));
     }
     return followed.get(key);
+  };
+  probe.confirmedMissing = (target) => {
+    probe(target);
+    return seen.get(keyOf(target)).confirmed;
   };
   return probe;
 }
@@ -4685,12 +4720,13 @@ function ompFile(target, cwd) {
 }
 
 // A local path whose file, or for a glob the folder before its first glob segment, is confirmed missing by `probe`
-// (see cachedProbe; a dangling link exists). A URI, and a relative path without a working directory, is no missing
-// path: the check cannot find its file.
+// (see cachedProbe confirmedMissing: ENOENT or ENOTDIR; a dangling link exists, and a lookup that failed for another
+// reason, such as ENAMETOOLONG or EACCES, is unverified). A URI, and a relative path without a working directory, is
+// no missing path: the check cannot find its file.
 function pathMissing(target, cwd, probe) {
   if (uriScheme(target) !== undefined) return false;
   const { base } = globParts(target);
-  return typeof ompFile(base, cwd) === 'string' && probe(base) === 'missing';
+  return typeof ompFile(base, cwd) === 'string' && probe.confirmedMissing(base);
 }
 
 // The paths that omp reads for the target `target` of a tool call (trimmed, with its read selectors) when it reads
@@ -5080,6 +5116,7 @@ export function readScope(
     changedFiles,
     bundled,
     probe,
+    urlCache,
   });
   const outside = new Set();
   const missing = new Set();
@@ -5193,6 +5230,11 @@ export function readScope(
   return scope;
 }
 
+// The `.jsonl` files under the session folder `dir`, at any depth. A link named `.jsonl` is listed, and the pick of a
+// dispatch refuses it (see linkedTranscriptPath), and so is a `url-search/` link beside a picked transcript. Any other
+// link to a folder, also a dangling one or one whose target cannot be read, stops the command before any meta.json
+// changes: a transcript under it lies outside the session folder that the operator gave, so no read of its page cache
+// can be proven. A link to another file holds no transcript.
 function transcriptFiles(dir) {
   if (!fs.existsSync(dir)) fail(`omp session directory not found: ${refusalField(dir)}`);
   const files = [];
@@ -5200,8 +5242,22 @@ function transcriptFiles(dir) {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) files.push(...transcriptFiles(file));
     else if (entry.name.endsWith('.jsonl')) files.push(file);
+    else if (entry.isSymbolicLink() && entry.name !== URL_SEARCH_DIR && !linksToFile(file)) {
+      fail(
+        `transcripts: refused the session folder ${refusalField(file)}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
+      );
+    }
   }
   return files;
+}
+
+// True when the link `file` reaches a file that is no folder.
+function linksToFile(file) {
+  try {
+    return !fs.statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // The paths that a diff changes, from its header lines. prepare.mjs writes each diff with --no-renames, so the two
@@ -5476,10 +5532,15 @@ function workspaceScores(ws, keys) {
 // The omp versions that a meta.json of a run or round folder of the workspace `ws` records for an agent: the
 // `ompVersion` of each reviewer, fixer, and manager entry (see transcriptsCommand). It reads the folders of the
 // workspace, not findings.json, so a run that findings.json does not list yet, as after `case --extend`, counts too.
+// A loop run has a meta.json of its own beside its round folders, which the scan reads once per run.
 function workspaceOmpVersions(ws) {
+  const files = new Set();
+  for (const { dir, round } of workspaceRounds(ws)) {
+    files.add(path.join(dir, 'meta.json'));
+    if (round !== undefined) files.add(path.join(path.dirname(dir), 'meta.json'));
+  }
   const versions = new Set();
-  for (const { dir } of workspaceRounds(ws)) {
-    const file = path.join(dir, 'meta.json');
+  for (const file of files) {
     if (!fs.existsSync(file)) continue;
     const meta = readJson(file);
     const entries = [meta?.reviewers, meta?.fixer?.agents, meta?.manager?.agents].flatMap((agents) =>
@@ -5756,11 +5817,14 @@ export function namesCommand(ws) {
 }
 
 // The transcript checks of `report` that need no review verdict, for each run or round folder of the workspace `ws`,
-// after `transcripts`: reviewerReasons for each reviewer of a prompt of the folder against the configuration
-// (`config`), and managerReasons for the manager against the manager setting (`managerConfig`), from the meta.json of
-// the folder or of round 1 of its run. A folder without a configuration gets the reason `no configuration`. The probe
-// uses it, so the probe accepts a configuration with the rules of `report`. Each entry is `{ folder, reasons }`,
-// `folder` relative to `ws`.
+// after `transcripts`: reviewerReasons for each reviewer of a prompt of the folder and for each reviewer that its
+// meta.json expects (`expectedReviewers`, which `prepare.mjs probe` writes with the configuration, before the prompts),
+// against the configuration (`config`), and managerReasons for the manager against the manager setting
+// (`managerConfig`), from the meta.json of the folder or of round 1 of its run. So an expected reviewer without a prompt
+// or a transcript gets its reasons too, as when the probe stopped after it wrote meta.json. A folder without a
+// configuration gets the reason `no configuration`, and an `expectedReviewers` that is no list of names the reason
+// `expectedReviewers is not a list of reviewer names`. The probe uses it, so the probe accepts a configuration with the
+// rules of `report`. Each entry is `{ folder, reasons }`, `folder` relative to `ws`.
 export function settingsCommand(ws) {
   const metaIn = (dir) => {
     const file = path.join(dir, 'meta.json');
@@ -5771,8 +5835,11 @@ export function settingsCommand(ws) {
     const first = round === undefined ? meta : metaIn(path.join(path.dirname(dir), 'round-1'));
     const config = meta.config ?? first.config ?? null;
     const managerConfig = meta.managerConfig ?? first.managerConfig ?? null;
+    const expected = meta.expectedReviewers ?? first.expectedReviewers ?? [];
     const reasons = config === null ? ['no configuration'] : [];
-    for (const reviewer of [...prompts].sort(byReviewer)) {
+    const named = Array.isArray(expected) && expected.every((name) => typeof name === 'string');
+    if (!named) reasons.push('expectedReviewers is not a list of reviewer names');
+    for (const reviewer of distinct([...prompts, ...(named ? expected : [])]).sort(byReviewer)) {
       reasons.push(...reviewerReasons(config, reviewer, meta.reviewers?.[reviewer]));
     }
     if (managerConfig !== null) {

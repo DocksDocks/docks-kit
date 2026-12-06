@@ -54,10 +54,10 @@ const PINS = readJson(path.join(REPO_ROOT, 'SoT', 'toolchain.json')).tools.omp;
 
 // A git repository whose head and working tree hold the reviewer agents and the kit skills of the working tree of this
 // checkout, in the kit layout, and an empty project folder.
-function kitRepo() {
+function kitRepo(projectName = 'project') {
   const root = neutralScratch();
   const repo = path.join(root, 'repo');
-  const project = path.join(root, 'project');
+  const project = path.join(root, projectName);
   fs.mkdirSync(project);
   gitIn(root, 'init', '-q', '-b', 'main', repo);
   const source = path.join(REPO_ROOT, KIT_ROOT);
@@ -248,7 +248,7 @@ test('case stops on an omp other than the verified pin', () => {
     });
   };
   // With the verified omp installed, only the record is old: the stop tells to record it again with `agents`.
-  const rerun = `; omp ${VERIFIED_OMP} is installed, so run prepare.mjs agents again with --project ${project}, which records it`;
+  const rerun = `; omp ${VERIFIED_OMP} is installed, so run prepare.mjs agents again with --project '${project}', which records it`;
   // Each row: the omp on PATH, the recorded release, the omp of the project folder, the installed release and the
   // record that the stop names, and the advice after the pin advice.
   for (const [installed, recorded, inProject, named, record, advice] of [
@@ -354,7 +354,7 @@ test('the preflight refuses an effort that omp does not list for the model, befo
 
 test('the preflight refuses a written tier override that omp does not load and task.enableEffort true', () => {
   const { repo, project, options } = kitRepo();
-  const hint = `the agent files stay; run prepare.mjs clean --project ${project} to remove them`;
+  const hint = `the agent files stay; run prepare.mjs clean --project '${project}' to remove them`;
   assert.throws(() => agentsOnBun(options, repo, fakeOmp({ loadsConfig: false })), (error) => {
     assert.match(
       error.message,
@@ -373,4 +373,20 @@ test('the preflight refuses a written tier override that omp does not load and t
     lines.some((line) => /^omp settings in .+: \d+ tier overrides loaded, task\.enableEffort false, task\.structured false$/.test(line)),
     lines.join('\n'),
   );
+});
+
+// Plan #399, code review round 2: the recovery command of a stop quotes its arguments for a shell, so the command that
+// the operator copies gets a project folder with a space as one argument.
+test('the clean command of a refused preflight keeps a project folder with a space as one argument', () => {
+  const { repo, project, options } = kitRepo('my project');
+  let message = '';
+  assert.throws(
+    () => agentsOnBun(options, repo, fakeOmp({ enableEffort: true })),
+    (error) => ((message = error.message), true),
+  );
+  const command = /run (prepare\.mjs clean --project .+) to remove them\)$/.exec(message)?.[1];
+  assert.ok(command, message);
+  // The shell reads the copied command: its words after `--project` are the project folder.
+  const words = spawnSync('sh', ['-c', `printf '%s\\n' ${command}`], { encoding: 'utf8' });
+  assert.equal(words.stdout, ['prepare.mjs', 'clean', '--project', project, ''].join('\n'));
 });

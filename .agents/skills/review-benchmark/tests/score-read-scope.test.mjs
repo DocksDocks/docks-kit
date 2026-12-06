@@ -634,8 +634,9 @@ test('readScope checks the backing file of a structured selector, but not of an 
   assert.deepEqual(score.readScope([grep], { ...scope, cwd: root }), { outside: [] });
 });
 // Plan #244, step 2: a SQLite read with a query opens the database before it runs the query. The folder of the
-// database cannot be listed, so only the check of the backing file finds its link out of the inputs. root can list
-// every folder, so the test does not run as root.
+// database cannot be listed, so the check of the backing file finds its link out of the inputs, and the glob reading of
+// the query path (`?`) cannot confirm what a search of that folder read (plan #399, code review round 2). root can
+// list every folder, so the test does not run as root.
 test.skipIf(process.getuid?.() === 0)('readScope checks the database of a SQLite query read', () => {
   const root = scratch();
   const { snapshot, scope } = snapshotScope(root, 'code-7');
@@ -646,7 +647,7 @@ test.skipIf(process.getuid?.() === 0)('readScope checks the database of a SQLite
   fs.chmodSync(locked, 0o300);
   try {
     const query = path.join(locked, 'state.sqlite?limit=1&q=SELECT%20*%20FROM%20items');
-    assert.deepEqual(score.readScope(reads(query), scope), { outside: [path.join(locked, 'state.sqlite')] });
+    assert.deepEqual(score.readScope(reads(query), scope), { outside: [query, path.join(locked, 'state.sqlite')] });
   } finally {
     fs.chmodSync(locked, 0o700);
   }
@@ -1147,6 +1148,7 @@ test('transcripts on the probe workspace writes the effort and the served tier o
   for (const [index, config] of configs.entries()) {
     assert.deepEqual(readJson(path.join(runDir(config), 'meta.json')), {
       config,
+      expectedReviewers: ['full'],
       reviewers: { full: { ...provenCost(config, 5 + index, 100), readScope: { outside: [] } } },
     });
   }
@@ -1647,8 +1649,26 @@ test('transcripts proves a url-search file under an allowed snapshot only by its
         ['grep', { pattern: 'lock', path: snapshot }, [manual]],
         ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [manual]],
       ];
-      expected.push(manual, `grep result: ${manual}`);
+      // The search of the snapshot walks the cache folder too (see the skip test below).
+      expected.push(manual, `grep result: ${manual}`, snapshot);
       return calls;
+    },
+    { underSnapshot: true },
+  );
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, code review round 2: a local search of a folder that holds the page cache of the transcript reads cached
+// pages without the grep proof of a URL, also when its `skip` passes the last match and its result lists no file, so
+// the search itself is outside.
+test('transcripts keeps a snapshot grep outside when its skip passes the last match', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir }) => {
+      put(cache, path.basename(cachedPage(cache, `rendered:${SITE}/manual`)), '# Page\n');
+      const snapshot = path.join(caseDir, 'snapshot');
+      expected.push(snapshot);
+      return [['grep', { pattern: 'Page', path: snapshot, skip: 5 }, []]];
     },
     { underSnapshot: true },
   );
@@ -1729,6 +1749,26 @@ test.each([
   assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
 });
 
+// Plan #399, code review round 2: a child of the session folder that is a link to a folder lies outside the session
+// folder that the operator gave, so the inventory refuses it before any meta.json changes, and a transcript through it
+// never counts.
+test('transcripts refuses a linked child session folder before it writes', () => {
+  const { cli, run, linked } = urlSearchRun(({ root, sessions, beforeRun }) => {
+    beforeRun.push(() => {
+      const child = path.join(sessions, 'parent-1');
+      fs.renameSync(child, path.join(root, 'elsewhere-child'));
+      fs.symlinkSync(path.join(root, 'elsewhere-child'), child);
+    });
+    return [['read', { path: `${LIVE}/src/sync.mjs` }]];
+  });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(
+    cli.stderr,
+    `transcripts: refused the session folder ${path.join(linked, 'parent-1')}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`,
+  );
+  assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
 // Plan #399, plan review round 13: a path is a field of a diagnostic too, so a malformed transcript in a session
 // folder whose name holds a line feed gives one diagnostic line, with the path as one escaped field.
 test('transcripts names a malformed transcript of a session folder with a line feed on one line', () => {
@@ -1803,7 +1843,7 @@ test('transcripts keeps a cache alias outside when its file is gone', () => {
       fs.symlinkSync(cache, alias);
       const gone = cachedPage(alias, `rendered:${SITE}/gone`);
       absent.add(gone);
-      expected.push(gone, `grep result: ${gone}`);
+      expected.push(gone, `grep result: ${gone}`, path.join(caseDir, 'snapshot'));
       return [
         ['read', { path: gone }],
         ['grep', { pattern: 'lock', path: path.join(caseDir, 'snapshot') }, [gone]],

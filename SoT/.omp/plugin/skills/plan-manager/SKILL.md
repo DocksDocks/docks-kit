@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "295a17cce4f60503bee650b83d7bd233d3788d5d7e702edd28d31814f5393813"
+  content_hash: "8ae0bd697e072c26c83acd50678ebeb04884f08fb2306047a197c4c1858c6894"
 ---
 
 # Plan Manager
@@ -222,7 +222,7 @@ Before each dispatch, run this stop check on the reviewed head:
 
 ```bash
 leading_bom() {
-  git ls-tree -r -z --name-only "$head" > "$scratch/attr-paths" || return 2
+  git ls-tree -r -z --full-tree --name-only "$head" > "$scratch/attr-paths" || return 2
   while IFS= read -r -d '' p; do
     case $p in .gitattributes|*/.gitattributes) ;; *) continue ;; esac
     git cat-file blob "$head:$p" > "$scratch/attr-file" || return 2

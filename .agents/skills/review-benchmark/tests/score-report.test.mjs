@@ -1454,6 +1454,20 @@ test('report stops on an unlisted run of an omp other than the verified pin', ()
   });
   assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
 });
+// Plan #399, code review round 2: a loop run has a meta.json of its own beside its round folders, and the version
+// scan reads it too, once per run.
+test('report stops on a loop run whose own meta.json records an omp other than the verified pin', () => {
+  const { ws, cases } = roundWorkspace([{ config: CONFIGS.low, run: 1, rounds: [[PASS_ROUND, 10, 100, 'full']] }]);
+  findingsCommand(ws);
+  main(['pairs', ws, '--cases', cases]);
+  judgeAll(ws, () => 'no');
+  // roundWorkspace writes only the round meta.json files, so the run meta.json holds only the manager entry.
+  put(ws, 'code-7/C1-low/run-1/meta.json', { manager: { agents: { 'manager-1': { ompVersion: '98.0.0' } } } });
+  assert.throws(() => main(['report', ws]), {
+    message: `report: the runs of ${ws} used omp 98.0.0, but ${PIN_ADVICE}`,
+  });
+  assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
+});
 // Plan #399, T1 and D3: a replay of two judged runs of E1 through the command line. omp 19.4.1 caches a web page that
 // a grep reads as omp 19.4.5 does, so the transcripts name the verified release. Both reviewers grep an allowed web
 // page whose cache file the grep result names; the reviewer of run 2 also reads a file of the live checkout.
@@ -1936,4 +1950,25 @@ test('settings gives the transcript reasons of report for each probe run', () =>
   assert.equal(accepted.status, 0, accepted.stderr);
   const runs = ['C1-high', 'C1-low', 'C1-low-fast', 'C1-pinned', 'C1-xhigh-fast'];
   assert.equal(accepted.stdout, runs.map((arm) => `probe/${arm}/run-1: ok\n`).join(''));
+});
+
+// Plan #399, code review round 2: `prepare.mjs probe` writes meta.json, with the reviewer that the run expects, before
+// the prompt. A probe that stopped between the two has no prompt and no transcript, so settings checks the expected
+// reviewer from meta.json and refuses the run.
+test('settings refuses an interrupted probe run that has no prompt of its expected reviewer', () => {
+  const ws = path.join(scratch(), 'probe-ws');
+  const caseDir = path.join(ws, 'probe');
+  put(caseDir, 'case.json', { id: 'probe', kind: 'code', split: 'dev' });
+  put(caseDir, 'C1-low/run-1/meta.json', { config: CONFIGS.low, expectedReviewers: ['full'] });
+  fs.mkdirSync(path.join(caseDir, 'C1-low/run-1/prompts'));
+  const cli = spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(
+    cli.stderr,
+    [
+      'settings: 1 of 1 folders have a reason that makes a run invalid in report:',
+      'probe/C1-low/run-1: full: no transcript facts',
+      '',
+    ].join('\n'),
+  );
 });
