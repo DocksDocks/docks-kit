@@ -1554,7 +1554,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // Only Code pass items 1 and 4 land: item 5 selects findings to fix, and item 6 does not land.
+  // Only Code pass items 1 and 4 land: item 5 is a repair round, and item 6 does not land.
   it.each([
     ["refuses a Landing line of item 5", 5],
     ["refuses a Landing line of item 6", 6],

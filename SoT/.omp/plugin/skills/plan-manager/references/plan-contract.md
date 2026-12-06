@@ -785,16 +785,21 @@ evidence.
    earlier round of the phase filed that issue, the pass reuses it as Follow-up
    issues says, and each open finding that the issue does not hold goes under
    Open findings in the run summary.
-5. The first pass of the code loop that holds reproduced `MEDIUM` `Bug`
-   findings in product code, a path that is neither a test path nor a prose
-   path of the focus table in Code-review rounds, enters item 5: it lands
-   nothing and files nothing. It is a repair round: repair or reject each open
-   finding of that pass as Repairs says, and post its manager response with the
-   next round, as for any repair round. A pass is that first pass when no
-   earlier round of the code loop is a pass, as `show <n>` derives it, whose
-   posted blocks hold a `MEDIUM` `Bug` finding in product code; the run reads
-   this from the posted rounds and keeps no record of it. A later pass with
-   such findings goes to item 4 or item 6. A pass lands
+5. The first pass of the code loop that holds a finding that the manager
+   reproduced as `MEDIUM` `Bug` in product code, a path that is neither a test
+   path nor a prose path of the focus table in Code-review rounds, enters item
+   5: it lands nothing and files nothing. It is a repair round: repair or
+   reject each open finding of that pass as Repairs says, and post its manager
+   response with the next round, as for any repair round. Each `Repaired` line
+   of such a finding names its reproduced rating and kind, `MEDIUM` `Bug`. A
+   pass is that first pass when no earlier pass of the code loop has, in its
+   posted manager response, a `Repaired` line of a finding that the manager
+   reproduced as `MEDIUM` `Bug` in product code; a `Rejected` line does not
+   count, and the run reads this from the posted responses and keeps no record
+   of it. A later pass with such findings goes to item 4 or item 6. From round
+   3, when an item 5 pass has no posted manager response, the historical
+   condition of the filing check stops its recovery before any write, and the
+   run stops for the user. A pass lands
    only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads as
    `fixes-required`, also when the manager rejects that finding with evidence,
    and no adjudication overrides the tag. After such a rejection, run a fresh
@@ -831,11 +836,15 @@ pending-response filing its receipt, but not its record comment, post the
 record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
-round reviewed the current head on the current base tip. On an adoption by
-another session, a pass of any round that qualifies for filing under Code pass
-item 4, with neither a pending response nor a filing for that round on the
-timeline, gets a fresh round on the current head instead, once that check
-passes (Follow-up issues). The
+round reviewed the current head on the current base tip. From round 3, the
+historical condition of the filing check stops the recovery of an item 5 pass
+whose manager response is missing before any write, and the run stops for the
+user (Code pass item 5). On an adoption by another session, first look for a
+resolved filing of the code phase: a pass that reuses it creates nothing and
+follows Code pass. A pass of any round that would create a new issue under
+Code pass item 4, with neither a pending response nor a filing for that round
+on the timeline, gets a fresh round on the current head instead, once that
+check passes (Follow-up issues). The
 `Reviewed head:` line of the trusted round comment shows which head and base
 tip a round reviewed; a round comment without that line cannot establish them.
 When the round comment has no such line, when the head or the base tip changed
@@ -916,12 +925,14 @@ round, directly after Plan pass or Code pass decides that the pass files:
    post the record comment of the pass after this receipt (Disposition gate).
 
 Another session never files for a pass that it did not post. When a session
-adopts a code pass of any round that qualifies for filing under Code pass item
-4, and the timeline shows neither a pending response nor a filing for that
-round, it files nothing for that round: once the filing check passes, it
-dispatches a fresh round on the current head, as Code-review rounds says. The
-filing check still stops on a round that its historical condition names and
-on a pending response without its receipt, for every later reader.
+adopts a code pass of any round that would create a new issue under Code pass
+item 4, because the phase has no resolved filing, and the timeline shows
+neither a pending response nor a filing for that round, it files nothing for
+that round: once the filing check passes, it dispatches a fresh round on the
+current head, as Code-review rounds says. A pass that reuses the resolved
+filing of the phase creates nothing and needs no fresh round. The filing check
+still stops on a round that its historical condition names and on a pending
+response without its receipt, for every later reader.
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared

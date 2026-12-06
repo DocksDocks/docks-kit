@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "abc3134c0f2a5decfa3244b0e67e8c7b85847f702578e64c878cff959aaf5f93"
+  content_hash: "efa0227a8e1371fcd64fdf22b96d335bc0bd59d4389c737554ddbf3b12ed3897"
 ---
 
 # Ultra-yolo
@@ -136,14 +136,10 @@ with evidence against the finding itself, never because fixes failed.
    current head and the current base tip but the `Landing:` line is missing,
    resume that round: apply the contract's Code pass to it, and post the
    `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. When its pass qualifies for
-   filing under the contract's Code pass item 4, in any round, and the
-   timeline shows neither a pending response nor a filing for it, dispatch a
-   fresh round on the current head instead, once the filing check passes,
-   because only the session that posted a pass files for it. Dispatch a fresh
-   round on the current head when that `Reviewed head:` line is missing or
-   names another head or another base tip, also when an update from the
-   default branch left the head unchanged.
+   findings follow Repairs and the next round. Dispatch a fresh round on the
+   current head when that `Reviewed head:` line is missing or names another
+   head or another base tip, also when an update from the default branch left
+   the head unchanged.
 
 ## Grant events
 
