@@ -44,10 +44,7 @@ const roundReadOptions = (
   afterPages,
 });
 
-/**
- * The pinned read of a round command, with its refusals after `prefix`; `afterPages` runs after the last comments
- * page and before the final read, which the result holds.
- */
+/** The pinned read of a round command, with its refusals after `prefix`; the result holds its final read. */
 export const readRoundIssue = Effect.fn("plan.roundPost.readRoundIssue")(function* (
   pinned: PinnedRepository,
   number: number,

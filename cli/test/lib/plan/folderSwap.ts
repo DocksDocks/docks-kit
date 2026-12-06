@@ -3,6 +3,7 @@
  * for the cases of the folder identity check (D8, T5.2).
  */
 import { cpSync, mkdirSync, renameSync, statSync, symlinkSync } from "node:fs";
+import { basename } from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
@@ -90,17 +91,20 @@ export function replacedOnListing(folder: string): {
 }
 
 /**
- * The live file service, whose first read of a regular file replaces `folder` with a link to a folder that it may not
- * read and fails with `ACCESS_DENIED`, as a read through that link would.
+ * The live file service, whose read of the file `name` of the folder fails with `ACCESS_DENIED`. With `replace`, the
+ * read first replaces `folder` with a link to a folder that it may not read, as a read through that link would fail.
  */
-export function deniedFirstRead(folder: string): Layer.Layer<PlanFiles> {
+export function deniedRead(folder: string, name: string, replace: boolean): Layer.Layer<PlanFiles> {
   let replaced = false;
   return overridden((files) => ({
     regularFileBytes: (path) =>
       Effect.suspend(() => {
-        if (replaced) return files.regularFileBytes(path);
-        replaced = true;
-        replaceWithLink(folder);
+        if (basename(Buffer.isBuffer(path) ? path.toString("latin1") : path) !== name)
+          return files.regularFileBytes(path);
+        if (replace && !replaced) {
+          replaced = true;
+          replaceWithLink(folder);
+        }
         return Effect.fail(ACCESS_DENIED);
       }),
   }));

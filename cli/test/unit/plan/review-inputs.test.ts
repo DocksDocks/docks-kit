@@ -45,7 +45,8 @@ import {
   shellQuote,
 } from "../../lib/plan/harness";
 import {
-  deniedFirstRead,
+  ACCESS_DENIED,
+  deniedRead,
   deniedListing,
   identityOf,
   replacedOnFirstRead,
@@ -1149,24 +1150,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
   });
 
-  // A plan inputs folder written in a fresh review folder, and a rerun of the same write on the file service `files`.
+  // A plan inputs folder written in a fresh review folder, and a rerun of the same write on the file service `files`,
+  // to its folder or to its error.
   async function inputsRerun() {
     const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
     onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
     const write = (files: Layer.Layer<PlanFiles>) =>
-      Effect.runPromise(
-        writeInputs(
-          reviews,
-          "plan-review",
-          7,
-          1,
-          ["review-inputs 1"],
-          [{ name: "export.md", bytes: Buffer.from(body()) }],
-          [],
-        ).pipe(Effect.provide(files)),
-      );
-    const folder = await write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer)));
-    return { folder, rerun: write };
+      writeInputs(
+        reviews,
+        "plan-review",
+        7,
+        1,
+        ["review-inputs 1"],
+        [{ name: "export.md", bytes: Buffer.from(body()) }],
+        [],
+      ).pipe(Effect.provide(files));
+    const folder = await Effect.runPromise(
+      write(PlanFiles.layer.pipe(Layer.provide(BunServices.layer))),
+    );
+    return {
+      folder,
+      rerun: (files: Layer.Layer<PlanFiles>) => Effect.runPromise(write(files)),
+      rerunError: (files: Layer.Layer<PlanFiles>) =>
+        Effect.runPromise(write(files).pipe(Effect.flip)),
+    };
   }
 
   it("rebuilds an inputs folder replaced during the reads of a rerun", async () => {
@@ -1187,13 +1194,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
   });
 
-  it("rebuilds an inputs folder that a link replaced during a failed read", async () => {
-    const { folder, rerun } = await inputsRerun();
-    // The first file read of the rerun replaces the folder with a link to a folder that it may not read, and fails.
-    expect(await rerun(deniedFirstRead(folder))).toBe(folder);
-    expect(lstatSync(folder).isDirectory(), "the rerun wrote a real folder again").toBe(true);
-    expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
-  });
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "rebuilds a folder that a link replaced at a failed read: $label",
+    async ({ label }) => {
+      const { folder, rerun } = await inputsRerun();
+      // The read of the file replaces the folder with a link to a folder that it may not read, and fails.
+      expect(await rerun(deniedRead(folder, label, true))).toBe(folder);
+      expect(lstatSync(folder).isDirectory(), "the rerun wrote a real folder again").toBe(true);
+      expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(body());
+    },
+  );
+
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "keeps the read error of an unchanged folder: $label",
+    async ({ label }) => {
+      const { folder, rerunError } = await inputsRerun();
+      expect(await rerunError(deniedRead(folder, label, false))).toBe(ACCESS_DENIED);
+      expect(lstatSync(folder).isDirectory(), "the folder stays").toBe(true);
+    },
+  );
 
   it("rebuilds an inputs folder replaced during a successful listing", async () => {
     const { folder, rerun } = await inputsRerun();

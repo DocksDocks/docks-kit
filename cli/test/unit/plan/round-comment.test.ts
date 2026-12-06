@@ -51,7 +51,7 @@ import {
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
 import {
   ACCESS_DENIED,
-  deniedFirstRead,
+  deniedRead,
   deniedListing,
   replacedOnFirstRead,
   replacedOnListing,
@@ -78,9 +78,10 @@ const pause = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
-// The clocks of a case: the monotonic and the wall clock in milliseconds and the uptime of the host in seconds.
+// The clocks of a case: the monotonic clock in nanoseconds, the wall clock in milliseconds, and the uptime of the host
+// in seconds.
 interface Clocks {
-  readonly monotonicMs: number;
+  readonly monotonicNs: bigint;
   readonly wallMs: number;
   readonly uptimeS: number;
 }
@@ -89,7 +90,7 @@ interface Clocks {
 const onClocks =
   (clocks: Clocks) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
-    const monotonic = BigInt(clocks.monotonicMs) * 1_000_000n;
+    const monotonic = clocks.monotonicNs;
     const wall = BigInt(clocks.wallMs) * 1_000_000n;
     const clock: Clock.Clock = {
       currentTimeMillisUnsafe: () => clocks.wallMs,
@@ -112,7 +113,7 @@ const WINDOW: PublicationWindow = {
   start: { monotonic: 0n, wall: 0, uptime: 0 },
   milliseconds: 15_000,
 };
-const INSIDE: Clocks = { monotonicMs: 14_999, wallMs: 14_999, uptimeS: 12 };
+const INSIDE: Clocks = { monotonicNs: 14_999_000_000n, wallMs: 14_999, uptimeS: 12 };
 
 // The start of `touch`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clocks`.
 const startOnClocks = (marker: string, clocks: Clocks) =>
@@ -1681,12 +1682,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   it.each([
     {
       label: "the monotonic clock at its end",
-      clocks: { monotonicMs: 15_000, wallMs: 0, uptimeS: 0 },
+      clocks: { monotonicNs: 15_000_000_000n, wallMs: 0, uptimeS: 0 },
+    },
+    // A remainder below one millisecond rounds down to none, as a timeout of zero would mean no timeout.
+    {
+      label: "half a millisecond left",
+      clocks: { monotonicNs: 14_999_500_000n, wallMs: 0, uptimeS: 0 },
     },
     // The wall clock counts a suspended host, which the monotonic clock of Linux leaves out.
-    { label: "the wall clock at its end", clocks: { monotonicMs: 0, wallMs: 15_000, uptimeS: 0 } },
+    { label: "the wall clock at its end", clocks: { monotonicNs: 0n, wallMs: 15_000, uptimeS: 0 } },
     // The uptime counts a suspended host after the wall clock was set back.
-    { label: "the uptime at its end", clocks: { monotonicMs: 0, wallMs: 0, uptimeS: 13 } },
+    { label: "the uptime at its end", clocks: { monotonicNs: 0n, wallMs: 0, uptimeS: 13 } },
   ])("refuses a mutation start after the window: $label", async ({ clocks }) => {
     const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
@@ -1756,9 +1762,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       });
       const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
       const error = await Effect.runPromise(
-        postOnClocks(context, number, { monotonicMs: 15_000, wallMs: 0, uptimeS: 0 }, expired).pipe(
-          Effect.flip,
-        ),
+        postOnClocks(
+          context,
+          number,
+          { monotonicNs: 15_000_000_000n, wallMs: 0, uptimeS: 0 },
+          expired,
+        ).pipe(Effect.flip),
       );
       expect(error).toBe(expired);
       expect(context.loadState().calls, "no mutation and no reconciliation read").toEqual([]);
@@ -1853,18 +1862,32 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses as changed an inputs folder that a link replaced during a failed read",
-    async () => {
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "refuses a folder that a link replaced at a failed read: $label",
+    async ({ label }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      // The first file read replaces the folder with a link to a folder that it may not read, and fails.
+      // The read of the file replaces the folder with a link to a folder that it may not read, and fails.
       const inputs = await Effect.runPromise(
-        readPlanInputs(number, folder, deniedFirstRead(folder)),
+        readPlanInputs(number, folder, deniedRead(folder, label, true)),
       );
       expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
       expect(inputs, "a changed input, not the read error").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
+    "keeps the read error of an unchanged folder: $label",
+    async ({ label }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const error = await Effect.runPromise(
+        readPlanInputs(number, folder, deniedRead(folder, label, false)).pipe(Effect.flip),
+      );
+      expect(error).toBe(ACCESS_DENIED);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1893,7 +1916,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const finished = join(folder, "finished");
       // On these clocks the uptime leaves 3 s of the window, 10 s counted with its allowance of 2 s, while the
       // monotonic and the wall clock leave all 15 s. The child would finish after 5 s, between the two.
-      const clocks: Clocks = { monotonicMs: 0, wallMs: 0, uptimeS: 10 };
+      const clocks: Clocks = { monotonicNs: 0n, wallMs: 0, uptimeS: 10 };
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
           const processes = yield* PlanProcess;
