@@ -159,6 +159,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       for (const [round, error] of cases) {
         refuse(followUp(context, plan, { pending: early, round, blob }), error);
       }
+      // A code filing has no round floor, so only the malformed-round check refuses round 0.
+      refuse(
+        followUp(context, plan, { pending: early, phase: "code", round: 0, blob: "-" }),
+        "invalid --round: 0",
+      );
       expect(issueCount(context)).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
