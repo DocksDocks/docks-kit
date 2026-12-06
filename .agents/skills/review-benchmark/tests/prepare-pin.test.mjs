@@ -22,6 +22,7 @@ import {
   readJson,
   readText,
   REPO_ROOT,
+  scratch,
   SYNC_D1,
   SYNC_HEAD,
   VERIFIED_OMP,
@@ -411,17 +412,45 @@ test('every case with a commit that origin/main does not reach names its pull re
 
 // Plan #399, fourth Stall rule record: the display sink shows a control or bidi character of a path as an escape, so a
 // recovery command that named such a path would name another file. `pin` and `case` refuse such a case path before
-// they read it, and name the path as one escaped field.
-test.each([{ label: 'pin' }, { label: 'case' }])('$label refuses a case path with a bidi control', ({ label }) => {
+// they read it, and name the path whole as one escaped field: --case is one path, so a comma does not split it.
+test.each([
+  { label: 'pin, a bidi control', command: 'pin', folder: 'missing-cases\u202eevil' },
+  { label: 'case, a bidi control', command: 'case', folder: 'missing-cases\u202eevil' },
+  { label: 'case, a comma before a line feed', command: 'case', folder: 'missing,cases\nevil' },
+])('$label: the case path is refused whole', ({ command, folder }) => {
   // The path is never made: the refusal comes before any read of it.
-  const caseFile = path.join(REPO_ROOT, 'missing-cases\u202eevil', 'code-7.json');
-  const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, label, '--case', caseFile], { encoding: 'utf8' });
+  const caseFile = path.join(REPO_ROOT, folder, 'code-7.json');
+  const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, command, '--case', caseFile], { encoding: 'utf8' });
   assert.equal(stopped.status, 1, stopped.stdout);
   const shown = JSON.stringify(caseFile).replace('\u202e', '\\u202e');
   assert.equal(
     stopped.stderr,
     `prepare.mjs: --case ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
   );
+});
+
+// Plan #399, plan review round 15: a relative path argument names a file below the working folder, so a line feed of
+// the working folder stops both scripts too, with the resolved path as one escaped field.
+test.each([
+  {
+    label: 'prepare.mjs pin --case',
+    args: [PREPARE_SCRIPT, 'pin', '--case', 'code-7.json'],
+    relative: 'code-7.json',
+    refusal: (shown) =>
+      `prepare.mjs: --case ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
+  },
+  {
+    label: 'score.mjs transcripts <ws>',
+    args: [path.join(path.dirname(PREPARE_SCRIPT), 'score.mjs'), 'transcripts', 'ws', '--omp-sessions', 'sessions'],
+    relative: 'ws',
+    refusal: (shown) => `the workspace ${shown} holds a control or bidi character; move it to a path without one\n`,
+  },
+])('$label refuses a working folder with a line feed', ({ args, relative, refusal }) => {
+  const cwd = path.join(scratch(), 'work\nforged');
+  fs.mkdirSync(cwd);
+  const stopped = spawnSync(BUN_RUNTIME, args, { cwd, encoding: 'utf8' });
+  assert.equal(stopped.status, 1, stopped.stdout);
+  assert.equal(stopped.stderr, refusal(JSON.stringify(path.join(cwd, relative))));
 });
 
 // Plan #399, round 14: the check reads each member of a path list as the operator wrote it, so a `..` after the

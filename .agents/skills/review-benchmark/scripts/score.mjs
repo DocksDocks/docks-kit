@@ -6129,12 +6129,16 @@ const plainPaths = (options) => {
   return options;
 };
 
-// Stops on a path argument that holds a control or bidi character (see hasDisplayControl): a line break of it would
-// split a stop message, so every path that a stop names below an accepted path argument is free of these characters,
-// but for the names that score.mjs reads from the folders, such as a transcript file, which the stops show as fields.
+// Stops on a path argument that holds a control or bidi character (see hasDisplayControl), as the operator wrote it,
+// which path.resolve can change with `..`, or as score.mjs uses it, which can add a working folder with such a
+// character: a line break of it would split a stop message, so every path that a stop names below an accepted path
+// argument is free of these characters, but for the names that score.mjs reads from the folders, such as a transcript
+// file, which the stops show as fields.
 function requirePlainPath(label, file) {
-  if (hasDisplayControl(file)) {
-    fail(`${label} ${refusalField(file)} holds a control or bidi character; move it to a path without one`);
+  for (const shown of [file, path.resolve(file)]) {
+    if (hasDisplayControl(shown)) {
+      fail(`${label} ${refusalField(shown)} holds a control or bidi character; move it to a path without one`);
+    }
   }
 }
 

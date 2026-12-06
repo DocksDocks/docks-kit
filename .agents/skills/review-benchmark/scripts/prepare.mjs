@@ -2991,15 +2991,15 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
   const value = options['self-review-roots'];
   if (value === undefined) return [];
   const entries = value.split(',').map((entry) => entry.trim());
-  if (entries.includes('')) fail(`--self-review-roots has an empty entry: ${value}`);
+  if (entries.includes('')) fail(`--self-review-roots has an empty entry: ${escapeDisplay(value)}`);
   const roots = entries.map((entry) => {
     const at = entry.indexOf('=');
     if (at < 1 || at === entry.length - 1) {
-      fail(`--self-review-roots: ${entry} is not <name>=<git ref> or <name>=${WORKTREE_ROOT}`);
+      fail(`--self-review-roots: ${refusalField(entry)} is not <name>=<git ref> or <name>=${WORKTREE_ROOT}`);
     }
     const name = entry.slice(0, at);
     if (!VARIANT_NAME.test(name)) {
-      fail(`--self-review-roots: the root name ${name} has a character other than a-z and 0-9`);
+      fail(`--self-review-roots: the root name ${refusalField(name)} has a character other than a-z and 0-9`);
     }
     const source = entry.slice(at + 1);
     const dir =
@@ -3536,6 +3536,8 @@ const COMMANDS = {
   manager: { run: prepareManager, options: { ws: { type: 'string' } } },
   'sequential-plan': {
     run: sequentialPlan,
+    // The PATH_OPTIONS of the command whose value is a comma list of paths.
+    pathLists: ['cases'],
     options: {
       cases: { type: 'string' },
       reference: { type: 'string' },
@@ -3580,27 +3582,34 @@ function main(argv) {
     fail(`${escapeDisplay(error.message)}\n${USAGE}`);
   }
   requirePlainPath('the script path', SCRIPT_PATH);
-  // Each path argument as the operator wrote it, before path.resolve, which can drop a part with `..`, and each member
-  // of a comma list on its own, as sequential-plan reads the members of `--cases`.
+  // A comma list of paths of the command (pathLists) by member, and each other path whole, since a comma can be part
+  // of a path.
   for (const option of PATH_OPTIONS) {
-    if (typeof values[option] !== 'string') continue;
-    for (const member of values[option].split(',')) requirePlainPath(`--${option}`, member);
+    const value = values[option];
+    if (typeof value !== 'string') continue;
+    for (const file of command.pathLists?.includes(option) ? value.split(',') : [value]) {
+      requirePlainPath(`--${option}`, file);
+    }
   }
   command.run(values, repoRoot());
 }
 
-// The options of prepare.mjs whose value is a path or a list of paths. requirePlainPath checks each.
-const PATH_OPTIONS = ['baseline-dir', 'case', 'cases', 'fixer-patch', 'keys', 'out', 'project', 'run', 'self-review-roots', 'ws'];
+// The options of prepare.mjs whose value is a path, or a comma list of paths where a command lists it in pathLists.
+const PATH_OPTIONS = ['baseline-dir', 'case', 'cases', 'fixer-patch', 'keys', 'out', 'project', 'run', 'ws'];
 
-// Stops on a path that holds a control or bidi character (score.mjs hasDisplayControl): the display sink would show it
-// escaped, so a recovery command that names it, such as the `pin` command of a case, would name another file, and a
-// line break of it would split a stop message. So every path that a stop names below an accepted path argument is free
-// of these characters, but for the names that the scripts read from the folders, which the stops show as fields.
+// Stops on a path that holds a control or bidi character (score.mjs hasDisplayControl), as the operator wrote it, which
+// path.resolve can change with `..`, or as the scripts use it, which can add a working folder with such a character:
+// the display sink would show it escaped, so a recovery command that names it, such as the `pin` command of a case,
+// would name another file, and a line break of it would split a stop message. So every path that a stop names below
+// an accepted path argument is free of these characters, but for the names that the scripts read from the folders,
+// which the stops show as fields.
 function requirePlainPath(label, file) {
-  if (hasDisplayControl(file)) {
-    fail(
-      `${label} ${refusalField(file)} holds a control or bidi character, so no command can name it as printed; move it to a path without one`,
-    );
+  for (const shown of [file, path.resolve(file)]) {
+    if (hasDisplayControl(shown)) {
+      fail(
+        `${label} ${refusalField(shown)} holds a control or bidi character, so no command can name it as printed; move it to a path without one`,
+      );
+    }
   }
 }
 
