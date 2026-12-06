@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "485b1c3bbb83cf80c661b46396be4f46a8bdf7a96925add86e26988558bdfc0b"
+  content_hash: "d5af171f59cdfb57c1ff360a383917ecb28d8c953d087a3f3c5c6aab0b533cd9"
 ---
 
 # Ultra-yolo
@@ -130,8 +130,12 @@ with evidence against the finding itself, never because fixes failed.
    make no Goal edit and no post on an existing child that the request
    reaches only through Continuation and that it does not select; a child
    that the run creates gets its Startup post under the parent Grant check.
-   An adopted `code=pass` counts as done only as the contract's Code pass
-   says: with the `Landing:` line for the current reviewed head and the
+   Run the contract's landing currency check first, before any completion record
+   is restored, posted, or counted; when it fails, dispatch a fresh `full` or
+   `panel` round. A confirmed finding that an edit needed a plan-review round
+   lands nothing and files nothing until that round passes (Code pass item 6).
+   An adopted `code=pass` counts as done only as the contract's Code pass says:
+   with the `Landing:` line for the current reviewed head and the
    round's `Reviewed head:` line with that head and the current base tip.
    When the contract's landing currency check passes and the trusted round
    comment holds the `Reviewed head:` line with the current head and the current

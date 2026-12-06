@@ -1,7 +1,9 @@
 # Correctness lens
 
 This lens reports Bug and Performance findings in changed production code.
-In a `panel` round, report no other bucket and write `None.` under `## Spec`.
+In a `panel` round, report no other bucket and write `None.` under `## Spec`. A
+required plan diff is context here; the `spec-and-tests` lens reports its `Spec`
+findings.
 In a `full` round, this checklist runs next to the other two lens references.
 
 The lists below direct your attention. They do not limit it.

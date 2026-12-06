@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "d6855d62db74ca5a3c44fccb62ab473f10214f83292c28725d76795a5b520af0"
+  content_hash: "77764def7ab57b3b8226480edd1b572dfff4e8839a18eefa90d90c1c5a9757ac"
 ---
 
 # Plan Reviewer
@@ -152,8 +152,12 @@ note in the `Notes:` list, not as a finding line.
 | `repair` | The pass rule does not hold, and repository facts and official documentation resolve every finding |
 | `blocked` | The pass rule does not hold, and at least one finding needs a user decision |
 
-The plan helper reads a `pass` as `repair` when a finding line stands, so a
-`pass` holds no finding line. The manager checks each note again with the Grade
+Only a `blocking` finding affects the verdict that you return; a note never
+does. The plan helper reads a `pass` as `repair` when a finding line stands, so
+a `pass` holds no finding line. The helper's legacy reading, which keeps a pass
+whose finding lines are all `[LOW]` from round 3, only reads records of an
+earlier contract, so write no `[LOW]` line. The manager checks each note again
+with the Grade
 table.
 
 When the Goal contains the line `Yolo: the user delegated every decision except the merge to the agent.`, the manager owns those decisions. Return `repair`, not `blocked`, and name the option that the evidence supports.

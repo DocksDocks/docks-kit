@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "73e4e9d6ad7083e60cd7820c1901475032a2a08284f330dd85742c95aaf55dfa"
+  content_hash: "77a4b6dc8a12db8e53e5d244765d3b24d9862c812920863f07b692efff61efe1"
 ---
 
 # Code Reviewer
@@ -159,11 +159,16 @@ diff in a `panel` round, and the delta diff in a `delta` round. In a `panel`
 round, a hunk of the full diff outside the focus diff gives context only, and
 leaving it unread is not a missing input.
 
-When the dispatch gives a plan diff, check each changed plan line in every mode:
-a Files path or a step that it adds stays inside the Goal and Do not touch. An
-edit in it that changes a Goal outcome, an Acceptance outcome, or Do not touch,
-or adds a step whose Effect is not `local`, is a `Spec` finding, because it
-needed a plan-review round.
+The dispatch states whether the plan diff is required. A required plan diff is
+an input of every mode: read it whole, and return `blocked` and name it when it
+is missing or unreadable. In a `panel` round, only the `spec-and-tests` lens
+reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
+edit in it against the edits after a plan pass that need no round (plan
+contract, Phases and review comments). Every other edit is a `Spec` finding,
+because it needed a plan-review round: for example a removed Files path, a
+changed existing Steps row, a changed finding list, a changed Research fact that
+a later step relies on, a changed Goal, Acceptance, or Do not touch, or an added
+step whose Effect is not `local`.
 
 ## Defect classes
 
@@ -231,6 +236,8 @@ and decides which pass lands, as Code pass in the plan contract says; an open
 A hunk of the diff of your mode that you did not read is a missing input, not a
 clean hunk. Return `blocked`, and name the paths of the unread hunks in the
 line below the verdict line. Never return `pass` on a partial read of that diff.
+A required plan diff that you did not read whole is a missing input in every
+mode as well.
 
 ## Output contract
 

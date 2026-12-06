@@ -46,8 +46,9 @@ full review and use the full heading.
 4. Do not repeat a finding that the manager rejected with evidence. Mark it
    `rejected`.
 
-Choose the verdict with the verdict rules of `SKILL.md`. The open findings and
-the new findings count toward it.
+Choose the verdict with the verdict rules of `SKILL.md`. Only open and new
+findings that the Grade table grades `blocking` count toward it; an open finding
+repeated as a note counts toward no verdict.
 
 ## Output
 

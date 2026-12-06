@@ -1318,6 +1318,41 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
+    "plan dispositions takes a Research subsection appended after the Dispositions list",
+    () => {
+      // The blank line before the new heading separates the subsections; it is no line of the Dispositions list.
+      const appended = gate(planCliContext(), {
+        live: (text) =>
+          text.replace(
+            "- `#41/extra` rejected: D3",
+            "- `#41/extra` rejected: D3\n\n### Notes\n\nThe parser reads each record once.",
+          ),
+      });
+      listed(list(appended));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "plan dispositions refuses an appended local step whose ID repeats an existing one",
+    () => {
+      // `plan edit` reads `fix-parser` as the Id `fix_parser`, so the appended step is no new step.
+      const repeated = gate(planCliContext(), {
+        live: (text) =>
+          text.replace(
+            STEPS[1],
+            `${STEPS[1]}\n| 3 | fix-parser | Fix the parser again | src/format.mjs | 1 | local | planned | \`pass_a\` passes |`,
+          ),
+      });
+      refused(
+        list(repeated),
+        "the plan changed after its reviewed export in Steps; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses while a live Acceptance edit awaits review",
     () => {
       const g = gate(planCliContext(), {

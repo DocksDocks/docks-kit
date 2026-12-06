@@ -35,6 +35,11 @@ const row = (index: number, id: string, effect: string): string =>
 // The row of a parent for child `child`, with Files `-` and Done when `child #<c> finished`.
 const childRow = (index: number, child: number, effect: string): string =>
   `| ${index} | land_${child} | Land child plan #${child} | - | - | ${effect} | planned | child #${child} finished |`;
+// A plan whose Research holds a finding inventory and a Dispositions list, which the disposition gate replays.
+const LISTS_BODY = body().replace(
+  "The parser loses mixed-case records.",
+  "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` The parser keeps the case.\n\n### Dispositions\n\n- `#41-1` fixed: A1",
+);
 
 // A plan whose latest trusted review is a plan-review pass, so that `plan edit` advises on each edit after it.
 function passedPlan(context: PlanCliContext, text = body()): number {
@@ -835,7 +840,8 @@ describe("plan reviews", () => {
     "plan edit advises one Research round before landing after a plan pass",
     () => {
       const context = planCliContext();
-      const plan = passedPlan(context);
+      // The plan holds both finding lists, and the edit keeps them, so the round can wait for landing.
+      const plan = passedPlan(context, LISTS_BODY);
       const researchEdit = context.edit(plan, (text) =>
         text.replace(
           "The parser loses mixed-case records.",
@@ -848,15 +854,32 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // Each Steps edit outside the exemptions of edits after a pass keeps its plan-review round.
-  const reviewedStepsEdits: Array<[name: string, text: string, edit: (text: string) => string]> = [
+  // Each edit outside the exemptions of edits after a pass keeps its plan-review round before dependent code.
+  const reviewedEdits: Array<
+    [name: string, text: string, edit: (text: string) => string, sections: string]
+  > = [
     [
-      "a non-local step or a changed Done when",
+      "a non-local step",
+      body(),
+      (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`),
+      "Steps",
+    ],
+    [
+      "a changed Done when",
+      body(),
+      (text) => text.replace("| Records round-trip |", "| Records and comments round-trip |"),
+      "Steps",
+    ],
+    [
+      // Only the gate replay at landing takes an appended step that is already done.
+      "an appended local step marked done",
       body(),
       (text) =>
-        text
-          .replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`)
-          .replace("| Records round-trip |", "| Records and comments round-trip |"),
+        text.replace(
+          FIX_PARSER_ROW,
+          `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
+        ),
+      "Steps",
     ],
     [
       "a swap of two Steps rows",
@@ -866,22 +889,31 @@ describe("plan reviews", () => {
           `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`,
           `${row(1, "add_format", "local")}\n${FIX_PARSER_ROW.replace("| 1 |", "| 2 |")}`,
         ),
+      "Steps",
     ],
     [
       "changed text below the Steps table",
       body().replace(`${FIX_PARSER_ROW}\n`, `${FIX_PARSER_ROW}\n\nRun the steps in order.\n`),
       (text) => text.replace("Run the steps in order.", "Run the steps in any order."),
+      "Steps",
+    ],
+    [
+      // The gate replays the finding lists, so a change to one cannot wait for landing.
+      "a changed finding list",
+      LISTS_BODY,
+      (text) => text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+      "Research",
     ],
   ];
-  for (const [name, text, transform] of reviewedStepsEdits)
+  for (const [name, text, transform, sections] of reviewedEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
       `plan edit advises a plan-review round for ${name} after a plan pass`,
       () => {
         const context = planCliContext();
         const plan = passedPlan(context, text);
         const edited = context.edit(plan, transform);
-        expectSuccess(edited, `edit Steps after a plan pass: ${name}`);
-        expect(advice(edited)).toStrictEqual([planRoundAdvice("Steps")]);
+        expectSuccess(edited, `edit after a plan pass: ${name}`);
+        expect(advice(edited)).toStrictEqual([planRoundAdvice(sections)]);
       },
       SPAWN_TIMEOUT_MS,
     );

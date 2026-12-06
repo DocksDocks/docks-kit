@@ -1,7 +1,9 @@
 # Spec-and-tests lens
 
 This lens reports every Spec finding, and test defects as Bug or Maintainability findings.
-In a `panel` round, report no other Standards finding.
+In a `panel` round, report no other Standards finding. A required plan diff
+belongs to the Spec axis in every mode, and in a `panel` round only this lens
+reports its `Spec` findings.
 In a `full` round, this checklist runs next to the other two lens references.
 
 The lists below direct your attention. They do not limit it.

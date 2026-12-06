@@ -21,6 +21,7 @@ import {
   codeSpans,
   contractVersion,
   delegationLinesRemovedOnly,
+  keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
   parseIssueNumber,
@@ -29,6 +30,7 @@ import {
   reviewedWorkChanges,
   STEPS_HEADER,
   strictFenceScan,
+  subsectionSpan,
   token,
   type CodeSpan,
   type ParsedPlan,
@@ -109,8 +111,6 @@ const PLAIN_ID = new RegExp(`^${ROW}$`);
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
 );
-// A heading of level 1 to 3 at column 0 ends a Research subsection; the pre-parse checks refuse every other heading.
-const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
 // The variables that point git at another repository, work tree, or index than the one of the working folder, or at
 // other configuration than the repository reads, so that the `core.worktree` lookup and the later commands agree.
 const GIT_OVERRIDES = [
@@ -747,18 +747,6 @@ function checkCodeRecord(
   return record.lines;
 }
 
-// The heading count of `heading` in the fence-blanked `scan`, and the line range of the subsection after the first one,
-// to the next heading of level 1 to 3.
-function subsectionSpan(
-  scan: ReadonlyArray<string>,
-  heading: string,
-): { readonly count: number; readonly first: number; readonly end: number | undefined } {
-  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
-  const first = (starts[0] ?? -1) + 1;
-  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
-  return { count: starts.length, first, end: end < 0 ? undefined : end };
-}
-
 /** The lines of a Research subsection under `heading`, to the next heading of level 1 to 3. */
 function subsection(research: string, heading: string): Array<string> {
   const raw = research.split("\n");
@@ -772,29 +760,6 @@ function subsection(research: string, heading: string): Array<string> {
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
   });
   return lines;
-}
-
-const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
-
-// The text of a Research subsection of `plan` under `heading`, or undefined unless Research holds that heading once.
-function findingListText(plan: ParsedPlan, heading: string): string | undefined {
-  const research = plan.sections.get("Research") ?? "";
-  const { count, first, end } = subsectionSpan(
-    blankFencedRegions(research, true).split("\n"),
-    heading,
-  );
-  return count === 1 ? research.split("\n").slice(first, end).join("\n") : undefined;
-}
-
-/**
- * Whether `after` keeps the finding inventory and the Dispositions list of `before` as written. A Research edit that
- * keeps both changes no disposition that the gate replays, so it needs no plan-review round before landing.
- */
-function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
-  return FINDING_LISTS.every((heading) => {
-    const was = findingListText(before, heading);
-    return was !== undefined && was === findingListText(after, heading);
-  });
 }
 
 /** The finding IDs of the inventory, in list order. */

@@ -3,7 +3,9 @@
 This lens reports Security findings in every changed file, text that disagrees
 with the code, fail-open fallbacks, and Maintainability findings.
 In a `panel` round, report Bug findings only for wrong or missing text and for
-a fail-open fallback, report no Performance finding, and write `None.` under `## Spec`.
+a fail-open fallback, report no Performance finding, and write `None.` under
+`## Spec`. A required plan diff is context here; the `spec-and-tests` lens
+reports its `Spec` findings.
 In a `full` round, this checklist runs next to the other two lens references.
 
 The lists below direct your attention. They do not limit it.

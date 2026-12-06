@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "50961f226b1005527491fedac29bb7ef57959b72bebce13b32a563ed2e9c49a8"
+  content_hash: "37bcc55936d3ab4586809f6f1a85c45935e90f6d94bd6f101a43db1c335d7f8b"
 ---
 
 # Plan Manager
@@ -316,7 +316,8 @@ diff.relative=false diff --no-relative --no-ext-diff --no-textconv <pass oid>
 <round oid>`, where `<pass oid>` is the blob of the pass's `Reviewed export:`
 line and `<round oid>` is the blob that `git hash-object --no-filters -w` prints
 for the plan copy of the round. Run it again right before the post, and post
-nothing when the two patches differ.
+nothing when the two patches differ. State in each dispatch that the plan diff
+is required.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
