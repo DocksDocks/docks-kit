@@ -135,6 +135,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
+    "files a code pass of round 1",
+    () => {
+      // A code pass files its follow-up issue in any round (contract, Code pass item 4).
+      const context = planCliContext();
+      const plan = context.createPlan("first round code");
+      const result = followUp(context, plan, {
+        pending: comment(context, plan, codePending(1)),
+        phase: "code",
+        round: 1,
+        blob: "-",
+      });
+      expectSuccess(result, "follow-up of a code pass in round 1");
+      expect(context.loadState().issues.at(-1)).toMatchObject({
+        title: `Follow-up review findings (#${plan}, code pass round 1)`,
+      });
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a plan pass before round 3 and a malformed round",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("early plan");
+      const blob = exportedBlob(context, plan);
+      const early = comment(context, plan, planPending(2));
+      refuse(
+        followUp(context, plan, { pending: early, round: 2, blob }),
+        "invalid --round: 2 (a plan filing pass is round 3 or later)",
+      );
+      refuse(
+        followUp(context, plan, { pending: early, round: "9007199254740993", blob }),
+        "invalid --round: 9007199254740993",
+      );
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses a Code pass item 1 line in the pending header and after it",
     () => {
       // The header takes only Code pass item 4, while the tail scan refuses a Landing line of any item.
@@ -289,14 +330,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       refuse(
         followUp(context, plan, { pending: codeResponse, phase: "code", blob }),
         `--phase code requires --reviewed-blob -, not ${blob}`,
-      );
-      refuse(
-        followUp(context, plan, { pending: planResponse, round: 2, blob }),
-        "invalid --round: 2 (a filing pass is round 3 or later)",
-      );
-      refuse(
-        followUp(context, plan, { pending: planResponse, round: "9007199254740993", blob }),
-        "invalid --round: 9007199254740993 (a filing pass is round 3 or later)",
       );
       refuse(
         followUp(context, plan, { pending: planResponse, phase: "landing", blob }),

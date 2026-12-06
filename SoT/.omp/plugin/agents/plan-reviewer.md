@@ -50,9 +50,9 @@ after the change, is not a finding.
 3. In a `delta` round, read the input files that
    `skill://plan-reviewer/references/delta.md`
    names, and limit the scope as that file defines.
-4. Use
-   `skill://plan-reviewer/references/checklist.md`
-   to direct attention. It does not limit the review.
+4. In a `full` round, use
+   `skill://plan-reviewer/references/checklist.md` to direct attention; it
+   does not limit the review. A `delta` round uses the delta reference alone.
 5. Read the repository files, symbols, tests, and local instructions needed to
    verify the plan. Trace each load-bearing claim against actual callers and
    behavior. Trace each format, location, or rule that a step changes to its
@@ -121,8 +121,8 @@ Plan-review: <pass|repair|blocked>
 
 - Use the round number that the manager supplies.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
-  and add the previous-findings list that the plan-reviewer skill's
-  `references/delta.md` defines.
+  and add the previous-findings list and the `Notes:` list that the
+  plan-reviewer skill's `references/delta.md` defines.
 - Write the verdict line as plain text on its own line. Do not add bold, a list
   marker, a code span, or other words.
 - Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or

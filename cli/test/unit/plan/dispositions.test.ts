@@ -1558,14 +1558,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeResponse(R, 6), codeRecord(R, S, REOPENED, 6)]),
       });
       refused(list(g), "the Landing line reads item 6, which does not land");
-      // A pass that files a follow-up issue counts only from round 3, in both phases.
-      const early = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
-          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
-        ]),
-      });
-      refused(list(early), "Code pass item 4 counts only from round 3, not round 1");
+      // A plan pass that files a follow-up issue counts only from round 3.
       const earlyPlan = gate(planCliContext(), {
         thread: (values) => [
           planReview(values.S),
@@ -1575,6 +1568,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ],
       });
       refused(list(earlyPlan), "Plan pass item 3 counts only from round 3, not round 1");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "takes a Code pass item 4 record of round 1",
+    () => {
+      // A code pass files a follow-up issue in any round, so a round-1 record of item 4 lands.
+      const g = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
+          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+        ]),
+      });
+      listed(list(g));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a Landing line of item 5",
+    () => {
+      // Item 5 selects findings to fix and lands nothing.
+      const g = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [codeResponse(R, 5), codeRecord(R, S, REOPENED, 5)]),
+      });
+      refused(list(g), "the Landing line reads item 5, which does not land");
     },
     SPAWN_TIMEOUT_MS,
   );

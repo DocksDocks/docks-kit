@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.26: a code pass lands, and delta rounds verify
+
+### Changed
+
+- A code pass without an open Security finding and without a confirmed HIGH or
+  CRITICAL finding lands in any round. With no open or deferred finding it
+  lands as before; otherwise it lands with the one follow-up issue of the code
+  phase, which a later pass reuses. The first such pass of a code loop with
+  reproduced MEDIUM Bug findings in product code fixes them first in one
+  commit, once per loop; the open findings that wait are carried forward. A
+  later round lands only after each selected finding is fixed or rejected with
+  evidence, and only on a derived pass: a posted HIGH or CRITICAL tag or an
+  open Security finding blocks it.
+- Code reviewers mark a failure that needs an inferred step `Hypothesis:` and
+  rate it at most MEDIUM unless a caller, test, fixture, CI log, or
+  Verification Results line shows the step.
+- Delta rounds verify: a code delta loads no lens reference and reports a new
+  finding only when it is a Security, HIGH, or CRITICAL finding on a delta
+  hunk, or a break of passing behavior, and a plan delta uses only its delta
+  reference. Other observations go under Notes, each starting with `Note:`.
+- `docks-kit plan follow-up` and `docks-kit plan dispositions` accept a code
+  filing before round 3, and a `Landing: Code pass item 5` record lands
+  nothing. Plan runs need docks-kit 0.33.26 or later.
+
 ## 2026-12-06 - docks-kit 0.33.25: one follow-up issue per review phase
 
 ### Changed

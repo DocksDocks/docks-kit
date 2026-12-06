@@ -289,8 +289,9 @@ Run this review loop for plan review and for code review:
    independent area: split it from round 3 when that practice allows, and
    otherwise record its split proposal in the manager response to round k.
    Then reproduce each finding that stays in the plan. Fix confirmed defects as
-   Repairs says, and reject the others with evidence. Write the manager
-   response to round k. Then start the next round.
+   Repairs says, and reject the others with evidence; after a code pass that
+   enters Code pass item 5, fix only the findings that item 5 names. Write the
+   manager response to round k. Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
    `Redesigned`. When the same finding returns after two different approaches,
@@ -331,6 +332,9 @@ these lists:
   transfer closes no finding: the sibling reproduces it, then repairs or rejects
   it, before its work starts. The next round of the plan then reviews the whole
   export, not a `delta`.
+- `Deferred`: in the pass response of a code pass that enters Code pass item 5
+  and in each later response of that loop, one line per finding of the deferred
+  set, named by its round and locator, with its rating.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
@@ -539,9 +543,11 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    both its `Repaired` and its `Rejected` line (`Redesigned`). Each moved
    locator has one owner: the one sibling whose `Transferred` line lists it.
    Repair or reject each finding or locator that has none of these. A code pass
-   that lands, or a plan pass that completes, needs no repair and no rejection
-   for its open findings; Code pass and Plan pass say what its pass response
-   records.
+   that enters Code pass item 5 is the exception: it fixes only the findings
+   that item 5 names, and its other open findings go into its `Deferred` list.
+   A code pass that lands, or a plan pass that completes, needs no repair and
+   no rejection for its open findings; Code pass and Plan pass say what its
+   pass response records.
 4. A code repair that adds no decision edits only paths that a Files cell
    lists, and it changes no plan section except Verification Results. Record
    it in the `Repaired` list of the manager response (item 2) with its
@@ -758,14 +764,19 @@ Apply this rule to every code-review pass, with or without a grant. An open
 finding is a finding of the pass that the manager does not reject with
 evidence.
 
-1. A pass with no open finding lands.
+1. A pass with no open finding and an empty deferred set (item 5) lands.
 2. Before a pass lands with open findings, reproduce each open finding. Check
    its reach and its impact with the Severity and verdict rubric of the
    `code-reviewer` skill, also for a finding that the reviewer marked
-   `Unreached:`. Search again for callers, fixtures, and documented inputs
-   that reach the fault, such as a documented command that can pass an empty
-   value. Record the rating and its evidence for each open finding in the
-   manager response to that round.
+   `Unreached:` or `Hypothesis:`. Search again for callers, fixtures, and
+   documented inputs that reach the fault, such as a documented command that
+   can pass an empty value. A `Hypothesis:` finding stays at most `MEDIUM`
+   unless a caller, a test, a fixture, a CI log, or a Verification Results line
+   shows its inferred step. Apply this check on the current head to the
+   deduplicated union of the open findings of the pass and the findings that
+   stay deferred (item 5), before item 4, 5, or 6 decides the route. Record the
+   rating and its evidence for each open finding in the manager response to
+   that round.
 3. A pass with an open `Security` finding does not land in any run, also at
    the last round of the ceiling. A `Security` finding never goes to a
    follow-up issue, also in a private repository, because a private
@@ -773,25 +784,49 @@ evidence.
    Published text in Yolo runs says when a write would make the finding
    public. The review after the repair follows the ceiling and the stall rule
    of review loop item 5.
-4. From round 3, a pass without an open `Security` finding lands when every
-   open finding is still `LOW` after the check of item 2, with or without
-   `Unreached:`. Do not change reviewed bytes for these findings. List them in
-   one follow-up issue, as Follow-up issues says, and under Open findings in the
-   run summary.
-5. At the last round of the phase's ceiling in a yolo run (Round ceiling), a
-   pass without an open `Security` finding also lands with open `MEDIUM`
-   findings when no confirmed `HIGH` or `CRITICAL` finding stands after the
-   check. List every open finding of that pass under Open findings in the run
-   summary. It gets no follow-up issue.
-6. Every other pass does not land. A confirmed `HIGH` or `CRITICAL` finding
-   gets a fix, and an open `MEDIUM` finding keeps the loop open, except as
-   item 5 says. Fix each reproduced finding as Repairs says and reject the
-   others with evidence. The next round follows the ceiling and the stall rule
-   of review loop item 5, like every round.
+4. In any round, a pass lands when its open findings or its deferred set
+   (item 5) hold a finding, and it holds no open `Security` finding, no
+   confirmed `HIGH` or `CRITICAL` finding after the check of item 2, and no
+   open finding that item 5 selected, unless it enters item 5. Change no
+   reviewed byte for its open findings, except as item 5 says. It files the one
+   follow-up issue of the code phase, which lists each open finding of the pass
+   and each finding of the deferred set once, as Follow-up issues says. When an
+   earlier round of the phase filed that issue, the pass reuses it as Follow-up
+   issues says, and each open or deferred finding that the issue does not hold
+   goes under Open findings in the run summary.
+5. When the first such pass of the code loop holds reproduced `MEDIUM` `Bug`
+   findings in product code, a path that is neither a test path nor a prose
+   path of the focus table in Code-review rounds, it enters item 5: it selects
+   those findings and lands nothing. Fix all of them in one commit, and record
+   them in the `Repaired` list of its pass response, which holds no `Landing:`
+   line. That response records the deferred set in its `Deferred` list: each
+   open finding of the pass that the commit does not fix. Each later manager
+   response of the loop carries forward only the deferred findings that stay
+   open, without a finding that a later repair fixed or that a `Rejected` line
+   refutes with evidence. Run a fresh round on that commit, a `delta` round
+   when Code-review rounds allows one. A later pass lands only when each
+   selected finding is fixed or rejected with evidence: a selected finding that
+   a later round reports again goes through Repairs, as in item 6. A pass lands
+   only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads as
+   `fixes-required`, also when the manager rejects that finding with evidence,
+   and no adjudication overrides the tag. After such a rejection, run a fresh
+   round, a `delta` round with the rejection comment file only when Code-review
+   rounds allows one. A confirmed `HIGH` or `CRITICAL` finding or an open
+   `Security` finding follows item 6. Only the selection of item 5 happens once
+   per code loop.
+6. Every other pass does not land: it holds an open `Security` finding, a
+   confirmed `HIGH` or `CRITICAL` finding, or an open finding that item 5
+   selected. Fix each reproduced finding as Repairs says and reject the others
+   with evidence. The next round follows the ceiling and the stall rule of
+   review loop item 5, like every round.
 
 The pass response of a pass that lands holds the line
 `Landing: Code pass item <i>, reviewed head <sha>`, where `<i>` is the item
-that lands it and `<sha>` is the reviewed head of that round. `show <n>`
+that lands it and `<sha>` is the reviewed head of that round. Only items 1 and
+4 land. A `Landing: Code pass item 5` line, which an earlier contract wrote at
+the last round of the ceiling, lands nothing: on an adoption or a recovery,
+gated or ungated, that round needs a fresh round on the current head, as
+Code-review rounds says. `show <n>`
 reports only the verdict of the reviewers, so `code=pass` alone does not end
 code review. Code review is done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round holds
@@ -821,15 +856,17 @@ no trusted round comment establishes the previous reviewed head, that fresh
 round has no previous head: it gets no delta diff, runs as a `full` or `panel`
 round, and keeps the next round number.
 
-A replay on the plugin's benchmark that applied the rule of item 4 to every
-LOW finding removed at most 3 of 73 rounds in one arm and 0 to 2 rounds in the
-others, and no known defect escaped.
+A replay of the recorded loops in #305 bounds the effect of items 4 and 5: at
+most 35% to 47% fewer code rounds.
 
 ### Follow-up issues
 
 Only a plan pass that completes under Plan pass item 3 (`Plan pass: item 3`)
 or a code pass that lands under Code pass item 4 (`Landing: Code pass item 4`)
-files a follow-up issue: one issue that lists its open findings. Every other
+files a follow-up issue: one issue that lists its open findings. For a code
+pass, these are the deduplicated union of the open findings of the pass and
+the findings that stay deferred (Code pass item 5), in its filing, its pass
+response, and the run summary. Every other
 pass files nothing and holds no `Follow-up issue:` line. The run decides only
 from its own trusted comments, the review blocks, and the timeline of the plan
 issue; a trusted comment's author is the sole assignee as the comment check
@@ -992,9 +1029,11 @@ fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
 later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
 The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
-turned off.
-By run type: every run needs docks-kit 0.33.20 and Git 2.45, because each
-review round runs `review-inputs` and `round-comment`.
+turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
+needs docks-kit 0.33.26 or later.
+By run type: every run needs docks-kit 0.33.26 and Git 2.45, because each
+review round runs `review-inputs` and `round-comment` and a code pass can file
+in any round.
 A run checks its minimums before its first write: it runs `docks-kit --version`
 and `git --version`, and when either is older, it stops and names the tool to
 upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan
@@ -1460,8 +1499,8 @@ pending header of Follow-up issues item 1, whose pass line counts, then
 `plan follow-up`, then the receipt `For: <c>` of that response, then the
 record comment. A legacy pass response that holds its `Follow-up issue: <url>`
 line, as earlier docks-kit versions wrote it, needs no receipt: its record
-comment follows it. These two items count
-only from round 3. For them the helper refuses unless that receipt, with a
+comment follows it. Plan pass item 3 counts only from round 3; Code pass item 4
+counts in any round. For them the helper refuses unless that receipt, with a
 response that passes the check of `plan follow-up` (the pending header, then
 no other pass or pending line), or, in a response without a
 `Follow-up issue: pending` line, one `Follow-up issue: <url>` evidence line,

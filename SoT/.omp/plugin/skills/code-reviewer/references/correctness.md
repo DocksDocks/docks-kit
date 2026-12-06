@@ -43,6 +43,7 @@ A defect that meets the finding bar and fits this lens counts even when no list 
 ### State and ordering
 
 - A race between a check and the use of its result, and read-modify-write without a lock.
+  Name the two actors that interleave; a race whose second actor no caller, test, fixture, documented input, CI log, or Verification Results line shows is a `Hypothesis:` finding (SKILL.md).
 - A missing `await`, an unhandled rejection, and work that continues after the
   process should stop.
 - Code that assumes an order that the API or the event source does not promise.

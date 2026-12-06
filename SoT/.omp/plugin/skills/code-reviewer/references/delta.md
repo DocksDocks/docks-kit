@@ -26,13 +26,17 @@ Every finding line in it is a previous finding.
      severity and the locators that remain.
    - `rejected`: the rejection comment rejects the finding with evidence. Do not
      repeat the finding. Treat a rejection without evidence as `open`.
-2. Review every delta hunk on both axes. Load a lens reference when a hunk
-   needs its checklist. Trace each changed symbol to its callers and callees,
+2. Verify every delta hunk on both axes with this file alone: load no lens
+   reference. Trace each changed symbol to its callers and callees,
    also in unchanged code, because a fix can break code that the delta does not touch.
 3. Leave unchanged code alone unless the delta changes its behavior. A defect
    that the delta neither adds nor changes is outside the round, also when the
    previous round missed it.
-4. Report a new finding only when no previous finding covers it.
+4. Report a new finding only when no previous finding covers it, and only when
+   it is a `Security` finding on a delta hunk at any severity, a `HIGH` or
+   `CRITICAL` finding on a delta hunk, or a break of behavior that passed at
+   the previous reviewed head. Write each other observation under `## Notes`,
+   never a `Security` finding.
 
 The manager runs its self-review and commits its fixes before round 1, so the
 delta hunks repair findings of the previous round. Review a hunk that repairs
@@ -56,5 +60,9 @@ with one line per previous finding:
 - Do not copy a severity tag into this section, because the helper reads
   `[CRITICAL]` or `[HIGH]` anywhere in the comment as a standing finding.
 - Write `None.` in this section when the previous round had no findings.
+- Put `## Notes` after `## Spec`. Start each note line with `- Note:`, and
+  write in it no bracketed severity and no `Severity` word with a colon, so
+  that the helper reads no note as a finding; write `None.` when there is no
+  note. Notes count toward no verdict.
 
 The verdict counts the open previous findings and the new findings together.

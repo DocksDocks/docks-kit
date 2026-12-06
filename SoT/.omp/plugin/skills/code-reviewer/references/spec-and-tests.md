@@ -68,7 +68,9 @@ Look for:
 - A test that checks wiring or source text in place of behavior, such as a grep
   of a source file or an assertion that one module imports another.
 - A test that depends on order, time, network, locale, or machine paths, and
-  so fails on another machine.
+  so fails on another machine. When no caller, test, fixture, CI log, or
+  Verification Results line shows the step that depends on that machine, it is
+  a `Hypothesis:` finding (SKILL.md).
 - A new test that checks a behavior that another test already checks, with
   other inputs, in place of a row in that test's data provider.
 

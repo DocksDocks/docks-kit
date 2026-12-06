@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "638208902f01875a638e27b3bd40f1745ea2c85b1740af1183b7b338b83a6343"
+  content_hash: "4b7e068816a05b5bb4dc64ece793368ded941a86bf8fa775900860fc9daa5cf8"
 ---
 
 # Yolo
@@ -30,7 +30,7 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.20, whose `review-inputs` and `round-comment` commands build
+is older than 0.33.26, whose `review-inputs` and `round-comment` commands build
 and post each review round, stop and tell the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.
@@ -231,10 +231,9 @@ comments says. The helper advises when an edit needs that round.
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
-| Code `pass` with no open finding | Go to Landing |
-| Code `pass` from round 3 whose open findings all stay LOW after the reach and impact check, with no `Security` finding | Land with one follow-up issue, as the contract's Code pass says |
-| Code `pass` at the last round of the ceiling with an open MEDIUM finding, no `Security` finding, and no confirmed HIGH or CRITICAL finding | Land, and list the open findings in the run summary, as the contract's Code pass says |
-| Code `pass` with any other open finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
+| Code `pass` with no open finding and an empty deferred set (contract Code pass item 5) | Go to Landing |
+| Code `pass` with an open or deferred finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no open finding that Code pass item 5 selected | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first such pass and holds reproduced MEDIUM Bug findings in product code, fix those in one commit first, record the deferred set, and run a fresh round, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
+| Code `pass` with an open `Security` finding, a confirmed HIGH or CRITICAL finding, or an open finding that Code pass item 5 selected | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a
