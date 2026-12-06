@@ -377,7 +377,7 @@ function merge(base: (repo: string) => void, change: (repo: string) => void): Me
  * Runs the mode scan with no startup file: `--norc` skips the `.bashrc` that some Bash builds read
  * for an SSH session, `--noprofile` the login files, and `BASH_ENV` and `ENV` are unset. An absent
  * `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined values. `extra` adds or
- * replaces variables of the scan.
+ * replaces each variable of the scan except `BASH_ENV` and `ENV`, which stay unset.
  */
 function scan(
   { base, head }: { readonly base: string; readonly head?: string },
@@ -388,7 +388,7 @@ function scan(
   const run = spawnSync("bash", ["--norc", "--noprofile", "-c", recipe], {
     cwd,
     encoding: "utf8",
-    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, BASH_ENV: undefined, ENV: undefined, ...extra }),
+    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, ...extra, BASH_ENV: undefined, ENV: undefined }),
   });
   if (run.error) throw run.error;
   return run.status;
@@ -429,6 +429,15 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
     const ssh = { HOME: home, SSH_CLIENT: "192.0.2.1 50000 22", SHLVL: "0" };
     expect(scan(pr, pr.repo, ssh)).toBe(AFFECTED);
     expect(existsSync(marker), "the scan read .bashrc").toBe(false);
+  });
+
+  /** `--norc` does not stop `BASH_ENV`, so a caller that passes one must not get it to the scan. */
+  it("runs without a BASH_ENV startup file that the caller passes", () => {
+    const pr = merge(noBase, editSource);
+    const startup = join(pr.root, "bash-env.sh");
+    write(pr.root, "bash-env.sh", ': > "$BASH_ENV.ran"\ncd /\n');
+    expect(scan(pr, pr.repo, { BASH_ENV: startup })).toBe(AFFECTED);
+    expect(existsSync(`${startup}.ran`), "the scan ran the BASH_ENV file").toBe(false);
   });
 
   it("selects the unfiltered command when the pull request adds a gitlink", () => {

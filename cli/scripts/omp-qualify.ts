@@ -653,7 +653,7 @@ function launcherCall(
       if (!result.ok) call.runner = result.failure;
       if (!result.groupEmpty && !call.held) {
         call.held = true;
-        call.reason = `its process group was not confirmed empty${result.ok ? "" : `: ${result.failure}`}`;
+        call.reason = "its process group was not confirmed empty";
       }
       onSettle(result, call);
       if (!call.held) shutdown.calls.delete(call);

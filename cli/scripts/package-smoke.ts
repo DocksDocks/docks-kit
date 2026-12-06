@@ -588,9 +588,18 @@ interface SourceMapInspection {
  * this order: the shape of the map, its debug id against the one of the bundle, a `sourceRoot`, its source entries,
  * paths outside the format, the length and the slots of `sourcesContent`, the parser source, dependency slots that
  * are not `null`, text at an entry that names no source, the `../src/main.ts` source, and the text of each cli/src
- * source. A map of another revision can pass: the check reads the map, not the checkout.
+ * source. A map of another revision can pass: the check reads the map, not the checkout. ECMA-426 reads a map with a
+ * `sections` field as an index map, whose sections a debugger reads in place of the flat fields, so that finding comes
+ * alone.
  */
 function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
+  if (typeof map === "object" && map !== null && "sections" in map) {
+    return {
+      findings: ["the map has a sections field: build:bundle writes no index map"],
+      dependencies: 0,
+      firstParty: 0,
+    };
+  }
   if (
     typeof map !== "object" ||
     map === null ||
