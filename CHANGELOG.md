@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.27: the omp pins move to 19.4.5
+
+### Changed
+
+- `SoT/toolchain.json`: the omp floor and the verified pin are now both
+  19.4.5. On omp 19.4.5, every setting of `SoT/.omp/config.yml` loads with
+  its SoT value, each bash approval case of the kit gives its recorded
+  decision, the kit plugin passes the five V6 smoke modes, and the bundled
+  catalog lists each of the 12 non-web model selectors with its level.
+- The SDK check package `cli/sdk-check` pins `@oh-my-pi/pi-coding-agent`,
+  `@oh-my-pi/omptype`, and `@oh-my-pi/pi-ai` at 19.4.5.
+- The review benchmark renders the bundled omp agents from the v19.4.5
+  copies, which are byte-identical to v19.4.1, and its omp transcript
+  fixtures are captured again on omp 19.4.5. The capture's fake provider
+  names its thinking format, so omp 19.4.2 and later send it no thinking
+  probes.
+- `smoke:package` takes `DOCKS_KIT_SMOKE_PREFER_OFFLINE=1`, which makes the
+  consumer install resolve from the Bun cache, so the smoke can run offline
+  after an online run.
+
 ## 2026-12-06 - docks-kit 0.33.26: launcher, package smoke, and durable-anchor fixes
 
 ### Fixed
