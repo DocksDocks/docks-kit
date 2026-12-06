@@ -322,8 +322,12 @@ const MODULE_RUNNERS: Readonly<Record<string, Readonly<Record<string, ModuleRunn
 function runnerNamed(module: string, name: string): RunnerBinding | undefined {
   const runners = MODULE_RUNNERS[module];
   const runner = runners !== undefined && Object.hasOwn(runners, name) ? runners[name] : undefined;
-  if (runner !== undefined) return { kind: "runner", api: runner.api, skips: runner.skips };
-  return RUNNER_NAMES.has(name) ? { kind: "runner", api: undefined, skips: false } : undefined;
+  if (runner !== undefined) {
+    return { kind: "runner", api: runner.api, skips: runner.skips, known: true };
+  }
+  return RUNNER_NAMES.has(name)
+    ? { kind: "runner", api: undefined, skips: false, known: false }
+    : undefined;
 }
 
 /** The binding of a named import of a test module: a runner, `expect`, the Vitest `assert`, or a plain local. */
@@ -354,13 +358,15 @@ const UNRESOLVED: ChainState = { kind: "unresolved" };
 const VALUE: ChainState = { kind: "value" };
 
 /**
- * A test runner binding: its API, none when the table does not name it, and whether the runner skips each
- * registration through it (a Bun skip alias).
+ * A test runner binding: its API, none when the table does not name it, whether the runner skips each registration
+ * through it (a Bun skip alias), and whether the table knows it (`known`): a runner API, or a method whose call gives
+ * one, such as `describe.skipIf`. An unknown binding comes from a member path that the table does not name.
  */
 interface RunnerBinding {
   readonly kind: "runner";
   readonly api: RunnerApi | undefined;
   readonly skips: boolean;
+  readonly known: boolean;
 }
 
 /** What a name stands for: a test API binding, or a local that shadows a global. */
@@ -1080,8 +1086,8 @@ class TestScan {
 
   /**
    * The runner binding of a variable whose initializer is a runner chain: the API that the chain gives, none when
-   * the table does not name it, and the skip of its runner. A chain that gives a value, such as a test registration,
-   * binds no runner.
+   * the table does not name it, the skip of its runner, and whether the table knows what the chain gives. A chain
+   * that gives a value, such as a test registration, binds no runner.
    */
   private runnerBinding(init: Node): RunnerBinding | undefined {
     const { root, links } = TestScan.chainOf(init);
@@ -1094,6 +1100,11 @@ class TestScan {
       kind: "runner",
       api: state.kind === "api" ? state.api : undefined,
       skips: chain.skips,
+      // An alias keeps what its binding knows; a member path is known when the table names its result.
+      known:
+        chain.links.length === 0
+          ? chain.known
+          : state.kind === "api" || (state.kind === "method" && state.call.returns !== undefined),
     };
   }
 
@@ -1122,14 +1133,14 @@ class TestScan {
 
   /**
    * Bind a variable whose initializer is a runner chain. A `var` that is no direct statement of its `var` scope
-   * (`offScope`) binds no runner; when its initializer is a runner API that the table names, or an alias of one, it
-   * is named instead, a destructuring pattern included: which calls its binding reaches depends on the order in
-   * which the code runs, which the guard does not model.
+   * (`offScope`) binds no runner; when the table knows its initializer as a runner or a method that gives one, or as
+   * an alias of one, it is named instead, a destructuring pattern included: which calls its binding reaches depends
+   * on the order in which the code runs, which the guard does not model.
    */
   private declarator(node: VariableDeclarator, offScope: boolean): void {
     const binding = node.init ? this.runnerBinding(node.init) : undefined;
     if (offScope) {
-      if (binding?.api !== undefined) {
+      if (binding?.known === true) {
         this.report(
           node,
           `unsupported test API: var ${patternNames(node.id).join(", ")} outside the direct body of its var scope`,
@@ -1194,7 +1205,7 @@ class TestScan {
         this.declare(
           [pattern.name],
           bound.kind === "runner"
-            ? { kind: "runner", api: bound.api, skips: false }
+            ? { kind: "runner", api: bound.api, skips: false, known: true }
             : { kind: "context" },
         );
         return;

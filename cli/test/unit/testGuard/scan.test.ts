@@ -389,6 +389,14 @@ it("names a var with a test runner initializer off the top of its function as un
     [{ lines: ["if (enabled) var label = test.toLocaleString();"] }, NONE],
     [{ lines: ["if (enabled) var proto = test.prototype;"] }, NONE],
     [
+      { lines: ["if (enabled) var choose = describe.skipIf;"] },
+      found(3, 18, offScopeVar("choose")),
+    ],
+    [
+      { lines: ["{ const pick = describe.runIf; var choose = pick; }"] },
+      found(3, 36, offScopeVar("choose")),
+    ],
+    [
       { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
       found(3, 49, offScopeVar("custom")),
     ],

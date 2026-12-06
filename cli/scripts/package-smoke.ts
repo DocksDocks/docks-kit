@@ -563,14 +563,13 @@ function assertTestGuardRuns(
 /** A parser source: `node_modules/@babel/parser/` after a path separator or at the start. */
 const PARSER_SOURCE = /(?:^|\/)node_modules\/@babel\/parser\//;
 const MAIN_SOURCE = "../src/main.ts";
-/** The leading `../` segments of a source path, which build:bundle writes relative to `cli/dist/`. */
-const LEADING_PARENTS = /^(?:\.\.\/)*/;
-/** An empty, `.`, or `..` segment, which build:bundle writes only as a leading `../`. */
-const NON_CANONICAL_SEGMENT = /(?:^|\/)\.{0,2}(?:\/|$)/;
-
-/** A source path as build:bundle writes it: leading `../` segments, then no empty, `.`, or `..` segment. */
-const isCanonicalSource = (path: string): boolean =>
-  !NON_CANONICAL_SEGMENT.test(path.slice(LEADING_PARENTS.exec(path)?.[0].length ?? 0));
+/**
+ * A source path in the format that build:bundle writes, relative to `cli/dist/`: leading `../` segments, then plain
+ * segments of `[A-Za-z0-9@._-]`, none of them `.` or `..`. A path in this format resolves to itself as a URL path, so
+ * its text is the path that a debugger reads: it holds no percent escape, query, fragment, or dot segment.
+ */
+const BUILDER_SOURCE_PATH =
+  /^(?:\.\.\/)*(?!\.\.?(?:\/|$))[A-Za-z0-9@._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9@._-]+)*$/;
 
 /** The findings of the source map check, and the counts of its dependency and cli/src sources. */
 interface SourceMapInspection {
@@ -582,13 +581,13 @@ interface SourceMapInspection {
 /**
  * Inspect a parsed source map in one pass over its sources. ECMA-426 gives each `sources` entry and each
  * `sourcesContent` slot as a string or null, pairs them by index, and resolves each path against `sourceRoot`.
- * build:bundle writes no `sourceRoot` and only canonical paths, so each path reads as written; it writes `null` in
- * the slot of each dependency source (a string source with a `node_modules/` segment) and keeps the text of each
- * cli/src source (any other string source). The findings, one per broken property, in this order: the shape of the
- * map, its debug id against the one of the bundle, a `sourceRoot`, its source entries, paths that are not canonical,
- * the length and the slots of `sourcesContent`, the parser source, dependency slots that are not `null`, text at an
- * entry that names no source, the `../src/main.ts` source, and the text of each cli/src source. A map of another
- * revision can pass: the check reads the map, not the checkout.
+ * build:bundle writes no `sourceRoot` and each path in its own format (`BUILDER_SOURCE_PATH`), so each path reads as
+ * written; it writes `null` in the slot of each dependency source (a string source with a `node_modules/` segment)
+ * and keeps the text of each cli/src source (any other string source). The findings, one per broken property, in
+ * this order: the shape of the map, its debug id against the one of the bundle, a `sourceRoot`, its source entries,
+ * paths outside the format, the length and the slots of `sourcesContent`, the parser source, dependency slots that
+ * are not `null`, text at an entry that names no source, the `../src/main.ts` source, and the text of each cli/src
+ * source. A map of another revision can pass: the check reads the map, not the checkout.
  */
 function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
   if (
@@ -608,7 +607,7 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
     "sourcesContent" in map && Array.isArray(map.sourcesContent) ? map.sourcesContent : undefined;
   const debugId = "debugId" in map ? map.debugId : undefined;
   let invalidSources = 0;
-  let nonCanonical = 0;
+  let foreignPaths = 0;
   let invalidSlots = 0;
   let dependencies = 0;
   let dependencyText = 0;
@@ -624,8 +623,8 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
     if (typeof source !== "string") {
       if (source !== null) invalidSources += 1;
       if (typeof slot === "string" && slot !== "") unnamedText += 1;
-    } else if (!isCanonicalSource(source)) {
-      nonCanonical += 1;
+    } else if (!BUILDER_SOURCE_PATH.test(source)) {
+      foreignPaths += 1;
     } else if (DEPENDENCY_SOURCE.test(source)) {
       dependencies += 1;
       listsParser ||= PARSER_SOURCE.test(source);
@@ -648,10 +647,8 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
   if (invalidSources > 0) {
     findings.push(`${invalidSources} source entries that are neither a string nor null`);
   }
-  if (nonCanonical > 0) {
-    findings.push(
-      `${nonCanonical} source path(s) with an empty, ., or .. segment after the leading ../`,
-    );
+  if (foreignPaths > 0) {
+    findings.push(`${foreignPaths} source path(s) outside the build:bundle path format`);
   }
   if (contents === undefined) {
     findings.push("the map has no sourcesContent array");

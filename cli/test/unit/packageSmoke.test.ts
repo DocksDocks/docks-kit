@@ -272,14 +272,30 @@ describe("source map check", () => {
       "lists a path with an inner .. segment",
       { ...BUNDLE_MAP, sources: [MAIN, SCAN, "../../node_modules/@babel/parser/../../x/a.js"] },
       [
-        "1 source path(s) with an empty, ., or .. segment after the leading ../",
+        "1 source path(s) outside the build:bundle path format",
         "no source under node_modules/@babel/parser/",
       ],
     ],
     [
       "lists a path with a . segment",
       { ...BUNDLE_MAP, sources: [MAIN, "../src/./testGuard/scan.ts", PARSER] },
-      ["1 source path(s) with an empty, ., or .. segment after the leading ../"],
+      ["1 source path(s) outside the build:bundle path format"],
+    ],
+    [
+      "lists an encoded dot segment",
+      {
+        ...BUNDLE_MAP,
+        sources: [MAIN, SCAN, "../../node_modules/@babel/parser/%2e%2e/other.js"],
+      },
+      [
+        "1 source path(s) outside the build:bundle path format",
+        "no source under node_modules/@babel/parser/",
+      ],
+    ],
+    [
+      "lists a path with a query string",
+      { ...BUNDLE_MAP, sources: [MAIN, `${SCAN}?raw`, PARSER] },
+      ["1 source path(s) outside the build:bundle path format"],
     ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
