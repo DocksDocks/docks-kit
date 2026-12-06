@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "5a7395996f778ab7b7dbd979002531264121e8c738f87c19107a25f0ed7026c1"
+  content_hash: "2c58ac5a6d90316cf73fae9628d7c709fbebe95e30460974da1f1a87942df0c6"
 ---
 
 # Ultra-yolo
@@ -136,16 +136,17 @@ with evidence against the finding itself, never because fixes failed.
    current head and the current base tip but the `Landing:` line is missing,
    resume that round: apply the contract's Code pass to it, and post the
    `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. When that round is round 1 or
-   2, its pass qualifies for filing under the contract's Code pass item 4, and
-   the timeline shows neither a pending response nor a filing for it, dispatch
-   a fresh round on the current head instead, once the filing check passes,
-   because only the session that posted a pass files for it. Dispatch a fresh
-   round on the current head when that `Reviewed head:` line is missing or
-   names another head or another base tip, also when an update from the
-   default branch left the head unchanged. When the head moved by the repair
-   commit of Code pass item 5 and that pass response is missing, first post it
-   as the contract's Code pass item 5 says.
+   findings follow Repairs and the next round. When its pass qualifies for
+   filing under the contract's Code pass item 4, in any round, and the
+   timeline shows neither a pending response nor a filing for it, dispatch a
+   fresh round on the current head instead, once the filing check passes,
+   because only the session that posted a pass files for it; that round
+   carries the deferred set forward. When the round has the pass response of
+   Code pass item 5 and no repair commit follows it, make that commit first,
+   as the contract's Code pass item 5 says. Dispatch a fresh round on the
+   current head when that `Reviewed head:` line is missing or names another
+   head or another base tip, also when an update from the default branch left
+   the head unchanged.
 
 ## Grant events
 

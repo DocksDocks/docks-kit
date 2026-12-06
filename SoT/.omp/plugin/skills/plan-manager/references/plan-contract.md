@@ -291,7 +291,8 @@ Run this review loop for plan review and for code review:
    Then reproduce each finding that stays in the plan. Fix confirmed defects as
    Repairs says, and reject the others with evidence; after a code pass that
    enters Code pass item 5, fix only the findings that item 5 names. Write the
-   manager response to round k. Then start the next round.
+   manager response to round k; after Code pass item 5, that response is its
+   pass response, which precedes the repair commit. Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
    `Redesigned`. When the same finding returns after two different approaches,
@@ -335,6 +336,9 @@ these lists:
 - `Deferred`: in the pass response of a code pass that enters Code pass item 5
   and in each later response of that loop, one line per finding of the deferred
   set, named by its round and locator, with its rating.
+- `Selected`: only in the pass response of a code pass that enters Code pass
+  item 5, one line per finding that item 5 selects, named by its round and
+  locator, with its rating.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
@@ -364,7 +368,9 @@ response line reads as a severity or as a review kind. When a run stops between
 rounds, at a block or before the question of item 5 or of the Round ceiling,
 first post the pending response as its own comment. When a loop ends on a
 pass, post the manager response to that round as its own comment right after
-the pass: the pass response. When a plan pass or a code pass ends its loop
+the pass: the pass response. A code pass that enters Code pass item 5 posts
+its pass response as its own comment too, before its repair commit, and its
+loop goes on. When a plan pass or a code pass ends its loop
 with open findings, its pass response holds the rating of each open finding.
 Only a pass that files (Plan pass item 3, Code pass item 4) also holds the
 line `Follow-up issue: pending`, and a receipt comment records the follow-up
@@ -797,10 +803,16 @@ evidence.
 5. When the first such pass of the code loop holds reproduced `MEDIUM` `Bug`
    findings in product code, a path that is neither a test path nor a prose
    path of the focus table in Code-review rounds, it enters item 5: it selects
-   those findings and lands nothing. Fix all of them in one commit, and record
-   them in the `Repaired` list of its pass response, which holds no `Landing:`
-   line. That response records the deferred set in its `Deferred` list: each
-   open finding of the pass that the commit does not fix. Each later manager
+   those findings and lands nothing. Before its repair commit, run the comment
+   check and post its pass response as its own comment: it holds no `Landing:`
+   line, and its `Selected` list names each selected finding. That response
+   records the deferred set in its `Deferred` list: each open finding of the
+   pass that the commit does not fix. Then fix all selected findings in one
+   commit, and record that commit in the `Repaired` list of the next manager
+   response, the response to the round on that commit; the round comment on
+   that commit holds no second response to the round of item 5. An adoption or
+   a recovery that finds that pass response, with the reviewed head still
+   current, makes the repair commit first. Each later manager
    response of the loop carries forward only the deferred findings that stay
    open, without a finding that a later repair fixed or that a `Rejected` line
    refutes with evidence. Run a fresh round on that commit, a `delta` round
@@ -813,11 +825,7 @@ evidence.
    round, a `delta` round with the rejection comment file only when Code-review
    rounds allows one. A confirmed `HIGH` or `CRITICAL` finding or an open
    `Security` finding follows item 6. Only the selection of item 5 happens once
-   per code loop. When a run stops after the commit of this item and before
-   its pass response is posted, the session that adopts or recovers the run
-   rebuilds the selected set and the deferred set from the posted review blocks
-   of that pass by the rule of this item. It posts that pass response as its
-   own comment, after the comment check, before the next round.
+   per code loop.
 6. Every other pass does not land: it holds an open `Security` finding, a
    confirmed `HIGH` or `CRITICAL` finding, or an open finding that item 5
    selected. Fix each reproduced finding as Repairs says and reject the others
@@ -850,10 +858,10 @@ record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
 round reviewed the current head on the current base tip. On an adoption by
-another session, a round-1 or round-2 pass that qualifies for filing under
-Code pass item 4, with neither a pending response nor a filing for that round
-on the timeline, gets a fresh round on the current head instead, once that
-check passes (Follow-up issues). The
+another session, a pass of any round that qualifies for filing under Code pass
+item 4, with neither a pending response nor a filing for that round on the
+timeline, gets a fresh round on the current head instead, once that check
+passes (Follow-up issues). The
 `Reviewed head:` line of the trusted round comment shows which head and base
 tip a round reviewed; a round comment without that line cannot establish them.
 When the round comment has no such line, when the head or the base tip changed
@@ -937,12 +945,13 @@ round, directly after Plan pass or Code pass decides that the pass files:
    post the record comment of the pass after this receipt (Disposition gate).
 
 Another session never files for a pass that it did not post. When a session
-adopts a code pass of round 1 or 2 that qualifies for filing under Code pass
-item 4, and the timeline shows neither a pending response nor a filing for
-that round, it files nothing for that round: once the filing check passes, it
-dispatches a fresh round on the current head, as Code-review rounds says. From
-round 3, the filing check stops on such a round instead. A pending response
-without its receipt still stops every later reader, as the filing check says.
+adopts a code pass of any round that qualifies for filing under Code pass item
+4, and the timeline shows neither a pending response nor a filing for that
+round, it files nothing for that round: once the filing check passes, it
+dispatches a fresh round on the current head, as Code-review rounds says, and
+that round carries the deferred set forward (Code pass item 5). The filing
+check still stops on a round that its historical condition names and on a
+pending response without its receipt, for every later reader.
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared

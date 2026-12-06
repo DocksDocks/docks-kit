@@ -195,10 +195,11 @@ const passedThread = ({ S, R }: Values): Array<Entry> => [
 
 const FOLLOW_UP = "Follow-up issue: https://github.com/DocksDocks/fixture/issues/50";
 
-// A plan pass of item 3 and a code pass of item 4, each in round 3, the first round in which a pass files a follow-up
-// issue: the pass response starts with the pending header (contract, Follow-up issues item 1), the receipt that names
-// the ID of that response follows, and the record, which names the same URL, comes last. `bind` gives the ID that a
-// receipt names; entry 1 is the plan response and entry 5 is the code response. The gate runs with `--round 3`.
+// A plan pass of item 3 and a code pass of item 4, each in round 3, the round this fixture chooses; a plan pass files a
+// follow-up issue only from round 3, and a code pass files in any round. The pass response starts with the pending
+// header (contract, Follow-up issues item 1), the receipt that names the ID of that response follows, and the record,
+// which names the same URL, comes last. `bind` gives the ID that a receipt names; entry 1 is the plan response and
+// entry 5 is the code response. The gate runs with `--round 3`.
 const filingThread = (
   { S, R }: Values,
   bind = (posted: ReadonlyArray<string>, response: number): string => posted[response],
@@ -227,14 +228,15 @@ const filingThread = (
 
 const ROUND_3 = { round: "3" };
 
-// The default plan pass, then a code review of round 3 with `response` and `record`.
-const codeRound3 = (
+// The default plan pass, then a code review of `round` with `response` and `record`.
+const codeRound = (
   { S, R }: Values,
   response: string,
+  round = 3,
   record = `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
 ): Array<Entry> => [
   ...passedThread({ S, R }).slice(0, 3),
-  codeReview(R, 3, LOW_FINDING),
+  codeReview(R, round, LOW_FINDING),
   response,
   record,
 ];
@@ -703,13 +705,14 @@ const PORT = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issue
 const BARE = "Follow-up issue:";
 const SPLIT_URL = FOLLOW_UP.replace("/fixture/", "/fix\rture/");
 
-// The default plan pass and a code pass of round 3 whose response ends with `tail`.
+// The default plan pass and a code pass of `round` whose response ends with `tail`.
 const responseTail =
-  (tail: string) =>
+  (tail: string, round = 3) =>
   (values: Values): Array<Entry> =>
-    codeRound3(
+    codeRound(
       values,
-      `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${tail}`,
+      `#### Manager response to round ${round}\n\n${landingLine(values.R, 4)}\n\n${tail}`,
+      round,
     );
 
 // The filing thread with `text` as a second receipt right after the plan receipt.
@@ -1213,15 +1216,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ]),
       });
       listed(list(crlfResponse));
-      // A response that holds the URL itself, as earlier docks-kit versions wrote it, needs no receipt.
-      const inline = gate(planCliContext(), {
-        thread: (values) =>
-          codeRound3(
-            values,
-            `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${FOLLOW_UP}`,
-          ),
-      });
-      listed(list(inline, ROUND_3));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1560,13 +1554,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a Landing line of item 6",
-    () => {
+  // Only Code pass items 1 and 4 land: item 5 selects findings to fix, and item 6 does not land.
+  it.each([
+    ["refuses a Landing line of item 5", 5],
+    ["refuses a Landing line of item 6", 6],
+  ] as const)(
+    "%s",
+    (_title, item) => {
       const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R, 6), codeRecord(R, S, REOPENED, 6)]),
+        thread: codePass(({ S, R }) => [codeResponse(R, item), codeRecord(R, S, REOPENED, item)]),
       });
-      refused(list(g), "the Landing line reads item 6, which does not land");
+      refused(list(g), `the Landing line reads item ${item}, which does not land`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a Plan pass item 3 record of round 1",
+    () => {
       // A plan pass that files a follow-up issue counts only from round 3.
       const earlyPlan = gate(planCliContext(), {
         thread: (values) => [
@@ -1581,29 +1586,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "takes a Code pass item 4 record of round 1",
-    () => {
-      // A code pass files a follow-up issue in any round, so a round-1 record of item 4 lands.
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\n${FOLLOW_UP}`,
-          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
-        ]),
-      });
-      listed(list(g));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a Landing line of item 5",
-    () => {
-      // Item 5 selects findings to fix and lands nothing.
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R, 5), codeRecord(R, S, REOPENED, 5)]),
-      });
-      refused(list(g), "the Landing line reads item 5, which does not land");
+  // A code pass files a follow-up issue in any round. A response that holds the URL itself, as earlier docks-kit
+  // versions wrote it, needs no receipt.
+  it.each([1, 3])(
+    "takes a Code pass item 4 record of round %s",
+    (round) => {
+      const g = gate(planCliContext(), { thread: responseTail(FOLLOW_UP, round) });
+      listed(list(g, { round: String(round) }));
     },
     SPAWN_TIMEOUT_MS,
   );
