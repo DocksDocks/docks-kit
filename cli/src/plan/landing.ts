@@ -26,6 +26,7 @@ import { DISPOSITIONS_REFUSED, escapeControls } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printLine, refuse } from "./output";
+import { OBJECT_ID } from "./objectId";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
 import {
@@ -57,23 +58,22 @@ const GATE_NAMES = [
 
 const DEVIATION = "report a landing deviation and run no later step";
 
-// The argument forms of T2 and T3: a count, a grant binding, an object ID of a SHA-1 or a SHA-256 repository, and the
-// path of a workflow file.
+// The argument forms of T2 and T3: a count, a grant binding, an object ID (`OBJECT_ID`), and the path of a workflow
+// file.
 const COUNT = /^[1-9][0-9]{0,19}$/;
 const BINDING = /^[1-9][0-9]{0,19}:[0-9a-f]{64}$/;
-const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/;
 const LAND_CHECK_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
   "--pr": COUNT,
   "--run": COUNT,
   "--attempt": COUNT,
-  "--head": OID,
-  "--base": OID,
+  "--head": OBJECT_ID,
+  "--base": OBJECT_ID,
   "--workflow": WORKFLOW_PATH,
   "--checklist": undefined,
   "--grant": BINDING,
   "--export": undefined,
-  "--export-blob": OID,
+  "--export-blob": OBJECT_ID,
   "--parent-grant": BINDING,
   "--round": COUNT,
   "--results": undefined,
@@ -85,9 +85,9 @@ const LAND_CHECK_OPTIONAL: ReadonlySet<string> = new Set([
 ]);
 const LAND_CONFIRM_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
   "--pr": COUNT,
-  "--merge": OID,
-  "--base": OID,
-  "--head": OID,
+  "--merge": OBJECT_ID,
+  "--base": OBJECT_ID,
+  "--head": OBJECT_ID,
 };
 
 // The default branch names that the record and the REST paths take.
@@ -479,7 +479,7 @@ const requiredCheck = Effect.fn("plan.landing.requiredCheck")(function* (
 function logLine(lines: ReadonlyArray<string>, prefix: string, job: string): string | GateStop {
   const found = lines.filter((line) => line.startsWith(`${prefix} `));
   const sha = found.length === 1 ? found[0].slice(prefix.length + 1) : "";
-  return OID.test(sha) ? sha : stop(`job ${job} logs no single ${prefix} line with a SHA`);
+  return OBJECT_ID.test(sha) ? sha : stop(`job ${job} logs no single ${prefix} line with a SHA`);
 }
 
 /** The steps named `Record the candidate` of a parsed workflow, with the name of each job that holds one. */

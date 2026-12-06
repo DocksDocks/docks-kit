@@ -367,6 +367,645 @@ const codePass =
 const PLAN_REVIEW = 0;
 const PLAN_RESPONSE = 1;
 
+/** A checkout proof case: its own context, its setup, and every assertion on it. */
+interface CheckoutRefusal {
+  readonly label: string;
+  readonly prove: () => void;
+}
+
+// One row per context, so that each fixture gets its own deadline (`spawnTimeout.ts`).
+const CHECKOUT_REFUSALS: ReadonlyArray<CheckoutRefusal> = [
+  {
+    label: "an untracked file",
+    prove: () => {
+      const context = planCliContext();
+      const g = gate(context);
+      writeFileSync(join(context.scratch, "stray.txt"), "stray\n");
+      refused(list(g), `the checkout differs from ${g.R}: stray.txt`);
+      // A control character of a path is printed escaped.
+      context.git("clean", "--quiet", "-f");
+      writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
+      refused(list(g), `the checkout differs from ${g.R}: stray\\x1b[31m.txt`);
+    },
+  },
+  {
+    label: "a gitlink",
+    prove: () => {
+      // A checkout whose reviewed commit tree holds a gitlink refuses, because the gate supports no submodule; the path
+      // prints escaped.
+      const nested = planCliContext();
+      const parent = nested.git("rev-parse", "HEAD");
+      nested.git("update-index", "--add", "--cacheinfo", `160000,${parent},sub\x1b[31m`);
+      nested.git("commit", "--quiet", "-m", "add a gitlink");
+      const withSubmodule = gate(nested);
+      refused(
+        list(withSubmodule),
+        "the checkout holds the submodule sub\\x1b[31m; the disposition gate supports no submodule",
+      );
+    },
+  },
+  {
+    label: "an assume-unchanged path",
+    prove: () => {
+      // A path that the index marks assume-unchanged refuses, because the content proof reads no flag of the index.
+      const flagged = planCliContext();
+      writeFileSync(join(flagged.scratch, "tracked.txt"), "one\n");
+      flagged.git("add", "tracked.txt");
+      flagged.git("commit", "--quiet", "-m", "tracked");
+      const withFlag = gate(flagged);
+      flagged.git("update-index", "--assume-unchanged", "tracked.txt");
+      writeFileSync(join(flagged.scratch, "tracked.txt"), "two\n");
+      expect(flagged.git("status", "--porcelain=v1"), "the flag hides the change").toBe("");
+      refused(list(withFlag), `the checkout differs from ${withFlag.R}: tracked.txt`);
+      // The proof covers the whole work tree: from a child folder with the edited file outside it, and with an
+      // inherited literal pathspec mode.
+      mkdirSync(join(flagged.scratch, "child"));
+      for (const overrides of [
+        { cwd: join(flagged.scratch, "child") },
+        { env: { GIT_LITERAL_PATHSPECS: "1" } },
+      ])
+        refused(list(withFlag, overrides), `the checkout differs from ${withFlag.R}: tracked.txt`);
+    },
+  },
+  {
+    label: "a replacement object",
+    prove: () => {
+      // A replacement object for the reviewed head cannot make a change look clean.
+      const swapped = planCliContext();
+      writeFileSync(join(swapped.scratch, "tracked.txt"), "one\n");
+      swapped.git("add", "tracked.txt");
+      swapped.git("commit", "--quiet", "-m", "tracked");
+      const withReplacement = gate(swapped);
+      writeFileSync(join(swapped.scratch, "tracked.txt"), "two\n");
+      swapped.git("add", "tracked.txt");
+      const tree = swapped.git("write-tree");
+      const other = swapped.git("commit-tree", tree, "-p", withReplacement.R, "-m", "other");
+      swapped.git("replace", withReplacement.R, other);
+      expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
+      refused(list(withReplacement), `the index differs from ${withReplacement.R}: tracked.txt`);
+    },
+  },
+  {
+    label: "a filesystem monitor",
+    prove: () => {
+      // A filesystem monitor that reports no change cannot hide a tracked edit, because the scan reads the files.
+      const monitored = planCliContext();
+      writeFileSync(join(monitored.scratch, "tracked.txt"), "one\n");
+      monitored.git("add", "tracked.txt");
+      monitored.git("commit", "--quiet", "-m", "tracked");
+      const withMonitor = gate(monitored);
+      // Git runs the monitor through a shell in the work tree root, so a fixed relative path holds no scratch path
+      // character that the shell would split or unquote.
+      // The monitor leaves a marker when it runs; the gate must not recreate it.
+      writeFileSync(
+        join(monitored.scratch, ".git", "fsmonitor-hook"),
+        "#!/bin/sh\ntouch .git/fsmonitor-ran\nprintf 'token\\0'\n",
+        {
+          mode: 0o755,
+        },
+      );
+      monitored.git("config", "core.fsmonitor", ".git/fsmonitor-hook");
+      monitored.git("status", "--porcelain=v1");
+      monitored.git("status", "--porcelain=v1");
+      writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
+      expect(monitored.git("status", "--porcelain=v1"), "the monitor hides the change").toBe("");
+      const monitorMarker = join(monitored.scratch, ".git", "fsmonitor-ran");
+      expect(existsSync(monitorMarker), "the control calls run the monitor").toBe(true);
+      unlinkSync(monitorMarker);
+      refused(list(withMonitor), `the checkout differs from ${withMonitor.R}: tracked.txt`);
+      expect(existsSync(monitorMarker), "the gate runs no monitor").toBe(false);
+    },
+  },
+  {
+    label: "a change after the first 64 KiB read",
+    prove: () => {
+      // A clean file larger than one 64 KiB read passes; a change after the first read refuses.
+      const chunked = planCliContext();
+      const large = Buffer.alloc(70_000, "a");
+      writeFileSync(join(chunked.scratch, "large.bin"), large);
+      chunked.git("add", "large.bin");
+      chunked.git("commit", "--quiet", "-m", "large");
+      const withLarge = gate(chunked);
+      listed(list(withLarge));
+      large[69_999] = "b".charCodeAt(0);
+      writeFileSync(join(chunked.scratch, "large.bin"), large);
+      refused(list(withLarge), `the checkout differs from ${withLarge.R}: large.bin`);
+    },
+  },
+  {
+    label: "stat data that hides a change",
+    prove: () => {
+      // Under `core.trustctime=false`, a same-size edit that keeps an old modification time stays hidden from git
+      // status, and under `core.fileMode=false` an executable-bit change does; the proof hashes each file again and
+      // reads the executable bit.
+      const stat = planCliContext();
+      const old = new Date("2000-01-01T00:00:00Z");
+      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
+      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
+      writeFileSync(join(stat.scratch, "tool.sh"), "#!/bin/sh\n");
+      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
+      stat.git("add", "tracked.txt", "tool.sh");
+      stat.git("commit", "--quiet", "-m", "tracked");
+      const withStat = gate(stat);
+      stat.git("config", "core.trustctime", "false");
+      writeFileSync(join(stat.scratch, "tracked.txt"), "two\n");
+      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
+      expect(stat.git("status", "--porcelain=v1"), "the stat data hides the change").toBe("");
+      refused(list(withStat), `the checkout differs from ${withStat.R}: tracked.txt`);
+      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
+      stat.git("config", "core.fileMode", "false");
+      chmodSync(join(stat.scratch, "tool.sh"), 0o755);
+      expect(stat.git("status", "--porcelain=v1"), "the mode setting hides the change").toBe("");
+      refused(list(withStat), `the checkout differs from ${withStat.R}: tool.sh`);
+      // The same checkout passes once its content is the reviewed tree again.
+      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
+      listed(list(withStat));
+    },
+  },
+  {
+    label: "a staged change",
+    prove: () => {
+      // A staged change whose work file holds the reviewed bytes again refuses, because the index must equal the tree.
+      const staged = planCliContext();
+      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
+      staged.git("add", "tracked.txt");
+      staged.git("commit", "--quiet", "-m", "tracked");
+      const withStaged = gate(staged);
+      writeFileSync(join(staged.scratch, "tracked.txt"), "two\n");
+      staged.git("add", "tracked.txt");
+      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
+      refused(list(withStaged), `the index differs from ${withStaged.R}: tracked.txt`);
+    },
+  },
+  {
+    label: "a sparse checkout",
+    prove: () => {
+      // A sparse checkout, here with the reviewed file missing from the work tree, refuses before the scan.
+      const sparse = planCliContext();
+      writeFileSync(join(sparse.scratch, "tracked.txt"), "one\n");
+      sparse.git("add", "tracked.txt");
+      sparse.git("commit", "--quiet", "-m", "tracked");
+      const withSparse = gate(sparse);
+      sparse.git("sparse-checkout", "set", "--no-cone", "/nothing/");
+      expect(existsSync(join(sparse.scratch, "tracked.txt")), "the sparse checkout").toBe(false);
+      refused(
+        list(withSparse),
+        "the repository sets core.sparseCheckout; run the gate in a full checkout",
+      );
+    },
+  },
+  {
+    label: "a link replaced by a file and a case-only rename",
+    prove: () => {
+      // Under `core.symlinks=false`, a regular file with the target text in place of a reviewed link refuses, and so
+      // does a case-only rename under `core.ignoreCase=true` on a case-sensitive file system.
+      const linked = planCliContext();
+      writeFileSync(join(linked.scratch, "Readme.txt"), "one\n");
+      symlinkSync("Readme.txt", join(linked.scratch, "link"));
+      linked.git("add", "Readme.txt", "link");
+      linked.git("commit", "--quiet", "-m", "linked");
+      const withLink = gate(linked);
+      linked.git("config", "core.symlinks", "false");
+      unlinkSync(join(linked.scratch, "link"));
+      writeFileSync(join(linked.scratch, "link"), "Readme.txt");
+      refused(list(withLink), `the checkout differs from ${withLink.R}: link`);
+      unlinkSync(join(linked.scratch, "link"));
+      symlinkSync("Readme.txt", join(linked.scratch, "link"));
+      listed(list(withLink));
+      // A case-only rename refuses on a case-sensitive and on a case-insensitive file system: the rename goes through
+      // an intermediate name, so the case changes on both, and either spelling may be the one that the gate names.
+      const caseRename = (to: string): void => {
+        const from = ["Readme.txt", "README.txt"].find((name) =>
+          readdirSync(linked.scratch).includes(name),
+        );
+        renameSync(join(linked.scratch, from ?? ""), join(linked.scratch, "renaming.txt"));
+        renameSync(join(linked.scratch, "renaming.txt"), join(linked.scratch, to));
+      };
+      const renamed = (): void => {
+        const result = list(withLink);
+        expect(result.status, result.stderr).toBe(1);
+        expect([
+          `dispositions: refused: the checkout differs from ${withLink.R}: Readme.txt\n`,
+          `dispositions: refused: the checkout differs from ${withLink.R}: README.txt\n`,
+        ]).toContain(result.stderr);
+      };
+      linked.git("config", "core.ignoreCase", "true");
+      caseRename("README.txt");
+      renamed();
+      // The names come from the folder itself, so an ignore rule that hides the new spelling hides no rename.
+      caseRename("Readme.txt");
+      listed(list(withLink));
+      writeFileSync(join(linked.scratch, ".git", "info", "exclude"), "README.txt\n", { flag: "a" });
+      caseRename("README.txt");
+      renamed();
+    },
+  },
+  {
+    label: "a clean filter",
+    prove: () => {
+      // A clean filter that would give the reviewed blob for other bytes does not run: the bytes refuse, and the
+      // marker that the filter would create stays absent.
+      const filtered = planCliContext();
+      writeFileSync(join(filtered.scratch, "tracked.txt"), "one\n");
+      filtered.git("add", "tracked.txt");
+      filtered.git("commit", "--quiet", "-m", "tracked");
+      const withFilter = gate(filtered);
+      // The filter would run through a shell in the work tree root, so its marker path is fixed and relative.
+      const marker = join(filtered.scratch, ".git", "filter-ran");
+      filtered.git("config", "filter.lower.clean", "touch .git/filter-ran && tr A-Z a-z");
+      writeFileSync(join(filtered.scratch, ".git", "info", "attributes"), "*.txt filter=lower\n");
+      writeFileSync(join(filtered.scratch, "tracked.txt"), "ONE\n");
+      refused(list(withFilter), `the checkout differs from ${withFilter.R}: tracked.txt`);
+      expect(existsSync(marker), "the gate runs no filter").toBe(false);
+    },
+  },
+  {
+    label: "a partial clone",
+    prove: () => {
+      // A partial clone fetches no missing object: the missing tree of the reviewed head fails the tree read, and the
+      // `ext::` transport that a fetch would start never runs.
+      const partial = planCliContext();
+      mkdirSync(join(partial.scratch, "sub"));
+      writeFileSync(join(partial.scratch, "sub", "tracked.txt"), "one\n");
+      partial.git("add", "sub/tracked.txt");
+      partial.git("commit", "--quiet", "-m", "tracked");
+      const withPartial = gate(partial);
+      const missing = partial.git("rev-parse", "HEAD:sub");
+      unlinkSync(join(partial.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
+      // `ext::` starts its command with no shell and reads `% ` as a space and `%%` as `%` in an argument.
+      const fetched = join(partial.scratch, ".git", "fetched");
+      partial.git(
+        "config",
+        "remote.origin.url",
+        `ext::touch ${fetched.replaceAll("%", "%%").replaceAll(" ", "% ")}`,
+      );
+      partial.git("config", "remote.origin.promisor", "true");
+      partial.git("config", "extensions.partialClone", "origin");
+      partial.git("config", "protocol.ext.allow", "always");
+      refused(
+        list(withPartial),
+        `git ls-tree -r -z --full-tree ${withPartial.R} failed: error: Could not read ${missing}`,
+      );
+      expect(existsSync(fetched), "the gate fetches no object").toBe(false);
+    },
+  },
+  {
+    label: "a split or intent-to-add index",
+    prove: () => {
+      // The index file is read before git opens it: a split index and an intent-to-add entry refuse, and an index of
+      // version 4 is read.
+      const indexed = planCliContext();
+      const withIndex = gate(indexed);
+      indexed.git("update-index", "--split-index");
+      // The refusal leaves the shared index file as it was: the gate refuses before git reads the index.
+      const shared = readdirSync(join(indexed.scratch, ".git")).filter((name) =>
+        name.startsWith("sharedindex."),
+      );
+      expect(shared).toHaveLength(1);
+      const sharedFile = join(indexed.scratch, ".git", shared[0]);
+      const known = new Date("2001-01-01T00:00:00Z");
+      utimesSync(sharedFile, known, known);
+      refused(list(withIndex), "the index is a split index; run the gate without it");
+      expect(statSync(sharedFile).mtimeMs).toBe(known.getTime());
+      indexed.git("update-index", "--no-split-index");
+      indexed.git("update-index", "--index-version", "4");
+      listed(list(withIndex));
+      writeFileSync(join(indexed.scratch, "added.txt"), "");
+      indexed.git("add", "-N", "added.txt");
+      refused(list(withIndex), "the index holds an intent-to-add entry: added.txt");
+      // A configured `core.splitIndex` key refuses on its own, also `false` with an index that is not split.
+      indexed.git("reset", "--quiet", "added.txt");
+      indexed.git("config", "core.splitIndex", "false");
+      refused(
+        list(withIndex),
+        "the repository sets core.splitIndex; run the gate without a split index",
+      );
+    },
+  },
+];
+
+/** A gate whose thread is `thread`, on its own context. */
+const gated = (thread: (values: Values) => ReadonlyArray<Entry>) => (): Gate =>
+  gate(planCliContext(), { thread });
+
+// The comment ID that a receipt of `filingThread` names: a second receipt after the plan response names the plan
+// response, and the code receipt, one entry later, names the code response.
+const rebind = (posted: ReadonlyArray<string>, response: number): string =>
+  posted[response === 5 ? 6 : response];
+
+const receiptOf = (built: Gate, at: number, phase = "plan"): string =>
+  `the receipt ${built.posted[at]} after the pass response to ${phase} round 3`;
+
+const OTHER_URL = FOLLOW_UP.replace("/50", "/51");
+const DOTTED = "Follow-up issue: https://github.com/DocksDocks/../issues/50";
+const PAGE = "Follow-up issue: https://github.com/DocksDocks/fixture";
+const PORT = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issues/50";
+const BARE = "Follow-up issue:";
+const SPLIT_URL = FOLLOW_UP.replace("/fixture/", "/fix\rture/");
+
+// The default plan pass and a code pass of round 3 whose response ends with `tail`.
+const responseTail =
+  (tail: string) =>
+  (values: Values): Array<Entry> =>
+    codeRound3(
+      values,
+      `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${tail}`,
+    );
+
+// The filing thread with `text` as a second receipt right after the plan receipt.
+const secondReceipt =
+  (text: (posted: ReadonlyArray<string>) => string) =>
+  (values: Values): Array<Entry> =>
+    filingThread(values, rebind).flatMap((entry, index): Array<Entry> =>
+      index === 2 ? [entry, text] : [entry],
+    );
+
+// The filing thread with `text` as a competing record right after the plan record.
+const competingRecord =
+  (text: string) =>
+  (values: Values): Array<Entry> =>
+    filingThread(values, rebind).flatMap((entry, index): Array<Entry> =>
+      index === 3 ? [entry, text] : [entry],
+    );
+
+// The filing thread with the entry at `index` replaced by `entry`.
+const filingWith =
+  (index: number, entry: Entry) =>
+  (values: Values): Array<Entry> =>
+    filingThread(values).map((old, position) => (position === index ? entry : old));
+
+/** A record refusal: its gate, the `list` overrides, and the refusal as a function of the built gate. */
+interface RecordRefusal {
+  readonly label: string;
+  readonly build: () => Gate;
+  readonly overrides?: Overrides;
+  readonly reason: (built: Gate) => string;
+}
+
+// One row per gate fixture of the record checks, so that each gets its own deadline (`spawnTimeout.ts`).
+const RECORD_REFUSALS: ReadonlyArray<RecordRefusal> = [
+  {
+    label: "a code record without a response",
+    build: gated(codePass(({ S, R }) => [codeRecord(R, S)])),
+    reason: () => "code review round 1 has no single completion response before its record",
+  },
+  {
+    label: "two complete code responses",
+    build: gated(codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)])),
+    reason: () => "code review round 1 has no single completion response before its record",
+  },
+  {
+    label: "a plan record without a response",
+    build: gated((values) => passedThread(values).filter((_, index) => index !== PLAN_RESPONSE)),
+    reason: () => "plan review round 1 has no single completion response before its record",
+  },
+  {
+    // A pass that files a follow-up issue needs the receipt that names its response before the record.
+    label: "a filing plan pass without its receipt",
+    build: gated((values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${built.posted[1]} comes before its record`,
+  },
+  {
+    // A receipt candidate is any comment of the window whose first line starts with `Follow-up issue:`; it names its
+    // own comment ID when it refuses.
+    label: "a receipt bound to another response",
+    build: gated((values) => filingThread(values, (posted) => posted[1])),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `${receiptOf(built, 6, "code")} is not exactly its Follow-up issue line and the line For: ${built.posted[5]}`,
+  },
+  {
+    // A URL only in a fenced example, or in a response that is pending, is no filing evidence.
+    label: "a URL only in a fenced example",
+    build: gated(responseTail(`\`\`\`text\n${FOLLOW_UP}\n\`\`\``)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `the pass response to code round 3 files a follow-up issue, and no receipt For: ${built.posted[4]} comes before its record`,
+  },
+  {
+    label: "a URL in a pending response",
+    build: gated(responseTail(`Follow-up issue: pending\n\n${FOLLOW_UP}`)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `the pass response to code round 3 files a follow-up issue, and no receipt For: ${built.posted[4]} comes before its record`,
+  },
+  {
+    // The record of a filing pass names the URL of its receipt.
+    label: "a filing record without a Follow-up issue line",
+    build: gated(filingWith(3, "Plan pass: item 3, round 3")),
+    overrides: ROUND_3,
+    reason: () => `the record of plan round 3 names no Follow-up issue line, not ${FOLLOW_UP}`,
+  },
+  {
+    label: "a filing record with another URL",
+    build: gated((values) =>
+      filingWith(7, `${codeRecord(values.R, values.S, REOPENED, 4)}\n${OTHER_URL}`)(values),
+    ),
+    overrides: ROUND_3,
+    reason: () => `the record of code round 3 names ${OTHER_URL}, not ${FOLLOW_UP}`,
+  },
+  {
+    // A receipt with a line break other than LF or CRLF refuses.
+    label: "a receipt with a bare CR",
+    build: gated(filingWith(2, (posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\r`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 2)} holds a line break other than LF or CRLF: line 2`,
+  },
+  {
+    // A receipt-backed filing needs the pending header in its response; the inline URL route needs none.
+    label: "a receipt-backed filing without the pending header",
+    build: gated(
+      filingWith(
+        1,
+        "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nThe open finding stays LOW.",
+      ),
+    ),
+    overrides: ROUND_3,
+    reason: () =>
+      "the pass response to plan round 3 does not start with the pending header (line 5)",
+  },
+  {
+    // A pass that files nothing holds no Follow-up issue field, in its record or in its response.
+    label: "a Follow-up issue line in a record that files nothing",
+    build: gated(codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`])),
+    reason: () => `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+  },
+  {
+    label: "a pending line in a response that files nothing",
+    build: gated(
+      codePass(({ S, R }) => [`${codeResponse(R)}\n\nFollow-up issue: pending`, codeRecord(R, S)]),
+    ),
+    reason: () =>
+      "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
+  },
+  {
+    // A filing URL must be an issue URL as the URL Standard parser writes it back. Each candidate is found by its field
+    // name and checked with a valid record, so a malformed receipt or inline line refuses and is not dropped.
+    label: "a receipt with a dot-segment URL",
+    build: gated(filingWith(2, (posted) => `${DOTTED}\nFor: ${posted[1]}`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 2)} holds ${DOTTED}, which names no issue URL`,
+  },
+  {
+    label: "a second receipt with a repository URL",
+    build: gated(secondReceipt((posted) => `${PAGE}\nFor: ${posted[1]}`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 3)} holds ${PAGE}, which names no issue URL`,
+  },
+  {
+    label: "an inline URL with a port out of range",
+    build: gated(responseTail(PORT)),
+    overrides: ROUND_3,
+    reason: () => `the pass response to code round 3 holds ${PORT}, which names no issue URL`,
+  },
+  {
+    label: "a second inline URL that is no issue URL",
+    build: gated(responseTail(`${FOLLOW_UP}\n\n${PAGE}`)),
+    overrides: ROUND_3,
+    reason: () => `the pass response to code round 3 holds ${PAGE}, which names no issue URL`,
+  },
+  {
+    label: "a record with a URL that is no issue URL",
+    build: gated(filingWith(3, `Plan pass: item 3, round 3\n${PAGE}`)),
+    overrides: ROUND_3,
+    reason: () => `the record of plan round 3 holds ${PAGE}, which names no issue URL`,
+  },
+  {
+    // The field name alone makes a candidate: a bare `Follow-up issue:` line, with no separator and no value, refuses
+    // next to a valid URL, as the first line of a bound receipt, and in a competing record.
+    label: "a bare Follow-up issue line next to an inline URL",
+    build: gated(responseTail(`${FOLLOW_UP}\n\n${BARE}`)),
+    overrides: ROUND_3,
+    reason: () => `the pass response to code round 3 holds ${BARE}, which names no issue URL`,
+  },
+  {
+    label: "a receipt with a bare Follow-up issue line",
+    build: gated(filingWith(2, (posted) => `${BARE}\nFor: ${posted[1]}`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 2)} holds ${BARE}, which names no issue URL`,
+  },
+  {
+    // A U+2028 inside the value of a bound receipt keeps the receipt a candidate, so its line break refuses.
+    label: "a receipt with a U+2028 in its URL",
+    build: gated(filingWith(2, (posted) => `${FOLLOW_UP}\u2028x\nFor: ${posted[1]}`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 2)} holds a line break other than LF or CRLF: line 1`,
+  },
+  {
+    label: "a competing record with a bare Follow-up issue line",
+    build: gated(competingRecord(`Plan pass: item 3, round 3\n${BARE}`)),
+    overrides: ROUND_3,
+    reason: () => "plan review round 3 has no single record comment with a Plan pass line",
+  },
+  {
+    // Next to valid evidence, a candidate refuses before any split can drop it: a second bound receipt with a third
+    // line, a second receipt whose URL a bare CR splits, and a competing record whose field value a bare CR splits.
+    label: "a second receipt with a third line",
+    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n${BARE}`)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
+  },
+  {
+    label: "a second receipt whose URL a bare CR splits",
+    build: gated(secondReceipt((posted) => `${SPLIT_URL}\nFor: ${posted[1]}`)),
+    overrides: ROUND_3,
+    reason: (built) => `${receiptOf(built, 3)} holds a line break other than LF or CRLF: line 1`,
+  },
+  {
+    label: "a competing record whose URL a bare CR splits",
+    build: gated(competingRecord(`Plan pass: item 3, round 3\n${SPLIT_URL}`)),
+    overrides: ROUND_3,
+    reason: () => "plan review round 3 has no single record comment with a Plan pass line",
+  },
+  // Discovery reads the raw body: a competing record whose fields a U+2028, U+2029, or U+0085 separates counts.
+  ...(["2028", "2029", "0085"] as const).map((code): RecordRefusal => ({
+    label: `a competing record split by U+${code}`,
+    build: gated(
+      codePass(({ S, R }) => [
+        codeResponse(R),
+        codeRecord(R, S),
+        `Reviewed plan: blob ${S}${String.fromCharCode(Number.parseInt(code, 16))}${landingLine(R)}`,
+      ]),
+    ),
+    reason: () => "code review round 1 has no single record comment with a Landing line",
+  })),
+  {
+    // A record candidate of the other phase counts too.
+    label: "a stray Landing record in a plan round",
+    build: gated((values) =>
+      passedThread(values).flatMap((entry, index): Array<Entry> =>
+        index === 2 ? [entry, landingLine(values.R)] : [entry],
+      ),
+    ),
+    reason: () => "plan review round 1 has no single record comment with a Plan pass line",
+  },
+  {
+    label: "a stray Plan pass record in a code round",
+    build: gated(codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), planPassLine()])),
+    reason: () => "code review round 1 has no single record comment with a Landing line",
+  },
+  // A heading that is not exactly a manager-response heading with a canonical round, followed by LF, CRLF, or the end
+  // of the body, exempts nothing; a bare CR after the heading is no line ending of the heading.
+  ...(
+    [
+      ["a heading with trailing words", "#### Manager response to round 1 notes\n\n"],
+      ["a heading of round 0", "#### Manager response to round 0\n\n"],
+      ["a heading of round 01", "#### Manager response to round 01\n\n"],
+      ["a heading with a bare CR", "#### Manager response to round 1\r"],
+    ] as const
+  ).map(([label, first]): RecordRefusal => ({
+    label,
+    build: gated(
+      codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), `${first}${landingLine(R)}`]),
+    ),
+    reason: () => "code review round 1 has no single record comment with a Landing line",
+  })),
+  {
+    // A receipt ends in at most one line ending: two refuse.
+    label: "a receipt with two line endings",
+    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
+  },
+  {
+    // A receipt candidate after a pass that files nothing refuses.
+    label: "a receipt after a pass that files nothing",
+    build: gated(codePass(({ S, R }) => [codeResponse(R), "Follow-up issue:", codeRecord(R, S)])),
+    reason: (built) =>
+      `the receipt ${built.posted[5]} after the pass response to code round 1 follows a pass that files no follow-up issue`,
+  },
+  {
+    // A receipt is exactly two lines: a third line of spaces refuses.
+    label: "a receipt with a third line of spaces",
+    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n   `)),
+    overrides: ROUND_3,
+    reason: (built) =>
+      `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
+  },
+  {
+    // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
+    label: "a Follow-up issue line right after the pass line",
+    build: gated(codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)])),
+    reason: () => `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+  },
+  {
+    // A receipt-backed filing whose response holds a second pending line refuses, as `plan follow-up` refuses it.
+    label: "a second pending line in a receipt-backed response",
+    build: gated(
+      filingWith(
+        1,
+        "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nFollow-up issue: pending",
+      ),
+    ),
+    overrides: ROUND_3,
+    reason: () => "the pass response to plan round 3 holds another pass or pending line (line 7)",
+  },
+];
+
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   // The gate refuses Git older than 2.45, so every case below needs it; one check names the cause once.
   beforeAll(() => {
@@ -805,252 +1444,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a checkout with an untracked file",
-    () => {
-      const context = planCliContext();
-      const g = gate(context);
-      writeFileSync(join(context.scratch, "stray.txt"), "stray\n");
-      refused(list(g), `the checkout differs from ${g.R}: stray.txt`);
-      // A control character of a path is printed escaped.
-      context.git("clean", "--quiet", "-f");
-      writeFileSync(join(context.scratch, "stray\x1b[31m.txt"), "stray\n");
-      refused(list(g), `the checkout differs from ${g.R}: stray\\x1b[31m.txt`);
-      // A checkout whose reviewed commit tree holds a gitlink refuses, because the gate supports no submodule; the path
-      // prints escaped.
-      const nested = planCliContext();
-      const parent = nested.git("rev-parse", "HEAD");
-      nested.git("update-index", "--add", "--cacheinfo", `160000,${parent},sub\x1b[31m`);
-      nested.git("commit", "--quiet", "-m", "add a gitlink");
-      const withSubmodule = gate(nested);
-      refused(
-        list(withSubmodule),
-        "the checkout holds the submodule sub\\x1b[31m; the disposition gate supports no submodule",
-      );
-      // A path that the index marks assume-unchanged refuses, because the content proof reads no flag of the index.
-      const flagged = planCliContext();
-      writeFileSync(join(flagged.scratch, "tracked.txt"), "one\n");
-      flagged.git("add", "tracked.txt");
-      flagged.git("commit", "--quiet", "-m", "tracked");
-      const withFlag = gate(flagged);
-      flagged.git("update-index", "--assume-unchanged", "tracked.txt");
-      writeFileSync(join(flagged.scratch, "tracked.txt"), "two\n");
-      expect(flagged.git("status", "--porcelain=v1"), "the flag hides the change").toBe("");
-      refused(list(withFlag), `the checkout differs from ${withFlag.R}: tracked.txt`);
-      // The proof covers the whole work tree: from a child folder with the edited file outside it, and with an
-      // inherited literal pathspec mode.
-      mkdirSync(join(flagged.scratch, "child"));
-      for (const overrides of [
-        { cwd: join(flagged.scratch, "child") },
-        { env: { GIT_LITERAL_PATHSPECS: "1" } },
-      ])
-        refused(list(withFlag, overrides), `the checkout differs from ${withFlag.R}: tracked.txt`);
-      // A replacement object for the reviewed head cannot make a change look clean.
-      const swapped = planCliContext();
-      writeFileSync(join(swapped.scratch, "tracked.txt"), "one\n");
-      swapped.git("add", "tracked.txt");
-      swapped.git("commit", "--quiet", "-m", "tracked");
-      const withReplacement = gate(swapped);
-      writeFileSync(join(swapped.scratch, "tracked.txt"), "two\n");
-      swapped.git("add", "tracked.txt");
-      const tree = swapped.git("write-tree");
-      const other = swapped.git("commit-tree", tree, "-p", withReplacement.R, "-m", "other");
-      swapped.git("replace", withReplacement.R, other);
-      expect(swapped.git("status", "--porcelain=v1"), "the replacement hides the change").toBe("");
-      refused(list(withReplacement), `the index differs from ${withReplacement.R}: tracked.txt`);
-      // A filesystem monitor that reports no change cannot hide a tracked edit, because the scan reads the files.
-      const monitored = planCliContext();
-      writeFileSync(join(monitored.scratch, "tracked.txt"), "one\n");
-      monitored.git("add", "tracked.txt");
-      monitored.git("commit", "--quiet", "-m", "tracked");
-      const withMonitor = gate(monitored);
-      // Git runs the monitor through a shell in the work tree root, so a fixed relative path holds no scratch path
-      // character that the shell would split or unquote.
-      // The monitor leaves a marker when it runs; the gate must not recreate it.
-      writeFileSync(
-        join(monitored.scratch, ".git", "fsmonitor-hook"),
-        "#!/bin/sh\ntouch .git/fsmonitor-ran\nprintf 'token\\0'\n",
-        {
-          mode: 0o755,
-        },
-      );
-      monitored.git("config", "core.fsmonitor", ".git/fsmonitor-hook");
-      monitored.git("status", "--porcelain=v1");
-      monitored.git("status", "--porcelain=v1");
-      writeFileSync(join(monitored.scratch, "tracked.txt"), "two\n");
-      expect(monitored.git("status", "--porcelain=v1"), "the monitor hides the change").toBe("");
-      const monitorMarker = join(monitored.scratch, ".git", "fsmonitor-ran");
-      expect(existsSync(monitorMarker), "the control calls run the monitor").toBe(true);
-      unlinkSync(monitorMarker);
-      refused(list(withMonitor), `the checkout differs from ${withMonitor.R}: tracked.txt`);
-      expect(existsSync(monitorMarker), "the gate runs no monitor").toBe(false);
-      // A clean file larger than one 64 KiB read passes; a change after the first read refuses.
-      const chunked = planCliContext();
-      const large = Buffer.alloc(70_000, "a");
-      writeFileSync(join(chunked.scratch, "large.bin"), large);
-      chunked.git("add", "large.bin");
-      chunked.git("commit", "--quiet", "-m", "large");
-      const withLarge = gate(chunked);
-      listed(list(withLarge));
-      large[69_999] = "b".charCodeAt(0);
-      writeFileSync(join(chunked.scratch, "large.bin"), large);
-      refused(list(withLarge), `the checkout differs from ${withLarge.R}: large.bin`);
-      // Under `core.trustctime=false`, a same-size edit that keeps an old modification time stays hidden from git
-      // status, and under `core.fileMode=false` an executable-bit change does; the proof hashes each file again and
-      // reads the executable bit.
-      const stat = planCliContext();
-      const old = new Date("2000-01-01T00:00:00Z");
-      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
-      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
-      writeFileSync(join(stat.scratch, "tool.sh"), "#!/bin/sh\n");
-      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
-      stat.git("add", "tracked.txt", "tool.sh");
-      stat.git("commit", "--quiet", "-m", "tracked");
-      const withStat = gate(stat);
-      stat.git("config", "core.trustctime", "false");
-      writeFileSync(join(stat.scratch, "tracked.txt"), "two\n");
-      utimesSync(join(stat.scratch, "tracked.txt"), old, old);
-      expect(stat.git("status", "--porcelain=v1"), "the stat data hides the change").toBe("");
-      refused(list(withStat), `the checkout differs from ${withStat.R}: tracked.txt`);
-      writeFileSync(join(stat.scratch, "tracked.txt"), "one\n");
-      stat.git("config", "core.fileMode", "false");
-      chmodSync(join(stat.scratch, "tool.sh"), 0o755);
-      expect(stat.git("status", "--porcelain=v1"), "the mode setting hides the change").toBe("");
-      refused(list(withStat), `the checkout differs from ${withStat.R}: tool.sh`);
-      // The same checkout passes once its content is the reviewed tree again.
-      chmodSync(join(stat.scratch, "tool.sh"), 0o644);
-      listed(list(withStat));
-      // A staged change whose work file holds the reviewed bytes again refuses, because the index must equal the tree.
-      const staged = planCliContext();
-      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
-      staged.git("add", "tracked.txt");
-      staged.git("commit", "--quiet", "-m", "tracked");
-      const withStaged = gate(staged);
-      writeFileSync(join(staged.scratch, "tracked.txt"), "two\n");
-      staged.git("add", "tracked.txt");
-      writeFileSync(join(staged.scratch, "tracked.txt"), "one\n");
-      refused(list(withStaged), `the index differs from ${withStaged.R}: tracked.txt`);
-      // A sparse checkout, here with the reviewed file missing from the work tree, refuses before the scan.
-      const sparse = planCliContext();
-      writeFileSync(join(sparse.scratch, "tracked.txt"), "one\n");
-      sparse.git("add", "tracked.txt");
-      sparse.git("commit", "--quiet", "-m", "tracked");
-      const withSparse = gate(sparse);
-      sparse.git("sparse-checkout", "set", "--no-cone", "/nothing/");
-      expect(existsSync(join(sparse.scratch, "tracked.txt")), "the sparse checkout").toBe(false);
-      refused(
-        list(withSparse),
-        "the repository sets core.sparseCheckout; run the gate in a full checkout",
-      );
-      // Under `core.symlinks=false`, a regular file with the target text in place of a reviewed link refuses, and so
-      // does a case-only rename under `core.ignoreCase=true` on a case-sensitive file system.
-      const linked = planCliContext();
-      writeFileSync(join(linked.scratch, "Readme.txt"), "one\n");
-      symlinkSync("Readme.txt", join(linked.scratch, "link"));
-      linked.git("add", "Readme.txt", "link");
-      linked.git("commit", "--quiet", "-m", "linked");
-      const withLink = gate(linked);
-      linked.git("config", "core.symlinks", "false");
-      unlinkSync(join(linked.scratch, "link"));
-      writeFileSync(join(linked.scratch, "link"), "Readme.txt");
-      refused(list(withLink), `the checkout differs from ${withLink.R}: link`);
-      unlinkSync(join(linked.scratch, "link"));
-      symlinkSync("Readme.txt", join(linked.scratch, "link"));
-      listed(list(withLink));
-      // A case-only rename refuses on a case-sensitive and on a case-insensitive file system: the rename goes through
-      // an intermediate name, so the case changes on both, and either spelling may be the one that the gate names.
-      const caseRename = (to: string): void => {
-        const from = ["Readme.txt", "README.txt"].find((name) =>
-          readdirSync(linked.scratch).includes(name),
-        );
-        renameSync(join(linked.scratch, from ?? ""), join(linked.scratch, "renaming.txt"));
-        renameSync(join(linked.scratch, "renaming.txt"), join(linked.scratch, to));
-      };
-      const renamed = (): void => {
-        const result = list(withLink);
-        expect(result.status, result.stderr).toBe(1);
-        expect([
-          `dispositions: refused: the checkout differs from ${withLink.R}: Readme.txt\n`,
-          `dispositions: refused: the checkout differs from ${withLink.R}: README.txt\n`,
-        ]).toContain(result.stderr);
-      };
-      linked.git("config", "core.ignoreCase", "true");
-      caseRename("README.txt");
-      renamed();
-      // The names come from the folder itself, so an ignore rule that hides the new spelling hides no rename.
-      caseRename("Readme.txt");
-      listed(list(withLink));
-      writeFileSync(join(linked.scratch, ".git", "info", "exclude"), "README.txt\n", { flag: "a" });
-      caseRename("README.txt");
-      renamed();
-      // A clean filter that would give the reviewed blob for other bytes does not run: the bytes refuse, and the
-      // marker that the filter would create stays absent.
-      const filtered = planCliContext();
-      writeFileSync(join(filtered.scratch, "tracked.txt"), "one\n");
-      filtered.git("add", "tracked.txt");
-      filtered.git("commit", "--quiet", "-m", "tracked");
-      const withFilter = gate(filtered);
-      // The filter would run through a shell in the work tree root, so its marker path is fixed and relative.
-      const marker = join(filtered.scratch, ".git", "filter-ran");
-      filtered.git("config", "filter.lower.clean", "touch .git/filter-ran && tr A-Z a-z");
-      writeFileSync(join(filtered.scratch, ".git", "info", "attributes"), "*.txt filter=lower\n");
-      writeFileSync(join(filtered.scratch, "tracked.txt"), "ONE\n");
-      refused(list(withFilter), `the checkout differs from ${withFilter.R}: tracked.txt`);
-      expect(existsSync(marker), "the gate runs no filter").toBe(false);
-      // A partial clone fetches no missing object: the missing tree of the reviewed head fails the tree read, and the
-      // `ext::` transport that a fetch would start never runs.
-      const partial = planCliContext();
-      mkdirSync(join(partial.scratch, "sub"));
-      writeFileSync(join(partial.scratch, "sub", "tracked.txt"), "one\n");
-      partial.git("add", "sub/tracked.txt");
-      partial.git("commit", "--quiet", "-m", "tracked");
-      const withPartial = gate(partial);
-      const missing = partial.git("rev-parse", "HEAD:sub");
-      unlinkSync(join(partial.scratch, ".git", "objects", missing.slice(0, 2), missing.slice(2)));
-      // `ext::` starts its command with no shell and reads `% ` as a space and `%%` as `%` in an argument.
-      const fetched = join(partial.scratch, ".git", "fetched");
-      partial.git(
-        "config",
-        "remote.origin.url",
-        `ext::touch ${fetched.replaceAll("%", "%%").replaceAll(" ", "% ")}`,
-      );
-      partial.git("config", "remote.origin.promisor", "true");
-      partial.git("config", "extensions.partialClone", "origin");
-      partial.git("config", "protocol.ext.allow", "always");
-      refused(
-        list(withPartial),
-        `git ls-tree -r -z --full-tree ${withPartial.R} failed: error: Could not read ${missing}`,
-      );
-      expect(existsSync(fetched), "the gate fetches no object").toBe(false);
-      // The index file is read before git opens it: a split index and an intent-to-add entry refuse, and an index of
-      // version 4 is read.
-      const indexed = planCliContext();
-      const withIndex = gate(indexed);
-      indexed.git("update-index", "--split-index");
-      // The refusal leaves the shared index file as it was: the gate refuses before git reads the index.
-      const shared = readdirSync(join(indexed.scratch, ".git")).filter((name) =>
-        name.startsWith("sharedindex."),
-      );
-      expect(shared).toHaveLength(1);
-      const sharedFile = join(indexed.scratch, ".git", shared[0]);
-      const known = new Date("2001-01-01T00:00:00Z");
-      utimesSync(sharedFile, known, known);
-      refused(list(withIndex), "the index is a split index; run the gate without it");
-      expect(statSync(sharedFile).mtimeMs).toBe(known.getTime());
-      indexed.git("update-index", "--no-split-index");
-      indexed.git("update-index", "--index-version", "4");
-      listed(list(withIndex));
-      writeFileSync(join(indexed.scratch, "added.txt"), "");
-      indexed.git("add", "-N", "added.txt");
-      refused(list(withIndex), "the index holds an intent-to-add entry: added.txt");
-      // A configured `core.splitIndex` key refuses on its own, also `false` with an index that is not split.
-      indexed.git("reset", "--quiet", "added.txt");
-      indexed.git("config", "core.splitIndex", "false");
-      refused(
-        list(withIndex),
-        "the repository sets core.splitIndex; run the gate without a split index",
-      );
-    },
+  // `%s` prints the whole label: Vitest cuts a `$label` value at 40 characters.
+  it.each(CHECKOUT_REFUSALS.map((row) => [row.label, row] as const))(
+    "proves the checkout against the reviewed head: %s",
+    (_label, { prove }) => prove(),
     SPAWN_TIMEOUT_MS,
   );
 
@@ -2078,351 +2475,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a record without its pass response",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeRecord(R, S)]),
-      });
-      refused(list(g), "code review round 1 has no single completion response before its record");
-      // Two complete responses to the round refuse too.
-      const twoResponses = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)]),
-      });
-      refused(
-        list(twoResponses),
-        "code review round 1 has no single completion response before its record",
-      );
-      const planless = gate(planCliContext(), {
-        thread: (values) => passedThread(values).filter((_, index) => index !== PLAN_RESPONSE),
-      });
-      refused(
-        list(planless),
-        "plan review round 1 has no single completion response before its record",
-      );
-      // A pass that files a follow-up issue needs the receipt that names its response before the record.
-      const unfiled = gate(planCliContext(), {
-        thread: (values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6),
-      });
-      refused(
-        list(unfiled, ROUND_3),
-        `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${unfiled.posted[1]} comes before its record`,
-      );
-      // A receipt candidate is any comment of the window whose first line starts with `Follow-up issue:`; it names its
-      // own comment ID when it refuses.
-      const receiptOf = (built: Gate, at: number, phase = "plan"): string =>
-        `the receipt ${built.posted[at]} after the pass response to ${phase} round 3`;
-      const unbound = gate(planCliContext(), {
-        thread: (values) => filingThread(values, (posted) => posted[1]),
-      });
-      refused(
-        list(unbound, ROUND_3),
-        `${receiptOf(unbound, 6, "code")} is not exactly its Follow-up issue line and the line For: ${unbound.posted[5]}`,
-      );
-      // A URL only in a fenced example, or in a response that is pending, is no filing evidence.
-      for (const tail of [
-        `\`\`\`text\n${FOLLOW_UP}\n\`\`\``,
-        `Follow-up issue: pending\n\n${FOLLOW_UP}`,
-      ]) {
-        const example = gate(planCliContext(), {
-          thread: (values) =>
-            codeRound3(
-              values,
-              `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${tail}`,
-            ),
-        });
-        refused(
-          list(example, ROUND_3),
-          `the pass response to code round 3 files a follow-up issue, and no receipt For: ${example.posted[4]} comes before its record`,
-        );
-      }
-      // The record of a filing pass names the URL of its receipt.
-      const other = FOLLOW_UP.replace("/50", "/51");
-      const noUrl = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 3 ? "Plan pass: item 3, round 3" : entry,
-          ),
-      });
-      refused(
-        list(noUrl, ROUND_3),
-        `the record of plan round 3 names no Follow-up issue line, not ${FOLLOW_UP}`,
-      );
-      const otherUrl = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 7 ? `${codeRecord(values.R, values.S, REOPENED, 4)}\n${other}` : entry,
-          ),
-      });
-      refused(
-        list(otherUrl, ROUND_3),
-        `the record of code round 3 names ${other}, not ${FOLLOW_UP}`,
-      );
-      // A receipt with a line break other than LF or CRLF refuses.
-      const broken = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 2
-              ? (posted: ReadonlyArray<string>) => `${FOLLOW_UP}\nFor: ${posted[1]}\r`
-              : entry,
-          ),
-      });
-      refused(
-        list(broken, ROUND_3),
-        `${receiptOf(broken, 2)} holds a line break other than LF or CRLF: line 2`,
-      );
-      // A receipt-backed filing needs the pending header in its response; the inline URL route needs none.
-      const headless = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 1
-              ? "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nThe open finding stays LOW."
-              : entry,
-          ),
-      });
-      refused(
-        list(headless, ROUND_3),
-        "the pass response to plan round 3 does not start with the pending header (line 5)",
-      );
-      // A pass that files nothing holds no Follow-up issue field, in its record or in its response.
-      const extraRecord = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`]),
-      });
-      refused(
-        list(extraRecord),
-        `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
-      );
-      const extraResponse = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `${codeResponse(R)}\n\nFollow-up issue: pending`,
-          codeRecord(R, S),
-        ]),
-      });
-      refused(
-        list(extraResponse),
-        "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
-      );
-      // A filing URL must be an issue URL as the URL Standard parser writes it back. Each candidate is found by its
-      // field name and checked with a valid record, so a malformed receipt or inline line refuses and is not dropped.
-      const dotted = "Follow-up issue: https://github.com/DocksDocks/../issues/50";
-      const badReceipt = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 2 ? (posted: ReadonlyArray<string>) => `${dotted}\nFor: ${posted[1]}` : entry,
-          ),
-      });
-      refused(
-        list(badReceipt, ROUND_3),
-        `${receiptOf(badReceipt, 2)} holds ${dotted}, which names no issue URL`,
-      );
-      const page = "Follow-up issue: https://github.com/DocksDocks/fixture";
-      const twoReceipts = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
-            (entry, index): Array<Entry> =>
-              index === 2
-                ? [entry, (posted: ReadonlyArray<string>) => `${page}\nFor: ${posted[1]}`]
-                : [entry],
-          ),
-      });
-      refused(
-        list(twoReceipts, ROUND_3),
-        `${receiptOf(twoReceipts, 3)} holds ${page}, which names no issue URL`,
-      );
-      const port = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issues/50";
-      const legacy = (line: string): Gate =>
-        gate(planCliContext(), {
-          thread: (values) =>
-            codeRound3(
-              values,
-              `#### Manager response to round 3\n\n${landingLine(values.R, 4)}\n\n${line}`,
-            ),
-        });
-      refused(
-        list(legacy(port), ROUND_3),
-        `the pass response to code round 3 holds ${port}, which names no issue URL`,
-      );
-      refused(
-        list(legacy(`${FOLLOW_UP}\n\n${page}`), ROUND_3),
-        `the pass response to code round 3 holds ${page}, which names no issue URL`,
-      );
-      const badRecord = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 3 ? `Plan pass: item 3, round 3\n${page}` : entry,
-          ),
-      });
-      refused(
-        list(badRecord, ROUND_3),
-        `the record of plan round 3 holds ${page}, which names no issue URL`,
-      );
-      // The field name alone makes a candidate: a bare `Follow-up issue:` line, with no separator and no value, refuses
-      // next to a valid URL, as the first line of a bound receipt, and in a competing record.
-      const bare = "Follow-up issue:";
-      refused(
-        list(legacy(`${FOLLOW_UP}\n\n${bare}`), ROUND_3),
-        `the pass response to code round 3 holds ${bare}, which names no issue URL`,
-      );
-      const bareReceipt = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 2 ? (posted: ReadonlyArray<string>) => `${bare}\nFor: ${posted[1]}` : entry,
-          ),
-      });
-      refused(
-        list(bareReceipt, ROUND_3),
-        `${receiptOf(bareReceipt, 2)} holds ${bare}, which names no issue URL`,
-      );
-      // A U+2028 inside the value of a bound receipt keeps the receipt a candidate, so its line break refuses.
-      const brokenValue = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 2
-              ? (posted: ReadonlyArray<string>) => `${FOLLOW_UP}\u2028x\nFor: ${posted[1]}`
-              : entry,
-          ),
-      });
-      refused(
-        list(brokenValue, ROUND_3),
-        `${receiptOf(brokenValue, 2)} holds a line break other than LF or CRLF: line 1`,
-      );
-      const bareRecord = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
-            (entry, index): Array<Entry> =>
-              index === 3 ? [entry, `Plan pass: item 3, round 3\n${bare}`] : [entry],
-          ),
-      });
-      refused(
-        list(bareRecord, ROUND_3),
-        "plan review round 3 has no single record comment with a Plan pass line",
-      );
-      // Next to valid evidence, a candidate refuses before any split can drop it: a second bound receipt with a third
-      // line, a second receipt whose URL a bare CR splits, and a competing record whose field value a bare CR splits.
-      const second = (text: (posted: ReadonlyArray<string>) => string): Gate =>
-        gate(planCliContext(), {
-          thread: (values) =>
-            filingThread(
-              values,
-              (posted, response) => posted[response === 5 ? 6 : response],
-            ).flatMap((entry, index): Array<Entry> => (index === 2 ? [entry, text] : [entry])),
-        });
-      const thirdLine = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n${bare}`);
-      refused(
-        list(thirdLine, ROUND_3),
-        `${receiptOf(thirdLine, 3)} is not exactly its Follow-up issue line and the line For: ${thirdLine.posted[1]}`,
-      );
-      const splitUrl = FOLLOW_UP.replace("/fixture/", "/fix\rture/");
-      const crReceipt = second((posted) => `${splitUrl}\nFor: ${posted[1]}`);
-      refused(
-        list(crReceipt, ROUND_3),
-        `${receiptOf(crReceipt, 3)} holds a line break other than LF or CRLF: line 1`,
-      );
-      const crRecord = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values, (posted, response) => posted[response === 5 ? 6 : response]).flatMap(
-            (entry, index): Array<Entry> =>
-              index === 3 ? [entry, `Plan pass: item 3, round 3\n${splitUrl}`] : [entry],
-          ),
-      });
-      refused(
-        list(crRecord, ROUND_3),
-        "plan review round 3 has no single record comment with a Plan pass line",
-      );
-      // Discovery reads the raw body: a competing record whose fields a U+2028, U+2029, or U+0085 separates counts.
-      for (const separator of ["\u2028", "\u2029", "\u0085"]) {
-        const hidden = gate(planCliContext(), {
-          thread: codePass(({ S, R }) => [
-            codeResponse(R),
-            codeRecord(R, S),
-            `Reviewed plan: blob ${S}${separator}${landingLine(R)}`,
-          ]),
-        });
-        refused(
-          list(hidden),
-          "code review round 1 has no single record comment with a Landing line",
-        );
-      }
-      // A record candidate of the other phase counts too: a stray Landing record in a plan round, and a stray Plan pass
-      // record in a code round.
-      const strayLanding = gate(planCliContext(), {
-        thread: (values) =>
-          passedThread(values).flatMap((entry, index): Array<Entry> =>
-            index === 2 ? [entry, landingLine(values.R)] : [entry],
-          ),
-      });
-      refused(
-        list(strayLanding),
-        "plan review round 1 has no single record comment with a Plan pass line",
-      );
-      const strayPass = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), planPassLine()]),
-      });
-      refused(
-        list(strayPass),
-        "code review round 1 has no single record comment with a Landing line",
-      );
-      // A heading that is not exactly a manager-response heading with a canonical round, followed by LF, CRLF, or the end
-      // of the body, exempts nothing; a bare CR after the heading is no line ending of the heading.
-      for (const first of [
-        "#### Manager response to round 1 notes\n\n",
-        "#### Manager response to round 0\n\n",
-        "#### Manager response to round 01\n\n",
-        "#### Manager response to round 1\r",
-      ]) {
-        const notes = gate(planCliContext(), {
-          thread: codePass(({ S, R }) => [
-            codeResponse(R),
-            codeRecord(R, S),
-            `${first}${landingLine(R)}`,
-          ]),
-        });
-        refused(
-          list(notes),
-          "code review round 1 has no single record comment with a Landing line",
-        );
-      }
-      // A receipt ends in at most one line ending: two refuse.
-      const twoEndings = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`);
-      refused(
-        list(twoEndings, ROUND_3),
-        `${receiptOf(twoEndings, 3)} is not exactly its Follow-up issue line and the line For: ${twoEndings.posted[1]}`,
-      );
-      // A receipt candidate after a pass that files nothing refuses.
-      const strayReceipt = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R), "Follow-up issue:", codeRecord(R, S)]),
-      });
-      refused(
-        list(strayReceipt),
-        `the receipt ${strayReceipt.posted[5]} after the pass response to code round 1 follows a pass that files no follow-up issue`,
-      );
-      // A receipt is exactly two lines: a third line of spaces refuses.
-      const spaces = second((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n   `);
-      refused(
-        list(spaces, ROUND_3),
-        `${receiptOf(spaces, 3)} is not exactly its Follow-up issue line and the line For: ${spaces.posted[1]}`,
-      );
-      // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
-      const glued = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)]),
-      });
-      refused(
-        list(glued),
-        `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
-      );
-      // A receipt-backed filing whose response holds a second pending line refuses, as `plan follow-up` refuses it.
-      const twice = gate(planCliContext(), {
-        thread: (values) =>
-          filingThread(values).map((entry, index) =>
-            index === 1
-              ? "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nFollow-up issue: pending"
-              : entry,
-          ),
-      });
-      refused(
-        list(twice, ROUND_3),
-        "the pass response to plan round 3 holds another pass or pending line (line 7)",
-      );
+  // `%s` prints the whole label: Vitest cuts a `$label` value at 40 characters.
+  it.each(RECORD_REFUSALS.map((row) => [row.label, row] as const))(
+    "refuses a record without its pass response: %s",
+    (_label, { build, overrides, reason }) => {
+      const built = build();
+      refused(list(built, overrides), reason(built));
     },
     SPAWN_TIMEOUT_MS,
   );

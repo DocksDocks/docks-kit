@@ -9,6 +9,7 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
+import { OBJECT_ID } from "./objectId";
 import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
 import type { FileError, SpawnError } from "./types";
 
@@ -16,7 +17,6 @@ const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
 // The walk follows at most 40 links, as git and Linux do. This also ends a loop.
 const MAX_LINKS = 40;
-const OBJECT_ID = /^[0-9a-f]{40,64}$/;
 
 /** `$(command)` of a shell: the output without its trailing newlines. */
 const substituted = (result: ProcessResult): string => result.stdout.replace(/\n+$/, "");

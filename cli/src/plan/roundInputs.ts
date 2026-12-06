@@ -27,10 +27,10 @@ import {
   checkRoundCommits,
   codePatches,
   LENS_ORDER,
-  OBJECT_ID,
   roundGit,
   type InputFile,
 } from "./roundGit";
+import { OBJECT_ID } from "./objectId";
 import { commentSource, readRoundIssue } from "./roundPost";
 import { instructionFiles, recordHeader, reviewFolder, writeInputs } from "./roundRecord";
 import { PlanProcess, roundChildDeadline } from "./services";

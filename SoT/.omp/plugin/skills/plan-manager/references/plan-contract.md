@@ -847,8 +847,8 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Landing: Code pass item 4, reviewed head <sha>`), a blank line,
    `Follow-up issue: pending`, and a blank line. The rating of each open
    finding follows the header, with no other pass line or pending line;
-   `follow-up` refuses any other start. `gh issue comment` prints its URL;
-   `<c>` is the number after `#issuecomment-`.
+   item 2 gives the start that `follow-up` accepts. `gh issue comment` prints
+   its URL; `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,

@@ -90,7 +90,7 @@ const issueCount = (context: PlanCliContext): number => context.loadState().issu
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
-    "files a plan pass and a code pass",
+    "files a plan pass",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("reviewed plan");
@@ -106,19 +106,56 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         title: `Follow-up review findings (#${plan}, plan pass round 3)`,
         body: FINDINGS,
       });
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
-      for (const head of [HEAD, HEAD_256]) {
-        const codeResult = followUp(context, plan, {
-          pending: comment(context, plan, codePending(5, head)),
-          phase: "code",
-          blob: "-",
-        });
-        expectSuccess(codeResult, `follow-up of a code pass, head of ${head.length}`);
-        expect(context.loadState().issues.at(-1)).toMatchObject({
-          title: `Follow-up review findings (#${plan}, code pass round 5)`,
-        });
+  // One plan per head width: the contract allows one follow-up issue per pass.
+  it.each([
+    ["40", HEAD],
+    ["64", HEAD_256],
+  ])(
+    "files a code pass with a reviewed head of %s hex digits",
+    (_digits, head) => {
+      const context = planCliContext();
+      const plan = context.createPlan("reviewed code");
+      const codeResult = followUp(context, plan, {
+        pending: comment(context, plan, codePending(5, head)),
+        phase: "code",
+        blob: "-",
+      });
+      expectSuccess(codeResult, `follow-up of a code pass, head of ${head.length}`);
+      expect(context.loadState().issues.at(-1)).toMatchObject({
+        title: `Follow-up review findings (#${plan}, code pass round 5)`,
+      });
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a Code pass item 1 line in the pending header and after it",
+    () => {
+      // The header takes only Code pass item 4, while the tail scan refuses a Landing line of any item.
+      const context = planCliContext();
+      const plan = context.createPlan("item 1 plan");
+      const itemOne = `Landing: Code pass item 1, reviewed head ${HEAD}`;
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        [
+          `#### Manager response to round 5\n\n${itemOne}\n\nFollow-up issue: pending\n`,
+          "does not start with the pending header of code round 5 (line 3)",
+        ],
+        [`${codePending()}\n${itemOne}\n`, "holds another pass or pending line (line 9)"],
+      ];
+      for (const [text, error] of cases) {
+        const id = comment(context, plan, text);
+        refuse(
+          followUp(context, plan, { pending: id, phase: "code", blob: "-" }),
+          `comment ${id} ${error}; no issue created`,
+        );
       }
-      expect(issueCount(context)).toBe(4);
+      expect(issueCount(context)).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -531,31 +568,32 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "exits 3 when the create prints no canonical issue URL",
-    () => {
-      // Each printed text is no issue URL as the URL Standard parser writes it back: a dot segment, a port out of
-      // range, a case change, a query, or a repository page. The issue exists, so the result is unknown.
+  // Each printed text is no issue URL as the URL Standard parser writes it back. The issue exists, so the result is
+  // unknown. Each text gets its own plan and deadline.
+  it.each([
+    { label: "a dot segment", printed: "https://github.com/DocksDocks/../issues/9" },
+    {
+      label: "a port out of range",
+      printed: "https://github.com:99999/DocksDocks/fixture/issues/9",
+    },
+    { label: "a case change", printed: "https://GitHub.com/DocksDocks/fixture/issues/9" },
+    { label: "a query", printed: "https://github.com/DocksDocks/fixture/issues/9?x=1" },
+    { label: "a repository page", printed: "https://github.com/DocksDocks/fixture" },
+  ])(
+    "exits 3 when the create prints no canonical issue URL: $label",
+    ({ printed }) => {
       const context = planCliContext();
-      for (const printed of [
-        "https://github.com/DocksDocks/../issues/9",
-        "https://github.com:99999/DocksDocks/fixture/issues/9",
-        "https://GitHub.com/DocksDocks/fixture/issues/9",
-        "https://github.com/DocksDocks/fixture/issues/9?x=1",
-        "https://github.com/DocksDocks/fixture",
-      ]) {
-        const plan = context.createPlan(`printed ${printed}`);
-        const filing = { pending: comment(context, plan, codePending()), phase: "code", blob: "-" };
-        const before = issueCount(context);
-        context.updateState((state) => {
-          state.issueCreatePrintsOnce = printed;
-        });
-        const result = followUp(context, plan, filing);
-        expect(result.status, printed).toBe(3);
-        expect(result.stdout).toBe("");
-        expect(result.stderr).toBe(`gh issue create printed no issue URL: ${UNKNOWN}\n`);
-        expect(issueCount(context)).toBe(before + 1);
-      }
+      const plan = context.createPlan(`printed ${printed}`);
+      const filing = { pending: comment(context, plan, codePending()), phase: "code", blob: "-" };
+      const before = issueCount(context);
+      context.updateState((state) => {
+        state.issueCreatePrintsOnce = printed;
+      });
+      const result = followUp(context, plan, filing);
+      expect(result.status, printed).toBe(3);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(`gh issue create printed no issue URL: ${UNKNOWN}\n`);
+      expect(issueCount(context)).toBe(before + 1);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -2,6 +2,7 @@
  * Review comments, trusted comments, archive records, and delegation grants. Pure: no process, file, or GitHub
  * access.
  */
+import { OBJECT_ID_SOURCE } from "./objectId";
 import {
   DELEGATED_LINE,
   REPOSITORY_NAME,
@@ -323,12 +324,14 @@ export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind,
 
 // The record fields of a pass (contract, Disposition gate): whole lines at column 0 of plain values, so that no value
 // can hold a backtick or another Markdown character. They are read without Markdown parsing.
-export const RECEIPT_FIELD =
-  /^Reviewed export: plan-review round ([0-9]+) blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const RECEIPT_FIELD = new RegExp(
+  `^Reviewed export: plan-review round ([0-9]+) blob (${OBJECT_ID_SOURCE})$`,
+);
 export const PLAN_PASS_FIELD = /^Plan pass: item ([0-9]+), round ([0-9]+)$/;
-export const LANDING_FIELD =
-  /^Landing: Code pass item ([0-9]+), reviewed head ([0-9a-f]{40}|[0-9a-f]{64})$/;
-export const REVIEWED_PLAN_FIELD = /^Reviewed plan: blob ([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const LANDING_FIELD = new RegExp(
+  `^Landing: Code pass item ([0-9]+), reviewed head (${OBJECT_ID_SOURCE})$`,
+);
+export const REVIEWED_PLAN_FIELD = new RegExp(`^Reviewed plan: blob (${OBJECT_ID_SOURCE})$`);
 export const REOPENED_FIELD = /^Reopened: none \(([A-Za-z0-9#/._-]+)\)$/;
 // A `Follow-up issue:` field line, found by the field name alone at the start of the line, whatever follows, so that a
 // missing separator, a line break inside the value, or a malformed URL refuses and is never dropped: each caller
@@ -609,8 +612,9 @@ export const decisionLines = (text: string): Array<string> =>
     .map((entry) => entry.line)
     .filter(isDecisionLine);
 
-const REVIEWED_HEAD_LINE =
-  /^Reviewed head: ([0-9a-f]{40}|[0-9a-f]{64}) base tip ([0-9a-f]{40}|[0-9a-f]{64})$/;
+const REVIEWED_HEAD_LINE = new RegExp(
+  `^Reviewed head: (${OBJECT_ID_SOURCE}) base tip (${OBJECT_ID_SOURCE})$`,
+);
 
 /** The `Reviewed head:` record of a code-review round comment, with its 0-based line index. */
 export interface ReviewedHead {
