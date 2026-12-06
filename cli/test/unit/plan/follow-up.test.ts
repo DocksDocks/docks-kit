@@ -148,22 +148,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const plan = context.createPlan("early plan");
       const blob = exportedBlob(context, plan);
       const early = comment(context, plan, planPending(2));
-      const cases: ReadonlyArray<readonly [string, string]> = [
-        ["2", "invalid --round: 2 (a plan filing pass is round 3 or later)"],
-        ["9007199254740993", "invalid --round: 9007199254740993"],
+      // Each row: the phase, the --round value, and the exact refusal. A plan filing needs round 3 or later; a code
+      // filing has no round floor, so only the malformed-round check refuses its round 0.
+      const cases: ReadonlyArray<readonly ["plan" | "code", string, string]> = [
+        ["plan", "2", "invalid --round: 2 (a plan filing pass is round 3 or later)"],
+        ["plan", "9007199254740993", "invalid --round: 9007199254740993"],
         // A numeric spelling that is not decimal digits is a malformed round.
-        ["3e0", "invalid --round: 3e0"],
+        ["plan", "3e0", "invalid --round: 3e0"],
         // An empty value is a malformed round, not a missing option.
-        ["", "invalid --round: "],
+        ["plan", "", "invalid --round: "],
+        ["code", "0", "invalid --round: 0"],
       ];
-      for (const [round, error] of cases) {
-        refuse(followUp(context, plan, { pending: early, round, blob }), error);
+      for (const [phase, round, error] of cases) {
+        const reviewedBlob = phase === "plan" ? blob : "-";
+        refuse(
+          followUp(context, plan, { pending: early, phase, round, blob: reviewedBlob }),
+          error,
+        );
       }
-      // A code filing has no round floor, so only the malformed-round check refuses round 0.
-      refuse(
-        followUp(context, plan, { pending: early, phase: "code", round: 0, blob: "-" }),
-        "invalid --round: 0",
-      );
       expect(issueCount(context)).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
