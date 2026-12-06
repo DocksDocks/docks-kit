@@ -911,7 +911,9 @@ loop once that check passes. Apply Code pass to that round only when the landing
 currency check of Phases and review comments passes and that round reviewed the
 current head on the current base tip. When the latest plan pass is newer than
 the latest code round of the loop, a recovery or an adoption runs a fresh code
-round and applies Code pass to no older round. The `Reviewed head:` line of the
+round and applies Code pass to no older round. That round, like every code round
+after a plan pass newer than the previous code round, is a `full` or `panel`
+round, never a `delta`. The `Reviewed head:` line of the
 trusted
 round comment shows which head and base tip a round reviewed; a round comment
 without that line cannot establish them. When the round comment has no such

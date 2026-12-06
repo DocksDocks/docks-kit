@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "4e41caf3f6497498a9d39cccb5ade7fcc7c7bb10a531a85ab179aca11ba821ee"
+  content_hash: "b556ac993ed45ab46bafe71929471efa75c520c1c84612a3fb21a269dcc188ef"
 ---
 
 # Plan Manager
@@ -311,12 +311,12 @@ the delta diff, `previous.md`, and the rejection and repair record files of
 the previous round that exist, instead of the full diff; write those files
 from your response to that round before the dispatch. When the plan changed
 after its last plan pass by edits that need no plan-review round, give every
-reviewer of the round the plan diff too: run `git --no-replace-objects -c
-diff.relative=false diff --no-relative --no-ext-diff --no-textconv <pass oid>
-<round oid>`, where `<pass oid>` is the blob of the pass's `Reviewed export:`
-line and `<round oid>` is the blob that `git hash-object --no-filters -w` prints
-for the plan copy of the round. Run it again right before the post, and post
-nothing when the two patches differ. State in each dispatch that the plan diff
+reviewer of the round the plan diff too: the contract's Plan pass patch from the
+blob of the pass's `Reviewed export:` line to the blob that
+`git hash-object --no-filters -w` prints for the plan copy of the round, which
+must exit 1 with a complete patch. Write it again right before the post, and
+post nothing when either run fails that check or the two patches differ. State
+in each dispatch that the plan diff
 is required.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
