@@ -5,14 +5,12 @@
 ### Changed
 
 - A code pass without an open Security finding and without a confirmed HIGH or
-  CRITICAL finding lands in any round. With no open or deferred finding it
-  lands as before; otherwise it lands with the one follow-up issue of the code
-  phase, which a later pass reuses. The first such pass of a code loop with
-  reproduced MEDIUM Bug findings in product code fixes them first in one
-  commit, once per loop; the open findings that wait are carried forward. A
-  later round lands only after each selected finding is fixed or rejected with
-  evidence, and only on a derived pass: a posted HIGH or CRITICAL tag or an
-  open Security finding blocks it.
+  CRITICAL finding lands in any round. With no open finding it lands as
+  before; otherwise it lands with the one follow-up issue of the code phase,
+  which a later pass reuses. The first pass of a code loop with reproduced
+  MEDIUM Bug findings in product code is a repair round instead: it lands
+  nothing and files nothing. Only a derived pass lands: a posted HIGH or
+  CRITICAL tag or an open Security finding blocks it.
 - Code reviewers mark a failure that needs an inferred step `Hypothesis:` and
   rate it at most MEDIUM unless a caller, test, fixture, CI log, or
   Verification Results line shows the step.

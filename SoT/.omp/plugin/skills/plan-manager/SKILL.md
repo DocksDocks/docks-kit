@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "06609471cab5a992d69a1e90d6e1cf8eeaaf5ff26276894bb156a3fd7c2a4d4d"
+  content_hash: "021ea7b682cf7d6afa39fa50df35d8cbd2907d049e3e802aa077909cf47d97af"
 ---
 
 # Plan Manager
@@ -320,13 +320,7 @@ exact block and response files: when they disclose a credential or a sensitive
 finding, post nothing and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
-round, and from round 2 `--response <file>`. After the contract's Code pass
-item 5, that file is the manager response to the item 5 round: written after
-the repair commit with its `Repaired` and `Deferred` lists, or, on a recovery
-without a repair commit, the recovery response with the line
-`Repaired: none recorded; the fresh round reviews the current head`, the
-rebuilt `Deferred` list, and the `Unresolved` list. Post it only with the next
-round, never on its own, also at a stop or a stall. It sends only those bytes and
+round, and from round 2 `--response <file>`. It sends only those bytes and
 prints one outcome. `refused` wrote nothing to the issue. Only on
 `the inputs changed`, a correctable input failure, update the branch from the
 default branch when it moved, commit, set the commits again, and run the round
@@ -345,11 +339,12 @@ dispatch of a round and of its repairs.
 
 After each code pass, apply the contract's Code pass: it decides whether the
 pass lands. A pass that lands changes no reviewed byte, and its pass response
-follows it as its own comment, as the contract's review loop says. After a code
-pass that enters Code pass item 5, fix only the findings that item 5 names and
-record the deferred set; land only on a `pass` that `show <n>` derives, after a
-fresh round when you reject a posted HIGH or CRITICAL finding, a delta round
-only when the contract's Code-review rounds allows one. After
+follows it as its own comment, as the contract's review loop says. A code
+pass that enters Code pass item 5 is a repair round: repair or reject its
+findings as for any repair round; land only on a `pass` that `show <n>`
+derives, after a fresh round when you reject a posted HIGH or CRITICAL
+finding, a delta round only when the contract's Code-review rounds allows
+one. After
 `fixes-required`, or a pass that Code pass item 6 keeps open, fix or reject
 every finding of the round before the next round, as the contract's Repairs
 says. When a finding returns after a repair, redesign the fix yourself,
@@ -377,9 +372,7 @@ When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before
 you request a verdict. If you block after implementation, run the contract's
 Work preservation before you record the blocker, so repairs are not stranded.
-Post the pending manager response first, as the contract's review loop says,
-except after a code pass that entered Code pass item 5 and before the next
-round, which posts nothing more for that pass.
+Post the pending manager response first, as the contract's review loop says.
 Then run the contract's Teardown for an exit without a merge.
 
 Done when: the contract's Code pass finds code review done for the current

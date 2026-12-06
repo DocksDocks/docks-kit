@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "4659d59bde8ac79c2fd84de4be8048ee8b54124b33071f1e68c94e840e0489cd"
+  content_hash: "785f50e05efdae4eae192ce2a6369beef6ac15fbf63f09902f6fe95b9f51d8e1"
 ---
 
 # Yolo
@@ -231,9 +231,9 @@ comments says. The helper advises when an edit needs that round.
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
-| Code `pass` with no open finding and an empty deferred set (contract Code pass item 5) | Go to Landing |
-| Code `pass` with an open or deferred finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no open finding that Code pass item 5 selected | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first such pass and holds reproduced MEDIUM Bug findings in product code, fix the selected findings in one commit, then run a fresh round with the manager response to that pass, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
-| Code `pass` with an open `Security` finding, a confirmed HIGH or CRITICAL finding, or an open finding that Code pass item 5 selected | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
+| Code `pass` with no open finding | Go to Landing |
+| Code `pass` with an open finding, no open `Security` finding, and no confirmed HIGH or CRITICAL finding after the reach and impact check | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first pass of the code loop with reproduced MEDIUM Bug findings in product code, land nothing: repair or reject its findings and review again, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
+| Code `pass` with an open `Security` finding or a confirmed HIGH or CRITICAL finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a
@@ -244,9 +244,7 @@ the contract's Delegated decisions and the effect table of Yolo runs.
 
 When a review phase stalls, as the contract's Round ceiling says, apply the
 Stall rule of the contract's Delegated decisions first. When that rule asks,
-post the pending manager response first, except after a code pass that
-entered Code pass item 5, whose manager response goes only with the next
-round. When the answer is `Leave plan
+post the pending manager response first. When the answer is `Leave plan
 blocked`, or no answer is possible, run the contract's Teardown for an exit
 without a merge. The contract's Round ceiling also says this.
 
