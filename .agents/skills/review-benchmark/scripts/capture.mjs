@@ -586,6 +586,10 @@ function modelsYaml(port) {
     `    baseUrl: http://127.0.0.1:${port}/v1`,
     '    api: openai-completions',
     '    auth: none',
+    // omp 19.4.2 and later probe the thinking controls of a custom openai-completions provider that names no
+    // thinking format, and the fake model has no scripted answer for a probe; `openai` is the default format.
+    '    compat:',
+    '      thinkingFormat: openai',
     '    models:',
     ...Object.values(MODELS).flatMap((id) => [
       `      - id: ${id}`,

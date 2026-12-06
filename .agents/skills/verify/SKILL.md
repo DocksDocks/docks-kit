@@ -16,7 +16,7 @@ Hosts: the commands below are POSIX shell for Linux and macOS. On Windows, run `
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.4.1` |
+| omp at the toolchain floor | `omp --version` | `omp/19.4.5` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher (V6 scratch folders and the scratch `docks-kit` script) | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path to create and remove each scratch folder, and puts a scratch `bin` folder first on the `PATH` of each omp process, with only a `docks-kit` script that runs it, so no `docks-kit` from `PATH` is needed |
 
@@ -166,7 +166,7 @@ exit 0
 
 ### The qualification gate
 
-`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z>` (topic `toolchain`) qualifies one omp release binary without credentials. Its `smoke` check runs the load, `hooks`, `agents`, `talk`, and `talk-ui` modes of this script on that binary, and it counts exit 1 as a mismatch and any other nonzero exit as invalid. Its `approval` check runs only `cli/sdk-check/approval-check.ts` in a staged copy of the checkout; the full `bun run check:sdk` (adapter types and hygiene tool schemas included) stays a separate check. The approval check covers the SDK release that `cli/sdk-check/package.json` pins, so the gate reports `UNAVAILABLE approval` for another version. Run the gate on a release binary only after the [Pin bump](#pin-bump) command has checked its checksum.
+`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z>` (topic `toolchain`) tests one omp release binary without credentials. Its `smoke` check runs the load, `hooks`, `agents`, `talk`, and `talk-ui` modes of this script on that binary, and it counts exit 1 as a mismatch and any other nonzero exit as invalid. Its `approval` check runs only `cli/sdk-check/approval-check.ts` in a staged copy of the checkout; the full `bun run check:sdk` (adapter types and hygiene tool schemas included) stays a separate check. The approval check covers the SDK release that `cli/sdk-check/package.json` pins, so the gate reports `UNAVAILABLE approval` for another version. Run the gate on a release binary only after the [Pin bump](#pin-bump) command has checked its checksum. A pin bump follows the pin procedure of topic `omp-models`: the bundled SDK catalog check, then this command with `--checks config,rules,discovery,smoke`. The default run, with every check, is a diagnostic and not a pass (see the exit codes of topic `toolchain`).
 
 ### The `talk` mode
 

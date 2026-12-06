@@ -1072,7 +1072,7 @@ later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
 The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
 turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
-needs docks-kit 0.33.27 or later.
+needs docks-kit 0.33.28 or later.
 By run type: every run needs docks-kit 0.33.29 and Git 2.45, because each review
 round runs `review-inputs` and `round-comment`, a code pass can file in any
 round, and the gate takes the Steps edits that need no plan-review round. A run

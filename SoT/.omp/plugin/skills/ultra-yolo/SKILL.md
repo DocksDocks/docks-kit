@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "72d4f06a00a02b23c5c90a56fac4ac995d76a1ea212d02e90aab4b0928d260e2"
+  content_hash: "485b1c3bbb83cf80c661b46396be4f46a8bdf7a96925add86e26988558bdfc0b"
 ---
 
 # Ultra-yolo
@@ -32,7 +32,7 @@ docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
 of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
 and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
-filing before round 3 needs 0.33.27 or later, and the gate takes the Steps edits
+filing before round 3 needs 0.33.28 or later, and the gate takes the Steps edits
 that need no plan-review round from 0.33.29 on, so this run needs 0.33.29 or
 later; `docks-kit update` installs it. If these files are missing, stop and name
 the missing docks-kit kit plugin.
