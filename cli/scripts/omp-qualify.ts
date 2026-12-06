@@ -247,8 +247,10 @@ interface RunResult {
 /**
  * A failed program, as the local report keeps it: the exit status, both output streams, and for a program of the
  * gate what the gate sent to its process and why it could not stop it, when it could not. For a launcher call,
- * `runner` says why the runner failed or held the call (a timeout, a stop, a process group that was not confirmed
- * empty, or an interruption); the output streams stay as the call wrote them.
+ * `runner` gives the failure of its runner (a timeout, a stop, or a call that did not start after an interruption),
+ * and `held` why the gate holds the call (a process group that was not confirmed empty, or an interruption that
+ * found it in flight). In a provisioning record (`provisionFolder`) the output streams stay as the call wrote them;
+ * a removal record (`removeScratch`) appends a lookup that did not confirm the removal to standard error.
  */
 interface Failure {
   readonly exit: ExitStatus;
@@ -257,6 +259,7 @@ interface Failure {
   readonly sent?: string;
   readonly stopReason?: string;
   readonly runner?: string;
+  readonly held?: string;
 }
 
 function failure(run: RunResult): Failure {
@@ -305,7 +308,8 @@ interface LiveProgram {
  * A launcher call of the gate (`launcherCall`): its command (`label`), its stop (`abort`), its settlement, and the
  * folder that it printed, once it settled. `held` is set when the call ends with a process group that its runner did
  * not confirm empty (a live group, a failed probe, or a wait cut short), or when an interruption finds it in flight,
- * also when it settles later; `reason` says why. The gate never removes a folder that a held call made.
+ * also when it settles later; `reason` says why. `runner` is the failure of its runner, once it settled with one. The
+ * gate never removes a folder that a held call made.
  */
 interface LauncherCall {
   readonly label: string;
@@ -313,6 +317,7 @@ interface LauncherCall {
   readonly settled: Promise<BoundedResult>;
   held: boolean;
   reason: string;
+  runner?: string;
   folder?: string;
 }
 
@@ -645,6 +650,7 @@ function launcherCall(
     held: false,
     reason: "",
     settled: run.settled.then((result) => {
+      if (!result.ok) call.runner = result.failure;
       if (!result.groupEmpty && !call.held) {
         call.held = true;
         call.reason = `its process group was not confirmed empty${result.ok ? "" : `: ${result.failure}`}`;
@@ -702,7 +708,7 @@ async function provisionFolder(label: string): Promise<Provision> {
     return {
       kind: "launcher",
       ...(folder === undefined ? {} : { folder }),
-      launcher: { ...record, runner: heldReason },
+      launcher: { ...record, held: heldReason },
     };
   if (folder === undefined || !created.ok || created.code !== 0)
     return { kind: "launcher", ...(folder === undefined ? {} : { folder }), launcher: record };
@@ -715,7 +721,10 @@ async function provisionFolder(label: string): Promise<Provision> {
     : { kind: "unusable", folder, launcher: record, problem };
 }
 
-/** The reason of a folder that `./docks-kit scratch new` printed and that the bounded check refused. */
+/**
+ * The reason of a folder that `./docks-kit scratch new` printed and that the gate cannot use: the bounded check
+ * refused it, or an interruption came before or during that check.
+ */
 function unusableFolder(problem: string): string {
   return `the folder that ./docks-kit scratch new printed cannot be used: ${problem}`;
 }
@@ -1693,7 +1702,10 @@ interface SmokeMode {
   readonly sent?: string;
   readonly stopReason?: string;
   readonly provision?: Failure | string;
-  /** The `scratch new` call of a scratch folder that the bounded check refused. */
+  /**
+   * The `scratch new` call of a scratch folder that the gate cannot use: the bounded check refused it, or an
+   * interruption came before or during that check.
+   */
   readonly launcher?: Failure;
   /**
    * One `present after driver exit <path>` line for each folder of the driver that still exists, and one
@@ -2184,11 +2196,13 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
     call.abort(Date.now() + GRACE_MS);
   }
   await Promise.allSettled(calls.map((call) => call.settled));
-  // Each held call is a problem. A `scratch new` that printed no folder can have made one whose path is not known.
+  // Each held call is a problem, with the failure of its runner apart from the hold reason. A `scratch new` that
+  // printed no folder can have made one whose path is not known.
   for (const call of shutdown.calls)
     problems.push({
       call: call.label,
       held: call.held ? call.reason : "it was still in flight after its stop",
+      ...(call.runner === undefined ? {} : { runner: call.runner }),
       ...(call.folder !== undefined
         ? { folder: call.folder }
         : call.label.startsWith("scratch new ")

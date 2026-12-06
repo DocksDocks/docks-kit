@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isMap, isSeq, parseDocument } from "yaml";
+import { type Document, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 
 /** The checkout root: the dependencies and the manifest come from here, whatever `CI_WORKFLOWS` names. */
@@ -38,16 +38,29 @@ function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
   return run.status;
 }
 
+/** The Vitest configuration of the probe sandbox: one project that runs the `*.test.js` files. */
+const SANDBOX_CONFIG = 'export default {cacheDir:".cache",test:{globals:true}}';
+
+/**
+ * A sandbox configuration with two projects that both run `twin.check.js`; only the worker of
+ * `twin-b` dies after the result of its file, so the json report holds two rows with one path and
+ * different completion.
+ */
+const TWIN_CONFIG =
+  'export default {cacheDir:".cache",test:{projects:[{test:{name:"twin-a",globals:true,include:["twin.check.js"]}},{test:{name:"twin-b",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"1"}}}]}}';
+
 /**
  * Run `use` in a sandbox with a `selected` test file and an `unrelated` one
- * that fails; `runProbe` runs the "Run selected tests" step of `probe.yml`
- * there, with `RUNNER_TEMP` set to a separate folder, as on a runner.
+ * that fails, under the Vitest configuration `config`; `runProbe` runs the
+ * "Run selected tests" step of `probe.yml` there, with `RUNNER_TEMP` set to a
+ * separate folder, as on a runner.
  */
 function inProbeSandbox(
   use: (
     runProbe: (filter: string, reporter: string) => SpawnSyncReturns<string>,
     folders: { readonly checkout: string; readonly runnerTemp: string },
   ) => void,
+  config = SANDBOX_CONFIG,
 ): void {
   const steps = probe.getIn(["jobs", "probe", "steps"], true);
   if (!isSeq(steps)) throw new Error("Missing probe steps");
@@ -63,10 +76,7 @@ function inProbeSandbox(
   try {
     symlinkSync(join(checkout, "node_modules"), join(dir, "node_modules"), "junction");
     writeFileSync(join(dir, "package.json"), '{"private":true}');
-    writeFileSync(
-      join(dir, "vitest.config.mjs"),
-      'export default {cacheDir:".cache",test:{globals:true}}',
-    );
+    writeFileSync(join(dir, "vitest.config.mjs"), config);
     writeFileSync(
       join(dir, "selected.test.js"),
       'import {writeFileSync} from "node:fs"; test("selected", () => writeFileSync("selected.ran","yes"));',
@@ -95,6 +105,10 @@ function inProbeSandbox(
     writeFileSync(
       join(dir, "failcrash.test.js"),
       'test("fails", () => { throw Error("x") }); afterAll(() => new Promise(() => setTimeout(() => process.kill(process.pid, "SIGKILL"), 1500)));',
+    );
+    writeFileSync(
+      join(dir, "twin.check.js"),
+      'test("fails", () => { throw Error("x") }); afterAll(() => process.env.PROBE_TWIN_CRASH === "1" ? new Promise(() => setTimeout(() => process.kill(process.pid, "SIGKILL"), 1500)) : undefined);',
     );
     use(
       (filter, reporter) => {
@@ -255,6 +269,21 @@ describe("on-demand CI", () => {
       });
     });
   });
+
+  it("counts only the crashed row when two projects run one file", () => {
+    inProbeSandbox((runProbe) => {
+      expect(probeRecord(runProbe, "twin.check.js")).toEqual({
+        status: 1,
+        record: {
+          fileErrors: 1,
+          tests: [
+            { title: "fails", status: "failed" },
+            { title: "fails", status: "failed" },
+          ],
+        },
+      });
+    }, TWIN_CONFIG);
+  });
 });
 
 describe("SDK check cache", () => {
@@ -380,9 +409,12 @@ describe("SDK check cache", () => {
 
   const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-  /** Every step of every job of `release-cli.yml`; a step without a name is named by its position. */
-  function releaseSteps(): ReleaseStep[] {
-    const releaseJobs = load("release-cli.yml").get("jobs", true);
+  /**
+   * Every step of every job of the release workflow `doc`; a step without a name is named by its
+   * position.
+   */
+  function releaseSteps(doc: Document): ReleaseStep[] {
+    const releaseJobs = doc.get("jobs", true);
     if (!isMap(releaseJobs)) throw new Error("Missing release jobs");
     return releaseJobs.items.flatMap(({ key, value }) => {
       const steps = isMap(value) ? value.get("steps", true) : undefined;
@@ -430,6 +462,18 @@ describe("SDK check cache", () => {
   }
 
   /**
+   * The release workflow after `edit` changes the steps of its build job, written out as YAML text
+   * and parsed again, so a fixture passes the same parser and reader as the real file.
+   */
+  function editedRelease(edit: (steps: YAMLSeq, doc: Document) => void): Document {
+    const doc = load("release-cli.yml");
+    const steps = doc.getIn(["jobs", "build", "steps"], true);
+    if (!isSeq(steps)) throw new Error("Missing build steps in release-cli.yml");
+    edit(steps, doc);
+    return parseDocument(doc.toString());
+  }
+
+  /**
    * The steps of `job` in `file`, as the text of one field of each step (a missing field gives ""),
    * and the index of the first cache step whose key passes `cacheKeyProblem` (-1 when none does).
    */
@@ -445,7 +489,6 @@ describe("SDK check cache", () => {
         action.startsWith("actions/cache@") && cacheKeyProblem(keys[index] ?? "") === undefined,
     );
     return {
-      uses,
       runs: field(["run"]),
       keys,
       paths: field(["with", "path"]),
@@ -455,9 +498,9 @@ describe("SDK check cache", () => {
     };
   }
 
-  /** The scripts of the manifest; a manifest without a `scripts` object throws. */
-  function manifestScripts(): ReadonlyMap<string, unknown> {
-    const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
+  /** The scripts of the manifest text `text`; a manifest without a `scripts` object throws. */
+  function manifestScripts(text: string): ReadonlyMap<string, unknown> {
+    const manifest: unknown = JSON.parse(text);
     if (typeof manifest !== "object" || manifest === null || !("scripts" in manifest)) {
       throw new Error("package.json has no scripts");
     }
@@ -467,19 +510,26 @@ describe("SDK check cache", () => {
     }
     return new Map(Object.entries(scripts));
   }
-  const scripts = manifestScripts();
+  const manifestText = readFileSync(join(checkout, "package.json"), "utf8");
+  const scripts = manifestScripts(manifestText);
 
   it.each([
-    { label: "canonical passes", script: scripts.get("test:ci"), refused: false },
-    { label: "trailing & fails", script: `${CANONICAL_TEST_CI} &`, refused: true },
-    { label: "ending in or true fails", script: `${CANONICAL_TEST_CI} || true`, refused: true },
-    { label: "; chain fails", script: CANONICAL_TEST_CI.replace(" && ", "; "), refused: true },
-    { label: "as a one-element array fails", script: [CANONICAL_TEST_CI], refused: true },
-  ])("test:ci script $label", ({ script, refused }) => {
-    expect(testCiProblem(script)).toBe(
-      refused
-        ? `test:ci is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_TEST_CI)}`
-        : undefined,
+    { label: "canonical passes", manifest: manifestText, refused: undefined },
+    ...[
+      { label: "trailing & fails", script: `${CANONICAL_TEST_CI} &` },
+      { label: "ending in or true fails", script: `${CANONICAL_TEST_CI} || true` },
+      { label: "; chain fails", script: CANONICAL_TEST_CI.replace(" && ", "; ") },
+      { label: "as a one-element array fails", script: [CANONICAL_TEST_CI] },
+    ].map(({ label, script }) => ({
+      label,
+      manifest: JSON.stringify({ scripts: { "test:ci": script } }),
+      refused: script,
+    })),
+  ])("test:ci script $label", ({ manifest, refused }) => {
+    expect(testCiProblem(manifestScripts(manifest).get("test:ci"))).toBe(
+      refused === undefined
+        ? undefined
+        : `test:ci is ${JSON.stringify(refused)}, not the reviewed ${JSON.stringify(CANONICAL_TEST_CI)}`,
     );
   });
 
@@ -487,7 +537,7 @@ describe("SDK check cache", () => {
   it.each([
     {
       label: "of main passes",
-      key: release.keys[release.uses.findIndex((action) => action.startsWith("actions/cache@"))],
+      key: "${{ runner.os }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock') }}",
       expressions: undefined,
     },
     {
@@ -505,7 +555,7 @@ describe("SDK check cache", () => {
       key: "${{ runner.os }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock', 'bun.lock') }}",
       expressions: ["runner.os", "hashFiles('cli/sdk-check/bun.lock', 'bun.lock')"],
     },
-  ])("cache key $label", ({ key = "", expressions }) => {
+  ])("cache key $label", ({ key, expressions }) => {
     expect(cacheKeyProblem(key)).toBe(
       expressions === undefined
         ? undefined
@@ -514,22 +564,21 @@ describe("SDK check cache", () => {
   });
 
   it.each([
-    { label: "of main pass", edit: (steps: ReleaseStep[]) => steps, problems: [] },
+    { label: "of main pass", edit: () => undefined, problems: [] },
     ...[
       { label: "with a command prefix fail", run: 'command bun run test:"ci"' },
       { label: "with a backslash-newline fail", run: "bun run test:\\\nci" },
       { label: "with a logging step fail", run: "echo test:ci" },
     ].map(({ label, run }) => ({
       label,
-      edit: (steps: ReleaseStep[]) => [
-        ...steps,
-        { job: "build", step: "Added step", run, condition: undefined },
-      ],
+      edit: (steps: YAMLSeq, doc: Document) =>
+        steps.add(doc.createNode({ name: "Added step", run })),
       problems: [`build/Added step runs unreviewed text sha256:${sha256(run)}`],
     })),
     {
       label: "with a second gate fail",
-      edit: (steps: ReleaseStep[]) => [...steps, { ...RELEASE_GATE, condition: undefined }],
+      edit: (steps: YAMLSeq, doc: Document) =>
+        steps.add(doc.createNode({ name: RELEASE_GATE.step, run: RELEASE_GATE.run })),
       problems: [
         "bun run test:ci runs in [build/Full test gate, build/Full test gate], not in build/Full test gate alone",
       ],
@@ -537,19 +586,23 @@ describe("SDK check cache", () => {
     {
       // An earlier action step takes the gate's name: only the gate's own condition counts.
       label: "with a namesake and a skipped gate fail",
-      edit: (steps: ReleaseStep[]) =>
-        steps.flatMap((step) =>
-          step.run === RELEASE_GATE.run
-            ? [
-                { job: step.job, step: step.step, run: undefined, condition: undefined },
-                { ...step, condition: "false" },
-              ]
-            : [step],
-        ),
+      edit: (steps: YAMLSeq, doc: Document) => {
+        const index = steps.items.findIndex(
+          (step) => isMap(step) && step.get("run") === RELEASE_GATE.run,
+        );
+        const gateStep = steps.items[index];
+        if (!isMap(gateStep)) throw new Error("Missing the release gate step");
+        gateStep.set("if", false);
+        steps.items.splice(
+          index,
+          0,
+          doc.createNode({ name: RELEASE_GATE.step, uses: "actions/checkout@v7" }),
+        );
+      },
       problems: ['build/Full test gate runs only if "false"'],
     },
   ])("release steps $label", ({ edit, problems }) => {
-    expect(releaseStepProblems(edit(releaseSteps()))).toEqual(problems);
+    expect(releaseStepProblems(releaseSteps(editedRelease(edit)))).toEqual(problems);
   });
 
   /**
@@ -649,7 +702,7 @@ describe("SDK check cache", () => {
 
   it("runs the SDK check of the release job once, inside test:ci", () => {
     // Every release text is reviewed, and only the gate step runs test:ci, with no condition.
-    expect(releaseStepProblems(releaseSteps())).toEqual([]);
+    expect(releaseStepProblems(releaseSteps(load("release-cli.yml")))).toEqual([]);
     const { runs, conditions, sdkCache: restore } = release;
     const install = runs.findIndex((run) =>
       /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),

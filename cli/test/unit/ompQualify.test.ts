@@ -2106,6 +2106,7 @@ describe.skipIf(WINDOWS)(
             {
               call: "scratch new omp-qualify-plugin",
               held: "it was in flight when the run was interrupted",
+              runner: expect.stringContaining("stopped by its caller"),
               folder: "not known: the call printed no folder path",
             },
           ],
@@ -2300,6 +2301,46 @@ describe.skipIf(WINDOWS)(
       );
       // The driver did not start.
       expect(existsSync(records)).toBe(false);
+    });
+
+    it("keeps the reason and the launcher record of a refused home folder when its release fails too", () => {
+      const refused = join(root, "refused-home-paths.txt");
+      // The printed folder becomes a file, which the folder check refuses and the test removes afterwards.
+      onTestFinished(() => {
+        for (const path of fileLines(refused)) rmSync(path, { force: true });
+      });
+      const copy = checkoutCopy({});
+      const real = shellQuote(join(copy, "docks-kit.real"));
+      wrapLauncher(copy, [
+        `case "$1 $2 $3" in "scratch new omp-qualify-config")`,
+        `  out=$(${real} "$@") || exit $?`,
+        `  path=$(printf '%s\\n' "$out" | tail -n 1)`,
+        `  rmdir "$path" && : > "$path" || exit 1`,
+        `  printf '%s\\n' "$path" >> ${shellQuote(refused)}`,
+        `  printf '%s\\n' "$out"`,
+        "  exit 0 ;;",
+        "esac",
+        `if [ "$1 $2" = "scratch remove" ] && grep -qxF -- "$3" ${shellQuote(refused)} 2>/dev/null; then`,
+        "  echo remove refused >&2",
+        "  exit 1",
+        "fi",
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID config", 1);
+      const [path] = fileLines(refused);
+      expect(path).toBeDefined();
+      const config = check(run, "config");
+      expect(config["reason"]).toBe(
+        `the folder that ./docks-kit scratch new printed cannot be used: ${String(path)} is not a directory`,
+      );
+      expect(config["details"]).toEqual({
+        launcher: { exit: 0, stdout: `${String(path)}\n`, stderr: "" },
+      });
+      expect(config["release"]).toEqual([
+        { folder: path, removal: { exit: 1, stdout: "", stderr: "remove refused\n" } },
+      ]);
     });
 
     it("stops the standalone V6 driver before its registry folder when its printed scratch folder is gone", () => {

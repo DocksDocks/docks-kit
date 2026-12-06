@@ -57,9 +57,10 @@ runs never write the same files at once.
   existing folder. The omp pipeline then sets mode 0700 on the omp agent
   folder.
 - A sync finds the omp folders once, before it takes the locks. The omp
-  pipeline and each `omp` command that it starts use these folders. The data
-  root that omp resolves can change during the sync, for example when the
-  final XDG candidate of an active XDG data root appears or disappears. XDG
+  pipeline of the kit writes into these folders; the next two bullets say which
+  data root each `omp` command that it starts uses. The data root that omp
+  resolves can change during the sync, for example when the final XDG
+  candidate of an active XDG data root appears or disappears. XDG
   resolution is active only on Linux and macOS, with `XDG_DATA_HOME` set and
   not empty, while the effective agent folder is the default one (a
   `PI_CODING_AGENT_DIR` changes it only for the default profile; a named
