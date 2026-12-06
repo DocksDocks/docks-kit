@@ -103,12 +103,14 @@ esac
   return { root, binDir };
 }
 
+/** Runs the launcher of `fixture` through Bash, with the shell options `bashOptions` before its path. */
 function runLauncher(
   fixture: { root: string; binDir: string },
   uname: { system: string; machine: string },
   args: ReadonlyArray<string>,
+  bashOptions: ReadonlyArray<string> = [],
 ) {
-  return spawnSync("bash", [join(fixture.root, "docks-kit"), ...args], {
+  return spawnSync("bash", [...bashOptions, join(fixture.root, "docks-kit"), ...args], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -235,60 +237,70 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     );
   });
 
-  it("stops and names the checkout when the install removes bun.lock", () => {
+  it.each([
     // A space in the checkout path, so that the printed command must quote it.
-    const fixture = launcherFixture(
-      "docks-kit-linux-x64",
-      null,
-      BUN_FLOOR,
-      true,
-      "docks launcher-",
-    );
-    const stampPath = join(fixture.root, INSTALL_STAMP);
-    const lockPath = join(fixture.root, "bun.lock");
-    rmSync(stampPath);
-    writeFileSync(join(fixture.root, "remove-lock"), "");
-    const launch = () => {
-      const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
-      return {
-        status: result.status,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        stamp: existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null,
+    { label: "a space", folderPrefix: "docks launcher-", bashOptions: [] },
+    // Under xpg_echo an `echo` ends its output at `\c`, so the message must not go through `echo`.
+    {
+      label: "a backslash c under xpg_echo",
+      folderPrefix: "docks \\c launcher-",
+      bashOptions: ["-O", "xpg_echo"],
+    },
+  ] as const)(
+    "stops and names a checkout path with $label when the install removes bun.lock",
+    ({ folderPrefix, bashOptions }) => {
+      const fixture = launcherFixture("docks-kit-linux-x64", null, BUN_FLOOR, true, folderPrefix);
+      const stampPath = join(fixture.root, INSTALL_STAMP);
+      const lockPath = join(fixture.root, "bun.lock");
+      rmSync(stampPath);
+      writeFileSync(join(fixture.root, "remove-lock"), "");
+      const launch = () => {
+        const result = runLauncher(
+          fixture,
+          { system: "Linux", machine: "x86_64" },
+          ["probe"],
+          bashOptions,
+        );
+        return {
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          stamp: existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null,
+        };
       };
-    };
-    const installing =
-      "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...\n";
-    const lead = `${installing}[docks-kit] ${lockPath} went away during the install; restore it, for example with `;
-    const tail = ", then run docks-kit again.\n";
-    const { stderr, ...stopped } = launch();
-    const command = stderr.slice(lead.length, stderr.length - tail.length);
-    expect(
-      `${stderr.slice(0, lead.length)}<command>${stderr.slice(stderr.length - tail.length)}`,
-      "the stderr of the launch whose install removes bun.lock",
-    ).toBe(`${lead}<command>${tail}`);
-    // A fake git prints each argument on its own line, so the checkout must arrive as one argument.
-    const git = join(fixture.binDir, "git");
-    writeFileSync(git, `#!/bin/bash\nprintf '%s\\n' "$@"\n`);
-    chmodSync(git, 0o755);
-    const restore = spawnSync("bash", ["--norc", "--noprofile", "-c", command], {
-      encoding: "utf8",
-      env: { PATH: `${fixture.binDir}${delimiter}${process.env.PATH ?? ""}` },
-    });
-    expect(restore.stdout.split("\n")).toEqual([
-      "-C",
-      fixture.root,
-      "checkout",
-      "--",
-      "bun.lock",
-      "",
-    ]);
-    rmSync(join(fixture.root, "remove-lock"));
-    writeFileSync(lockPath, "lock 1\n");
+      const installing =
+        "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...\n";
+      const lead = `${installing}[docks-kit] ${lockPath} went away during the install; restore it, for example with `;
+      const tail = ", then run docks-kit again.\n";
+      const { stderr, ...stopped } = launch();
+      const command = stderr.slice(lead.length, stderr.length - tail.length);
+      expect(
+        `${stderr.slice(0, lead.length)}<command>${stderr.slice(stderr.length - tail.length)}`,
+        "the stderr of the launch whose install removes bun.lock",
+      ).toBe(`${lead}<command>${tail}`);
+      // A fake git prints each argument on its own line, so the checkout must arrive as one argument.
+      const git = join(fixture.binDir, "git");
+      writeFileSync(git, `#!/bin/bash\nprintf '%s\\n' "$@"\n`);
+      chmodSync(git, 0o755);
+      const restore = spawnSync("bash", ["--norc", "--noprofile", "-c", command], {
+        encoding: "utf8",
+        env: { PATH: `${fixture.binDir}${delimiter}${process.env.PATH ?? ""}` },
+      });
+      expect(restore.stdout.split("\n")).toEqual([
+        "-C",
+        fixture.root,
+        "checkout",
+        "--",
+        "bun.lock",
+        "",
+      ]);
+      rmSync(join(fixture.root, "remove-lock"));
+      writeFileSync(lockPath, "lock 1\n");
 
-    expect([stopped, launch()]).toEqual([
-      { status: 1, stdout: "", stamp: null },
-      { status: 0, stdout: "source:probe\n", stderr: installing, stamp: "lock 1\n" },
-    ]);
-  });
+      expect([stopped, launch()]).toEqual([
+        { status: 1, stdout: "", stamp: null },
+        { status: 0, stdout: "source:probe\n", stderr: installing, stamp: "lock 1\n" },
+      ]);
+    },
+  );
 });

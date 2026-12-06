@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.26: launcher, package smoke, and durable-anchor fixes
+
+### Fixed
+
+- The checkout launcher prints its `bun.lock` recovery command with `printf`,
+  so a Bash `xpg_echo` setting cannot cut it at a `\c` in the checkout path.
+- The package smoke refuses a source map with a `sections` field: build:bundle
+  writes a flat map, and a debugger reads an index map from its sections.
+- The omp qualification report keeps the runner failure of a held launcher call in `runner`
+  and the reason of the hold in `held`.
+- `write-skill`: the durable-anchor awk scan labels a path with a `.` or `..`
+  part `dot`, so a draft check reports it once. `skill-agent-pipeline` asks
+  the audit and the draft checks to map each scan hit to its full citation
+  and to read for anchors that the scan cannot read.
+
 ## 2026-12-06 - docks-kit 0.33.25: one follow-up issue per review phase
 
 ### Changed

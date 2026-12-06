@@ -304,6 +304,19 @@ describe("SDK check cache", () => {
       ? undefined
       : `test:ci is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_TEST_CI)}`;
 
+  /** The reviewed `check:sdk` script: one run of the SDK check script, with no argument. */
+  const CANONICAL_CHECK_SDK = "bun cli/scripts/sdk-check.ts";
+
+  /**
+   * Why the `check:sdk` value `script` of the manifest is refused, or undefined for the reviewed
+   * script. Every other value is refused, a non-string included, so a second invocation or an
+   * extra argument cannot change what the release gate runs unseen.
+   */
+  const checkSdkProblem = (script: unknown): string | undefined =>
+    script === CANONICAL_CHECK_SDK
+      ? undefined
+      : `check:sdk is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_CHECK_SDK)}`;
+
   /** The `${{ ... }}` expressions of an SDK check cache key, in order: the lockfile hash is the only file input. */
   const SDK_KEY_EXPRESSIONS = ["runner.os", "hashFiles('cli/sdk-check/bun.lock')"];
   const EXPRESSION = /\$\{\{(.*?)\}\}/g;
@@ -532,6 +545,28 @@ describe("SDK check cache", () => {
     );
   });
 
+  it.each([
+    { label: "canonical passes", manifest: manifestText, refused: undefined },
+    ...[
+      {
+        label: "second invocation fails",
+        script: `${CANONICAL_CHECK_SDK} && ${CANONICAL_CHECK_SDK}`,
+      },
+      { label: "extra argument fails", script: `${CANONICAL_CHECK_SDK} --skip` },
+      { label: "as a one-element array fails", script: [CANONICAL_CHECK_SDK] },
+    ].map(({ label, script }) => ({
+      label,
+      manifest: JSON.stringify({ scripts: { "check:sdk": script } }),
+      refused: script,
+    })),
+  ])("check:sdk script $label", ({ manifest, refused }) => {
+    expect(checkSdkProblem(manifestScripts(manifest).get("check:sdk"))).toBe(
+      refused === undefined
+        ? undefined
+        : `check:sdk is ${JSON.stringify(refused)}, not the reviewed ${JSON.stringify(CANONICAL_CHECK_SDK)}`,
+    );
+  });
+
   const release = stepFields("release-cli.yml", "build");
   it.each([
     {
@@ -710,10 +745,6 @@ describe("SDK check cache", () => {
       ["", ""],
     );
     expect(testCiProblem(scripts.get("test:ci"))).toBeUndefined();
-    const checkSdk = scripts.get("check:sdk");
-    expect(typeof checkSdk, "check:sdk must be a script string").toBe("string");
-    expect(checkSdk, "check:sdk must run the SDK check script").toMatch(
-      /^bun cli\/scripts\/sdk-check\.ts(?:\s|$)/,
-    );
+    expect(checkSdkProblem(scripts.get("check:sdk"))).toBeUndefined();
   });
 });

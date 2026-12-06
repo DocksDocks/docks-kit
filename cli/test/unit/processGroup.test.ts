@@ -61,12 +61,23 @@ const SIGNAL_CHILD = `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () 
  * Start a detached Bun child that runs `code` (by default `SIGNAL_CHILD`), and
  * wait by `deadline` until it printed its readiness line. A failed spawn or an
  * early exit ends the wait with its error.
- * `stop` is its teardown: `release`, then SIGKILL to its own group while it
- * runs, then its close within `CLOSE_BUDGET_MS`.
+ * `onClose` runs once, at the close of the child or at its spawn error, before
+ * any other reaction to either. The returned `release` runs the `release` of
+ * the caller only while the child has not closed, so nothing writes after the
+ * close. `stop` is its teardown: that `release`, then SIGKILL to its own group
+ * while it runs, then its close within `CLOSE_BUDGET_MS`.
  */
 async function startChild(
   deadline: number,
-  { code = SIGNAL_CHILD, release }: { readonly code?: string; readonly release?: () => void } = {},
+  {
+    code = SIGNAL_CHILD,
+    release,
+    onClose,
+  }: {
+    readonly code?: string;
+    readonly release?: () => void;
+    readonly onClose?: () => void;
+  } = {},
 ) {
   const child = spawn(BUN_RUNTIME, ["--no-env-file", "-e", code], {
     detached: true,
@@ -74,8 +85,17 @@ async function startChild(
   });
   // Observed at once: a failed spawn emits `error`, which rejects this wait.
   const closed = once(child, "close");
+  let ended = false;
+  const end = () => {
+    ended = true;
+    onClose?.();
+  };
+  void closed.then(end, end);
+  const releaseMember = () => {
+    if (!ended) release?.();
+  };
   const stop = async (): Promise<void> => {
-    release?.();
+    releaseMember();
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       process.kill(-child.pid, "SIGKILL");
     }
@@ -97,11 +117,11 @@ async function startChild(
       await bounded(closed, "the spawn error of the fixture child", deadline);
       throw new Error("the fixture child has no stdout pipe");
     }
-    const ended = closed.then(() => {
+    const endedEarly = closed.then(() => {
       throw new Error("the fixture child ended before its readiness line");
     });
     await bounded(
-      Promise.race([once(stdout, "data"), ended]),
+      Promise.race([once(stdout, "data"), endedEarly]),
       "the readiness line of the fixture child",
       deadline,
     );
@@ -109,7 +129,7 @@ async function startChild(
     await stop();
     throw error;
   }
-  return { child, stop };
+  return { child, stop, release: releaseMember };
 }
 
 describe.skipIf(process.platform === "win32")("process group watchdog", () => {
@@ -191,41 +211,41 @@ describe.skipIf(process.platform === "win32")("process group watchdog", () => {
     // the release file exists, or by itself after FIXTURE_LIFETIME_MS.
     const member = `const { existsSync } = require("node:fs"); setInterval(() => { if (existsSync(${JSON.stringify(releaseFile)})) process.exit(0); }, 20); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS});`;
     const leader = `require("node:child_process").spawn(process.execPath, ["--no-env-file", "-e", ${JSON.stringify(member)}], { stdio: ["ignore", "inherit", "ignore"] }).unref(); console.log("ready");`;
-    const release = () => writeFileSync(releaseFile, "");
+    // The release file stays until the close of the leader, which waits for the member, and the
+    // folder goes once at that close, also past the close budget of `stop` or after a spawn error.
+    const { child, stop, release } = await startChild(deadline, {
+      code: leader,
+      release: () => writeFileSync(releaseFile, ""),
+      onClose: () => rmSync(dir, { recursive: true, force: true }),
+    });
     try {
-      const { child, stop } = await startChild(deadline, { code: leader, release });
-      try {
-        if (child.exitCode === null && child.signalCode === null) {
-          await bounded(once(child, "exit"), "the exit of the leader", deadline);
-        }
-        expect(child.exitCode).toBe(0);
-        const calls: Array<[number, NodeJS.Signals]> = [];
-        const kill: Kill = (pid, signal) => {
-          calls.push([pid, signal]);
-        };
-        let closed = false;
-        child.once("close", () => {
-          closed = true;
-        });
-        // The outcome is observed from the start, so an early rejection is no unhandled one.
-        const outcome = awaitProcessGroup(child, { deadlineMs: 1, graceMs: GRACE_MS, kill }).then(
-          (value) => ({ value }),
-          (error: unknown) => ({ error }),
-        );
-        // A real-time wait past the deadline and the grace boundary: each signal stage would run there.
-        await bounded(sleep(GRACE_MS * 10), "the grace observation", deadline);
-        expect(calls).toEqual([]);
-        expect(closed, "the leader closed before its member exited").toBe(false);
-        release();
-        expect(await bounded(outcome, "the watchdog wait", deadline)).toEqual({
-          value: { code: 0, expired: true },
-        });
-      } finally {
-        await stop();
+      if (child.exitCode === null && child.signalCode === null) {
+        await bounded(once(child, "exit"), "the exit of the leader", deadline);
       }
-    } finally {
+      expect(child.exitCode).toBe(0);
+      const calls: Array<[number, NodeJS.Signals]> = [];
+      const kill: Kill = (pid, signal) => {
+        calls.push([pid, signal]);
+      };
+      let closed = false;
+      child.once("close", () => {
+        closed = true;
+      });
+      // The outcome is observed from the start, so an early rejection is no unhandled one.
+      const outcome = awaitProcessGroup(child, { deadlineMs: 1, graceMs: GRACE_MS, kill }).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      // A real-time wait past the deadline and the grace boundary: each signal stage would run there.
+      await bounded(sleep(GRACE_MS * 10), "the grace observation", deadline);
+      expect(calls).toEqual([]);
+      expect(closed, "the leader closed before its member exited").toBe(false);
       release();
-      rmSync(dir, { recursive: true, force: true });
+      expect(await bounded(outcome, "the watchdog wait", deadline)).toEqual({
+        value: { code: 0, expired: true },
+      });
+    } finally {
+      await stop();
     }
   });
 });
