@@ -1884,10 +1884,10 @@ test('pairs and report read held-out keys from --keys instead of the cases folde
   );
 });
 
-// Plan #399, second and third Stall rule records: the probe accepts a configuration with the transcript checks of
+// Plan #399, second to fourth Stall rule records: the probe accepts a configuration with the transcript checks of
 // `report` that need no review verdict (reviewerReasons and managerReasons), for each reviewer and for the manager:
-// the setting, and also a read outside the inputs, so no hand-written predicate can disagree with the scorer. Each
-// line shows its reasons as inert text: a bidi control of a transcript model shows as an escape.
+// the setting, the verified omp pin, and a read outside the inputs, so no hand-written predicate can disagree with
+// the scorer. Each value of a transcript shows as one escaped field: a bidi control of a model shows as an escape.
 test('settings gives the transcript reasons of report for each probe run', () => {
   const ws = path.join(scratch(), 'probe-ws');
   const caseDir = path.join(ws, 'probe');
@@ -1901,11 +1901,12 @@ test('settings gives the transcript reasons of report for each probe run', () =>
   };
   const proven = (config, facts) => ({ config, reviewers: { full: provenCost(config, 5, 100, facts) } });
   write('C1-low', proven(CONFIGS.low));
-  // A fallback model served the reviewer, a reviewer at its setting read outside its inputs, and the manager ran at
-  // another effort than its setting.
+  // A fallback model served the reviewer, a reviewer at its setting read outside its inputs, a dispatch session ran
+  // another omp than the verified pin, and the manager ran at another effort than its setting.
   write('C1-high', proven(CONFIGS.high, { messages: [{ model: fallback, effort: 'high', servedTier: 'default' }] }));
   const outside = '/elsewhere/src/sync.mjs';
   write('C1-low-fast', proven(CONFIGS['low-fast'], { readScope: { outside: [outside] } }));
+  write('C1-pinned', proven(CONFIGS.low, { ompVersion: '99.0.0' }));
   const lowManager = provenCost({ ...managerSetting, effort: 'low' }, 5, 100);
   write('C1-xhigh-fast', { ...proven(fast), managerConfig: managerSetting, manager: { agents: { 'manager-1': lowManager } } });
   const settings = () => spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
@@ -1914,16 +1915,18 @@ test('settings gives the transcript reasons of report for each probe run', () =>
   assert.equal(
     refused.stderr,
     [
-      'settings: 3 of 4 folders have a reason that makes a run invalid in report:',
-      `probe/C1-high/run-1: full: model other/evil\\u202emodel, not ${MODEL}; full: no message served at tier default`,
+      'settings: 4 of 5 folders have a reason that makes a run invalid in report:',
+      `probe/C1-high/run-1: full: model "other/evil\\u202emodel", not ${MODEL}; full: no message served at tier default`,
       'probe/C1-low/run-1: ok',
       `probe/C1-low-fast/run-1: full: read outside its inputs: ${outside}`,
+      `probe/C1-pinned/run-1: full: omp 99.0.0, not omp ${VERIFIED_OMP}, the verified pin`,
       'probe/C1-xhigh-fast/run-1: manager-1: effort low, not high',
       '',
     ].join('\n'),
   );
   write('C1-high', proven(CONFIGS.high));
   write('C1-low-fast', proven(CONFIGS['low-fast'], { readScope: { outside: [] } }));
+  write('C1-pinned', proven(CONFIGS.low));
   write('C1-xhigh-fast', {
     ...proven(fast),
     managerConfig: managerSetting,
@@ -1931,6 +1934,6 @@ test('settings gives the transcript reasons of report for each probe run', () =>
   });
   const accepted = settings();
   assert.equal(accepted.status, 0, accepted.stderr);
-  const runs = ['C1-high', 'C1-low', 'C1-low-fast', 'C1-xhigh-fast'];
+  const runs = ['C1-high', 'C1-low', 'C1-low-fast', 'C1-pinned', 'C1-xhigh-fast'];
   assert.equal(accepted.stdout, runs.map((arm) => `probe/${arm}/run-1: ok\n`).join(''));
 });

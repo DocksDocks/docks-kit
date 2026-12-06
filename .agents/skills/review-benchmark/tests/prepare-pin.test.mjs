@@ -408,3 +408,18 @@ test('every case with a commit that origin/main does not reach names its pull re
     `these cases name a commit that origin/main does not reach and have no pull field that is a positive integer: ${unreached.join(', ')}`,
   );
 });
+
+// Plan #399, fourth Stall rule record: the display sink shows a control or bidi character of a path as an escape, so a
+// recovery command that named such a path would name another file. `pin` and `case` refuse such a case path before
+// they read it, and name the path as one escaped field.
+test.each([{ label: 'pin' }, { label: 'case' }])('$label refuses a case path with a bidi control', ({ label }) => {
+  // The path is never made: the refusal comes before any read of it.
+  const caseFile = path.join(REPO_ROOT, 'missing-cases\u202eevil', 'code-7.json');
+  const stopped = spawnSync(BUN_RUNTIME, [PREPARE_SCRIPT, label, '--case', caseFile], { encoding: 'utf8' });
+  assert.equal(stopped.status, 1, stopped.stdout);
+  const shown = JSON.stringify(caseFile).replace('\u202e', '\\u202e');
+  assert.equal(
+    stopped.stderr,
+    `prepare.mjs: --case ${shown} holds a control or bidi character, so no command can name it as printed; move it to a path without one\n`,
+  );
+});

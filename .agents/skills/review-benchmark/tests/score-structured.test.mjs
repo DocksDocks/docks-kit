@@ -415,7 +415,12 @@ test('transcripts marks invalid a bundled run with an unreadable reply, and find
   for (const id of ['bundled-bug-02', 'bundled-bug-03', 'bundled-bug-06', 'bundled-bug-07', 'bundled-bug-08']) {
     assert.deepEqual(invalid[id], ['reviewer: no review (unreadable)', `reviewer: ${expected[id]}`], id);
   }
-  assert.deepEqual(invalid['bundled-bug-04'], ['reviewer: no review (missing)', `reviewer: ${expected['bundled-bug-04']}`]);
+  // A transcript of another omp than the verified pin also fails the pin rule of `report` (plan #399, pinReasons).
+  assert.deepEqual(invalid['bundled-bug-04'], [
+    'reviewer: no review (missing)',
+    `reviewer: ${expected['bundled-bug-04']}`,
+    `reviewer: omp 19.0.0, not omp ${VERIFIED_OMP}, the verified pin`,
+  ]);
   assert.deepEqual(invalid['bundled-bug-05'], []);
   assert.ok(readText(path.join(runDir('bundled-bug-05'), 'blocks', 'reviewer.md')).endsWith('}\n'));
 });

@@ -680,6 +680,10 @@ const escapeChar = (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, 
 // `text` with each DISPLAY_CONTROLS character as a `\uXXXX` escape, so it shows as inert text.
 export const escapeDisplay = (text) => text.replace(DISPLAY_CONTROL, escapeChar);
 
+// True when `text` holds a DISPLAY_CONTROLS character.
+const ANY_DISPLAY_CONTROL = new RegExp(`[${DISPLAY_CONTROLS}]`, 'u');
+export const hasDisplayControl = (text) => ANY_DISPLAY_CONTROL.test(text);
+
 // The one display sink of score.mjs and prepare.mjs: writes `text` and a line end to `stream`, with each
 // DISPLAY_CONTROLS character but the tab and the line feed, which keep the columns and the lines of the output, as an
 // escape. So no field of a transcript, of omp output, or of a path rewrites or reorders a line of the terminal.
@@ -1432,17 +1436,19 @@ const servedMessage = (message) => !message.failed && !message.aborted;
 function configReasons(setting, label, entry) {
   if (!Array.isArray(entry?.messages)) return [`${label}: no transcript facts`];
   const reasons = entry.messages.some(servedMessage) ? [] : [`${label}: no served assistant message`];
+  // Each value that the transcript gives is a refusalField: a reason shows it as one field.
+  const shown = (value) => refusalField(String(value));
   for (const model of distinct(entry.messages.filter((message) => !message.failed).map((message) => message.model))) {
-    if (model !== setting.model) reasons.push(`${label}: model ${model}, not ${setting.model}`);
+    if (model !== setting.model) reasons.push(`${label}: model ${shown(model)}, not ${setting.model}`);
   }
   const own = entry.messages.filter((message) => message.model === setting.model);
   for (const effort of distinct(own.map((message) => message.effort ?? null))) {
-    if (effort !== setting.effort) reasons.push(`${label}: effort ${effort}, not ${setting.effort}`);
+    if (effort !== setting.effort) reasons.push(`${label}: effort ${shown(effort)}, not ${setting.effort}`);
   }
   if (setting.tier === null || setting.tier === undefined) return reasons;
   const tiers = distinct(own.filter(servedMessage).map((message) => message.servedTier));
   for (const tier of tiers) {
-    if (tier !== setting.tier) reasons.push(`${label}: served tier ${tier}, not ${setting.tier}`);
+    if (tier !== setting.tier) reasons.push(`${label}: served tier ${shown(tier)}, not ${setting.tier}`);
   }
   if (!tiers.includes(setting.tier)) reasons.push(`${label}: no message served at tier ${setting.tier}`);
   return reasons;
@@ -1480,26 +1486,44 @@ function invalidReasons(config, reviewers, { fixerConfig = null, fixers = [] } =
 }
 
 // The invalid reasons that the transcript facts of the reviewer `label` (its meta.json `entry`) give without a review
-// verdict: a revived agent, a reply error, the setting (configReasons against `config`, when the run has one), and
-// the reads outside its inputs. invalidReasons (`report`) and settingsCommand (the probe) both use it, so the probe
-// accepts a configuration by the rule of `report`.
+// verdict: a revived agent, a reply error, the setting (configReasons against `config`, when the run has one), the
+// omp version (pinReasons), and the reads outside its inputs. invalidReasons (`report`) and settingsCommand (the
+// probe) both use it, so the probe accepts a configuration by the rule of `report`.
 function reviewerReasons(config, label, entry) {
   const reasons = [];
   if (entry?.revived) reasons.push(`${label}: ${REVIVED_AGENT}`);
   if (entry?.replyError) reasons.push(`${label}: ${entry.replyError}`);
   if (config) reasons.push(...configReasons(config, label, entry));
+  reasons.push(...pinReasons(label, entry));
   const outside = entry?.readScope?.outside ?? [];
   if (outside.length) reasons.push(`${label}: read outside its inputs: ${listSome(outside, LISTED_READS)}`);
   return reasons;
 }
 
 // The invalid reasons that the transcript facts of the manager `label` (its meta.json `entry`) give: a revived agent,
-// and the manager setting `setting` (configReasons) when it is not null. managerStage (`report`) and settingsCommand
-// (the probe) both use it.
+// the manager setting `setting` (configReasons) when it is not null, and the omp version (pinReasons). managerStage
+// (`report`) and settingsCommand (the probe) both use it.
 function managerReasons(setting, label, entry) {
   const reasons = entry?.revived ? [`${label}: ${REVIVED_AGENT}`] : [];
   if (setting) reasons.push(...configReasons(setting, label, entry));
+  reasons.push(...pinReasons(label, entry));
   return reasons;
+}
+
+// The `verified` omp release of SoT/toolchain.json (omp.mjs ompPins), read once.
+let verifiedPin;
+const verifiedOmp = () => (verifiedPin ??= ompPins().verified);
+
+// The omp version rule of `report` for the transcript facts `entry` of the agent `label`: facts without a version,
+// and facts of another omp release than the verified pin (see reportCommand, which stops on both). Entries without
+// transcript facts give no version reason: configReasons names them. The capture of fixtures (capture.mjs) does not
+// use it, so a Pin bump can still capture a newer release.
+function pinReasons(label, entry) {
+  if (!Array.isArray(entry?.messages)) return [];
+  if (typeof entry.ompVersion !== 'string') return [`${label}: no omp version; run score.mjs transcripts again`];
+  const verified = verifiedOmp();
+  if (entry.ompVersion === verified) return [];
+  return [`${label}: omp ${refusalField(entry.ompVersion)}, not omp ${verified}, the verified pin`];
 }
 
 // The transcript facts of the reviewers of a run, merged for the comparison tables. A failed or aborted request shows
@@ -3238,7 +3262,9 @@ export function pickTranscript(files, name, belongs) {
   });
   const latest = Math.max(...matches.map((match) => match.repeat));
   const chosen = matches.filter((match) => match.repeat === latest);
-  if (chosen.length > 1) fail(`more than one transcript for ${name}: ${chosen.map((match) => match.file).join(', ')}`);
+  if (chosen.length > 1) {
+    fail(`more than one transcript for ${refusalField(name)}: ${chosen.map((match) => refusalField(match.file)).join(', ')}`);
+  }
   return chosen[0]?.file;
 }
 
@@ -3925,53 +3951,59 @@ function normalizeLocal(target) {
 // The path that `target` (an absolute path) reaches when the file system follows its symbolic links: the real path of
 // the target, or, for a target that does not exist (a missing file, or the folder before the first glob segment of
 // a glob), the real path of its longest existing ancestor with the rest of the path. A dangling link on the way
-// resolves through its link text. After MAX_LINKS links the path stays as it is, as the system gives ELOOP there.
+// resolves through its link text. Only a confirmed missing entry (ENOENT or ENOTDIR) lets the walk go up: a lookup
+// that fails for any other cause, such as EACCES, an entry that exists but has no real path, or more than MAX_LINKS
+// links (ELOOP), gives null, and no path is rebuilt after it. Each caller counts null as outside.
 const MAX_LINKS = 40;
+const MISSING_ENTRY = new Set(['ENOENT', 'ENOTDIR']);
 function linkedPath(target, links = 0) {
-  if (links > MAX_LINKS) return target;
+  if (links > MAX_LINKS) return null;
   const rest = [];
   for (let existing = target; ; ) {
     try {
       return path.join(fs.realpathSync(existing), ...rest);
-    } catch {
-      // The path does not exist, or it is a dangling or cyclic link.
+    } catch (error) {
+      if (!MISSING_ENTRY.has(error.code)) return null;
     }
+    // The entry or a folder above it is missing, or the entry is a dangling link: readlink tells them apart.
     let text;
     try {
       text = fs.readlinkSync(existing);
-    } catch {
+    } catch (error) {
+      if (!MISSING_ENTRY.has(error.code)) return null;
       text = null;
     }
     if (text !== null) return linkedPath(path.join(path.resolve(path.dirname(existing), text), ...rest), links + 1);
     const parent = path.dirname(existing);
-    if (parent === existing) break;
+    if (parent === existing) return null;
     rest.unshift(path.basename(existing));
     existing = parent;
   }
-  return target;
 }
 
 // A path inside the live benchmark folder, also through a symbolic link of an allowed folder that points into it
-// (see linkedPath). The file system decides where a read of a link lands, so the lexical path alone is not enough.
+// (see linkedPath). The file system decides where a read of a link lands, so the lexical path alone is not enough; a
+// path whose landing cannot be confirmed counts as inside.
 function insideBenchmark(target) {
   if (BENCHMARK_DIRS.some((dir) => isUnder(dir, target))) return true;
   const linked = linkedPath(target);
-  return BENCHMARK_DIRS.some((dir) => isUnder(dir, linked));
+  return linked === null || BENCHMARK_DIRS.some((dir) => isUnder(dir, linked));
 }
 
 // The allowed roots of `rules` (the input folders, the allowed folders, the copy of the plan contract, the plugin
 // roots, the agent files, and the self-review roots) after the file system follows their symbolic links (see
 // linkedPath), once per readScope call. A root that is itself a link, such as a plugin root that a link names, so
-// stays allowed where the link leads.
+// stays allowed where the link leads; a root whose landing cannot be confirmed allows nothing.
 function realRoots(rules) {
+  const reached = (roots) => roots.map((root) => linkedPath(path.resolve(root))).filter((root) => root !== null);
   rules.realRoots ??= {
-    inputDirs: rules.inputDirs.map((dir) => linkedPath(dir)),
-    folders: rules.folders.map((dir) => linkedPath(dir)),
+    inputDirs: reached(rules.inputDirs),
+    folders: reached(rules.folders),
     inputFile: rules.inputFile,
     contractCopy: rules.contractCopy === null ? null : linkedPath(rules.contractCopy),
-    pluginRoots: rules.pluginRoots.map((root) => linkedPath(path.resolve(root))),
-    agentFiles: rules.agentFiles.map((file) => linkedPath(file)),
-    skillRoots: rules.skillRoots.map((root) => linkedPath(path.resolve(root))),
+    pluginRoots: reached(rules.pluginRoots),
+    agentFiles: reached(rules.agentFiles),
+    skillRoots: reached(rules.skillRoots),
   };
   return rules.realRoots;
 }
@@ -4041,7 +4073,7 @@ function searchLeavesScope(root, rules, installedRoot) {
       if (entry.isDirectory()) return walk(entryPath);
       if (!entry.isSymbolicLink()) return false;
       const linked = linkedPath(entryPath);
-      if (leaves(linked)) return true;
+      if (linked === null || leaves(linked)) return true;
       let isFolder = false;
       try {
         isFolder = fs.statSync(linked).isDirectory();
@@ -4054,7 +4086,7 @@ function searchLeavesScope(root, rules, installedRoot) {
     return found;
   };
   const reachedRoot = linkedPath(root);
-  return leaves(reachedRoot) || walk(reachedRoot);
+  return reachedRoot === null || leaves(reachedRoot) || walk(reachedRoot);
 }
 
 // A relative path resolves against the working directory, so without one it is outside. A path inside the live
@@ -4084,7 +4116,8 @@ function partsAllowed(target, base, rest, cwd, rules, searches) {
   if (!rulesAllow(target, base, rest, searched, cwd, rules)) return false;
   const installedRoot = installedRealRoot(searched);
   if (rest.length > 0 || searches) return !searchLeavesScope(searched, rules, installedRoot);
-  return landsInScope(linkedPath(searched), rules, installedRoot);
+  const reached = linkedPath(searched);
+  return reached !== null && landsInScope(reached, rules, installedRoot);
 }
 
 // The allow rules of localPathAllowed for a path whose folder before the first glob segment is `searched`, on the path
@@ -4340,25 +4373,27 @@ function grepPageNames(targets) {
   return names;
 }
 
-// The reason to refuse the transcript `file` when its folder or the `url-search/` entry of that folder (omp.mjs
-// URL_SEARCH_DIR) is a symbolic link, also a dangling one, as `lstat` shows it, or cannot be read; null when neither is
-// a link. Through a link, no spelling of the page cache can prove where a read landed, so `transcripts` refuses the
-// whole transcript before it reads any path of it (see transcriptsCommand).
-function linkedTranscriptFolder(file) {
-  const folder = path.dirname(path.resolve(file));
-  for (const item of [folder, path.join(folder, URL_SEARCH_DIR)]) {
+// The reason to refuse the transcript `file` when the file itself, its folder, or the `url-search/` entry of that
+// folder (omp.mjs URL_SEARCH_DIR) is a symbolic link, also a dangling one, as `lstat` shows it, or cannot be read; null
+// when none is a link. Through a link, the cache beside the path of the transcript need not be the cache of the
+// session that wrote it, so no read of the page cache can be proven, and `transcripts` refuses the whole transcript
+// before it reads any path of it (see transcriptsCommand). Each path in a reason is a refusalField.
+function linkedTranscriptPath(file) {
+  const resolved = path.resolve(file);
+  const folder = path.dirname(resolved);
+  for (const item of [resolved, folder, path.join(folder, URL_SEARCH_DIR)]) {
     let entry;
     try {
       entry = fs.lstatSync(item, { throwIfNoEntry: false });
     } catch (error) {
-      return `${item} cannot be read (${error.code})`;
+      return `${refusalField(item)} cannot be read (${error.code})`;
     }
-    if (entry?.isSymbolicLink()) return `${item} is a symbolic link`;
+    if (entry?.isSymbolicLink()) return `${refusalField(item)} is a symbolic link`;
   }
   return null;
 }
 
-// The page cache folder of omp beside the transcript `file`, which linkedTranscriptFolder let pass: `roots`, its
+// The page cache folder of omp beside the transcript `file`, which linkedTranscriptPath let pass: `roots`, its
 // spelling through the transcript folder as `transcripts` found it and through the real path of that folder, and
 // `real`, the second.
 function urlSearchCache(file) {
@@ -4385,15 +4420,16 @@ function cachedWebPage(file, names, cache) {
 
 // True when the local path `target` is a candidate of the page cache `cache` of the transcript (see urlSearchCache):
 // its spelling, or the path that its links reach (see linkedPath), also through a dangling link, is under a root of
-// the cache. A relative path is resolved against `cwd`, the working folder of the transcript; without one it is no
-// candidate, and the other rules refuse it. Such a file is read only through the grep proof of cachedWebPage,
-// whatever other rule would allow its folder.
+// the cache, or linkedPath cannot confirm where it lands. A relative path is resolved against `cwd`, the working
+// folder of the transcript; without one it is no candidate, and the other rules refuse it. Such a file is read only
+// through the grep proof of cachedWebPage, whatever other rule would allow its folder.
 function inUrlCache(target, cwd, cache) {
   if (uriScheme(target) !== undefined) return false;
   if (!path.isAbsolute(target) && typeof cwd !== 'string') return false;
   const resolved = path.isAbsolute(target) ? path.resolve(target) : path.resolve(cwd, target);
   const under = (item) => cache.roots.some((root) => item === root || item.startsWith(`${root}${path.sep}`));
-  return under(resolved) || under(linkedPath(resolved));
+  const linked = linkedPath(resolved);
+  return linked === null || under(resolved) || under(linked);
 }
 
 // A comma list that repeats its colon (`a:1-30,:-30`) or writes the range dash as a colon (`a:20:40,85:100`) folds into
@@ -5802,8 +5838,9 @@ export function transcriptsCommand(ws, sessionsDir) {
       reviewers: dispatches.filter(({ fixer, manager }) => !fixer && !manager).map(({ reviewer }) => reviewer),
     })),
   );
-  // The update of each folder from the transcripts of its dispatches. Every transcript passes the shape check, the
-  // folder check (see linkedTranscriptFolder), and the agent check before a meta.json changes.
+  // The update of each folder from the transcripts of its dispatches. Every transcript passes the link check (see
+  // linkedTranscriptPath), the shape check, and the agent check before a meta.json changes. Each name and path of a
+  // transcript, and each value that a transcript gives, enters a stop as a refusalField.
   const updates = [];
   const missing = [];
   const otherAgents = [];
@@ -5821,25 +5858,29 @@ export function transcriptsCommand(ws, sessionsDir) {
         missing.push(name);
         continue;
       }
-      const entries = transcriptEntries(fs.readFileSync(file, 'utf8'), file);
-      checkTranscriptShape(entries, file);
-      const linked = linkedTranscriptFolder(file);
+      const linked = linkedTranscriptPath(file);
       if (linked !== null) {
         fail(
-          `transcripts: refused ${file}: ${linked}, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
+          `transcripts: refused ${refusalField(file)}: ${linked}, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
         );
       }
+      const shownFile = refusalField(file);
+      const entries = transcriptEntries(fs.readFileSync(file, 'utf8'), shownFile);
+      checkTranscriptShape(entries, shownFile);
       const expected = promptAgents.get(dispatch);
       const ran = sessionAgent(entries);
       // A transcript without an agent, or with another agent than the prompt names, proves no arm: dispatch it again.
-      if (ran !== expected) otherAgents.push(`${name} (${file}): agent ${ran ?? 'none'}, not ${expected}`);
+      if (ran !== expected) {
+        const shown = ran === null ? 'none' : refusalField(ran);
+        otherAgents.push(`${refusalField(name)} (${shownFile}): agent ${shown}, not ${refusalField(expected)}`);
+      }
       const { toolCalls, ...facts } = transcriptFacts(entries);
       if (fixer || manager) {
-        const agent = { ...parseTranscript(entries, file), ...facts };
+        const agent = { ...parseTranscript(entries, shownFile), ...facts };
         results.push({ name, reviewer, fixer, manager, agent, replies: fixer ? fixerReplies(entries) : undefined });
         continue;
       }
-      const entry = parseTranscript(entries, file, meta.config?.model);
+      const entry = parseTranscript(entries, shownFile, meta.config?.model);
       Object.assign(entry, facts);
       const session = transcriptSession(entries);
       const tools = toolCallResults(entries);
@@ -5869,7 +5910,7 @@ export function transcriptsCommand(ws, sessionsDir) {
           if (reply.problem) entry.replyError = reply.problem;
         } else {
           block = null;
-          const shown = entry.ompVersion === undefined ? 'no omp version' : `omp ${entry.ompVersion}`;
+          const shown = entry.ompVersion === undefined ? 'no omp version' : `omp ${refusalField(entry.ompVersion)}`;
           entry.replyError = `the transcript shows ${shown}, not omp ${meta.bundledOmp} of the vendored agents`;
         }
       }

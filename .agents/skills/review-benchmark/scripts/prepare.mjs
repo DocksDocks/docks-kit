@@ -45,6 +45,7 @@ import {
   FIXER_DIR,
   FIXER_NAME,
   fixPlan,
+  hasDisplayControl,
   JUDGE_CONTRACTS,
   JUDGE_TREES,
   loadJudgments,
@@ -3571,7 +3572,19 @@ function main(argv) {
   } catch (error) {
     fail(`${error.message}\n${USAGE}`);
   }
+  requirePlainPath('the script path', SCRIPT_PATH);
+  if (typeof values.case === 'string') requirePlainPath('--case', path.resolve(values.case));
   command.run(values, repoRoot());
+}
+
+// Stops on a path that holds a control or bidi character (score.mjs hasDisplayControl): the display sink would show it
+// escaped, so a recovery command that names it, such as the `pin` command of a case, would name another file.
+function requirePlainPath(label, file) {
+  if (hasDisplayControl(file)) {
+    fail(
+      `${label} ${refusalField(file)} holds a control or bidi character, so no command can name it as printed; move it to a path without one`,
+    );
+  }
 }
 
 function isEntryPoint() {
