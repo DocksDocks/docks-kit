@@ -309,6 +309,16 @@ describe("source map check", () => {
       { ...BUNDLE_MAP, sources: [MAIN, `${SCAN}?raw`, PARSER] },
       ["1 source path(s) outside the build:bundle path format"],
     ],
+    [
+      "has a sections field beside flat fields",
+      { ...BUNDLE_MAP, sections: [] },
+      ["the map has a sections field: build:bundle writes no index map"],
+    ],
+    [
+      "is an index map without flat fields",
+      { version: 3, debugId: BUNDLE_ID, sections: [] },
+      ["the map has a sections field: build:bundle writes no index map"],
+    ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
     expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);
