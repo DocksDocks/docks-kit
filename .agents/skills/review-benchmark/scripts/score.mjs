@@ -5226,11 +5226,12 @@ export function readScope(
 }
 
 // The `.jsonl` files under the session folder `dir`, at any depth. Each link is classified by its target before any
-// name rule: a link to a folder, whatever its name (also `url-search` or `<name>.jsonl`), and a link whose target cannot
-// be read, stops the command before any meta.json changes, because a transcript or a page cache under it lies outside
-// the session folder that the operator gave, so no read of its page cache can be proven. A dangling or unreadable link
-// named `.jsonl` is listed instead, and the pick of a dispatch refuses it by name (see linkedTranscriptPath), as it
-// refuses a link to a file named `.jsonl`; a link to another file holds no transcript.
+// name rule, and the command stops before any meta.json changes, whatever the name of the link (also `url-search` or
+// `<name>.jsonl`), on a link to a folder, because a transcript or a page cache under it lies outside the session folder
+// that the operator gave, so no read of its page cache can be proven, and on a link whose target cannot be resolved (a
+// dangling link, or a target that cannot be read), because the inventory cannot rule out that it was such a folder.
+// A link to a file named `.jsonl` is listed, and the pick of a dispatch refuses it by name (see linkedTranscriptPath);
+// a link to another file holds no transcript.
 function transcriptFiles(dir) {
   if (!fs.existsSync(dir)) fail(`omp session directory not found: ${refusalField(dir)}`);
   const files = [];
@@ -5239,9 +5240,10 @@ function transcriptFiles(dir) {
     const transcriptName = entry.name.endsWith('.jsonl');
     if (entry.isSymbolicLink()) {
       const target = linkTarget(file);
-      if (target === 'folder' || (target === 'unknown' && !transcriptName)) {
+      if (target !== 'file') {
+        const reached = target === 'folder' ? 'reaches a folder' : 'reaches no target that can be read';
         fail(
-          `transcripts: refused the session folder ${refusalField(file)}: it is a symbolic link, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
+          `transcripts: refused the session entry ${refusalField(file)}: it is a symbolic link that ${reached}, so no read of the page cache of a transcript under it can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
         );
       }
       if (transcriptName) files.push(file);
