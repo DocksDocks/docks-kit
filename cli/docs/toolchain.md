@@ -223,8 +223,9 @@ the exit status and both output streams of each failed program, and an `effectiv
 to value; keep it local. Exit codes: 0 when every check passes, 1 on a mismatch
 or an invalid result, 2 on a usage error or on Windows, and 3 when every
 other check passes and one or more checks are unavailable. Exit 3 is not a
-pass. A report that `--report` asks for and that cannot be written makes the
-command exit 1, which overrides exit 0 and exit 3.
+pass. In a run that finishes without a signal, a report that `--report` asks
+for and that cannot be written makes the command exit 1, which overrides
+exit 0 and exit 3; an interrupted run keeps 130 or 143.
 
 The `approval` check covers the SDK package of the release that
 `cli/sdk-check/package.json` pins, not the compiled binary, and its install
