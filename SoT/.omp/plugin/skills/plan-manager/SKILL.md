@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "58365fa08be94b0ef7889386178b56a96f4927b14d5ec00951557aa1e99b426e"
+  content_hash: "06609471cab5a992d69a1e90d6e1cf8eeaaf5ff26276894bb156a3fd7c2a4d4d"
 ---
 
 # Plan Manager
@@ -321,9 +321,12 @@ finding, post nothing and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
 round, and from round 2 `--response <file>`. After the contract's Code pass
-item 5, that file is the manager response to the item 5 round, written after
-the repair commit with its `Repaired` and `Deferred` lists, and posted only
-with that round. It sends only those bytes and
+item 5, that file is the manager response to the item 5 round: written after
+the repair commit with its `Repaired` and `Deferred` lists, or, on a recovery
+without a repair commit, the recovery response with the line
+`Repaired: none recorded; the fresh round reviews the current head`, the
+rebuilt `Deferred` list, and the `Unresolved` list. Post it only with the next
+round, never on its own, also at a stop or a stall. It sends only those bytes and
 prints one outcome. `refused` wrote nothing to the issue. Only on
 `the inputs changed`, a correctable input failure, update the branch from the
 default branch when it moved, commit, set the commits again, and run the round

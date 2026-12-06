@@ -336,6 +336,10 @@ these lists:
 - `Deferred`: in the manager response to the round of a code pass that enters
   Code pass item 5 and in each later response of that loop, one line per
   finding of the deferred set, named by its round and locator, with its rating.
+- `Unresolved`: only after a recovery under Code pass item 5, in its manager
+  response and in each later response of that loop, one line per finding that
+  item 5 could have selected and that has no evidence of its status yet, named
+  by its round and locator, with its rating.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
@@ -365,7 +369,8 @@ response line reads as a severity or as a review kind. When a run stops between
 rounds, at a block or before the question of item 5 or of the Round ceiling,
 first post the pending response as its own comment. A run that stops after a
 code pass that enters Code pass item 5 and before the next round is posted is
-the exception: it posts nothing more for that pass, as that item says. When a
+the exception: it posts nothing more for that pass, and the manager response
+to that round goes only with the next round, as that item says. When a
 loop ends on a pass, post the manager response to that round as its own
 comment right after the pass: the pass response. A code pass that enters Code
 pass item 5 has no pass response: the manager response to its round goes with
@@ -815,9 +820,16 @@ evidence.
    whatever commits follow its reviewed head: it runs a fresh round on the
    current head and the current base tip, as Code-review rounds says. Its
    manager response to round k holds the line
-   `Repaired: none recorded; the fresh round reviews the current head` and a
+   `Repaired: none recorded; the fresh round reviews the current head`, a
    `Deferred` list rebuilt from the posted blocks of that pass by the rule of
-   this item, and the selection does not happen again. From round 3, the
+   this item, and an `Unresolved` list; it goes to the reviewers of the fresh
+   round at dispatch and is posted with that round through
+   `round-comment --response`. The `Unresolved` list names each `MEDIUM` `Bug`
+   finding in product code of that pass, which item 5 could have selected,
+   apart from the deferred set, and the selection does not happen again:
+   before any landing, each one needs evidence of its status, fixed on the
+   current head or rejected with evidence, and no standalone record holds
+   them. From round 3, the
    historical condition of the filing check stops that adoption before any
    write, and the run stops for the user: that stop is the intended
    fail-closed outcome. Each later manager

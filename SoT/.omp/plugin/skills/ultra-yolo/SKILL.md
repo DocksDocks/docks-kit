@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "a9bd5331fdb6a6f5a0cea13ee6115fa880ec452c52945df152da6baf2c7a2707"
+  content_hash: "e03b4836f314ac2261d8770b821fc5974b955e5803d64805e9ca5bf5f52a448d"
 ---
 
 # Ultra-yolo
@@ -141,12 +141,14 @@ with evidence against the finding itself, never because fixes failed.
    timeline shows neither a pending response nor a filing for it, dispatch a
    fresh round on the current head instead, once the filing check passes,
    because only the session that posted a pass files for it; that round
-   carries the deferred set forward. When that pass entered the contract's
-   Code pass item 5 and no later round exists, claim no repair: run a fresh
-   round on the current head and the current base tip, with the manager
-   response and the rebuilt deferred set that Code pass item 5 says, and
-   select nothing again; from round 3, the filing check stops that adoption,
-   and the run stops for the user. Dispatch a fresh
+   carries the deferred set forward. When that pass entered Code pass item 5
+   of the contract and no later round exists, claim no repair and select
+   nothing again: run a fresh round on the current head and the current base
+   tip, and give its reviewers and its `round-comment --response` the recovery
+   response of Code pass item 5, with the line
+   `Repaired: none recorded; the fresh round reviews the current head`, the
+   rebuilt `Deferred` list, and the `Unresolved` list. From round 3, the filing
+   check stops that adoption, and the run stops for the user. Dispatch a fresh
    round on the current head when that `Reviewed head:` line is missing or
    names another head or another base tip, also when an update from the
    default branch left the head unchanged.

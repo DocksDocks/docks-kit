@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "45612a8eb8e46e61178c557adc65ef6e1025adbb3364fb900e9fbf558e2e7068"
+  content_hash: "4659d59bde8ac79c2fd84de4be8048ee8b54124b33071f1e68c94e840e0489cd"
 ---
 
 # Yolo
@@ -244,7 +244,9 @@ the contract's Delegated decisions and the effect table of Yolo runs.
 
 When a review phase stalls, as the contract's Round ceiling says, apply the
 Stall rule of the contract's Delegated decisions first. When that rule asks,
-post the pending manager response first. When the answer is `Leave plan
+post the pending manager response first, except after a code pass that
+entered Code pass item 5, whose manager response goes only with the next
+round. When the answer is `Leave plan
 blocked`, or no answer is possible, run the contract's Teardown for an exit
 without a merge. The contract's Round ceiling also says this.
 
