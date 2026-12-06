@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  consumerAddArgs,
   consumerSdkScopeFolders,
+  installConsumer,
   installedPackageDirs,
   sdkBoundaryFindings,
   sdkDeclarations,
@@ -326,16 +326,30 @@ describe("source map check", () => {
   });
 });
 
-describe("consumer install arguments", () => {
-  const tarball = "/w/docks-kit-1.0.0.tgz";
+describe("consumer install", () => {
   it.each([
-    ["unset", {}, ["add", tarball]],
-    ["0", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "0" }, ["add", tarball]],
-    ["1", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "1" }, ["add", "--prefer-offline", tarball]],
+    ["unset", {}, ["add"]],
+    ["0", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "0" }, ["add"]],
+    ["1", { DOCKS_KIT_SMOKE_PREFER_OFFLINE: "1" }, ["add", "--prefer-offline"]],
   ])(
-    "adds --prefer-offline only for a truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE (%s)",
-    (_label, env, args) => {
-      expect(consumerAddArgs(tarball, env)).toEqual(args);
+    "gives bun the tarball, with --prefer-offline only for a truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE, and logs a placeholder (%s)",
+    (_label, env, flags) => {
+      const workDir = tempDir("package-smoke-install-");
+      const tarball = join(workDir, "docks-kit-1.0.0.tgz");
+      const spawned: Array<{ command: string; args: ReadonlyArray<string>; cwd: unknown }> = [];
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      try {
+        const consumerDir = installConsumer(workDir, tarball, env, (command, args, options) => {
+          spawned.push({ command, args: [...args], cwd: options.cwd });
+          return { pid: 0, output: [], stdout: "", stderr: "", status: 0, signal: null };
+        });
+        expect(spawned).toEqual([{ command: "bun", args: [...flags, tarball], cwd: consumerDir }]);
+        expect(log.mock.calls).toEqual([
+          [`[package-smoke] consumer bun ${[...flags, "<tarball>"].join(" ")}`],
+        ]);
+      } finally {
+        log.mockRestore();
+      }
     },
   );
 });

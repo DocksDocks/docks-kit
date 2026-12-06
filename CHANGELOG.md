@@ -17,8 +17,11 @@
   names its thinking format, so omp 19.4.2 and later send it no thinking
   probes.
 - `smoke:package` takes `DOCKS_KIT_SMOKE_PREFER_OFFLINE=1`, which makes the
-  consumer install resolve from the Bun cache, so the smoke can run offline
-  after an online run.
+  consumer install prefer cached registry metadata, so the smoke can run
+  again without network once an online run has cached every entry it needs.
+  That replay checks the install from the cache; the default install still
+  resolves from fresh registry metadata. The smoke logs the install flags
+  with a `<tarball>` placeholder instead of the temporary tarball path.
 
 ## 2026-12-06 - docks-kit 0.33.26: launcher, package smoke, and durable-anchor fixes
 

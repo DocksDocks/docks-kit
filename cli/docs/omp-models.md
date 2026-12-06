@@ -145,24 +145,32 @@ bundled SDK catalog lists each of the 12 non-web model selectors with its
 level, and the v19.4.5 binary passed the `config`, `rules`, `discovery`, and
 `smoke` checks of `omp-qualify.ts`.
 
-The gate runs the release binary, so first check its checksum with the
-chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
+The pin procedure runs the release binary, so first check its checksum with
+the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
 which runs the binary only after the checksum of that exact asset matched.
-Then `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks catalog`
-(topic `toolchain`) runs only the catalog check, without credentials, after
-the `version` check. It runs `omp models --json` in an empty control home and
-then with the shipped `config.yml` and `models.yml`. A control that fails is
-`invalid`, and a shipped run that fails or prints a new `config.yml` or
-`models.yml` line is a mismatch (`config-rejected`). Each selector is `exact`
-(the row exists and the role level is in the `thinking` ladder that the
-catalog row lists; the shipped `models.yml` overrides only the Astra ladder),
-`mismatch` (the provider has rows, but not this id or level), or
-`unavailable` (no row of the provider: a missing login). A home without logins
-has no `anthropic` or `openai-codex` rows, so those selectors are always
-`unavailable` there, and `unavailable` is never a pass. A pin needs `exact`
-for every required selector: get those rows from a logged-in catalog of the
-same release, with the same shipped `config.yml` and `models.yml` that sync
-deployed.
+Then read the model selectors from the bundled SDK catalog, as the 19.4.5 pin
+did: with `cli/sdk-check` installed at the incoming release, resolve
+`@oh-my-pi/pi-catalog` from the installed `@oh-my-pi/pi-coding-agent`, check
+that its version is the incoming release, and check that each non-web
+selector of `modelRoles` and `retry.fallbackChains` is a row of its
+`getBundledModel` whose `getSupportedEfforts` holds the role level. The check
+needs no login and runs no second omp release against a live home, which
+would rewrite that home's databases. Then
+`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks config,rules,discovery,smoke`
+(topic `toolchain`) checks the binary itself.
+
+The credential-free catalog check is separate and does not qualify a pin.
+`--checks catalog` runs `omp models --json` in an empty control home and
+then with the shipped `config.yml` and `models.yml`, after the `version`
+check. A control that fails is `invalid`, and a shipped run that fails or
+prints a new `config.yml` or `models.yml` line is a mismatch
+(`config-rejected`). Each selector is `exact` (the row exists and the role
+level is in the `thinking` ladder that the catalog row lists; the shipped
+`models.yml` overrides only the Astra ladder), `mismatch` (the provider has
+rows, but not this id or level), or `unavailable` (no row of the provider: a
+missing login). A home without logins has no `anthropic` or `openai-codex`
+rows, so those selectors are always `unavailable` there, the check reports
+`UNAVAILABLE catalog`, and `unavailable` is never a pass.
 
 What omp's settings catalog establishes about these roles:
 

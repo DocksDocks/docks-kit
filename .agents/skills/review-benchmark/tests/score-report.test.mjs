@@ -917,12 +917,13 @@ test('transcript reader measures first user to last assistant message and sums t
     { type: 'model_usage', timestamp: '2026-01-01T00:00:07.000Z', usage: { input: 999, output: 999 } },
     {
       type: 'message',
-      timestamp: '2026-01-01T00:01:31.200Z',
+      timestamp: '2026-01-01T00:01:31.260Z',
       message: { role: 'assistant', usage: { input: 200, output: 20, cacheRead: 150 } },
     },
   ];
   const text = lines.map((entry) => JSON.stringify(entry)).join('\n');
-  assert.deepEqual(parseTranscript(score.transcriptEntries(`${text}\n`)), { seconds: 90.2, tokens: 535 });
+  // 90.26 s rounds up to 90.3; truncation would give 90.2.
+  assert.deepEqual(parseTranscript(score.transcriptEntries(`${text}\n`)), { seconds: 90.3, tokens: 535 });
   const half = score.transcriptEntries(JSON.stringify(lines[1]), 'half.jsonl');
   assert.throws(() => parseTranscript(half, 'half.jsonl'), /half\.jsonl has no timestamped/);
   assert.throws(() => score.transcriptEntries('{"type":', 'cut.jsonl'), /cut\.jsonl line 1 is not JSON/);

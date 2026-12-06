@@ -227,8 +227,12 @@ needs the npm registry. For another release, the check reports
 `UNAVAILABLE approval`.
 
 The catalog check runs without credentials, so a home without logins has no
-`anthropic` or `openai-codex` rows: those selectors are `unavailable`, and the
-check cannot show that they exist. A pin needs `exact` for every required
-selector. Get those rows from a logged-in catalog of the same release with the
-same shipped `config.yml` and `models.yml` that sync deployed (topic
-`omp-models`).
+`anthropic` or `openai-codex` rows: those selectors are `unavailable`, the
+check reports `UNAVAILABLE catalog`, and it cannot show that they exist. It
+does not qualify a pin. The pin procedure reads the selectors from the
+bundled SDK catalog instead (topic `omp-models`): with `cli/sdk-check`
+installed at the incoming release, each non-web selector of `modelRoles` and
+`retry.fallbackChains` must be a row of the `@oh-my-pi/pi-catalog` that the
+installed `@oh-my-pi/pi-coding-agent` resolves, with the role level among its
+supported efforts. That check needs no login and runs no omp binary against a
+live home; `--checks config,rules,discovery,smoke` then checks the binary.

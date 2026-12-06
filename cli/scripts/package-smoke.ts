@@ -1,6 +1,10 @@
 /// <reference types="bun" />
 
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import {
+  spawnSync,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -157,30 +161,43 @@ function resolveTarball(
   return { path: packedPath, packed: true };
 }
 
-/**
- * The arguments of the consumer `bun add`. A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then
- * resolves from its cache whatever the age of the cached metadata and fetches only what is missing, so a replay
- * without network after an online run of the smoke reads no registry. Without it, Bun refetches expired metadata.
- */
-export function consumerAddArgs(tarball: string, env: NodeJS.ProcessEnv): ReadonlyArray<string> {
-  const preferOffline =
-    TRUTHY_FLAG_VALUES[(env.DOCKS_KIT_SMOKE_PREFER_OFFLINE ?? "").toLowerCase()] === true;
-  return preferOffline ? ["add", "--prefer-offline", tarball] : ["add", tarball];
-}
+/** The `bun` call of the consumer install; a test passes its own to observe the arguments that Bun receives. */
+export type ConsumerSpawn = (
+  command: string,
+  args: ReadonlyArray<string>,
+  options: SpawnSyncOptionsWithStringEncoding,
+) => SpawnSyncReturns<string>;
 
-// The consumer project carries no lockfile, so the registry resolves the
-// tarball's declared ranges exactly as a global install does. That is the only
-// way to catch a caret over a prerelease pulling in a mismatched transitive.
-function installConsumer(workDir: string, tarball: string): string {
+/**
+ * Installs the tarball into a fresh consumer project and returns the project folder.
+ *
+ * The project carries no lockfile, so by default Bun resolves the tarball's declared ranges from fresh registry
+ * metadata, exactly as a global install does. That is the only way to catch a caret over a prerelease pulling in a
+ * mismatched transitive.
+ *
+ * A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then prefers cached metadata whatever its age
+ * and reads the registry only for an entry that the cache lacks, so after an online run has cached every needed entry
+ * the smoke can run again without network. Such a replay proves the install from that cache, not a fresh resolution.
+ *
+ * The log line names the flags and a fixed placeholder; only Bun gets the tarball path.
+ */
+export function installConsumer(
+  workDir: string,
+  tarball: string,
+  env: NodeJS.ProcessEnv = process.env,
+  spawn: ConsumerSpawn = spawnSync,
+): string {
   const consumerDir = join(workDir, "consumer");
   mkdirSync(consumerDir, { recursive: true });
   writeFileSync(
     join(consumerDir, "package.json"),
     `${JSON.stringify({ name: "docks-kit-package-smoke", version: "0.0.0", private: true }, null, 2)}\n`,
   );
-  const args = consumerAddArgs(tarball, process.env);
-  console.log(`[package-smoke] consumer bun ${args.join(" ")}`);
-  const install = spawnSync("bun", args, {
+  const preferOffline =
+    TRUTHY_FLAG_VALUES[(env.DOCKS_KIT_SMOKE_PREFER_OFFLINE ?? "").toLowerCase()] === true;
+  const flags = preferOffline ? ["add", "--prefer-offline"] : ["add"];
+  console.log(`[package-smoke] consumer bun ${[...flags, "<tarball>"].join(" ")}`);
+  const install = spawn("bun", [...flags, tarball], {
     cwd: consumerDir,
     encoding: "utf8",
     env: CHILD_ENV,
