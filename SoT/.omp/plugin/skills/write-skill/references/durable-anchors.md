@@ -180,10 +180,10 @@ LC_ALL=C awk '{
   esac
 done
 if [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" != 00 ]; then echo "refused: the anchor scan failed"; exit 2; fi
-grep -niE '\b(currently|as of|now has|recently)\b' < "$f" | while IFS= read -r t; do
+grep -niE '\b(currently|as of today|now has|recently)\b' -- "$f" | while IFS= read -r t; do
   echo "time-word candidate (rewrite unless inside a BAD example, rule C): $f:$t"
 done
-if [ "${PIPESTATUS[0]}" -gt 1 ]; then echo "refused: the time-word scan failed"; exit 2; fi
+case "${PIPESTATUS[0]}${PIPESTATUS[1]}" in 00 | 10) ;; *) echo "refused: the time-word scan failed"; exit 2 ;; esac
 ```
 
 To run the block, save it to a file such as `anchor-check.sh`, load it with

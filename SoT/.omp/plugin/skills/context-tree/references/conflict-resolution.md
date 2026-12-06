@@ -69,14 +69,14 @@ Vertical accuracy, not horizontal change. The node's git history proves only tha
 </constraint>
 
 <constraint>
-No node may be reported drift-free without stating how many claims were opened and verified — a "no drift" verdict with zero claims checked is a fail, not a pass. Reproduce every drift finding against the cited source before recording it; drop any you cannot reproduce, with a reason.
+No node may be reported drift-free without stating how many claims were opened and verified — a "no drift" verdict with zero claims checked is a fail, not a pass. Reproduce every drift finding against the cited source before recording it; drop any you cannot reproduce, with a reason. A `line-anchor` finding is reproduced against the node text and the rule that its row below points to, not against the cited source: re-read the line and confirm that the rule reports the anchor, whatever the cited file says now or whether it exists. Use the current source only for the separate accuracy claims.
 </constraint>
 
 ### What counts as a checkable claim
 
 | Claim type | Example in a node | Verify by |
 |---|---|---|
-| path / file:line ref | `` `src/db.ts:42` ``, `` `Makefile:18` `` | read it; confirm it says what the node asserts — not just that it resolves. A `path:NN` that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports is ALSO a `line-anchor` finding in its own right (see verdicts) even when accurate today |
+| path / file:line ref | `` `src/db.ts:42` ``, `` `Makefile:18` `` | read it; confirm it says what the node asserts — not just that it resolves. A `path:NN` that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports is ALSO a `line-anchor` finding in its own right (see verdicts) even when accurate today; that finding comes from the node text and the rule alone, so it stands when the cited file is gone |
 | durable anchor | `` `path` — `symbol` — purpose (verify: `cmd`) `` | grep the symbol (defined, matching purpose) and RUN the `verify:` command — confirm it re-derives the stated fact |
 | behavior claim | "guard X enforces Y", "CI validates Z", "W is automated" | EXERCISE it — feed the tool an input it claims to reject/handle and confirm it actually does (a should-fail probe); existence/green-run proves nothing about coverage. No probe possible → flag the claim itself |
 | code / command snippet | a fenced `bash`/`md` block, a CLI invocation | grep or run it; confirm it still appears / still works |
@@ -102,7 +102,7 @@ A node is read as current state. These findings apply even when the text is accu
 | `duplicated-fact` | a fact restated from the file that owns it (a command defined in another folder, repo-wide policy, generated data) | replace the copy with the owner's repo-root-relative path in backticks; keep the fact only in its owning file |
 | `dead-pointer` | a backticked repo path that resolves neither from the node's own folder nor from the repo root, or a "see root" / "see parent" with no path. A path that names a location in another project (consumer repo, upstream) is not a pointer | re-locate the owner by the pointer's stated purpose (grep the symbol) and fix the path; if no owner exists, state the rule in the node or cut the pointer |
 | `unchecked-list` | a hand-kept enumeration of things that change, with no check that compares it with disk | replace with the rule + the `find`/`grep` command that lists them; keep a list only when it is the single home of the fact AND a check compares it with disk (the root Context-tree table, checked by `audit`) |
-| `line-anchor` | a `path:NN` that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports | convert to `` `path` — `symbol` — purpose (verify: `cmd`) ``; never re-point the number |
+| `line-anchor` | a `path:NN` that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports, read from the node text with no source lookup | convert to `` `path` — `symbol` — purpose (verify: `cmd`) ``; never re-point the number |
 | `legacy-claude-md` | any `CLAUDE.md` / `.claude/CLAUDE.md` / `CLAUDE.local.md` in the repo (classifier in "Legacy CLAUDE.md" above) | route to `claude-md-migration`; context-tree never edits or deletes it |
 | `eager-import` | a bare `@path` outside backticks and fences in any AGENTS.md, root included (omp expands it inline each time it loads the file, up to five hops). An `@` inside backticks is a code span, not an import. Detect with the snippet below | put the path in backticks; keep a bare import only when the target must always be in context, and say why |
 

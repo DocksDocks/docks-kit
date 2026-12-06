@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "d6c25cd3138af122345b0f9ce1a69981d65fc0ebe0cd4f38a7c807348188f656"
+  content_hash: "63603ae2e25e1aa0dd484ddf9a2a70f51445b416f583a31d228625b3d8c56244"
 ---
 
 # Skills & Agents Pipeline
