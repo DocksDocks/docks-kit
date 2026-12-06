@@ -16,12 +16,13 @@
   fixtures are captured again on omp 19.4.5. The capture's fake provider
   names its thinking format, so omp 19.4.2 and later send it no thinking
   probes.
-- `smoke:package` takes `DOCKS_KIT_SMOKE_PREFER_OFFLINE=1`, which lets the
-  consumer install use expired cached registry metadata too, so the smoke can
-  run again without network once an online run has cached every entry it
-  needs. Without it, the install keeps the normal Bun cache behavior and
-  reuses only cached metadata that has not expired. The smoke logs the install
-  flags with a `<tarball>` placeholder instead of the temporary tarball path.
+- `smoke:package` takes `DOCKS_KIT_SMOKE_PREFER_OFFLINE=1`, which adds
+  `--prefer-offline` to the consumer install: Bun then also accepts expired
+  cached registry metadata for version ranges, so the smoke can run again
+  without network once an online run has cached every entry it needs. Without
+  it, the install follows the normal Bun cache policy, which refreshes expired
+  metadata for a version range. The smoke logs the install flags with a
+  `<tarball>` placeholder instead of the temporary tarball path.
 
 ## 2026-12-06 - docks-kit 0.33.26: launcher, package smoke, and durable-anchor fixes
 

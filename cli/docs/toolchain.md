@@ -71,9 +71,10 @@ checksum, run the bundled SDK catalog check, and then run this command with
 `--checks config,rules,discovery,smoke`. It tests one omp release binary
 against the kit and needs no login, no model call, and no live omp home.
 Without `--checks`, the command runs every check, `catalog` included; that
-default run is a diagnostic, and without logins it exits 3 with
-`UNAVAILABLE catalog`, which is not a pass. Run it from a checkout on Linux or
-macOS.
+default run is a diagnostic. Without logins its `catalog` check reports
+`UNAVAILABLE catalog`, and the command exits 3, which is not a pass, only
+when no check reports a mismatch or an invalid result; otherwise it exits 1.
+Run it from a checkout on Linux or macOS.
 
 The gate runs the binary, so check the checksum first. Download the release
 asset and run the chained command of the Pin bump section of
