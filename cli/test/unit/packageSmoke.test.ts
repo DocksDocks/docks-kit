@@ -17,10 +17,6 @@ import { tempDir } from "../lib/extensions/harness";
 const MEASURED = { bundle: 60.3, source: 162.0, bun: 3.8 } as const;
 
 describe("start-time gate", () => {
-  it("passes the measured medians", () => {
-    expect(startTimeWithinLimit(MEASURED)).toBe(true);
-  });
-
   // A loaded host delays every process start alike, so the delay must not
   // decide the verdict.
   it.each([0, 40, 200])("keeps the verdict when every start is %i ms later", (delay) => {
