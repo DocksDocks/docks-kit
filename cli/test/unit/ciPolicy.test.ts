@@ -545,25 +545,18 @@ describe("SDK check cache", () => {
     );
   });
 
+  // The reviewed value passes in the release workflow case, which reads the checkout manifest.
   it.each([
-    { label: "canonical passes", manifest: manifestText, refused: undefined },
-    ...[
-      {
-        label: "second invocation fails",
-        script: `${CANONICAL_CHECK_SDK} && ${CANONICAL_CHECK_SDK}`,
-      },
-      { label: "extra argument fails", script: `${CANONICAL_CHECK_SDK} --skip` },
-      { label: "as a one-element array fails", script: [CANONICAL_CHECK_SDK] },
-    ].map(({ label, script }) => ({
-      label,
-      manifest: JSON.stringify({ scripts: { "check:sdk": script } }),
-      refused: script,
-    })),
-  ])("check:sdk script $label", ({ manifest, refused }) => {
+    {
+      label: "second invocation fails",
+      script: `${CANONICAL_CHECK_SDK} && ${CANONICAL_CHECK_SDK}`,
+    },
+    { label: "extra argument fails", script: `${CANONICAL_CHECK_SDK} --skip` },
+    { label: "as a one-element array fails", script: [CANONICAL_CHECK_SDK] },
+  ])("check:sdk script $label", ({ script }) => {
+    const manifest = JSON.stringify({ scripts: { "check:sdk": script } });
     expect(checkSdkProblem(manifestScripts(manifest).get("check:sdk"))).toBe(
-      refused === undefined
-        ? undefined
-        : `check:sdk is ${JSON.stringify(refused)}, not the reviewed ${JSON.stringify(CANONICAL_CHECK_SDK)}`,
+      `check:sdk is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_CHECK_SDK)}`,
     );
   });
 

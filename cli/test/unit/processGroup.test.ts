@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { awaitProcessGroup, type Kill } from "../lib/processGroup";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { registerSuiteCleanup } from "../lib/suiteCleanup";
 
 // Real signals of a real process: a fake clock cannot drive their delivery.
 
@@ -57,6 +58,37 @@ async function bounded<T>(promise: Promise<T>, what: string, deadline: number): 
 /** The code of the default fixture child: it ignores SIGTERM, exits 0 on SIGUSR2, and exits 1 after `FIXTURE_LIFETIME_MS`. */
 const SIGNAL_CHILD = `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(0)); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS}); console.log("ready")`;
 
+/** The close-owned cleanup of a fixture child, and its failure while no `stop` has reported it. */
+interface CloseCleanup {
+  readonly cleaned: Promise<void>;
+  readonly unreported: () => { readonly error: unknown } | undefined;
+}
+
+/** The close-owned cleanup of each fixture child of the file, which the suite cleanup awaits. */
+const CLOSE_CLEANUPS = new Set<CloseCleanup>();
+
+/**
+ * A fixture child, and each member that it starts, exits by itself within
+ * `FIXTURE_LIFETIME_MS`, so its close and the cleanup that the close owns come
+ * by then, also for a case whose `stop` ran out of its close budget. The hook
+ * limit adds a margin for the report.
+ */
+registerSuiteCleanup(async () => {
+  const cleanups = [...CLOSE_CLEANUPS];
+  await bounded(
+    Promise.all(cleanups.map(({ cleaned }) => cleaned)),
+    "the close-owned cleanup of the fixture children",
+    performance.now() + FIXTURE_LIFETIME_MS,
+  );
+  const failures = cleanups.flatMap(({ unreported }) => {
+    const failure = unreported();
+    return failure === undefined ? [] : [failure.error];
+  });
+  if (failures.length > 0) {
+    throw new AggregateError(failures, "the close-owned cleanup of a fixture child failed");
+  }
+}, FIXTURE_LIFETIME_MS + 5_000);
+
 /**
  * Start a detached Bun child that runs `code` (by default `SIGNAL_CHILD`), and
  * wait by `deadline` until it printed its readiness line. A failed spawn or an
@@ -64,12 +96,13 @@ const SIGNAL_CHILD = `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () 
  * `onClose` runs once: at the close of the child or at its spawn error, ahead
  * of the close wait of `stop`, or at once when `spawn` throws, since no close
  * comes then. A failure of `onClose` is kept: `stop` throws it once its close
- * wait ends, and a spawn that throws reports it beside its own error. The
- * returned `release` runs the `release` of the caller only while the child has
- * not closed, so nothing writes after the close, and only `onClose` removes
- * what it wrote, also after the close budget of `stop` ran out. `stop` is its
- * teardown: that `release`, then SIGKILL to its own group while it runs, then
- * its close within `CLOSE_BUDGET_MS`.
+ * wait ends, the suite cleanup throws it when no `stop` did, and a spawn that
+ * throws reports it beside its own error. The returned `release` runs the
+ * `release` of the caller only while the child has not closed, so nothing
+ * writes after the close, and only `onClose` removes what it wrote, also after
+ * the close budget of `stop` ran out: the suite cleanup awaits that close.
+ * `stop` is its teardown: that `release`, then SIGKILL to its own group while
+ * it runs, then its close within `CLOSE_BUDGET_MS`.
  */
 async function startChild(
   deadline: number,
@@ -114,6 +147,15 @@ async function startChild(
     cleanUp();
   };
   void closed.then(end, end);
+  // Registered after `end`, so it settles once the cleanup of the close has run.
+  let reported = false;
+  CLOSE_CLEANUPS.add({
+    cleaned: closed.then(
+      () => undefined,
+      () => undefined,
+    ),
+    unreported: () => (reported ? undefined : cleanupFailure),
+  });
   const releaseMember = () => {
     if (!ended) release?.();
   };
@@ -131,7 +173,10 @@ async function startChild(
       performance.now() + CLOSE_BUDGET_MS,
     );
     // `end` reacted to the close before this wait did, so the cleanup has finished here.
-    if (cleanupFailure !== undefined) throw cleanupFailure.error;
+    if (cleanupFailure !== undefined) {
+      reported = true;
+      throw cleanupFailure.error;
+    }
   };
   try {
     // A failed spawn emits `error`, which rejects `closed`, with or without its
