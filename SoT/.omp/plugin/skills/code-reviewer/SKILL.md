@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "c0859a5d35d1bb31faba19a42155141e0e7503597e5bb54b26190622c71a4b23"
+  content_hash: "1bad6c7ca82795a1d1f54904816edf14d22ee0adf5c4ccfb2aa4e266bc70a424"
 ---
 
 # Code Reviewer
@@ -166,6 +166,7 @@ Name the class by the mistake, not by the file.
 Look for other instances of the class in the diff that you review.
 List every instance under one finding when one fix covers them all.
 Write separate findings when the fixes differ.
+A finding line that lists several instances carries the highest current rating of its instances, and its defect text names each lower-rated instance and why it rates lower.
 The manager fixes every instance of a named class in one commit, so a complete list saves a round.
 
 ## Threat model

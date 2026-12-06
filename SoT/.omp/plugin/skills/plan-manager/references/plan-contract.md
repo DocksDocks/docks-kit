@@ -318,7 +318,10 @@ these lists:
 
 - `Repaired`: one line per fixed finding. Name the finding by its round and
   locator, then the commit or plan line that fixes it. Under the line, list each
-  class instance that the repair fixed (Repairs).
+  class instance that the repair fixed (Repairs). Each `Repaired` line of a code
+  finding also names the rating and kind that the manager reproduced for it
+  (Code pass item 2), in every repair round, and the posted response is the
+  only record of that rating.
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
@@ -790,13 +793,15 @@ evidence.
    path nor a prose path of the focus table in Code-review rounds, enters item
    5: it lands nothing and files nothing. It is a repair round: repair or
    reject each open finding of that pass as Repairs says, and post its manager
-   response with the next round, as for any repair round. Each `Repaired` line
-   of such a finding names its reproduced rating and kind, `MEDIUM` `Bug`. A
-   pass is that first pass when no earlier pass of the code loop has, in its
-   posted manager response, a `Repaired` line of a finding that the manager
-   reproduced as `MEDIUM` `Bug` in product code; a `Rejected` line does not
-   count, and the run reads this from the posted responses and keeps no record
-   of it. A later pass with such findings goes to item 4 or item 6. From round
+   response with the next round, as for any repair round. A pass is that first
+   pass when no earlier pass of the code loop has, in its posted manager
+   response, a `Repaired` line of a finding that the manager reproduced as
+   `MEDIUM` `Bug` in product code; a `Rejected` line does not count, and the
+   run reads this from the posted responses and keeps no record of it. An
+   earlier `Repaired` line that names no reproduced rating, such as one written
+   before this contract version, counts as no item 5 pass, so the current pass
+   may enter item 5; the tag of a reviewer never stands in for the rating of the
+   manager. A later pass with such findings goes to item 4 or item 6. From round
    3, when an item 5 pass has no posted manager response, the historical
    condition of the filing check stops its recovery before any write, and the
    run stops for the user. A pass lands
