@@ -45,6 +45,7 @@ import {
   FIXER_DIR,
   FIXER_NAME,
   fixPlan,
+  escapeDisplay,
   hasDisplayControl,
   JUDGE_CONTRACTS,
   JUDGE_TREES,
@@ -942,14 +943,14 @@ function runGit(repo, args, { env, input } = {}) {
     input,
     maxBuffer: MAX_OUTPUT,
   });
-  if (result.error) fail(`git ${args[0]} did not run: ${result.error.message}`);
+  if (result.error) fail(`git ${args[0]} did not run: ${escapeDisplay(result.error.message)}`);
   return result;
 }
 
 // `statuses` lists the exit statuses that are not a failure: `git diff --no-index` exits 1 when the files differ.
 function git(repo, args, { statuses = [0], ...options } = {}) {
   const result = runGit(repo, args, options);
-  if (!statuses.includes(result.status)) fail(`git ${args.join(' ')} failed: ${result.stderr.toString().trim()}`);
+  if (!statuses.includes(result.status)) fail(`git ${args.join(' ')} failed: ${escapeDisplay(result.stderr.toString().trim())}`);
   return result.stdout;
 }
 
@@ -1096,7 +1097,7 @@ function withIndex(dir, work) {
 function applyPatch(repo, env, file, label) {
   if (!fs.existsSync(file)) fail(`${label}: ${file} is missing`);
   const applied = runGit(repo, ['apply', '--cached', file], { env });
-  if (applied.status !== 0) fail(`${label}: ${applied.stderr.toString().trim()}`);
+  if (applied.status !== 0) fail(`${label}: ${escapeDisplay(applied.stderr.toString().trim())}`);
 }
 
 // Applies the fix patch `file` of a known defect to the index of `env` and returns 'applied'. When the patch does not
@@ -1109,7 +1110,7 @@ function applyFixPatch(repo, env, file, label) {
   if (applied.status === 0) return 'applied';
   if (runGit(repo, ['apply', '--cached', '--check', '--reverse', file], { env }).status === 0) return 'present';
   // With --numstat, git reads the patch and applies nothing.
-  if (runGit(repo, ['apply', '--numstat', file]).status !== 0) fail(`${label}: ${applied.stderr.toString().trim()}`);
+  if (runGit(repo, ['apply', '--numstat', file]).status !== 0) fail(`${label}: ${escapeDisplay(applied.stderr.toString().trim())}`);
   return 'conflict';
 }
 
@@ -1135,10 +1136,10 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 // Splits a comma-separated option value. With `allowed`, each entry must be one of its values.
 function parseList(value, option, allowed) {
   const items = value.split(',').map((item) => item.trim());
-  if (items.includes('')) fail(`${option} has an empty entry: ${value}`);
+  if (items.includes('')) fail(`${option} has an empty entry: ${escapeDisplay(value)}`);
   const other = allowed && items.find((item) => !allowed.includes(item));
-  if (other) fail(`${option} does not take ${other}; use ${allowed.join(', ')}`);
-  if (new Set(items).size !== items.length) fail(`${option} lists an entry twice: ${value}`);
+  if (other) fail(`${option} does not take ${refusalField(other)}; use ${allowed.join(', ')}`);
+  if (new Set(items).size !== items.length) fail(`${option} lists an entry twice: ${escapeDisplay(value)}`);
   return items;
 }
 
@@ -1276,7 +1277,7 @@ function keepCommit(repo, { id }, commit) {
   const kept = `${KEPT_REF}${commit}`;
   const created = runGit(repo, ['update-ref', kept, commit, '']);
   if (created.status !== 0 && commitOf(repo, kept) !== commit) {
-    fail(`case ${id}: git update-ref ${kept} ${commit} failed: ${created.stderr.toString().trim()}`);
+    fail(`case ${id}: git update-ref ${kept} ${commit} failed: ${escapeDisplay(created.stderr.toString().trim())}`);
   }
   return kept;
 }
@@ -1295,7 +1296,7 @@ function fetchPull(repo, caseData, field, casePath) {
   const fetched = runGit(repo, fetchArgs);
   if (fetched.status !== 0) {
     fail(
-      `${notACommit(caseData, field)}, and git ${fetchArgs.join(' ')} failed: ${fetched.stderr.toString().trim()}; to fetch the head of pull request ${pull} and pin the case commits, run ${pinCommand(casePath)} (${FORK_NOTE})`,
+      `${notACommit(caseData, field)}, and git ${fetchArgs.join(' ')} failed: ${escapeDisplay(fetched.stderr.toString().trim())}; to fetch the head of pull request ${pull} and pin the case commits, run ${pinCommand(casePath)} (${FORK_NOTE})`,
     );
   }
   let created;
@@ -1305,7 +1306,7 @@ function fetchPull(repo, caseData, field, casePath) {
     git(repo, ['update-ref', '-d', incoming]);
   }
   if (created.status !== 0 && !commitOf(repo, saved)) {
-    fail(`case ${id}: git update-ref ${saved} failed: ${created.stderr.toString().trim()}`);
+    fail(`case ${id}: git update-ref ${saved} failed: ${escapeDisplay(created.stderr.toString().trim())}`);
   }
 }
 
@@ -1343,7 +1344,7 @@ export function preparePin(options, repo) {
   if (fetched.status !== 0) {
     // A failed fetch writes no ref; the delete makes sure that no temporary ref stays.
     runGit(repo, ['update-ref', '-d', incoming]);
-    fail(`pin ${id}: git ${fetchArgs.join(' ')} failed: ${fetched.stderr.toString().trim()} (${FORK_NOTE})`);
+    fail(`pin ${id}: git ${fetchArgs.join(' ')} failed: ${escapeDisplay(fetched.stderr.toString().trim())} (${FORK_NOTE})`);
   }
   const fetchedHead = git(repo, ['rev-parse', '--verify', `${incoming}^{commit}`])
     .toString()
@@ -1422,7 +1423,7 @@ function buildCaseWorkspace({ repo, caseData, commits, hidden, casePath, sources
     const noIndexFlags = ['--no-color', '--no-ext-diff', '--no-textconv'];
     const result = runGit(repo, ['diff', '--no-index', ...noIndexFlags, sources.previous_body, sources.plan]);
     if (result.status === 0) fail(`case ${caseData.id}: previous_body and plan are identical`);
-    if (result.status !== 1) fail(`git diff --no-index failed: ${result.stderr.toString().trim()}`);
+    if (result.status !== 1) fail(`git diff --no-index failed: ${escapeDisplay(result.stderr.toString().trim())}`);
     fs.writeFileSync(paths.planDiff, relabelDiff(result.stdout.toString(), 'plan.md'));
   }
   return reviewed;
@@ -1487,7 +1488,7 @@ function writeContractCopy(snapshot, diff, copy) {
   const lines = new Set(fs.readFileSync(contract, 'utf8').split('\n'));
   const removed = removedText(patch);
   if (removed.length && !removed.some((line) => lines.has(line))) return 'not applicable';
-  fail(`the contract change does not apply to ${contract} for the run ${dir}: ${applied.stderr.toString().trim()}`);
+  fail(`the contract change does not apply to ${contract} for the run ${dir}: ${escapeDisplay(applied.stderr.toString().trim())}`);
 }
 
 // `case --extend` adds arm folders to the case folder that the same case file gave, so the snapshot and the diffs of
@@ -1698,7 +1699,9 @@ function parseLooks(value) {
   const runs = parseList(value, '--looks').map(Number);
   const expected = Array.from({ length: runs.length }, (_, index) => index + 1);
   if (runs.join(',') !== expected.join(',') || runs.length > MAX_LOOKS) {
-    fail(`sequential-plan --looks takes the runs 1 to k of the looks 1 to k, k at most ${MAX_LOOKS}, not ${value}`);
+    fail(
+      `sequential-plan --looks takes the runs 1 to k of the looks 1 to k, k at most ${MAX_LOOKS}, not ${escapeDisplay(String(value))}`,
+    );
   }
   return runs;
 }
@@ -1707,7 +1710,7 @@ function parseLooks(value) {
 // twice with two configurations, for example C3@high and C3@medium for an effort choice.
 function parseEntry(text, option) {
   const match = /^([^@\s]+)@([^@\s]+)$/.exec(text);
-  if (!match) fail(`${option} takes <arm>@<configuration>, for example C3@high, not ${text}`);
+  if (!match) fail(`${option} takes <arm>@<configuration>, for example C3@high, not ${refusalField(text)}`);
   const [, arm, config] = match;
   return { arm, config, folder: armFolder(arm, config) };
 }
@@ -2630,9 +2633,13 @@ function projectDir(options, repo) {
   const dir = path.resolve(options.project);
   const entry = fs.statSync(dir, { throwIfNoEntry: false });
   if (entry === undefined) {
-    fail(`--project ${dir} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`);
+    fail(
+      `--project ${refusalField(dir)} does not exist; make the folder, or name the folder of the project that dispatches the reviewers`,
+    );
   }
-  if (!entry.isDirectory()) fail(`--project ${dir} is not a folder; name the folder of the project that dispatches the reviewers`);
+  if (!entry.isDirectory()) {
+    fail(`--project ${refusalField(dir)} is not a folder; name the folder of the project that dispatches the reviewers`);
+  }
   return dir;
 }
 
@@ -2711,7 +2718,7 @@ function readSettings(project, store) {
   try {
     settings = store.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    fail(`${file} does not parse: ${error.message}`);
+    fail(`${file} does not parse: ${escapeDisplay(error.message)}`);
   }
   const section = settings?.[SETTINGS_SECTION];
   const valid = isObject(settings) && isObject(section ?? {}) && isObject(section?.[OVERRIDES_KEY] ?? {});
@@ -3074,7 +3081,7 @@ export function runOmp(args, { cwd, timeout = OMP_PREFLIGHT_TIMEOUT_MS } = {}) {
       `${command} did not end within ${timeout / 1000} s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again`,
     );
   }
-  if (result.error) fail(`${command} did not run: ${result.error.message}; put omp on PATH`);
+  if (result.error) fail(`${command} did not run: ${escapeDisplay(result.error.message)}; put omp on PATH`);
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
@@ -3570,15 +3577,22 @@ function main(argv) {
   try {
     ({ values } = parseArgs({ args, options: command.options, strict: true, allowPositionals: false }));
   } catch (error) {
-    fail(`${error.message}\n${USAGE}`);
+    fail(`${escapeDisplay(error.message)}\n${USAGE}`);
   }
   requirePlainPath('the script path', SCRIPT_PATH);
-  if (typeof values.case === 'string') requirePlainPath('--case', path.resolve(values.case));
+  for (const option of PATH_OPTIONS) {
+    if (typeof values[option] === 'string') requirePlainPath(`--${option}`, path.resolve(values[option]));
+  }
   command.run(values, repoRoot());
 }
 
+// The options of prepare.mjs whose value is a path or a list of paths. requirePlainPath checks each.
+const PATH_OPTIONS = ['baseline-dir', 'case', 'cases', 'fixer-patch', 'keys', 'out', 'project', 'run', 'self-review-roots', 'ws'];
+
 // Stops on a path that holds a control or bidi character (score.mjs hasDisplayControl): the display sink would show it
-// escaped, so a recovery command that names it, such as the `pin` command of a case, would name another file.
+// escaped, so a recovery command that names it, such as the `pin` command of a case, would name another file, and a
+// line break of it would split a stop message. So every path that a stop names below an accepted path argument is free
+// of these characters, but for the names that the scripts read from the folders, which the stops show as fields.
 function requirePlainPath(label, file) {
   if (hasDisplayControl(file)) {
     fail(

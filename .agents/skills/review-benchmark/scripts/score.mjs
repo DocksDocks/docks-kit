@@ -310,7 +310,7 @@ function readJson(file, hint = '') {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    fail(`${file} is not valid JSON: ${error.message}`);
+    fail(`${file} is not valid JSON: ${escapeDisplay(error.message)}`);
   }
 }
 // The existence check of a failed read: `probe.exists` of the shared probe of a transcript when the caller gives one
@@ -588,18 +588,19 @@ function shownValue(value) {
 // (jtd-to-json-schema.ts convertSchemaForm, in the same order of forms): `nullable`, `enum`, `elements`, `type`,
 // `values`, and `properties` with `optionalProperties`, which allow no other key (omp sets `additionalProperties:
 // false` for this form). `at` is the path of `value` in the result. bundledSchema checked the forms of the schema
-// before (see schemaFormProblems).
+// before (see schemaFormProblems). Each value and each field name of the result is a field of a refusal: a value as
+// its JSON text with the display controls escaped (escapeDisplay), a name as a refusalField.
 function schemaProblems(schema, value, at = '') {
   if (schema.nullable === true && value === null) return [];
   const place = at || 'the result';
-  const misfit = [`${place} ${JSON.stringify(value)} does not fit`];
+  const misfit = [`${place} ${escapeDisplay(String(JSON.stringify(value)))} does not fit`];
   if (Array.isArray(schema.enum)) return schema.enum.includes(value) ? [] : misfit;
   if (isRecord(schema.elements)) {
     if (!Array.isArray(value)) return [`${place} is not a list`];
     return value.flatMap((item, index) => schemaProblems(schema.elements, item, `${at}[${index}]`));
   }
   if (typeof schema.type === 'string') return JSON_TYPE_CHECKS[JTD_JSON_TYPES[schema.type]](value) ? [] : misfit;
-  const field = (name) => (at ? `${at}.${name}` : name);
+  const field = (name) => (at ? `${at}.${refusalField(name)}` : refusalField(name));
   if (isRecord(schema.values)) {
     if (!isRecord(value)) return [`${place} is not an object`];
     return Object.entries(value).flatMap(([name, item]) => schemaProblems(schema.values, item, field(name)));
@@ -701,6 +702,9 @@ export function refusalField(text) {
   if (PLAIN_FIELD.test(text)) return text;
   return escapeDisplay(JSON.stringify(text));
 }
+
+// A value of a file or an argument of any JSON type as a refusalField of its text.
+const fieldOf = (value) => refusalField(String(value));
 
 // The locator text and the file of one location of a structured finding.
 function structuredLocation(file, start, end) {
@@ -1169,18 +1173,18 @@ function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
   const unsure = new Map();
   for (const entry of judgments.matches ?? []) {
     const finding = byBlind.get(entry.finding);
-    if (!finding) fail(`judgments.json names unknown finding ${entry.finding}`);
+    if (!finding) fail(`judgments.json names unknown finding ${fieldOf(entry.finding)}`);
     if (!knownByCase.get(finding.case).includes(entry.known))
-      fail(`judgments.json pairs ${entry.finding} with ${entry.known}, which is not a known defect of its case`);
-    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has match verdict ${entry.verdict}`);
-    recordOnce(verdicts, `${entry.finding} ${entry.known}`, entry.verdict, `${entry.finding} and ${entry.known}`);
+      fail(`judgments.json pairs ${fieldOf(entry.finding)} with ${fieldOf(entry.known)}, which is not a known defect of its case`);
+    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has match verdict ${fieldOf(entry.verdict)}`);
+    recordOnce(verdicts, `${entry.finding} ${entry.known}`, entry.verdict, `${fieldOf(entry.finding)} and ${fieldOf(entry.known)}`);
     if (entry.verdict === 'match') add(matched, entry.finding, entry.known);
     else if (entry.verdict === 'unknown') add(unsure, entry.finding, entry.known);
   }
   for (const entry of judgments.adjudications ?? []) {
-    if (!byBlind.has(entry.finding)) fail(`judgments.json names unknown finding ${entry.finding}`);
-    if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${entry.rating}`);
-    recordOnce(ratings, entry.finding, entry.rating, entry.finding);
+    if (!byBlind.has(entry.finding)) fail(`judgments.json names unknown finding ${fieldOf(entry.finding)}`);
+    if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${fieldOf(entry.rating)}`);
+    recordOnce(ratings, entry.finding, entry.rating, fieldOf(entry.finding));
   }
   // A reargued `match` names a protected decision that the finding re-argues. It finds no known defect and does not
   // judge the finding, so the finding still needs a `match` answer for a known defect or a rating. A reargued
@@ -1189,14 +1193,14 @@ function readJudgments(judgments, byBlind, knownByCase, protectedByCase) {
   const reargued = new Map();
   for (const entry of judgments.reargued ?? []) {
     const finding = byBlind.get(entry.finding);
-    if (!finding) fail(`judgments.json names unknown finding ${entry.finding}`);
+    if (!finding) fail(`judgments.json names unknown finding ${fieldOf(entry.finding)}`);
     if (!protectedByCase.get(finding.case).includes(entry.protected))
       fail(
-        `judgments.json pairs ${entry.finding} with ${entry.protected}, which is not a protected decision of its case`,
+        `judgments.json pairs ${fieldOf(entry.finding)} with ${fieldOf(entry.protected)}, which is not a protected decision of its case`,
       );
-    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has reargued verdict ${entry.verdict}`);
+    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has reargued verdict ${fieldOf(entry.verdict)}`);
     const pair = `${entry.finding} ${entry.protected}`;
-    recordOnce(rearguedAnswers, pair, entry.verdict, `${entry.finding} and ${entry.protected}`);
+    recordOnce(rearguedAnswers, pair, entry.verdict, `${fieldOf(entry.finding)} and ${fieldOf(entry.protected)}`);
     if (entry.verdict === 'match') add(reargued, entry.finding, entry.protected);
   }
   return { verdicts, matched, unsure, ratings, rearguedAnswers, reargued };
@@ -1265,8 +1269,8 @@ const MAX_LOOP_ROUNDS = 5;
 export function fixPlan({ findings, judgments, known, applied = [] }) {
   const verdicts = new Map();
   for (const entry of judgments.matches ?? []) {
-    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has match verdict ${entry.verdict}`);
-    recordOnce(verdicts, `${entry.finding} ${entry.known}`, entry.verdict, `${entry.finding} and ${entry.known}`);
+    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments.json has match verdict ${fieldOf(entry.verdict)}`);
+    recordOnce(verdicts, `${entry.finding} ${entry.known}`, entry.verdict, `${fieldOf(entry.finding)} and ${fieldOf(entry.known)}`);
   }
   const candidates = findings.flatMap((finding) =>
     known
@@ -1284,8 +1288,8 @@ export function fixPlan({ findings, judgments, known, applied = [] }) {
   }
   const ratings = new Map();
   for (const entry of judgments.adjudications ?? []) {
-    if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${entry.rating}`);
-    recordOnce(ratings, entry.finding, entry.rating, entry.finding);
+    if (!RATINGS.has(entry.rating)) fail(`judgments.json has rating ${fieldOf(entry.rating)}`);
+    recordOnce(ratings, entry.finding, entry.rating, fieldOf(entry.finding));
   }
   const reasons = new Map((judgments.adjudications ?? []).map((entry) => [entry.finding, entry.reason]));
   const done = new Set(applied);
@@ -1496,7 +1500,9 @@ function reviewerReasons(config, label, entry) {
   if (config) reasons.push(...configReasons(config, label, entry));
   reasons.push(...pinReasons(label, entry));
   const outside = entry?.readScope?.outside ?? [];
-  if (outside.length) reasons.push(`${label}: read outside its inputs: ${listSome(outside, LISTED_READS)}`);
+  if (outside.length) {
+    reasons.push(`${label}: read outside its inputs: ${listSome(outside.map(refusalField), LISTED_READS)}`);
+  }
   return reasons;
 }
 
@@ -2100,16 +2106,18 @@ export function judgeAgreement(judgments, second) {
   for (const entry of second.matches ?? []) {
     const pair = `${entry.finding} ${entry.known}`;
     if (!verdicts.has(pair))
-      fail(`judgments-second.json answers ${entry.finding} and ${entry.known}, which judgments.json does not answer`);
-    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments-second.json has match verdict ${entry.verdict}`);
+      fail(
+        `judgments-second.json answers ${fieldOf(entry.finding)} and ${fieldOf(entry.known)}, which judgments.json does not answer`,
+      );
+    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments-second.json has match verdict ${fieldOf(entry.verdict)}`);
     answers += 1;
     if (verdicts.get(pair) === entry.verdict) agreed += 1;
     if (verdicts.get(pair) === 'match') matchChecked += 1;
   }
   for (const entry of second.adjudications ?? []) {
     if (!ratings.has(entry.finding))
-      fail(`judgments-second.json answers ${entry.finding}, which judgments.json does not answer`);
-    if (!RATINGS.has(entry.rating)) fail(`judgments-second.json has rating ${entry.rating}`);
+      fail(`judgments-second.json answers ${fieldOf(entry.finding)}, which judgments.json does not answer`);
+    if (!RATINGS.has(entry.rating)) fail(`judgments-second.json has rating ${fieldOf(entry.rating)}`);
     answers += 1;
     if (ratings.get(entry.finding) === entry.rating) agreed += 1;
   }
@@ -2117,9 +2125,9 @@ export function judgeAgreement(judgments, second) {
     const pair = `${entry.finding} ${entry.protected}`;
     if (!reargued.has(pair))
       fail(
-        `judgments-second.json answers ${entry.finding} and ${entry.protected}, which judgments.json does not answer`,
+        `judgments-second.json answers ${fieldOf(entry.finding)} and ${fieldOf(entry.protected)}, which judgments.json does not answer`,
       );
-    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments-second.json has reargued verdict ${entry.verdict}`);
+    if (!MATCH_VERDICTS.has(entry.verdict)) fail(`judgments-second.json has reargued verdict ${fieldOf(entry.verdict)}`);
     answers += 1;
     if (reargued.get(pair) === entry.verdict) agreed += 1;
   }
@@ -3132,7 +3140,7 @@ export function renderReport(
       : [
           '## Invalid runs',
           '',
-          ...invalid.map((run) => `- ${run.case}/${run.arm}/${run.run}: ${run.invalid.join('; ')}`),
+          ...invalid.map((run) => `- ${refusalField(`${run.case}/${run.arm}/${run.run}`)}: ${run.invalid.join('; ')}`),
           '',
         ]),
     ...comparisonSections(comparison.runs, { ...comparison, reference, margin, hold: decisionHold }),
@@ -3326,7 +3334,7 @@ function transcriptTask(file) {
   for (const line of fileLines(file)) {
     number += 1;
     if (!line.trim()) continue;
-    const entry = transcriptEntry(line, file, number);
+    const entry = transcriptEntry(line, refusalField(file), number);
     if (entry.type === 'message' && entry.message?.role === 'user') return messageText(entry.message);
   }
   return '';
@@ -3653,7 +3661,7 @@ export function structuredReply(entries, reviewer) {
   if (last.status === 'aborted') {
     return {
       data: { aborted: true, error: last.error },
-      problem: `${reviewer} aborted its task: ${last.error || 'no reason given'}`,
+      problem: `${reviewer} aborted its task: ${last.error ? escapeDisplay(last.error) : 'no reason given'}`,
     };
   }
   const shapes = sectionShapes(bundledSchema(reviewer));
@@ -5179,7 +5187,7 @@ export function readScope(
 }
 
 function transcriptFiles(dir) {
-  if (!fs.existsSync(dir)) fail(`omp session directory not found: ${dir}`);
+  if (!fs.existsSync(dir)) fail(`omp session directory not found: ${refusalField(dir)}`);
   const files = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, entry.name);
@@ -5222,7 +5230,7 @@ function planStepFiles(file, probe) {
   try {
     plan = parsePlan(text);
   } catch (error) {
-    fail(`${file}: ${error.message}`);
+    fail(`${file}: ${escapeDisplay(error.message)}`);
   }
   if (plan.malformedSteps.length) {
     fail(
@@ -5853,16 +5861,21 @@ export function transcriptsCommand(ws, sessionsDir) {
     for (const dispatch of dispatches) {
       const { caseId, family, arm, run, round, reviewer, name, fixer, manager } = dispatch;
       const caseFolder = path.join(wsDir, caseId);
-      const file = pickTranscript(files, name, (candidate) => namesPathUnder(transcriptTask(candidate), caseFolder));
+      // Each candidate of the dispatch name passes the link check (see linkedTranscriptPath) before its task is read,
+      // so a link, also a dangling one, gets the named refusal instead of an open error.
+      const belongs = (candidate) => {
+        const linked = linkedTranscriptPath(candidate);
+        if (linked !== null) {
+          fail(
+            `transcripts: refused ${refusalField(candidate)}: ${linked}, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
+          );
+        }
+        return namesPathUnder(transcriptTask(candidate), caseFolder);
+      };
+      const file = pickTranscript(files, name, belongs);
       if (!file) {
         missing.push(name);
         continue;
-      }
-      const linked = linkedTranscriptPath(file);
-      if (linked !== null) {
-        fail(
-          `transcripts: refused ${refusalField(file)}: ${linked}, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again`,
-        );
       }
       const shownFile = refusalField(file);
       const entries = transcriptEntries(fs.readFileSync(file, 'utf8'), shownFile);
@@ -5967,7 +5980,7 @@ const nameList = (value) =>
 function numberOption(value, option, least) {
   const number = Number(value);
   if (value.trim() === '' || !Number.isFinite(number) || number < least) {
-    fail(`${option} needs a number of at least ${least}, not ${value}`);
+    fail(`${option} needs a number of at least ${least}, not ${fieldOf(value)}`);
   }
   return number;
 }
@@ -6059,7 +6072,7 @@ const COMMANDS = {
     optional: ['--seed'],
     run: (ws, options) => {
       const seed = options['--seed'] === undefined ? undefined : numberOption(options['--seed'], '--seed', 0);
-      if (seed !== undefined && !Number.isInteger(seed)) fail(`--seed needs a whole number, not ${options['--seed']}`);
+      if (seed !== undefined && !Number.isInteger(seed)) fail(`--seed needs a whole number, not ${fieldOf(options['--seed'])}`);
       const { pairs, protectedPairs, findings } = sampleCommand(ws, { seed });
       return `second-sample.json: ${pairs.length} pairs, ${protectedPairs.length} protected pairs, ${findings.length} findings`;
     },
@@ -6099,10 +6112,29 @@ const COMMANDS = {
 export function main([command, ...args]) {
   if (!Object.hasOwn(COMMANDS, command)) fail(USAGE);
   const { run, workspace = true, ...flags } = COMMANDS[command];
-  if (!workspace) return run(parseOptions(args, flags));
+  if (!workspace) return run(plainPaths(parseOptions(args, flags)));
   const [ws, ...rest] = args;
   if (!ws) fail(USAGE);
-  return run(path.resolve(ws), parseOptions(rest, flags));
+  requirePlainPath('the workspace', path.resolve(ws));
+  return run(path.resolve(ws), plainPaths(parseOptions(rest, flags)));
+}
+
+// The options of score.mjs whose value is a path. plainPaths checks each with requirePlainPath, and gives `options`.
+const PATH_OPTIONS = ['--omp-sessions', '--cases', '--keys'];
+const plainPaths = (options) => {
+  for (const option of PATH_OPTIONS) {
+    if (typeof options[option] === 'string') requirePlainPath(option, path.resolve(options[option]));
+  }
+  return options;
+};
+
+// Stops on a path argument that holds a control or bidi character (see hasDisplayControl): a line break of it would
+// split a stop message, so every path that a stop names below an accepted path argument is free of these characters,
+// but for the names that score.mjs reads from the folders, such as a transcript file, which the stops show as fields.
+function requirePlainPath(label, file) {
+  if (hasDisplayControl(file)) {
+    fail(`${label} ${refusalField(file)} holds a control or bidi character; move it to a path without one`);
+  }
 }
 
 function invokedDirectly() {

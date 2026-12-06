@@ -1460,15 +1460,19 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
 // the session folder lies in the allowed `snapshot/` folder of the case; with `flat`, the transcript and its cache
 // lie directly in the session folder, so the link names the transcript folder itself; `cwd` is the working folder of
 // the transcript (null: none), and `agent` the agent of its `session_init`; with `linkTranscript`, the transcript file
-// is a link to a copy outside the session folder. Each step that the calls add to `folders.beforeRun` runs just before
-// `transcripts`. urlSearchRun gives the `transcripts` process on Bun, the run folder, the session folder link, and the
-// path of the transcript through it; urlSearchScope gives the read scope that a successful `transcripts` writes.
-function urlSearchRun(calls, { underSnapshot = false, flat = false, cwd = LIVE, agent, linkTranscript = false } = {}) {
+// is a link to a copy outside the session folder. `parentName` names the folder of the transcript under the session
+// folder, and with `malformed` the first line of the transcript is no JSON. Each step that the calls add to
+// `folders.beforeRun` runs just before `transcripts`. urlSearchRun gives the `transcripts` process on Bun, the run
+// folder, the session folder link, and the path of the transcript through it; urlSearchScope gives the read scope that
+// a successful `transcripts` writes.
+function urlSearchRun(calls, options = {}) {
+  const { underSnapshot = false, flat = false, cwd = LIVE, agent, linkTranscript = false } = options;
+  const { parentName = 'parent-1', malformed = false } = options;
   const root = scratch();
   const ws = path.join(root, 'ws');
   const caseDir = path.join(ws, 'code-7');
   const sessions = underSnapshot ? path.join(caseDir, 'snapshot', 'sessions') : path.join(root, 'sessions');
-  const transcriptDir = flat ? sessions : path.join(sessions, 'parent-1');
+  const transcriptDir = flat ? sessions : path.join(sessions, parentName);
   const run = path.join(caseDir, 'C1-low', 'run-1');
   put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
   put(caseDir, 'full.diff', '');
@@ -1490,7 +1494,8 @@ function urlSearchRun(calls, { underSnapshot = false, flat = false, cwd = LIVE, 
   }
   const [{ name }] = namesCommand(ws);
   const toolCalls = list.map(([tool, args]) => [tool, args]);
-  const text = toolTranscript(caseDir, 30, toolCalls, agent, { results, cwd });
+  const transcriptText = toolTranscript(caseDir, 30, toolCalls, agent, { results, cwd });
+  const text = malformed ? `{not json\n${transcriptText}` : transcriptText;
   if (linkTranscript) {
     // The transcript file is a link to a copy outside the session folder.
     put(path.join(root, 'elsewhere'), `${name}.jsonl`, text);
@@ -1705,6 +1710,16 @@ test.each([
     ],
     link: (_linked, transcript) => transcript,
   },
+  {
+    // The copy is gone at replay, so the candidate cannot be opened: the link check comes first.
+    label: 'a dangling transcript file link',
+    options: { linkTranscript: true },
+    calls: ({ root, beforeRun }) => {
+      beforeRun.push(() => fs.rmSync(path.join(root, 'elsewhere'), { recursive: true }));
+      return [['read', { path: `${LIVE}/src/sync.mjs` }]];
+    },
+    link: (_linked, transcript) => transcript,
+  },
 ])('transcripts refuses $label', ({ options, calls, link }) => {
   const { cli, run, linked, transcript } = urlSearchRun(calls, options);
   assert.equal(cli.status, 1, cli.stdout);
@@ -1712,6 +1727,17 @@ test.each([
   const reason = `: ${link(linked, transcript)} is a symbolic link, so no read of its page cache can be proven; give --omp-sessions the real session folder, remove the link, and dispatch the run again\n`;
   assert.ok(cli.stderr.endsWith(reason), cli.stderr);
   assert.deepEqual(readJson(path.join(run, 'meta.json')), { config: CONFIGS.low });
+});
+
+// Plan #399, plan review round 13: a path is a field of a diagnostic too, so a malformed transcript in a session
+// folder whose name holds a line feed gives one diagnostic line, with the path as one escaped field.
+test('transcripts names a malformed transcript of a session folder with a line feed on one line', () => {
+  const { cli, transcript } = urlSearchRun(() => [['read', { path: `${LIVE}/src/sync.mjs` }]], {
+    parentName: 'parent\nforged',
+    malformed: true,
+  });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.equal(cli.stderr, `${JSON.stringify(transcript)} line 1 is not JSON\n`);
 });
 
 // Plan #399, third and fourth Stall rule records: the agent of a transcript is untrusted text, so the refusal of an

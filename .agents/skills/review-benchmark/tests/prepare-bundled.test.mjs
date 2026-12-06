@@ -995,12 +995,11 @@ test('case refuses a bundled arm of a project whose bundled agents another or no
     const error = refuses(name, bundled);
     assert.ok(error.includes('missing or non-string ompVersion'), `${name}: ${error}`);
   }
-  // A control character of the project path prints as an escape too, in each refusal of the recorded version.
+  // A project path with a control character stops before any read of the project, with the path as one escaped field
+  // (plan #399, plan review round 13: every path option of prepare.mjs).
   const forgedProject = path.join(root, `project${forged}`);
-  const olderAt = refuses('control-path-older', { ompVersion: OLDER_OMP }, forgedProject);
-  assert.ok(olderAt.includes(OLDER_OMP), olderAt);
-  const missingAt = refuses('control-path-missing', {}, forgedProject);
-  assert.ok(missingAt.includes('missing or non-string ompVersion'), missingAt);
+  const refusedPath = refuses('control-path', { ompVersion: OLDER_OMP }, forgedProject);
+  assert.ok(refusedPath.includes(`--project ${JSON.stringify(forgedProject)} holds a control or bidi character`), refusedPath);
   // The vendored release prepares the same case.
   put(project, '.omp/agents/review-bench-configs.json', {
     ompVersion: VERIFIED_OMP,
