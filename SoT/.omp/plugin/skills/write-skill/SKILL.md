@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-06"
-  content_hash: "b8f9302e9d504b886069e8371128d1452e4bda135f1e2b5b2304fd7afb1b5e5f"
+  content_hash: "879201206432c0265469114e6da1b7ddb93f37d1c4093b870cbee093dfa9073c"
 ---
 
 # Write a Skill (docks conventions)
@@ -187,7 +187,7 @@ Skill bodies and `references/` are durable docs, and so is every AGENTS.md or RE
 |---|---|---|
 | A. Durable vs point-in-time | every skill that writes docs | durable outputs (AGENTS.md nodes, README-style docs, skills) follow B and C; point-in-time outputs (findings, plan evidence, audit records) carry a date and keep `file:line` |
 | B. One fact, one home | every skill that writes docs | each fact has one owning file; other files name it as a backticked repo-root-relative path; `@path` import only when the target must always be in context; a fact is copied only when it is deleted from its source |
-| C. Durable facts only | every skill that writes docs | no live `path:NN` (the line-anchor rule of `references/durable-anchors.md`), no bare version/count/size/date, no "currently"/"as of"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
+| C. Durable facts only | every skill that writes docs | no live `path:NN` (the line-anchor rule of `references/durable-anchors.md`), no bare version/count/size/date, no "currently"/"as of today"/"now has"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
 | D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md; `claude-md-migration` moves its content into AGENTS.md) |
 
 A failed row is a defect in the skill, not in one output: fix the template or the instruction that produces the doc.

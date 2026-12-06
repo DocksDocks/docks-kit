@@ -175,13 +175,14 @@ LC_ALL=C awk '{
 }' < "$f" | while IFS=: read -r n k p l; do
   case "$k/$p/" in
     url/*) ;;
-    absolute/* | */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" ;;
-    *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l"; fi ;;
+    absolute/* | */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2 ;;
+    *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2; fi ;;
   esac
 done
 if [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" != 00 ]; then echo "refused: the anchor scan failed"; exit 2; fi
-grep -niE '\b(currently|as of today|now has|recently)\b' -- "$f" | while IFS= read -r t; do
-  echo "time-word candidate (rewrite unless inside a BAD example, rule C): $f:$t"
+case "$f" in -*) g="./$f" ;; *) g="$f" ;; esac
+grep -aniE '\b(currently|as of today|now has|recently)\b' -- "$g" | while IFS= read -r t; do
+  echo "time-word candidate (rewrite unless inside a BAD example, rule C): $f:$t" || exit 2
 done
 case "${PIPESTATUS[0]}${PIPESTATUS[1]}" in 00 | 10) ;; *) echo "refused: the time-word scan failed"; exit 2 ;; esac
 ```
