@@ -245,32 +245,41 @@ risk. The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 
 Run this review loop for plan review and for code review:
 
-1. Give each round fresh input: a fresh export, the issue number, and the round
-   number. For plan review, copy the export to
-   `plan-review-<n>-round-<k>-export.md` in the review scratch directory, a
-   path apart from the saved review blocks, and store its bytes in the plan
-   repository: `git hash-object --no-filters -w <kept file>` prints `<oid>`,
-   the Git blob ID of those bytes and the only identity of the reviewed
-   export. Git runs on every supported host, and a blob ID names the bytes
-   themselves. Keep the blob with the local ref
-   `git update-ref refs/docks-review/plan-<n>-<phase>-round-<k> <oid>`, where
-   `<phase>` is `plan`, so that garbage collection keeps it and no round of
-   the other phase moves it; the landing flow pushes only the linked branch,
-   so the ref never leaves the checkout, and Teardown removes it. Give the
-   reviewer the kept file. Code review also gets the fresh diffs that
-   Code-review rounds names.
-2. Post the blocks that the round returned unchanged in one issue comment. Put
-   the lens blocks of a panel round in the lens order of Code-review rounds.
-   For plan review, first check that `git hash-object --no-filters <kept file>`
-   still prints `<oid>`. When it does not, post nothing and run the round
-   again. Then put the line `Reviewed export: plan-review round <k> blob <oid>`
+1. Give each round fresh input with `docks-kit plan review-inputs` (Helper
+   commands and output): the issue number, the round number, and an inputs
+   folder named by the SHA-256 of its input record. For plan review, it writes
+   the issue body there as `export.md` and stores its bytes in the plan
+   repository: `git hash-object --no-filters -w` prints `<oid>`, the Git blob
+   ID of those bytes and the only identity of the reviewed export. Git runs on
+   every supported host, and a blob ID names the bytes themselves. It keeps the
+   blob with the local ref `refs/docks-review/plan-<n>-<phase>-round-<k>`,
+   where `<phase>` is `plan`, so that garbage collection keeps it; no rule
+   reads the ref, the landing flow pushes only the linked branch, so the ref
+   never leaves the checkout, and Teardown removes it. Give the reviewer the
+   kept file. Code review also gets the fresh diffs that Code-review rounds
+   names, which the same command writes from the commits that the manager
+   gives.
+2. Post the blocks that the round returned unchanged in one issue comment with
+   `docks-kit plan round-comment`. It puts the lens blocks of a panel round in
+   the lens order of Code-review rounds. It first checks the inputs folder
+   again, and in the last read that authorizes the post, after every comment
+   page, that the issue body still equals the dispatched export. When a check
+   fails, it posts nothing. Only a correctable input failure, the refusal
+   `the inputs changed`, runs the round again under the same number, from
+   inputs built again; a refused block or response goes back to its reviewer
+   or gets corrected. Any failed Comment check stops the run as that check
+   says: no sole assignee, an `is owned by` refusal, an authorizing read that
+   fails or disagrees with a page before it, or checks after that read that
+   pass the publication window of `round-comment`.
+   Then it puts the line `Reviewed export: plan-review round <k> blob <oid>`
    after the blocks, with a blank line before it. A receipt that directly
    follows a block is no receipt: `land-check` stops at gate 6 with
    `merge on neither path`, and a fresh plan-review round runs on the
-   current export.
-   From round 2, put the manager response to the previous round after the
-   blocks and that line. Never store a review in the body. Run the comment
-   check below right before the post.
+   current export. From round 2, it puts the manager response to the previous
+   round, from the file that the manager gives, after the blocks and that line.
+   Never store a review in the body. It runs the comment check below right
+   before the post and reports the post as refused, posted, or unknown; after
+   unknown, reconcile with the issue comments before any retry.
 3. Run `show <n>` and read the verdict. A plan pass ends the loop only when it
    completes, as Plan pass says, the record comment of a gated plan included;
    a code pass ends the loop only when it lands, as Code pass says, the record
@@ -377,15 +386,17 @@ the read fails, post nothing and write nothing else to the issue. Run Work
 preservation when implementation changed files, and stop as the refusal
 `plan #<n> is owned by <login>` does.
 
-Reviewers never fetch the issue. Save the review blocks of each round comment,
-without the manager response, as `<phase>-<n>-round-<k>.md` in the review
-scratch directory, where `<phase>` is `plan-review` or `code-review`. From the
+Reviewers never fetch the issue. `docks-kit plan review-inputs` writes the
+review blocks of the trusted round comment of round k-1, without the manager
+response, as `previous.md` in the inputs folder of round k; `<phase>` below is
+`plan-review` or `code-review`. From the
 manager response to round k, write its `Rejected` list as the rejection file
 `<phase>-<n>-round-<k>-rejected.md`, with the first line
 `Rejected review findings, round <k>`, and its `Repaired` and `Redesigned` lists as the repair
 record file `<phase>-<n>-round-<k>-repairs.md`, with the first line
-`Repaired review findings, round <k>`. Skip a file whose list is empty. A delta
-reviewer reads these files.
+`Repaired review findings, round <k>`. Skip a file whose list is empty. Write
+these files before you dispatch round k+1, and give a delta reviewer each one
+that exists.
 
 A plan re-review after a repair may use the plan `delta` mode when the
 `plan-reviewer` skill offers it in its `references/delta.md`. Give that round
@@ -836,8 +847,8 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Landing: Code pass item 4, reviewed head <sha>`), a blank line,
    `Follow-up issue: pending`, and a blank line. The rating of each open
    finding follows the header, with no other pass line or pending line;
-   `follow-up` refuses any other start. `gh issue comment` prints its URL;
-   `<c>` is the number after `#issuecomment-`.
+   item 2 gives the start that `follow-up` accepts. `gh issue comment` prints
+   its URL; `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
@@ -968,16 +979,16 @@ checks need docks-kit 0.33.16 or later. The dispositions command needs docks-kit
 0.33.17 or later and Git 2.45 or later, the first Git that can turn off lazy
 fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
 later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
-By run type: a plan-manager or yolo run on an ungated plan needs docks-kit
-0.33.16 and no Git check; one on a gated plan (Disposition gate) needs 0.33.17
-and Git 2.45; an ultra-yolo run needs 0.33.18, and on a gated plan also Git 2.45.
+The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
+later and Git 2.45 or later, because they read Git objects with lazy fetches
+turned off.
+By run type: every run needs docks-kit 0.33.20 and Git 2.45, because each
+review round runs `review-inputs` and `round-comment`.
 A run checks its minimums before its first write: it runs `docks-kit --version`
-and, for a gated plan, `git --version`, and when either is older, it stops and
-names the tool to upgrade, docks-kit (`docks-kit update`) or Git. A plan already
-known to be gated checks both before Draft creates or writes it. When Research
-first finds that a plan is gated, the run checks both before the write that
-publishes the gated Goal. A yolo or ultra-yolo startup or adoption runs this
-same check once its Goal is known, before its first write.
+and `git --version`, and when either is older, it stops and names the tool to
+upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan
+of the run; a yolo or ultra-yolo run runs them before any `new` and any
+Startup write.
 `<n>` is an issue number, optionally
 prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 
@@ -998,6 +1009,8 @@ prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. Then `land-check: all gates hold; ...` (exit 0) after it records the host, repository, default branch, head, and base for `land-confirm`. On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
 | `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a 200 merge, against the record that `land-check` wrote for that pull request, head, and base, then `land-confirm: the landing holds` (exit 0). On stderr, a failure or a missing record ends with `report a landing deviation and run no later step` (exit 1) |
+| `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Writes the inputs of a round for the `--repo` target into a folder named by the SHA-256 of its record, and prints its paths and the delta facts: plan, the export, its blob and local ref, and the plan diff from round k-1; code, with no fetch, the full, focus, and delta patches of the given commits, the plan copy, and the SHA-256 of each base-instructions file; both, `previous.md`. Git reads fetch no missing object. A refusal creates no review inputs, and an identical rerun leaves the folder unchanged |
+| `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | Checks the inputs, the commits, the rebuilt base-instructions folder, the blocks, and the response; with the host credential pinned, reads the plan and its comments page by page and then once more, and from that last read checks the sole assignee and that the body equals the dispatched export; joins their exact bytes with the evidence line; reads the comment with the grammar of Disposition gate; runs the comment check; posts. Prints `round-comment: refused: <reason>` (exit 1, nothing posted), `round-comment: posted ... comment <id>` (exit 0), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.

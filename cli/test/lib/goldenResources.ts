@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -253,41 +253,65 @@ export interface FixtureTeardown {
   /** Pid record files, each holding pids that are separated by white space; a missing file holds none. */
   readonly records?: ReadonlyArray<string>;
   /** Other ends that the folder waits for, each with the name that a failure reports. */
-  readonly ends?: ReadonlyArray<{ readonly what: string; readonly ended: () => boolean }>;
+  readonly ends?: ReadonlyArray<FixtureEnd>;
   /** The bound of all the waits, in ms. */
   readonly boundMs?: number;
 }
 
+/** One end that the folder of a fixture waits for, with the name that a failure reports. */
+export interface FixtureEnd {
+  readonly what: string;
+  readonly ended: () => boolean;
+}
+
 /** Wait until each end holds or `deadline` passes; give the names of the ends that do not hold. */
 async function unconfirmedEnds(
-  ends: ReadonlyArray<{ readonly what: string; readonly ended: () => boolean }>,
+  ends: ReadonlyArray<FixtureEnd>,
   deadline: number,
 ): Promise<Array<string>> {
   while (!ends.every((end) => end.ended()) && performance.now() <= deadline) await sleep(20);
   return ends.filter((end) => !end.ended()).map((end) => end.what);
 }
 
+/** The error code of a thrown value, such as `EACCES`, else its text. */
+function errorCode(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : String(error);
+}
+
 /**
  * The one teardown of a fixture, also after a failed case. In order: remove
- * the lifeline; stop each direct child that has not ended, once, through its
- * real handle; wait for the `close` of each child (a failed start is final);
- * read the pid records, where a read error other than `ENOENT` is reported;
- * wait for each known and recorded pid to end; and only then remove the
- * folder. When an end stays unconfirmed by the bound, or a record cannot be
- * read, the folder stays and the teardown throws with each of them named, and
- * with `caseError` as its cause.
+ * the lifeline, where a removal that throws is reported and the teardown goes
+ * on; stop each direct child that has not ended, once, through its real
+ * handle; wait for the `close` of each child (a failed start is final); read
+ * the pid records, where a read error other than `ENOENT` is reported; wait
+ * for each known and recorded pid to end; and only then remove the folder.
+ * When the lifeline release fails, an end stays unconfirmed by the bound, or a
+ * record cannot be read, the folder stays and the teardown throws with each of
+ * them named, and with `caseError` as its cause.
  */
 export async function endFixture(teardown: FixtureTeardown, caseError?: unknown): Promise<void> {
   const deadline = performance.now() + (teardown.boundMs ?? 5_000);
-  teardown.lifeline?.release();
+  const unconfirmed: Array<string> = [];
+  const { lifeline } = teardown;
+  if (lifeline !== undefined) {
+    try {
+      lifeline.release();
+    } catch (error) {
+      unconfirmed.push(`the release of the lifeline ${lifeline.path} (${errorCode(error)})`);
+    }
+  }
   const children = teardown.children ?? [];
   for (const watched of children) if (!watched.ended()) watched.stop();
-  const unconfirmed = await unconfirmedEnds(
-    children.map((watched) => ({
-      what: `the close of child ${watched.child.pid}`,
-      ended: watched.ended,
-    })),
-    deadline,
+  unconfirmed.push(
+    ...(await unconfirmedEnds(
+      children.map((watched) => ({
+        what: `the close of child ${watched.child.pid}`,
+        ended: watched.ended,
+      })),
+      deadline,
+    )),
   );
   const pids = [...(teardown.pids ?? [])];
   for (const record of teardown.records ?? []) {
@@ -295,8 +319,8 @@ export async function endFixture(teardown: FixtureTeardown, caseError?: unknown)
     try {
       text = readFileSync(record, "utf8");
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") unconfirmed.push(`the record ${record} (${code ?? String(error)})`);
+      const code = errorCode(error);
+      if (code !== "ENOENT") unconfirmed.push(`the record ${record} (${code})`);
     }
     for (const word of text.split(/\s+/)) if (/^\d+$/.test(word)) pids.push(Number(word));
   }
@@ -613,6 +637,19 @@ writeFileSync(join(records, \`\${stubId}${STUB_STARTED_SUFFIX}\`), \`\${process.
 }
 
 /**
+ * Why `dir` cannot be a stub folder on `host`: a consumer puts the absolute
+ * folder on PATH, where the delimiter of the host would split it. The advice
+ * names the variable that moves `os.tmpdir()` there: `TEMP` on Windows,
+ * `TMPDIR` elsewhere. No problem for a folder without the delimiter.
+ */
+export function stubFolderProblem(dir: string, host: PlatformName): string | undefined {
+  const [pathDelimiter, variable] = host === "windows" ? [";", "TEMP"] : [":", "TMPDIR"];
+  return dir.includes(pathDelimiter)
+    ? `golden stub folder ${dir} holds the PATH delimiter "${pathDelimiter}"; set ${variable} to a folder without it`
+    : undefined;
+}
+
+/**
  * `overrides` replaces a stub's JavaScript body per test row; `null` omits the
  * stub entirely (tool missing). `opts.nativeHost` must match the run helper the
  * stubs are handed to: the launcher form is the host's, so a Linux-preloaded
@@ -638,12 +675,8 @@ export function makeStubDir(
   }
   const hostId = childHostId(opts.nativeHost === true);
   const dir = opts.dir ?? temporaryDir("golden-stubs-");
-  // A consumer puts this absolute folder on PATH, where the delimiter would split it.
-  if (dir.includes(delimiter)) {
-    throw new Error(
-      `golden stub folder ${dir} holds the PATH delimiter "${delimiter}"; set TMPDIR to a folder without it`,
-    );
-  }
+  const problem = stubFolderProblem(dir, hostOs().id);
+  if (problem !== undefined) throw new Error(problem);
   writeFileSync(join(dir, STUB_HOST_MARKER), `${hostId}\n`);
   const runnerPath = join(dir, "golden-stub-runner.mjs");
   const cases: Array<string> = [];

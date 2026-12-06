@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-05"
-  content_hash: "f053386ea41831f370a984b0c35f6fff1af7db10c200bf70d66fa4f524694173"
+  updated: "2026-12-06"
+  content_hash: "638208902f01875a638e27b3bd40f1745ea2c85b1740af1183b7b338b83a6343"
 ---
 
 # Yolo
@@ -28,14 +28,12 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   answers in them.
 
 Run the helper as `docks-kit plan` from the target
-repository root. Before the first write of the run, run `docks-kit --version`;
-when it is older than 0.33.16, which reads the plan-review verdict and the
-records that the contract's Follow-up issues check, stop and tell the user to
-run `docks-kit update`. Once the Goal of a plan is known, at draft and at
-adoption, and before the first write for it, run the contract's version check
-(Helper commands and output): a gated plan also needs docks-kit 0.33.17 and
-Git 2.45. If these files are missing, stop and name the missing
-docks-kit kit plugin.
+repository root. Before the first write of the run, run `docks-kit --version`
+and `git --version`; these checks cover every plan of the run. When docks-kit
+is older than 0.33.20, whose `review-inputs` and `round-comment` commands build
+and post each review round, stop and tell the user to run `docks-kit update`;
+when Git is older than 2.45, stop and tell the user to upgrade Git. If these
+files are missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -204,12 +202,18 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round, with the blocks of the round, its
-footer line, and the manager response to the previous round in the formats and
+instructions. Post one comment per round through `docks-kit plan round-comment`,
+with the blocks of the round, its footer line, and the manager response to the
+previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the
-ceiling.
+ceiling. Right before each post, run the publication preflight of
+`../plan-manager/references/github-issue-publication.md` on the exact block and
+response files. When they would make an undisclosed vulnerability, a
+credential location, or another sensitive finding public, post nothing and
+stop the run: that disclosure needs the user's approval, which a yolo run
+never asks for before the merge (the contract's Delegated decisions).
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of
@@ -221,7 +225,7 @@ comments says. The helper advises when an edit needs that round.
 
 | Verdict | Yolo action |
 |---|---|
-| Plan `repair` | Run item 4 of the contract's review loop: apply the practices Split by area first, with a split from round 3 or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
+| Plan `repair` | Run item 4 of the contract's review loop: for a plan that is not a parent and holds more than one independent area, apply the practices Split by area first, with a split from round 3 when that practice allows or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
 | Plan `pass` | Apply the contract's Plan pass; it decides whether the pass completes and what follows |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |

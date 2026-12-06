@@ -684,6 +684,71 @@ describe("kit plugin skills: references", () => {
     expectFailure(failures, skillFile("accessibility"), "`tools/run:4`");
     expectFailure(failures, skillFile("accessibility"), "`tools/run/../gone:5`");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "fails an absolute anchor whatever it names and a relative anchor to a file, and passes a URL host and a fictional relative path",
+    () => {
+      const root = mkdtempSync("/tmp/kit-plugin-anchors-");
+      fixtures.push(root);
+      plant(root, "AGENTS.md", "# Agents\n");
+      const lines = [
+        `See ${root}/AGENTS.md:42.`,
+        "See /kit-plugin-none/missing.md:3.",
+        "See /:4.",
+        "See //AGENTS.md:4.",
+        "See ///package.json:5.",
+        "See http://127.0.0.1:4010/health.",
+        "See missing/file.ts:7.",
+        "See AGENTS.md:8.",
+        "See file:///missing.md:9.",
+        "See (:///missing.md:10).",
+        "See AGENTS.md:11/package.json:12.",
+        "See file://guide.md:13.",
+        "See C://guide.md:14.",
+        "See https://example.test/docs/guide.md:15.",
+        "See 1http://h.example:16.",
+        "See http://AGENTS.md:4010/x.",
+        "See FiLe://guide.md:17.",
+        "See http://.:4010/x.",
+        "See http://..:4010/x.",
+      ];
+      plant(root, ".agents/skills/demo/SKILL.md", `${lines.join("\n")}\n`);
+      const failure = (line: number, anchor: string): string =>
+        `.agents/skills/demo/SKILL.md:${line}: live line anchor \`${anchor}\``;
+      expect(checkDurableAnchors(root)).toEqual([
+        failure(1, `${root}/AGENTS.md:42`),
+        failure(2, "/kit-plugin-none/missing.md:3"),
+        failure(3, "/:4"),
+        failure(4, "//AGENTS.md:4"),
+        failure(5, "///package.json:5"),
+        failure(8, "AGENTS.md:8"),
+        failure(9, "///missing.md:9"),
+        failure(10, "///missing.md:10"),
+        failure(11, "AGENTS.md:11"),
+        failure(11, "/package.json:12"),
+        failure(12, "//guide.md:13"),
+        failure(13, "//guide.md:14"),
+        failure(14, "//example.test/docs/guide.md:15"),
+        failure(15, "//h.example:16"),
+        failure(17, "//guide.md:17"),
+      ]);
+    },
+  );
+
+  it("fails a linked SoT/.omp, then an anchor of an unlinked project skill, and reads nothing below the link", () => {
+    const root = mkdtempSync(join(tmpdir(), "kit-plugin-skills-"));
+    fixtures.push(root);
+    plant(root, "AGENTS.md", "# Agents\n");
+    plant(root, "outside/omp/plugin/skills/linked/SKILL.md", "See AGENTS.md:1.\n");
+    plant(root, "outside/omp/plugin/skills/linked/references/note.md", "See AGENTS.md:2.\n");
+    mkdirSync(join(root, "SoT"));
+    symlinkSync(join(root, "outside/omp"), join(root, "SoT/.omp"));
+    plant(root, ".agents/skills/demo/SKILL.md", "See AGENTS.md:42.\n");
+    expect(checkDurableAnchors(root)).toEqual([
+      "SoT/.omp is a symbolic link; skill folders hold regular files only",
+      ".agents/skills/demo/SKILL.md:1: live line anchor `AGENTS.md:42`",
+    ]);
+  });
 });
 
 describe("kit plugin skills: transform guard", () => {

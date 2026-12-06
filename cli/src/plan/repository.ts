@@ -11,11 +11,37 @@ import { workingFolderBytes } from "./bytes";
 import { PlanFiles, PlanProcess } from "./services";
 import { GitError, PlanRefusal } from "./types";
 
+/** The review folder that `git rev-parse --git-path docks-review` names, or why it names none. */
+export type ReviewPath =
+  | { readonly kind: "path"; readonly path: string }
+  | { readonly kind: "empty" }
+  | { readonly kind: "lost"; readonly cause: string };
+
 /**
- * `git rev-parse --git-path docks-review`, resolved from the working directory, as a byte string (one character per
+ * The review folder from the output of `git rev-parse --git-path docks-review`, as a byte string (one character per
  * byte): git prints the path as bytes, and the working folder is read as bytes, so a path that is not UTF-8 and a
- * path with a literal U+FFFD both keep their bytes.
+ * path with a literal U+FFFD both keep their bytes. An absolute path does not need the working folder; a relative one
+ * resolves from it. Each caller runs git its own way and words the refusals of `empty` and `lost`.
  */
+export const reviewPath = Effect.fn("plan.reviewPath")(function* (printed: string) {
+  // ASCII white space only: a trim of all white space would also cut the byte 0xa0 that ends a UTF-8 character.
+  const gitPath = printed.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, "");
+  if (!gitPath) {
+    const empty: ReviewPath = { kind: "empty" };
+    return empty;
+  }
+  if (path.isAbsolute(gitPath)) {
+    const absolute: ReviewPath = { kind: "path", path: path.resolve(gitPath) };
+    return absolute;
+  }
+  const working = yield* workingFolderBytes();
+  const resolved: ReviewPath = working.ok
+    ? { kind: "path", path: path.resolve(working.value, gitPath) }
+    : { kind: "lost", cause: working.cause };
+  return resolved;
+});
+
+/** `git rev-parse --git-path docks-review`, resolved as `reviewPath` does, with the refusals of the landing commands. */
 export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {
   const processes = yield* PlanProcess;
   const result = yield* processes.run("git", ["rev-parse", "--git-path", "docks-review"], {
@@ -31,14 +57,15 @@ export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {
       message: `git rev-parse failed: ${detail || `exit ${result.status}`}`,
     });
   }
-  // ASCII white space only: a trim of all white space would also cut the byte 0xa0 that ends a UTF-8 character.
-  const gitPath = result.stdout.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, "");
-  if (!gitPath) return yield* new GitError({ message: "git rev-parse failed: empty git path" });
-  // An absolute path from git does not need the working folder.
-  if (path.isAbsolute(gitPath)) return path.resolve(gitPath);
-  const working = yield* workingFolderBytes();
-  if (!working.ok) return yield* new PlanRefusal({ message: working.cause });
-  return path.resolve(working.value, gitPath);
+  const resolved = yield* reviewPath(result.stdout);
+  switch (resolved.kind) {
+    case "path":
+      return resolved.path;
+    case "empty":
+      return yield* new GitError({ message: "git rev-parse failed: empty git path" });
+    case "lost":
+      return yield* new PlanRefusal({ message: resolved.cause });
+  }
 });
 
 /** `$XDG_STATE_HOME/docks/plan` (default `~/.local/state/docks/plan`), created with mode 0700. */

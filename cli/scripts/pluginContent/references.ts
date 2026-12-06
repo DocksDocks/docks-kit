@@ -216,20 +216,26 @@ export function skillRootLinks(repoRoot: string): Array<string> {
 const LINE_NUMBER = /:\d+/g;
 const PATH_CHAR = /[A-Za-z0-9_./-]/;
 
+/** An anchor of a line: its `path:line` text and the index where it starts. */
+interface LineAnchor {
+  readonly start: number;
+  readonly text: string;
+}
+
 /**
  * Each `path:line` anchor of `line`, as `/[A-Za-z0-9_./-]+:\d+/g` matches
  * them, in linear time: find each `:<digits>` once, then scan back over the
  * path characters before it, down to the end of the previous anchor.
  */
-function lineAnchors(line: string): Array<string> {
-  const anchors: Array<string> = [];
+function lineAnchors(line: string): Array<LineAnchor> {
+  const anchors: Array<LineAnchor> = [];
   let floor = 0;
   for (const match of line.matchAll(LINE_NUMBER)) {
     let start = match.index;
     while (start > floor && PATH_CHAR.test(line.charAt(start - 1))) start -= 1;
     if (start === match.index) continue;
     floor = match.index + match[0].length;
-    anchors.push(line.slice(start, floor));
+    anchors.push({ start, text: line.slice(start, floor) });
   }
   return anchors;
 }
@@ -243,14 +249,73 @@ function isFile(target: string): boolean {
   }
 }
 
+/** A URL host: `//` and a host with no `/`, so the line number is its port. */
+const URL_HOST = /^\/\/[^/]+$/;
+const ASCII_LETTER = /[A-Za-z]/;
+const ASCII_ALPHANUMERIC = /[A-Za-z0-9]/;
+
+/**
+ * The scheme right before the anchor that starts at `start`: two or more
+ * letters that start a word and end with the `:` right before it, so `C:`
+ * never counts. It walks back from the anchor over the letters only, so a line
+ * with many anchors costs no rescan of its prefix.
+ */
+function schemeBefore(line: string, start: number): string | undefined {
+  const colon = start - 1;
+  if (line.charAt(colon) !== ":") return undefined;
+  let begin = colon;
+  while (begin > 0 && ASCII_LETTER.test(line.charAt(begin - 1))) begin -= 1;
+  if (colon - begin < 2) return undefined;
+  if (begin > 0 && ASCII_ALPHANUMERIC.test(line.charAt(begin - 1))) return undefined;
+  return line.slice(begin, colon);
+}
+
+/**
+ * How the gate reads an anchor path. By kit policy any path that starts with
+ * `/` is absolute, a machine path whatever it names, whatever the number of
+ * leading slashes; the one exception is a URL host whose scheme, right before
+ * it, is not `file`, which no other check reads.
+ */
+type AnchorKind = "url-host" | "absolute" | "lookup";
+
+function anchorKind(line: string, anchor: LineAnchor, path: string): AnchorKind {
+  if (!path.startsWith("/")) return "lookup";
+  if (!URL_HOST.test(path)) return "absolute";
+  const scheme = schemeBefore(line, anchor.start);
+  return scheme === undefined || scheme.toLowerCase() === "file" ? "absolute" : "url-host";
+}
+
+/** True when an anchor is live: an absolute path, or a lookup path that `isLiveByLookup` finds; never a URL host. */
+function isLiveAnchor(root: string, folder: string, line: string, anchor: LineAnchor): boolean {
+  const path = anchor.text.slice(0, anchor.text.lastIndexOf(":"));
+  switch (anchorKind(line, anchor, path)) {
+    case "url-host":
+      return false;
+    case "absolute":
+      return true;
+    case "lookup":
+      return isLiveByLookup(root, folder, path);
+  }
+}
+
+/** True when a path that is not absolute has a `.` or `..` part, or names a file from the root or from `folder`. */
+function isLiveByLookup(root: string, folder: string, path: string): boolean {
+  return (
+    path.split("/").some((part) => part === "." || part === "..") ||
+    isFile(`${root}/${path}`) ||
+    isFile(`${folder}/${path}`)
+  );
+}
+
 /**
  * Long-lived text carries no live `path:line` anchor; it goes stale on the
  * next edit above that line. Scope: kit plugin markdown, each `AGENTS.md`,
  * each project skill `SKILL.md`, and each file of a skill's `references/`.
  * The walk enters each skill root through non-link components and reports
- * each link below it unread. A path with a `.` or `..` part always counts;
- * another path counts when it names a file from the repository root or from
- * the folder of the file.
+ * each link below it unread. A URL host never counts; an absolute path and
+ * any other path with a `.` or `..` part always count; another path counts
+ * when it names a file from the repository root or from the folder of the
+ * file.
  */
 export function checkDurableAnchors(repoRoot: string): Array<string> {
   const root = resolve(repoRoot);
@@ -267,13 +332,10 @@ export function checkDurableAnchors(repoRoot: string): Array<string> {
   for (const file of [...outside, ...inside].sort()) {
     const lines = readFileSync(file, "utf8").split("\n");
     for (const [index, line] of lines.entries()) {
-      for (const hit of lineAnchors(line)) {
-        const path = hit.slice(0, hit.lastIndexOf(":"));
-        const live =
-          path.split("/").some((part) => part === "." || part === "..") ||
-          isFile(`${root}/${path}`) ||
-          isFile(`${dirname(file)}/${path}`);
-        if (live) failures.push(`${shown(root, file)}:${index + 1}: live line anchor \`${hit}\``);
+      for (const anchor of lineAnchors(line)) {
+        if (isLiveAnchor(root, dirname(file), line, anchor)) {
+          failures.push(`${shown(root, file)}:${index + 1}: live line anchor \`${anchor.text}\``);
+        }
       }
     }
   }

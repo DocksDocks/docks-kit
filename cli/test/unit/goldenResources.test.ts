@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import type * as FsModule from "node:fs";
 import type * as OsModule from "node:os";
 import { delimiter, join } from "node:path";
@@ -69,6 +70,7 @@ import {
   removeTemporaryDirs,
   removeTree,
   makeStubDir,
+  stubFolderProblem,
   sweepStaleTemporaryDirs,
   temporaryDir,
   untilTrue,
@@ -336,9 +338,31 @@ describe("golden temporary resources", () => {
   });
 
   it("refuses a stub folder whose path holds the PATH delimiter", () => {
+    // The advice of this host, from an oracle apart from `stubFolderProblem`: the variable that moves `os.tmpdir()`.
+    const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
     expect(() => makeStubDir({}, { dir: join("/golden-test-tmp", `stubs${delimiter}x`) })).toThrow(
-      "holds the PATH delimiter",
+      `holds the PATH delimiter "${delimiter}"; set ${variable} to a folder without it`,
     );
+  });
+
+  it.each([
+    {
+      label: "on windows names TEMP",
+      dir: "C:\\fixture;x",
+      host: "windows",
+      problem:
+        'golden stub folder C:\\fixture;x holds the PATH delimiter ";"; set TEMP to a folder without it',
+    },
+    {
+      label: "on linux names TMPDIR",
+      dir: "/fixture:x",
+      host: "linux",
+      problem:
+        'golden stub folder /fixture:x holds the PATH delimiter ":"; set TMPDIR to a folder without it',
+    },
+    { label: "without a delimiter passes", dir: "/fixture-x", host: "linux", problem: undefined },
+  ] as const)("delimiter refusal $label", ({ dir, host, problem }) => {
+    expect(stubFolderProblem(dir, host)).toBe(problem);
   });
 
   it("drops an inherited key that differs only in case from an override", () => {
@@ -417,12 +441,58 @@ describe("golden temporary resources", () => {
     }
     try {
       await endFixture(
-        { folder, lifeline, children: watched === undefined ? [] : [watched] },
+        { folder, lifeline, children: watched === undefined ? [] : [watched], boundMs: 2_000 },
         caseError,
       );
     } finally {
       mocks.writeFileSync.mockReset();
     }
     if (caseError !== undefined) throw caseError;
+  });
+
+  it("stops and awaits each child and keeps the folder when the lifeline release fails", async () => {
+    const realFs = await vi.importActual<typeof FsModule>("node:fs");
+    const realOs = await vi.importActual<typeof OsModule>("node:os");
+    mocks.rmSync.mockImplementation(realFs.rmSync);
+    // The pid record is read for real: a folder in its place cannot be read as a file.
+    mocks.readFileSync.mockImplementation((file) => realFs.readFileSync(file, "utf8"));
+    const folder = realFs.mkdtempSync(join(realOs.tmpdir(), "golden-release-"));
+    const path = join(folder, "lifeline");
+    const record = join(folder, "pids");
+    const lifeline: FixtureLifeline = {
+      path,
+      guard: "",
+      release: () => {
+        throw Object.assign(new Error(`EACCES: permission denied, unlink '${path}'`), {
+          code: "EACCES",
+        });
+      },
+    };
+    // The child runs past the case; only the stop of the teardown ends it in time.
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+      stdio: "ignore",
+    });
+    const watched = watchFixtureChild(child);
+    // A spawn error rejects this at once; the handler keeps it observed until the teardown awaits it.
+    const closed = once(child, "close");
+    closed.catch(() => undefined);
+    try {
+      realFs.mkdirSync(record);
+      await expect(
+        endFixture({ folder, lifeline, children: [watched], records: [record] }),
+      ).rejects.toThrow(
+        `unconfirmed: the release of the lifeline ${path} (EACCES); the record ${record} (EISDIR); ${folder} stays`,
+      );
+      expect(watched.ended(), "child closed").toBe(true);
+      expect(realFs.existsSync(folder), "folder stays").toBe(true);
+    } finally {
+      try {
+        if (!watched.ended()) watched.stop();
+        await closed;
+      } finally {
+        mocks.readFileSync.mockReset();
+        realFs.rmSync(folder, { recursive: true, force: true });
+      }
+    }
   });
 });

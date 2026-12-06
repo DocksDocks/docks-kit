@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -74,10 +74,12 @@ function replay(script: string, fixture: Fixture): Replay {
   writeFileSync(fixturePath, JSON.stringify(fixture));
   const calls = join(dir, "calls");
   writeFileSync(calls, "");
-  const run = spawnSync("bash", ["-c", script], {
+  const run = spawnSync("bash", ["--norc", "--noprofile", "-c", script], {
     encoding: "utf8",
     env: {
       ...process.env,
+      BASH_ENV: undefined,
+      ENV: undefined,
       PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
       GH_STUB_BUN: BUN_RUNTIME,
       GH_STUB_SCRIPT: STUB,
@@ -372,17 +374,21 @@ function merge(base: (repo: string) => void, change: (repo: string) => void): Me
 }
 
 /**
- * Runs the mode scan; an absent `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined
- * values. `BASH_ENV` and `ENV` are unset too, so that no inherited startup file runs before it.
+ * Runs the mode scan with no startup file: `--norc` skips the `.bashrc` that some Bash builds read
+ * for an SSH session, `--noprofile` the login files, and `BASH_ENV` and `ENV` are unset. An absent
+ * `head` leaves `HEAD_SHA` unset, because spawnSync drops undefined values. `extra` adds or
+ * replaces variables of the scan.
  */
 function scan(
   { base, head }: { readonly base: string; readonly head?: string },
   cwd: string,
+  extra: Readonly<Record<string, string>> = {},
 ): number | null {
-  const run = spawnSync("bash", ["-c", bashBlock("affected-and-hooks.md", "### Mode scan")], {
+  const recipe = bashBlock("affected-and-hooks.md", "### Mode scan");
+  const run = spawnSync("bash", ["--norc", "--noprofile", "-c", recipe], {
     cwd,
     encoding: "utf8",
-    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, BASH_ENV: undefined, ENV: undefined }),
+    env: gitEnv({ BASE_SHA: base, HEAD_SHA: head, BASH_ENV: undefined, ENV: undefined, ...extra }),
   });
   if (run.error) throw run.error;
   return run.status;
@@ -408,6 +414,21 @@ describe.skipIf(process.platform === "win32")("affected-and-hooks.md mode scan",
   it("takes the affected branch for a clean source diff", () => {
     const pr = merge(noBase, editSource);
     expect(scan(pr, pr.repo)).toBe(AFFECTED);
+  });
+
+  /**
+   * Bash built with `SSH_SOURCE_BASHRC` (Debian, Ubuntu) reads `~/.bashrc` in a non-interactive
+   * shell that `SSH_CLIENT` marks as started by sshd below shell level 2. The fixture startup file
+   * leaves a marker and moves the shell out of the repository.
+   */
+  it("runs without the startup file of an SSH session", () => {
+    const pr = merge(noBase, editSource);
+    const home = join(pr.root, "home");
+    const marker = join(home, "bashrc-ran");
+    write(home, ".bashrc", ': > "$HOME/bashrc-ran"\ncd /\n');
+    const ssh = { HOME: home, SSH_CLIENT: "192.0.2.1 50000 22", SHLVL: "0" };
+    expect(scan(pr, pr.repo, ssh)).toBe(AFFECTED);
+    expect(existsSync(marker), "the scan read .bashrc").toBe(false);
   });
 
   it("selects the unfiltered command when the pull request adds a gitlink", () => {

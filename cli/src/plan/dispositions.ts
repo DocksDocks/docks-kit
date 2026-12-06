@@ -11,6 +11,7 @@ import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
+import { OBJECT_ID } from "./objectId";
 import { currentRepository, readSnapshot } from "./github";
 import { printLine, refuse } from "./output";
 import {
@@ -55,10 +56,11 @@ import {
   unsafeMarkup,
   type Decision,
   type DecidingRecord,
+  type ReviewedHead,
   type ReceiptCandidate,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
-import { escapeControls, refusal, refused, runGit } from "./gateGit";
+import { escapeControls, refusal, refused, requireGit, runGit } from "./gateGit";
 import { attempt, fail, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
 
 const USAGE =
@@ -71,8 +73,8 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--results",
 ]);
 const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
-  "--head": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
-  "--export-blob": /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/,
+  "--head": OBJECT_ID,
+  "--export-blob": OBJECT_ID,
   "--round": /^[1-9][0-9]{0,5}$/,
 };
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
@@ -632,7 +634,16 @@ export function checkPlanReceipt(
   if (deciding?.verdict !== "pass")
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
   const round = deciding.round ?? refused("the latest plan review names no round");
-  const body = deciding.review.body;
+  planRoundReceipt(deciding.review.body, round, blob);
+  return { deciding, round };
+}
+
+/**
+ * The receipt of the plan review round comment `body` of round `round`: no unsafe markup or line break, one
+ * `Reviewed export:` evidence line at the position of the review loop with a blank line before it, in its exact form,
+ * and naming round `round`, and the export `blob` when it is given. Returns the blob that the line names.
+ */
+export function planRoundReceipt(body: string, round: number, blob?: string): string {
   checkMarkup(body, "plan review", round);
   // The field name decides what counts, so a malformed receipt is a second line, not prose.
   const receipts = evidenceLines(body).filter((entry) => entry.line.startsWith("Reviewed export:"));
@@ -651,11 +662,13 @@ export function checkPlanReceipt(
       `plan review round ${round} holds a malformed Reviewed export line: ${receipts[0].line}`,
     );
   const [, reviewed, oid] = receipt;
-  if (Number(reviewed) !== round || oid !== blob)
+  if (Number(reviewed) !== round || (blob !== undefined && oid !== blob))
     refused(
-      `plan review round ${round} reviewed round ${reviewed} blob ${oid}, not round ${round} blob ${blob}`,
+      blob === undefined
+        ? `plan review round ${round} reviewed round ${reviewed} blob ${oid}, not round ${round}`
+        : `plan review round ${round} reviewed round ${reviewed} blob ${oid}, not round ${round} blob ${blob}`,
     );
-  return { deciding, round };
+  return oid;
 }
 
 /** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
@@ -683,6 +696,20 @@ function checkPlanRecord(issue: PlanIssue, blob: string): void {
   );
 }
 
+/**
+ * The code-review round comment `body` of round `round`: no unsafe markup or line break, and a `Reviewed head:` record
+ * that names `head`. Returns that record.
+ */
+export function checkCodeRoundComment(body: string, round: number, head: string): ReviewedHead {
+  checkMarkup(body, "code review", round);
+  // The round comment names the head that it reviewed (contract, Code-review rounds); it must be the reviewed head.
+  const reviewed =
+    reviewedHead(body) ?? refused(`code review round ${round} holds no Reviewed head record`);
+  if (reviewed.head !== head)
+    refused(`code review round ${round} reviewed head ${reviewed.head}, not ${head}`);
+  return reviewed;
+}
+
 /** The code record: the passing code review of round `round` landed `head` on the reviewed plan `blob`. */
 function checkCodeRecord(
   issue: PlanIssue,
@@ -695,12 +722,7 @@ function checkCodeRecord(
     return refused(`code review reads ${deciding?.verdict ?? "none"}, not pass`);
   const latest = deciding.round ?? refused("the latest code review names no round");
   if (latest !== round) refused(`the latest code review is round ${latest}, not ${round}`);
-  checkMarkup(deciding.review.body, "code review", round);
-  // The round comment names the head that it reviewed (contract, Code-review rounds); it must be the reviewed head.
-  const reviewed = reviewedHead(deciding.review.body);
-  if (reviewed === undefined) refused(`code review round ${round} holds no Reviewed head record`);
-  if (reviewed !== head)
-    refused(`code review round ${round} reviewed head ${reviewed}, not ${head}`);
+  checkCodeRoundComment(deciding.review.body, round, head);
   const record = singleRecord(
     deciding,
     `code review round ${round} has no single record comment with a Landing line`,
@@ -1025,12 +1047,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
     );
   // Git 2.45 is the first that honors `GIT_NO_LAZY_FETCH`; an older Git could fetch a missing object of a partial clone
   // during a read, so it refuses before any other git call.
-  const version = (yield* runGit(["--version"])).trim();
-  const found = /^git version (\d+)\.(\d+)/.exec(version);
-  if (found === null || Number(found[1]) * 1000 + Number(found[2]) < 2045)
-    return yield* refusal(
-      `the disposition gate needs Git 2.45 or later, and git reports ${version === "" ? "no version" : version}`,
-    );
+  yield* requireGit(45, "the disposition gate");
   // a. The reviewed export: its commands and reviewed work are the bytes that the blob ID names.
   const exported = yield* attempt(() =>
     reviewedExport(gate.exportFile, paths.exportFile, gate.blob),

@@ -9,7 +9,7 @@ The format follows the [agents.md open standard](https://agents.md/): plain Mark
 The written file is read as current state in every session. Fill it so it stays true after the next commit:
 
 - **Commands, not values.** State build/test/lint commands and name the file that defines them (`package.json` scripts, `Makefile`, `pyproject.toml`). Do not copy script bodies.
-- **No volatile values.** No version numbers, counts, sizes, coverage percentages, dates, or `file:NN` line numbers. Name the file or config key that owns the value and add `(verify: <command>)`.
+- **No volatile values.** No version numbers, counts, sizes, coverage percentages, dates, or line anchors that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports. Name the file or config key that owns the value and add `(verify: <command>)`.
 - **No "currently", "now", "recently".** Write the rule, not the state.
 - **Pointers, not copies.** A fact owned by another file (a nested `AGENTS.md`, a config file, a policy doc) gets a backticked repo-root-relative path, not a restatement. Every pointer must resolve.
 - **Routing table only with its check.** The `## Context tree` table is the single home of the nested-node list. `context-tree` owns its rows: this skill writes the heading, the intro, and the empty table only, and never adds a row. Each row names a node as `` `<dir>/AGENTS.md` `` in the first cell (a leading `@` inside the backticks is tolerated; a bare `@path` outside backticks is an eager import that loads the file into every session). The check in that section compares the table with disk. Do not add other hand-maintained lists (directory trees, skill lists, table lists).

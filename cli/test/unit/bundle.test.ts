@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BUNDLE_PATH, bundleProblems, strayOutputs } from "../../scripts/build-bundle";
+import {
+  BUNDLE_PATH,
+  bundleDebugId,
+  bundleProblems,
+  strayOutputs,
+} from "../../scripts/build-bundle";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
@@ -39,6 +44,20 @@ describe("bundle checks", () => {
   it("rejects a bundle without a closing debug id", () => {
     expect(bundleProblems(`${SHEBANG}\nvar a=1;\n`)).toEqual([
       'the last line is not "//# debugId=<hex>"',
+    ]);
+  });
+
+  // The package smoke reads the debug id of a supplied bundle with `bundleDebugId` too.
+  it("reads no debug id when a blank line follows it, and rejects that bundle", () => {
+    const bundle = `${SHEBANG}\nvar a=1;\n${DEBUG_ID_LINE}\n`;
+    expect([
+      bundleDebugId(bundle),
+      bundleDebugId(`${bundle}\n`),
+      bundleProblems(`${bundle}\n`),
+    ]).toEqual([
+      "E46DDC915B7C939964756E2164756E21",
+      undefined,
+      ['the last line is not "//# debugId=<hex>"'],
     ]);
   });
 

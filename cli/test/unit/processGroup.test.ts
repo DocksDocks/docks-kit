@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
@@ -51,27 +54,28 @@ async function bounded<T>(promise: Promise<T>, what: string, deadline: number): 
   }
 }
 
+/** The code of the default fixture child: it ignores SIGTERM, exits 0 on SIGUSR2, and exits 1 after `FIXTURE_LIFETIME_MS`. */
+const SIGNAL_CHILD = `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(0)); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS}); console.log("ready")`;
+
 /**
- * Start a detached Bun child that ignores SIGTERM, exits 0 on SIGUSR2, and
- * exits 1 after `FIXTURE_LIFETIME_MS`, and wait by `deadline` until it printed
- * that its handlers are set. A failed spawn or an early exit ends the wait
- * with its error.
- * `stop` is its teardown: SIGKILL to its own group while it runs, then its
- * close within `CLOSE_BUDGET_MS`.
+ * Start a detached Bun child that runs `code` (by default `SIGNAL_CHILD`), and
+ * wait by `deadline` until it printed its readiness line. A failed spawn or an
+ * early exit ends the wait with its error.
+ * `stop` is its teardown: `release`, then SIGKILL to its own group while it
+ * runs, then its close within `CLOSE_BUDGET_MS`.
  */
-async function startChild(deadline: number) {
-  const child = spawn(
-    BUN_RUNTIME,
-    [
-      "--no-env-file",
-      "-e",
-      `process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(0)); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS}); console.log("ready")`,
-    ],
-    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
-  );
+async function startChild(
+  deadline: number,
+  { code = SIGNAL_CHILD, release }: { readonly code?: string; readonly release?: () => void } = {},
+) {
+  const child = spawn(BUN_RUNTIME, ["--no-env-file", "-e", code], {
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
   // Observed at once: a failed spawn emits `error`, which rejects this wait.
   const closed = once(child, "close");
   const stop = async (): Promise<void> => {
+    release?.();
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       process.kill(-child.pid, "SIGKILL");
     }
@@ -176,6 +180,52 @@ describe.skipIf(process.platform === "win32")("process group watchdog", () => {
       ).rejects.toThrow("kill EPERM");
     } finally {
       await stop();
+    }
+  });
+
+  it("sends no signal between the exit of the leader and its close", async () => {
+    const deadline = performance.now() + FIXTURE_BUDGET_MS;
+    const dir = mkdtempSync(join(tmpdir(), "process-group-"));
+    const releaseFile = join(dir, "release");
+    // The member inherits the stdout pipe, so the close of the leader waits for it; it exits once
+    // the release file exists, or by itself after FIXTURE_LIFETIME_MS.
+    const member = `const { existsSync } = require("node:fs"); setInterval(() => { if (existsSync(${JSON.stringify(releaseFile)})) process.exit(0); }, 20); setTimeout(() => process.exit(1), ${FIXTURE_LIFETIME_MS});`;
+    const leader = `require("node:child_process").spawn(process.execPath, ["--no-env-file", "-e", ${JSON.stringify(member)}], { stdio: ["ignore", "inherit", "ignore"] }).unref(); console.log("ready");`;
+    const release = () => writeFileSync(releaseFile, "");
+    try {
+      const { child, stop } = await startChild(deadline, { code: leader, release });
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          await bounded(once(child, "exit"), "the exit of the leader", deadline);
+        }
+        expect(child.exitCode).toBe(0);
+        const calls: Array<[number, NodeJS.Signals]> = [];
+        const kill: Kill = (pid, signal) => {
+          calls.push([pid, signal]);
+        };
+        let closed = false;
+        child.once("close", () => {
+          closed = true;
+        });
+        // The outcome is observed from the start, so an early rejection is no unhandled one.
+        const outcome = awaitProcessGroup(child, { deadlineMs: 1, graceMs: GRACE_MS, kill }).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        // A real-time wait past the deadline and the grace boundary: each signal stage would run there.
+        await bounded(sleep(GRACE_MS * 10), "the grace observation", deadline);
+        expect(calls).toEqual([]);
+        expect(closed, "the leader closed before its member exited").toBe(false);
+        release();
+        expect(await bounded(outcome, "the watchdog wait", deadline)).toEqual({
+          value: { code: 0, expired: true },
+        });
+      } finally {
+        await stop();
+      }
+    } finally {
+      release();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

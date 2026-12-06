@@ -600,6 +600,7 @@ describe("HostProcess output budget", () => {
                 },
               ]
             : [],
+        boundMs: 2_000,
       },
       caseError,
     );

@@ -37,16 +37,16 @@ These run in order. Each phase has an explicit yield point — do not silently s
 1. Confirm with the user the input/output pairs that define the feature. Push back on vague specs ("it should handle errors gracefully") until you have concrete examples.
 2. Write the tests. Use the project's existing test framework (check `package.json` / `Cargo.toml` / `pyproject.toml`). Each test meets the [test-purpose rule](test-purpose.md); this guide does not restate it.
 3. **Do not write any production code yet.** If you find yourself adding a function stub "just so the test compiles," stop — the project may already have a stub or the test should test through public API.
-4. Imports in the test file may reference types/functions that don't exist yet. That's expected; it produces the failing baseline.
+4. The test file may import the module or the export that this step adds before it exists. Only that missing import is a failing baseline; every other import must resolve, so a misspelled import of an existing helper is a broken test.
 
 ### Phase 2 — Failing baseline (run, observe, report)
 
 1. Run the test suite (or just the new test file, scoped).
 2. Capture the *exact* failure mode for each new test:
-   - **Compile error** — type doesn't exist, import path wrong → that's the spec failure for this phase
-   - **Runtime error** — function doesn't exist, throws on call → expected at this phase
+   - **Missing module or export** — the test imports the module or the export that this step adds → expected at this phase
    - **Assertion failure** — function exists but returns wrong value → expected at this phase
-3. Report the failure shape to the user: "All N tests failing: K compile, L runtime, M assertion. Ready for implementation."
+   - **Any other failure** — a wrong path, a misspelled name, a `TypeError` from code that exists, or a setup or syntax error → no baseline: fix the test and run again.
+3. Report the failure shape to the user. A file that fails before its tests are collected, as a missing module does, ran no test: report the file and the missing module or symbol. Count only the tests that ran: "All N tests failing: K missing import, M assertion. Ready for implementation."
 4. **Do not proceed to Phase 3 until tests fail for the right reason.** A test that passes prematurely is broken — fix the test, then re-run.
 
 ### Phase 3 — Implementation (production code only, tests are READ-ONLY)
@@ -84,7 +84,7 @@ Phase 2 (failing baseline) is mandatory. A test that passes on first run is brok
 | Trap | Wrong fix | Right fix |
 |---|---|---|
 | Writing tests + implementation in the same edit | Skip Phase 2 because "tests will obviously fail" | Force Phase 1 to commit (or stage) before Phase 3 starts. Tests visible in `git diff` before any prod code change. |
-| Adding stub functions in Phase 1 "to make the test compile" | Add an empty `function foo() {}` stub | Tests can reference non-existent types/functions in Phase 1 — the compile error IS the failing baseline. |
+| Adding stub functions in Phase 1 "to make the test compile" | Add an empty `function foo() {}` stub | Import the module or the export that the step adds before it exists: only that missing import is the failing baseline. |
 | A failing test in Phase 4 won't go green | Modify the test assertion to match current behavior | Test assertions are read-only in Phases 3–5. If the test is genuinely wrong, escalate to the user. |
 | Skipping Phase 2 ("tests will obviously fail") | Trust the obvious | Always run after Phase 1. The failing-mode shape is the contract that says "feature isn't there yet." |
 | Refactoring during Phase 3 ("while I'm here") | Mix refactor + new behavior | Save refactor for Phase 5. Refactoring is unsafe without all-green tests. |
@@ -94,7 +94,7 @@ Phase 2 (failing baseline) is mandatory. A test that passes on first run is brok
 
 ## Phase 1 Example — Test Without Stub
 
-Concrete shape of "tests can reference non-existent symbols in Phase 1." The compile error here IS the failing baseline:
+Concrete shape of a Phase 1 test of a module that the step adds. The missing module is the failing baseline:
 
 ```ts
 // src/parse-duration.test.ts — Phase 1 output
@@ -102,11 +102,11 @@ import { parseDuration } from "./parse-duration";  // module doesn't exist yet �
 import { describe, it, expect } from "vitest";
 
 describe("parseDuration", () => {
-  it("parses '1h30m' to 5400000 ms", () => {
-    expect(parseDuration("1h30m")).toBe(5_400_000);
-  });
-  it("parses '750ms' to 750", () => {
-    expect(parseDuration("750ms")).toBe(750);
+  it.each([
+    ["1h30m", 5_400_000],
+    ["750ms", 750],
+  ])("parses %s to %i ms", (input, ms) => {
+    expect(parseDuration(input)).toBe(ms);
   });
   it("throws on invalid input '7 furlongs'", () => {
     expect(() => parseDuration("7 furlongs")).toThrow(/invalid duration/i);
@@ -114,14 +114,14 @@ describe("parseDuration", () => {
 });
 ```
 
-Phase 2 baseline output: `Cannot find module './parse-duration'` — perfect failing baseline. Phase 3 implements the module.
+Phase 2 baseline output: `Cannot find module './parse-duration'` — perfect failing baseline. No test in the file ran, so report the file and the missing module, not test counts: "`src/parse-duration.test.ts`: missing module `./parse-duration`." Phase 3 implements the module.
 
 ## Phase Transitions — Explicit Reporting
 
 Each phase boundary should produce a brief status line so the user knows where you are without reading every tool call:
 
 - End of Phase 1: "Spec phase done. {N} tests written in `path/to/file.test.ts`. Running them now."
-- End of Phase 2: "Failing baseline confirmed. {K} compile / {L} runtime / {M} assertion failures. Starting implementation."
+- End of Phase 2: "Failing baseline confirmed. {K} missing import / {M} assertion failures. Starting implementation." For a file that failed before collection, name the file and its missing module or symbol in place of the counts.
 - End of Phase 3 (first impl pass): "Initial implementation written. Running tests."
 - End of Phase 4 (all green): "All {N} tests passing. Ready to refactor or finish."
 - End of Phase 5 / done: "Implementation complete. Tests still green after refactor."
