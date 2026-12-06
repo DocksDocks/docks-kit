@@ -78,6 +78,7 @@ elif [[ "\${1:-}" == "install" ]]; then
   printf '%s\\n' "$*" >> bun-install.log
   mkdir -p node_modules/effect
   if [[ -e rewrite-lock ]]; then cp rewrite-lock bun.lock; fi
+  if [[ -e remove-lock ]]; then rm bun.lock; fi
 else
   shift
   printf 'source:%s\\n' "$*"
@@ -231,5 +232,36 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\n".repeat(4),
     );
+  });
+
+  it("stops and names the checkout when the install removes bun.lock", () => {
+    const fixture = launcherFixture("docks-kit-linux-x64", null);
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    const lockPath = join(fixture.root, "bun.lock");
+    rmSync(stampPath);
+    writeFileSync(join(fixture.root, "remove-lock"), "");
+    const launch = () => {
+      const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        stamp: existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null,
+      };
+    };
+    const installing =
+      "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...\n";
+    const { stderr, ...stopped } = launch();
+    expect(stderr, "the stderr of the launch whose install removes bun.lock").toBe(
+      `${installing}[docks-kit] ${lockPath} went away during the install; restore it, for example with ` +
+        `git -C ${fixture.root} checkout -- bun.lock, then run docks-kit again.\n`,
+    );
+    rmSync(join(fixture.root, "remove-lock"));
+    writeFileSync(lockPath, "lock 1\n");
+
+    expect([stopped, launch()]).toEqual([
+      { status: 1, stdout: "", stamp: null },
+      { status: 0, stdout: "source:probe\n", stderr: installing, stamp: "lock 1\n" },
+    ]);
   });
 });

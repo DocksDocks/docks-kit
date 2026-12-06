@@ -6,6 +6,7 @@ import {
   installedPackageDirs,
   sdkBoundaryFindings,
   sdkDeclarations,
+  sourceMapFindings,
   startTimeWithinLimit,
 } from "../../scripts/package-smoke";
 import { tempDir } from "../lib/extensions/harness";
@@ -167,5 +168,61 @@ describe("SDK scope folders of a consumer install", () => {
     });
     const packageDirs = installedPackageDirs(join(dir, "node_modules"));
     expect(consumerSdkScopeFolders(dir, packageDirs)).toEqual([]);
+  });
+});
+
+describe("source map check", () => {
+  const BUNDLE_ID = "0a1b2c3d";
+  const MAIN = "../src/main.ts";
+  const SCAN = "../src/testGuard/scan.ts";
+  const PARSER = "../../node_modules/@babel/parser/lib/index.js";
+  /** A map as build:bundle writes it: each cli/src source with its text, each dependency source without. */
+  const BUNDLE_MAP = {
+    version: 3,
+    debugId: BUNDLE_ID,
+    sources: [MAIN, SCAN, PARSER],
+    sourcesContent: ["main text", "scan text", null],
+    mappings: "",
+  } as const;
+
+  it("passes the map of the bundle with the cli/src text and no dependency text", () => {
+    expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
+    expect(sourceMapFindings(BUNDLE_MAP, BUNDLE_ID)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "belongs to another bundle",
+      { ...BUNDLE_MAP, debugId: "ffff" },
+      [`debug id "ffff" differs from the bundle debug id "${BUNDLE_ID}"`],
+    ],
+    [
+      "lists no parser source",
+      { ...BUNDLE_MAP, sources: [MAIN, SCAN, "../../node_modules/effect/dist/index.js"] },
+      ["no source under node_modules/@babel/parser/"],
+    ],
+    [
+      "holds dependency source text",
+      { ...BUNDLE_MAP, sourcesContent: ["main text", "scan text", "parser text"] },
+      ["1 dependency source(s) with text"],
+    ],
+    [
+      "drops the cli/src source text",
+      { ...BUNDLE_MAP, sourcesContent: [null, null, null] },
+      ["2 cli/src source(s) without text"],
+    ],
+    [
+      "lists no cli/src/main.ts",
+      { ...BUNDLE_MAP, sources: [SCAN, PARSER], sourcesContent: ["scan text", null] },
+      ["no ../src/main.ts source"],
+    ],
+    [
+      "holds a source entry that is not a string or null",
+      { ...BUNDLE_MAP, sources: [[MAIN], SCAN, PARSER] },
+      ["1 source entries that are neither a string nor null", "no ../src/main.ts source"],
+    ],
+  ])("names a map that %s", (_label, map, findings) => {
+    expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
+    expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);
   });
 });
