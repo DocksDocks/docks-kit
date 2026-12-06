@@ -195,15 +195,31 @@ const passedThread = ({ S, R }: Values): Array<Entry> => [
 
 const FOLLOW_UP = "Follow-up issue: https://github.com/DocksDocks/fixture/issues/50";
 
+// The ID that a receipt names, from the IDs posted before it and the position of the pass response that it binds.
+type Bind = (posted: ReadonlyArray<string>, response: number) => string;
+const ownResponse: Bind = (posted, response) => posted[response];
+
+// The code filing of a pass that lands under Code pass item 4 in `round`: the review with one open LOW finding, the
+// pending response (contract, Follow-up issues item 1), the receipt that names it, and the record, which names the same
+// URL. `response` is the position of the pending response in the posted thread, which `bind` turns into an ID.
+const codeFiling = (
+  { S, R }: Values,
+  round: number,
+  response: number,
+  bind: Bind = ownResponse,
+): Array<Entry> => [
+  codeReview(R, round, LOW_FINDING),
+  `#### Manager response to round ${round}\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+  (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, response)}`,
+  `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+];
+
 // A plan pass of item 3 and a code pass of item 4, each in round 3, the round this fixture chooses; a plan pass files a
 // follow-up issue only from round 3, and a code pass files in any round. The pass response starts with the pending
 // header (contract, Follow-up issues item 1), the receipt that names the ID of that response follows, and the record,
 // which names the same URL, comes last. `bind` gives the ID that a receipt names; entry 1 is the plan response and
 // entry 5 is the code response. The gate runs with `--round 3`.
-const filingThread = (
-  { S, R }: Values,
-  bind = (posted: ReadonlyArray<string>, response: number): string => posted[response],
-): Array<Entry> => [
+const filingThread = ({ S, R }: Values, bind: Bind = ownResponse): Array<Entry> => [
   [
     "### Plan review round 3",
     "",
@@ -220,10 +236,7 @@ const filingThread = (
   "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nThe open finding stays LOW.",
   (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 1)}`,
   `Plan pass: item 3, round 3\n${FOLLOW_UP}`,
-  codeReview(R, 3, LOW_FINDING),
-  `#### Manager response to round 3\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
-  (posted) => `${FOLLOW_UP}\nFor: ${bind(posted, 5)}`,
-  `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+  ...codeFiling({ S, R }, 3, 5, bind),
 ];
 
 const ROUND_3 = { round: "3" };
@@ -1187,20 +1200,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ],
       });
       listed(list(g));
-      // A pass that files a follow-up issue completes with its pending response, its bound receipt, then its record.
-      listed(list(gate(planCliContext(), { thread: filingThread }), ROUND_3));
-      // A code pass files in any round: a round-1 review with an open LOW finding, its pending response, the bound
-      // receipt, then its record.
-      const firstRound = gate(planCliContext(), {
-        thread: ({ S, R }) => [
-          ...passedThread({ S, R }).slice(0, 3),
-          codeReview(R, 1, LOW_FINDING),
-          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
-          (posted) => `${FOLLOW_UP}\nFor: ${posted[4]}`,
-          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
-        ],
-      });
-      listed(list(firstRound));
       // A receipt may end in one line ending, CRLF included.
       const crlf = gate(planCliContext(), {
         thread: (values) =>
@@ -1219,6 +1218,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ]),
       });
       listed(list(crlfResponse));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A code pass files in any round (contract, Code pass item 4): its pending response, the bound receipt, then its
+  // record, all built by `codeFiling`. Round 3 follows the plan filing of round 3; round 1 follows the plan pass of
+  // round 1.
+  it.each([
+    [3, (values: Values) => filingThread(values), ROUND_3],
+    [
+      1,
+      (values: Values) => [...passedThread(values).slice(0, 3), ...codeFiling(values, 1, 4)],
+      undefined,
+    ],
+  ] as const)(
+    "takes a code filing record of round %s",
+    (_round, thread, overrides) => {
+      listed(list(gate(planCliContext(), { thread }), overrides));
     },
     SPAWN_TIMEOUT_MS,
   );
