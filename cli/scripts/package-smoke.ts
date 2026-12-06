@@ -171,13 +171,13 @@ export type ConsumerSpawn = (
 /**
  * Installs the tarball into a fresh consumer project and returns the project folder.
  *
- * The project carries no lockfile, so by default Bun resolves the tarball's declared ranges from fresh registry
- * metadata, exactly as a global install does. That is the only way to catch a caret over a prerelease pulling in a
- * mismatched transitive.
+ * The project carries no lockfile, so by default Bun resolves the tarball's declared ranges with its normal cache
+ * behavior: it reuses cached registry metadata that has not expired and fetches the rest. That is the only way to
+ * catch a caret over a prerelease pulling in a mismatched transitive.
  *
- * A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then prefers cached metadata whatever its age
- * and reads the registry only for an entry that the cache lacks, so after an online run has cached every needed entry
- * the smoke can run again without network. Such a replay proves the install from that cache, not a fresh resolution.
+ * A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then also accepts expired cached metadata and
+ * reads the registry only for an entry that the cache lacks, so after an online run has cached every needed entry the
+ * smoke can run again without network. Such a replay proves the install from that cache.
  *
  * The log line names the flags and a fixed placeholder; only Bun gets the tarball path.
  */

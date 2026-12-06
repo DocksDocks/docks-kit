@@ -66,9 +66,14 @@ lookup prints `lookup failed: <reason>` and the command still exits 0.
 
 ## Qualify an omp release before a pin change
 
-Run this command from a checkout on Linux or macOS before a plan raises the
-omp `verified` pin. It tests one omp release binary against the kit and needs
-no login, no model call, and no live omp home.
+For a pin bump, follow the pin procedure of topic `omp-models`: check the
+checksum, run the bundled SDK catalog check, and then run this command with
+`--checks config,rules,discovery,smoke`. It tests one omp release binary
+against the kit and needs no login, no model call, and no live omp home.
+Without `--checks`, the command runs every check, `catalog` included; that
+default run is a diagnostic, and without logins it exits 3 with
+`UNAVAILABLE catalog`, which is not a pass. Run it from a checkout on Linux or
+macOS.
 
 The gate runs the binary, so check the checksum first. Download the release
 asset and run the chained command of the Pin bump section of
@@ -231,8 +236,10 @@ The catalog check runs without credentials, so a home without logins has no
 check reports `UNAVAILABLE catalog`, and it cannot show that they exist. It
 does not qualify a pin. The pin procedure reads the selectors from the
 bundled SDK catalog instead (topic `omp-models`): with `cli/sdk-check`
-installed at the incoming release, each non-web selector of `modelRoles` and
-`retry.fallbackChains` must be a row of the `@oh-my-pi/pi-catalog` that the
-installed `@oh-my-pi/pi-coding-agent` resolves, with the role level among its
-supported efforts. That check needs no login and runs no omp binary against a
-live home; `--checks config,rules,discovery,smoke` then checks the binary.
+installed at the incoming release, the model of each non-web selector of
+`modelRoles` and `retry.fallbackChains` must be a row of the
+`@oh-my-pi/pi-catalog` that the installed `@oh-my-pi/pi-coding-agent`
+resolves, and, only when the selector names an effort, that effort must be
+among the row's supported efforts. That check needs no login and runs no omp
+binary against a live home; `--checks config,rules,discovery,smoke` then
+checks the binary.

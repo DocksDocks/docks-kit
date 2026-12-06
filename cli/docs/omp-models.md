@@ -151,9 +151,10 @@ which runs the binary only after the checksum of that exact asset matched.
 Then read the model selectors from the bundled SDK catalog, as the 19.4.5 pin
 did: with `cli/sdk-check` installed at the incoming release, resolve
 `@oh-my-pi/pi-catalog` from the installed `@oh-my-pi/pi-coding-agent`, check
-that its version is the incoming release, and check that each non-web
-selector of `modelRoles` and `retry.fallbackChains` is a row of its
-`getBundledModel` whose `getSupportedEfforts` holds the role level. The check
+that its version is the incoming release, and check that the model of each
+non-web selector of `modelRoles` and `retry.fallbackChains` is a row of its
+`getBundledModel`, and, only when the selector names an effort, that the
+row's `getSupportedEfforts` holds that effort. The check
 needs no login and runs no second omp release against a live home, which
 would rewrite that home's databases. Then
 `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks config,rules,discovery,smoke`
