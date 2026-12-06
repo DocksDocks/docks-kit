@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-06 - docks-kit 0.33.27: a code pass lands, and delta rounds verify
+## 2026-12-06 - docks-kit 0.33.28: a code pass lands, and delta rounds verify
 
 ### Changed
 
@@ -20,7 +20,31 @@
   reference. Other observations go under Notes, each starting with `Note:`.
 - `docks-kit plan follow-up` and `docks-kit plan dispositions` accept a code
   filing before round 3, and a `Landing: Code pass item 5` record lands
-  nothing. Plan runs need docks-kit 0.33.27 or later.
+  nothing. Plan runs need docks-kit 0.33.28 or later.
+
+## 2026-12-06 - docks-kit 0.33.27: the omp pins move to 19.4.5
+
+### Changed
+
+- `SoT/toolchain.json`: the omp floor and the verified pin are now both
+  19.4.5. On omp 19.4.5, every setting of `SoT/.omp/config.yml` loads with
+  its SoT value, each bash approval case of the kit gives its recorded
+  decision, the kit plugin passes the five V6 smoke modes, and the bundled
+  catalog lists each of the 12 non-web model selectors with its level.
+- The SDK check package `cli/sdk-check` pins `@oh-my-pi/pi-coding-agent`,
+  `@oh-my-pi/omptype`, and `@oh-my-pi/pi-ai` at 19.4.5.
+- The review benchmark renders the bundled omp agents from the v19.4.5
+  copies, which are byte-identical to v19.4.1, and its omp transcript
+  fixtures are captured again on omp 19.4.5. The capture's fake provider
+  names its thinking format, so omp 19.4.2 and later send it no thinking
+  probes.
+- `smoke:package` takes `DOCKS_KIT_SMOKE_PREFER_OFFLINE=1`, which adds
+  `--prefer-offline` to the consumer install: Bun then also accepts expired
+  cached registry metadata for version ranges, so the smoke can run again
+  without network once an online run has cached every entry it needs. Without
+  it, the install follows the normal Bun cache policy, which refreshes expired
+  metadata for a version range. The smoke logs the install flags with a
+  `<tarball>` placeholder instead of the temporary tarball path.
 
 ## 2026-12-06 - docks-kit 0.33.26: launcher, package smoke, and durable-anchor fixes
 

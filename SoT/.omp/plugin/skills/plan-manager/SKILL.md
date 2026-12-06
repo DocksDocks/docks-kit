@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "631b53cea9d5e14b28727f2f15a0e2dae636a48a94982ff6c3679511eb6af0cd"
+  content_hash: "481c77b3da8b128b95c75b60ff4a6dd315db3453d7e53fcc93e0c530e4c1ceec"
 ---
 
 # Plan Manager
@@ -47,10 +47,10 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.27 or later, whose `review-inputs` and `round-comment` commands build and
+0.33.28 or later, whose `review-inputs` and `round-comment` commands build and
 post each review round, and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.27, stop and tell the user
+`git --version`. When docks-kit is older than 0.33.28, stop and tell the user
 to run `docks-kit update`; when Git is older than 2.45, stop and tell the user
 to upgrade Git. These checks cover every plan of the run. Never copy a helper
 into the project or recreate it when the command is unavailable.

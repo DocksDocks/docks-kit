@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "efa0227a8e1371fcd64fdf22b96d335bc0bd59d4389c737554ddbf3b12ed3897"
+  content_hash: "9c20a274332cca1b1cd09b4d05f0147fbc4cf41527914071eec8782b4daca985"
 ---
 
 # Ultra-yolo
@@ -32,7 +32,7 @@ docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
 of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
 and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
-filing before round 3 needs 0.33.27 or later, so this run needs 0.33.27 or
+filing before round 3 needs 0.33.28 or later, so this run needs 0.33.28 or
 later; `docks-kit update` installs it. If these files are
 missing, stop and name the missing docks-kit kit plugin.
 
@@ -97,7 +97,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.27, stop before any write and tell the
+   When docks-kit is older than 0.33.28, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop

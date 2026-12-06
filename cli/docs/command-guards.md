@@ -520,7 +520,7 @@ stops the shell before `rm`. omp reports
 ## Sources
 
 - omp: `omp://tools/bash.md`, `omp://approval-mode.md`, and the
-  `@oh-my-pi/pi-coding-agent` 19.4.1 package, whose approval outcomes
+  `@oh-my-pi/pi-coding-agent` 19.4.5 package, whose approval outcomes
   `cli/sdk-check/approval-check.ts` checks.
 - GLib `gio trash`: https://github.com/GNOME/glib/blob/main/gio/gio-tool-trash.c
 - Git: https://git-scm.com/docs/gitcli (abbreviated and clustered options),

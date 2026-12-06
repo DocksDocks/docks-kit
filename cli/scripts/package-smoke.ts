@@ -1,6 +1,10 @@
 /// <reference types="bun" />
 
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import {
+  spawnSync,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -157,17 +161,44 @@ function resolveTarball(
   return { path: packedPath, packed: true };
 }
 
-// The consumer project carries no lockfile, so the registry resolves the
-// tarball's declared ranges exactly as a global install does. That is the only
-// way to catch a caret over a prerelease pulling in a mismatched transitive.
-function installConsumer(workDir: string, tarball: string): string {
+/** The `bun` call of the consumer install; a test passes its own to observe the arguments that Bun receives. */
+export type ConsumerSpawn = (
+  command: string,
+  args: ReadonlyArray<string>,
+  options: SpawnSyncOptionsWithStringEncoding,
+) => SpawnSyncReturns<string>;
+
+/**
+ * Installs the tarball into a fresh consumer project and returns the project folder.
+ *
+ * The project carries no lockfile, so by default Bun resolves the tarball's declared ranges with its normal cache
+ * policy: it refreshes expired registry metadata for a range, though it can reuse expired metadata for an exact version
+ * that it has cached. That is the only way to catch a caret over a prerelease pulling in a mismatched transitive.
+ *
+ * A truthy DOCKS_KIT_SMOKE_PREFER_OFFLINE adds `--prefer-offline`: Bun then also relaxes the freshness check for ranges,
+ * accepts expired cached metadata, and reads the registry only for an entry that the cache lacks, so after an online run
+ * has cached every needed entry the smoke can run again without network. Such a replay proves the install from that
+ * cache.
+ *
+ * The log line names the flags and a fixed placeholder; only Bun gets the tarball path.
+ */
+export function installConsumer(
+  workDir: string,
+  tarball: string,
+  env: NodeJS.ProcessEnv = process.env,
+  spawn: ConsumerSpawn = spawnSync,
+): string {
   const consumerDir = join(workDir, "consumer");
   mkdirSync(consumerDir, { recursive: true });
   writeFileSync(
     join(consumerDir, "package.json"),
     `${JSON.stringify({ name: "docks-kit-package-smoke", version: "0.0.0", private: true }, null, 2)}\n`,
   );
-  const install = spawnSync("bun", ["add", tarball], {
+  const preferOffline =
+    TRUTHY_FLAG_VALUES[(env.DOCKS_KIT_SMOKE_PREFER_OFFLINE ?? "").toLowerCase()] === true;
+  const flags = preferOffline ? ["add", "--prefer-offline"] : ["add"];
+  console.log(`[package-smoke] consumer bun ${[...flags, "<tarball>"].join(" ")}`);
+  const install = spawn("bun", [...flags, tarball], {
     cwd: consumerDir,
     encoding: "utf8",
     env: CHILD_ENV,
