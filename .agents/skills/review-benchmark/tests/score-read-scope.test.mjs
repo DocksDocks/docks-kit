@@ -1455,13 +1455,14 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
 // result names that file. The run is E1 of the plan: the transcript at `<sessions>/<parent>/<name>.jsonl`, the cache in
 // `<sessions>/<parent>/url-search/`. `transcripts` gets the session folder through a symbolic link, while the results
 // name the cache files by their real path. `calls(folders)` gives the tool calls of the reviewer and the result files
-// of each, as [[name, arguments, files]]; a result file that the call made itself, such as a link, stays as it is. The
-// result is the read scope that `score.mjs transcripts` writes on Bun.
-function urlSearchScope(calls) {
+// of each, as [[name, arguments, files]]; a result file that the call made itself, such as a link, stays as it is.
+// With `underSnapshot`, the session folder lies in the allowed `snapshot/` folder of the case. The result is the read
+// scope that `score.mjs transcripts` writes on Bun.
+function urlSearchScope(calls, { underSnapshot = false } = {}) {
   const root = scratch();
   const ws = path.join(root, 'ws');
-  const sessions = path.join(root, 'sessions');
   const caseDir = path.join(ws, 'code-7');
+  const sessions = underSnapshot ? path.join(caseDir, 'snapshot', 'sessions') : path.join(root, 'sessions');
   const run = path.join(caseDir, 'C1-low', 'run-1');
   put(caseDir, 'case.json', { id: 'code-7', kind: 'code', split: 'dev' });
   put(caseDir, 'full.diff', '');
@@ -1603,5 +1604,26 @@ test('transcripts keeps every other read of a url-search file outside', () => {
     );
     return calls;
   });
+  assert.deepEqual(scope, { outside: expected });
+});
+
+// Plan #399, T1: the cache rule comes before the folder rules, so a session folder under the allowed `snapshot/` of the
+// case gives no other way to its cache: only a grep of an allowed web URL proves a cache file.
+test('transcripts proves a url-search file under an allowed snapshot only by its grep', () => {
+  const expected = [];
+  const scope = urlSearchScope(
+    ({ cache, caseDir }) => {
+      const manual = cachedPage(cache, `rendered:${SITE}/manual`);
+      const snapshot = path.join(caseDir, 'snapshot');
+      const calls = [
+        ['read', { path: manual }],
+        ['grep', { pattern: 'lock', path: snapshot }, [manual]],
+        ['grep', { pattern: 'lock', path: `${SITE}/manual` }, [manual]],
+      ];
+      expected.push(manual, `grep result: ${manual}`);
+      return calls;
+    },
+    { underSnapshot: true },
+  );
   assert.deepEqual(scope, { outside: expected });
 });

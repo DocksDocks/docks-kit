@@ -285,8 +285,9 @@ test('the preflight stops an omp command that does not end in time', () => {
   });
 });
 
-// Plan #399, T3: the version output and the error output of omp are untrusted text, so each stop shows them as a
-// refusalField: a C1 control character, which JSON.stringify keeps raw, reaches the terminal only as an escape.
+// Plan #399, T3: the version output, the error output, and the parsed JSON output of omp are untrusted text, so each
+// stop shows them as a refusalField: a C1 control character, which JSON.stringify keeps raw, reaches the terminal only
+// as an escape. A parsed value of another shape than omp gives, such as a non-boolean `task.structured`, stops too.
 test.each([
   {
     label: 'a version below the floor',
@@ -303,6 +304,21 @@ test.each([
     label: 'the stderr of a failed command',
     omp: { versionError: 'boom\u009b2J' },
     message: (project) => `omp --version in ${project} failed with status 1: "boom\\u009b2J"`,
+  },
+  {
+    label: 'an effort that omp lists',
+    omp: { thinking: ['high', 'x\u009b2J'] },
+    message: () => `${MODEL} does not take the effort low: omp lists high, "x\\u009b2J" for it`,
+  },
+  {
+    label: 'an effort list of another shape',
+    omp: { thinking: 'high\u009b2J' },
+    message: () => `omp models find ${MODEL} --json lists the efforts "\\"high\\u009b2J\\"", not a list of effort names`,
+  },
+  {
+    label: 'a task.structured that is no boolean',
+    omp: { structured: 'on\u009b2J' },
+    message: () => 'omp config get task.structured --json printed "\\"on\\u009b2J\\"", not true or false',
   },
 ])('the preflight escapes $label', ({ omp, message }) => {
   const { repo, project, options } = kitRepo();

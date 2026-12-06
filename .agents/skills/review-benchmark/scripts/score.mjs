@@ -4332,6 +4332,21 @@ function cachedWebPage(file, names, cache) {
   }
 }
 
+// True when the local path `target`, relative to `cwd`, is in the page cache folder `cache` of the transcript (see
+// urlSearchCache), as written in either spelling of the folder or through its real path. Such a file is read only
+// through the grep proof of cachedWebPage, whatever other rule would allow its folder.
+function inUrlCache(target, cwd, cache) {
+  if (uriScheme(target) !== undefined) return false;
+  const resolved = path.resolve(cwd, target);
+  const under = (folder, item) => item === folder || item.startsWith(`${folder}${path.sep}`);
+  if ([...cache.folders].some((folder) => under(folder, resolved))) return true;
+  try {
+    return under(cache.real, fs.realpathSync(resolved));
+  } catch {
+    return false;
+  }
+}
+
 // A comma list that repeats its colon (`a:1-30,:-30`) or writes the range dash as a colon (`a:20:40,85:100`) folds into
 // one selector list, as foldListColons of omp 19.0.0 folds it; `clip.mp4:1:30` keeps its colons.
 function foldListColons(basePath, list) {
@@ -4886,8 +4901,9 @@ function diffCoverage(tools, file, cwd, probe) {
 // - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
 // - a file of the result of a grep whose targets are all such URLs, in the page cache folder `urlCache` of omp beside
 //   the transcript (see urlSearchCache), whose name proves the fetched URL of one of them (see grepPageNames and
-//   cachedWebPage). Every other read of such a file, such as a `read` or the result of a grep of a local path, follows
-//   the rules above, so it is outside, and so is a cache file inside the live benchmark folder.
+//   cachedWebPage). This rule comes before every rule above: every other read of a file in that folder, such as a
+//   `read`, or the result of a grep of a local path, is outside, also when the folder lies under an allowed input
+//   (see inUrlCache), and so is a cache file inside the live benchmark folder.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
@@ -4992,15 +5008,18 @@ export function readScope(
     // path its scope verdict once per spelling: the rules read a path as it is written (a `..` after a glob segment, a
     // `..` in an installed skill path), so two spellings of one file can differ.
     const targets = typeof value === 'string' ? pathTargets(name, value, cwd, probe) : [];
-    // The cache names of the call, once, at its first result file that the rules above refuse.
+    // A file in the page cache of the transcript (see inUrlCache) counts only through the grep proof of cachedPage,
+    // before the rules above: a transcript folder can lie under an allowed folder, such as `snapshot/`. The cache names
+    // of the call are computed once, at its first result file in the cache.
+    const inCache = (item) => urlCache !== null && inUrlCache(item, cwd, urlCache);
     let pageNames;
     const cachedPage = (file) => {
-      if (name !== GREP_TOOL || urlCache === null || insideBenchmark(file)) return false;
+      if (name !== GREP_TOOL || insideBenchmark(file)) return false;
       if (pageNames === undefined) pageNames = grepPageNames(targets);
       return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
     };
     for (const file of shown) {
-      if (!targetAllowed(file, cwd, rules) && !cachedPage(file)) outside.add(`${name} result: ${file}`);
+      if (!(inCache(file) ? cachedPage(file) : targetAllowed(file, cwd, rules))) outside.add(`${name} result: ${file}`);
     }
     if (!targets.length) {
       if (SEARCH_TOOLS.has(name)) outside.add(`${name} without a path`);
@@ -5019,7 +5038,7 @@ export function readScope(
     const searches = SEARCH_TOOLS.has(name);
     const verdicts = new Map();
     const check = (item) => {
-      if (!verdicts.has(item)) verdicts.set(item, targetAllowed(item, cwd, rules, searches));
+      if (!verdicts.has(item)) verdicts.set(item, !inCache(item) && targetAllowed(item, cwd, rules, searches));
       return verdicts.get(item);
     };
     // Each text whose interpretations that exist now must be allowed too, with `always` for a text that has no check

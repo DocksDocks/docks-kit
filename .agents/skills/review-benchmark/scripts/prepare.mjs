@@ -3143,11 +3143,14 @@ export function checkModelEfforts(settings, { run = runOmp, cwd } = {}) {
       (item) => item?.selector === model || `${item?.provider}/${item?.id}` === model,
     );
     if (!entry) fail(`omp models find ${model} lists no model ${model}; give a model selector that omp lists`);
-    const levels = Array.isArray(entry.thinking) ? entry.thinking : [];
+    const levels = entry.thinking ?? [];
+    if (!Array.isArray(levels) || !levels.every((level) => typeof level === 'string')) {
+      fail(`omp models find ${model} --json lists the efforts ${refusalField(JSON.stringify(levels))}, not a list of effort names`);
+    }
     const refused = [...wanted].filter((effort) => !levels.includes(effort));
     if (refused.length) {
       fail(
-        `${model} does not take the effort ${refused.join(', ')}: omp lists ${levels.length ? levels.join(', ') : 'no effort'} for it`,
+        `${model} does not take the effort ${refused.join(', ')}: omp lists ${levels.length ? levels.map(refusalField).join(', ') : 'no effort'} for it`,
       );
     }
   }
@@ -3177,6 +3180,9 @@ export function checkProjectSettings(project, overrides, { run = runOmp } = {}) 
     );
   }
   const structured = value(SETTINGS.structured);
+  if (typeof structured !== 'boolean') {
+    fail(`omp config get ${SETTINGS.structured} --json printed ${refusalField(JSON.stringify(structured))}, not true or false`);
+  }
   console.log(
     `omp settings in ${project}: ${Object.keys(overrides).length} tier overrides loaded, ${SETTINGS.enableEffort} false, ${SETTINGS.structured} ${structured}`,
   );

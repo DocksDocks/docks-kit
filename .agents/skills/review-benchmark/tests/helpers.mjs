@@ -62,7 +62,7 @@ export const PIN_ADVICE = `score.mjs and the omp fixtures of this checkout were 
 // - `config get <key> --json`: `{ key, value }`. The tier overrides are the merged `task.agentServiceTierOverrides` of
 //   `.omp/settings.json` and `.omp/config.yml` (over it) in the working folder, as omp merges the project files;
 //   `loadsConfig: false` leaves config.yml out, as an omp that does not load it. `task.enableEffort` is `enableEffort`
-//   and `task.structured` is false.
+//   and `task.structured` is `structured` (by default false).
 // The result gives the folder of the command and an environment with the folder first on PATH. The setup file puts a
 // fake omp of VERIFIED_OMP first on the PATH of every test (see beginFixtureEnvironment).
 export function fakeOmp({
@@ -72,9 +72,10 @@ export function fakeOmp({
   loadsConfig = true,
   hang = false,
   versionError,
+  structured = false,
   dir = path.join(scratch(), 'bin'),
 } = {}) {
-  const facts = { version, thinking, enableEffort, loadsConfig, hang, versionError, projectConfig: PROJECT_CONFIG };
+  const facts = { version, thinking, enableEffort, loadsConfig, hang, versionError, structured, projectConfig: PROJECT_CONFIG };
   const source = `#!${BUN_RUNTIME}
 import fs from 'node:fs';
 const facts = ${JSON.stringify(facts)};
@@ -85,7 +86,7 @@ const settings = () => ({
   ...overrides('.omp/settings.json', JSON.parse),
   ...(facts.loadsConfig ? overrides(facts.projectConfig, (text) => Bun.YAML.parse(text)) : {}),
 });
-const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => false };
+const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => facts.structured };
 if (command === '--version') {
   if (facts.hang) {
     process.on('SIGTERM', () => {});
