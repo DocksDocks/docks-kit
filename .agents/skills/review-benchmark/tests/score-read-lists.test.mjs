@@ -526,7 +526,7 @@ test('a failed request without a served tier stays out of the model and tier che
   // The time of the failed requests is real wall time: the seconds run to the last failed request, also of another
   // model. The tokens count the messages of the configured model only.
   assert.deepEqual(parseTranscript(failingEntries, 'failing.jsonl', MODEL), { seconds: 60, tokens: 20 });
-  // Every request failed: no model served the reviewer.
+  // Every request failed: no model served the reviewer, so no message of it was served at the configured tier either.
   const noReply = jsonl([...head, error(reply(5, null))]);
   // A message that stopped on an error but has a served tier was served, so the checks keep it.
   const servedError = jsonl([...head, reply(5, 'priority'), error(reply(9, 'default'))]);
@@ -538,7 +538,7 @@ test('a failed request without a served tier stays out of the model and tier che
     scores.runs.map((run) => [run.run, run.invalid]),
     [
       ['run-1', []],
-      ['run-2', ['correctness: no served assistant message']],
+      ['run-2', ['correctness: no served assistant message', 'correctness: no message served at tier priority']],
       ['run-3', ['correctness: served tier default, not priority']],
     ],
   );
@@ -549,7 +549,7 @@ test('a failed request without a served tier stays out of the model and tier che
 });
 // Plan #399, T2: omp records a request that a rule or the user interrupted as an assistant message with the stop reason
 // `aborted` and no served tier (E2). No tier served it, so it stays out of the served-tier check, but its model and
-// effort still show the agent that ran.
+// effort still show the agent that ran, also when no message of the agent was served.
 test('an aborted request stays out of the served-tier check only', () => {
   const config = CONFIGS['xhigh-fast'];
   const head = [
@@ -565,6 +565,7 @@ test('an aborted request stays out of the served-tier check only', () => {
   };
   const other = 'anthropic/claude-opus-5-5';
   const otherReply = (second, tier) => reply(second, tier, 'anthropic', 'claude-opus-5-5');
+  const effortChange = (second, thinkingLevel) => ({ type: 'thinking_level_change', timestamp: isoAt(second), thinkingLevel });
   const amongServed = jsonl([...head, reply(5, 'priority'), aborted(reply(40, null))]);
   assert.deepEqual(score.transcriptFacts(score.transcriptEntries(amongServed, 'aborted.jsonl')).messages, [
     { model: MODEL, effort: 'xhigh', servedTier: 'priority' },
@@ -578,17 +579,30 @@ test('an aborted request stays out of the served-tier check only', () => {
     transcriptEntry(jsonl([...head, aborted(reply(5, null)), otherReply(9, null)])),
     // An aborted request of another model still shows that model.
     transcriptEntry(jsonl([...head, reply(5, 'priority'), aborted(otherReply(9, null))])),
+    // An aborted request at another effort still shows that effort.
+    transcriptEntry(jsonl([...head, reply(5, 'priority'), effortChange(20, 'high'), aborted(reply(40, null))])),
+    // Every request was aborted, at another model: the model shows too.
+    transcriptEntry(jsonl([...head, aborted(otherReply(5, null))])),
   ];
-  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[], [], [], []], costs);
+  const fixture = judgedArm(CODE_KNOWN.slice(0, 1), [[], [], [], [], [], []], costs);
   for (const meta of Object.values(fixture.metas)) meta.config = config;
   const scores = scoreRuns(fixture);
   assert.deepEqual(
     scores.runs.map((run) => [run.run, run.invalid]),
     [
       ['run-1', []],
-      ['run-2', ['correctness: no served assistant message']],
+      ['run-2', ['correctness: no served assistant message', 'correctness: no message served at tier priority']],
       ['run-3', [`correctness: model ${other}, not ${MODEL}`, 'correctness: no message served at tier priority']],
       ['run-4', [`correctness: model ${other}, not ${MODEL}`]],
+      ['run-5', ['correctness: effort high, not xhigh']],
+      [
+        'run-6',
+        [
+          'correctness: no served assistant message',
+          `correctness: model ${other}, not ${MODEL}`,
+          'correctness: no message served at tier priority',
+        ],
+      ],
     ],
   );
   const decision = tableAfter(renderReport(scores, { configs: ['xhigh-fast'] }), '### Decision: -');

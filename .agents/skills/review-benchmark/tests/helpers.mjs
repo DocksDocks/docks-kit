@@ -55,7 +55,8 @@ export const PIN_ADVICE = `score.mjs and the omp fixtures of this checkout were 
 // A fake `omp` command for the preflight of `prepare.mjs agents`, `probe`, and `case` (see prepare.mjs runOmp), so no
 // test runs the omp of the user. It is a Bun script in the folder `dir` (by default a new scratch folder) and answers
 // like omp 19:
-// - `--version`: `omp/<version>`;
+// - `--version`: `omp/<version>`, or `omp/<text>` when the working folder has a file `omp-version` with that text, as
+//   a version manager picks the omp of a folder; with `hang`, it answers after a minute, as an omp that waits;
 // - `models find <model> --json`: one model with the efforts `thinking`;
 // - `config get <key> --json`: `{ key, value }`. The tier overrides are the merged `task.agentServiceTierOverrides` of
 //   `.omp/settings.json` and `.omp/config.yml` (over it) in the working folder, as omp merges the project files;
@@ -68,9 +69,10 @@ export function fakeOmp({
   thinking = EFFORT_LEVELS,
   enableEffort = false,
   loadsConfig = true,
+  hang = false,
   dir = path.join(scratch(), 'bin'),
 } = {}) {
-  const facts = { version, thinking, enableEffort, loadsConfig, projectConfig: PROJECT_CONFIG };
+  const facts = { version, thinking, enableEffort, loadsConfig, hang, projectConfig: PROJECT_CONFIG };
   const source = `#!${BUN_RUNTIME}
 import fs from 'node:fs';
 const facts = ${JSON.stringify(facts)};
@@ -83,7 +85,8 @@ const settings = () => ({
 });
 const values = { 'task.agentServiceTierOverrides': settings, 'task.enableEffort': () => facts.enableEffort, 'task.structured': () => false };
 if (command === '--version') {
-  console.log('omp/' + facts.version);
+  if (facts.hang) await Bun.sleep(60_000);
+  console.log('omp/' + (fs.existsSync('omp-version') ? fs.readFileSync('omp-version', 'utf8').trim() : facts.version));
 } else if (command === 'models' && sub === 'find') {
   const [provider, ...id] = key.split('/');
   console.log(JSON.stringify({ models: [{ provider, id: id.join('/'), selector: key, thinking: facts.thinking }] }));
@@ -511,7 +514,7 @@ export function roundWorkspace(runs) {
 }
 // Runs of `<arm>-<config>` arm folders, as scoreRuns gets them. `cases` maps a case id to its split, known ids, kind
 // (default `code`), and optional seeded flag, which workspaceScores reads from case.json. Each run is { case, config,
-// arm, run, rounds, single }: arm defaults to `C1` and run to 1, so
+// arm, reviewer, run, rounds, single }: arm defaults to `C1`, reviewer to `full`, and run to 1, so
 // without them a fixture has one run per case and config. Each round is [seconds, tokens, mode, fixer seconds,
 // answers]. A run has round folders; a run with `single: true` is a single review: its one round has no round folder.
 // An answer is a finding: the known id that it matches, or the rating of a finding without a match. Each round of a
@@ -531,6 +534,7 @@ export function gridFixture(cases, runs) {
     const kind = cases[spec.case].kind ?? 'code';
     const arm = `${spec.arm ?? 'C1'}-${config.name}`;
     const run = `run-${spec.run ?? 1}`;
+    const reviewer = spec.reviewer ?? 'full';
     const fixed = new Set();
     for (const [index, [seconds, tokens, mode, fixer, answers]] of spec.rounds.entries()) {
       const inRound = spec.single ? {} : { round: index + 1 };
@@ -542,7 +546,7 @@ export function gridFixture(cases, runs) {
         arm,
         run,
         ...inRound,
-        reviewer: 'full',
+        reviewer,
         verdict,
         findings: answers.length,
       });
@@ -551,14 +555,14 @@ export function gridFixture(cases, runs) {
         mode,
         ...(!spec.single && index === 0 ? { fixerConfig: FIXER_SETTING } : {}),
         ...(fixer ? { fixer: { seconds: fixer } } : {}),
-        reviewers: { full: provenCost(config, seconds, tokens) },
+        reviewers: { [reviewer]: provenCost(config, seconds, tokens) },
       };
       const matched = [];
       const extras = [];
       for (const [n, answer] of answers.entries()) {
-        const id = `${folder}/full#${n + 1}`;
+        const id = `${folder}/${reviewer}#${n + 1}`;
         const blind = blindId(id);
-        findings.push({ id, blind, case: spec.case, arm, run, ...inRound, reviewer: 'full', n: n + 1 });
+        findings.push({ id, blind, case: spec.case, arm, run, ...inRound, reviewer, n: n + 1 });
         if (['valid', 'wrong', 'unknown'].includes(answer)) {
           judgments.adjudications.push({ finding: blind, rating: answer, reason: 'Read the snapshot.' });
           if (answer === 'valid') extras.push(id);
@@ -574,7 +578,7 @@ export function gridFixture(cases, runs) {
         metas[folder].fixer = {
           ...metas[folder].fixer,
           agents: { 'fixer-1': provenCost(FIXER_SETTING, fixer, 0) },
-          replies: Object.fromEntries(answers.map((_, n) => [`${folder}/full#${n + 1}`, 'repaired'])),
+          replies: Object.fromEntries(answers.map((_, n) => [`${folder}/${reviewer}#${n + 1}`, 'repaired'])),
         };
       }
       const present = matched.filter((known) => fixed.has(known));

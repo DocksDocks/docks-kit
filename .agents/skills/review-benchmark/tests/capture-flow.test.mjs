@@ -140,9 +140,10 @@ test('a write that fails after the nested folder removes every entry that publis
 });
 
 // Plan #399, T6: one trust walk serves `--out` and the scratch base. A part whose lstat fails with an error other than
-// ENOENT, such as EACCES, cannot be judged, because the folder above it cannot be searched: the walk names that folder,
-// with or without `missingOk`. A missing part is no read failure: with `missingOk` the walk ends there, and without it
-// the walk names the missing part. The lstat seam fails the read under any user, root included.
+// ENOENT, such as EACCES, cannot be judged, because the folder above it cannot be searched: the walk names that folder
+// as unsearchable, with or without `missingOk`, so the caller can say that it could not verify the path. A missing part
+// is no read failure: with `missingOk` the walk ends there, and without it the walk refuses the missing part. The lstat
+// seam fails the read under any user, root included.
 test('the trust walk names the folder above an lstat that fails with EACCES', () => {
   // root owns the system temporary folder and gives it the sticky bit, and the test owns its folder below it (0700).
   const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'review-benchmark-walk-'));
@@ -157,8 +158,8 @@ test('the trust walk names the folder above an lstat that fails with EACCES', ()
     if (part === inner) throw Object.assign(new Error(`EACCES: permission denied, lstat '${part}'`), { code: 'EACCES' });
     return fs.lstatSync(part, options);
   };
-  assert.equal(untrustedPart(parts, { lstat }), locked);
-  assert.equal(untrustedPart(parts, { missingOk: true, lstat }), locked);
+  assert.deepEqual(untrustedPart(parts, { lstat }), { part: locked, unsearchable: true });
+  assert.deepEqual(untrustedPart(parts, { missingOk: true, lstat }), { part: locked, unsearchable: true });
   assert.equal(untrustedPart(parts, { missingOk: true }), undefined);
-  assert.equal(untrustedPart(parts), inner);
+  assert.deepEqual(untrustedPart(parts), { part: inner, unsearchable: false });
 });

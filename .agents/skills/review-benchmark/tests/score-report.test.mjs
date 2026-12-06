@@ -1438,6 +1438,22 @@ test('report stops on runs of an omp other than the verified pin', () => {
   assert.equal(cli.stderr, `report: the runs of ${ws} used omp 99.0.0, but ${PIN_ADVICE}\n`);
   assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
 });
+// Plan #399, T3: a run of the workspace that findings.json does not list yet, as after `case --extend`, also names the
+// omp release of the workspace. Its version is a refusalField, so a control character in it shows as an escape.
+test('report stops on an unlisted run of an omp other than the verified pin', () => {
+  const { ws, cases } = roundWorkspace([{ config: CONFIGS.low, run: 1, rounds: [[PASS_ROUND, 10, 100, 'full']] }]);
+  findingsCommand(ws);
+  main(['pairs', ws, '--cases', cases]);
+  judgeAll(ws, () => 'no');
+  const listed = readJson(path.join(ws, 'code-7/C1-low/run-1/round-1/meta.json'));
+  const unlisted = 'code-7/C1-low/run-2/round-1';
+  put(ws, `${unlisted}/prompts/full.txt`, 'agent: review-bench-candidate-code-low\n\nReview.\n');
+  put(ws, `${unlisted}/meta.json`, { ...listed, reviewers: { full: { ...listed.reviewers.full, ompVersion: '99.0.0\u0085x' } } });
+  assert.throws(() => main(['report', ws]), {
+    message: `report: the runs of ${ws} used omp "99.0.0\\u0085x", but ${PIN_ADVICE}`,
+  });
+  assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
+});
 // Plan #399, T1 and D3: a replay of two judged runs of E1 through the command line. omp 19.4.1 caches a web page that
 // a grep reads as omp 19.4.5 does, so the transcripts name the verified release. Both reviewers grep an allowed web
 // page whose cache file the grep result names; the reviewer of run 2 also reads a file of the live checkout.

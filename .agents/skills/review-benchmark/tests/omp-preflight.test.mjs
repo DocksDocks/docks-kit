@@ -221,9 +221,9 @@ test('the preflight refuses an omp below the floor before it writes and warns ab
   assert.match(probe.stderr, new RegExp(`omp ${below} is below the omp floor`));
 });
 
-// Plan #399, T3: `case` builds runs only with the verified omp release, as the installed omp and as the release that
-// `agents` recorded in the list of configurations, so every run that `report` compares used the release that the
-// scorer and its fixtures were made for.
+// Plan #399, T3: `case` builds runs only with the verified omp release, as the omp that its dispatch project runs and
+// as the release that `agents` recorded in the list of configurations, so every run that `report` compares used the
+// release that the scorer and its fixtures were made for.
 test('case stops on an omp other than the verified pin', () => {
   const { root, repo, base, head, patches } = loopRepo();
   const script = copyScripts(repo);
@@ -236,6 +236,7 @@ test('case stops on an omp other than the verified pin', () => {
   put(cases, 'dev/code-7-plan.md', '# Plan 7\n');
   put(cases, 'dev/code-7.D1.fix.patch', patches.D1);
   const configsFile = path.join(project, '.omp', 'agents', 'review-bench-configs.json');
+  const folderVersion = path.join(project, 'omp-version');
   const runCase = (installed, recorded) => {
     const list = { configs: [CONFIGS.low], ...(recorded === undefined ? {} : { ompVersion: recorded }) };
     put(path.dirname(configsFile), path.basename(configsFile), list);
@@ -246,21 +247,41 @@ test('case stops on an omp other than the verified pin', () => {
       env: fakeOmp({ version: installed }).env,
     });
   };
-  for (const [installed, recorded] of [
-    ['99.0.0', VERIFIED_OMP],
-    [VERIFIED_OMP, '99.0.0'],
-    [VERIFIED_OMP, undefined],
+  // With the verified omp installed, only the record is old: the stop tells to record it again with `agents`.
+  const rerun = `; omp ${VERIFIED_OMP} is installed, so run prepare.mjs agents again with --project ${project}, which records it`;
+  // Each row: the omp on PATH, the recorded release, the omp of the project folder, the installed release and the
+  // record that the stop names, and the advice after the pin advice.
+  for (const [installed, recorded, inProject, named, record, advice] of [
+    ['99.0.0', VERIFIED_OMP, undefined, '99.0.0', `omp ${VERIFIED_OMP}`, ''],
+    [VERIFIED_OMP, '99.0.0', undefined, VERIFIED_OMP, 'omp 99.0.0', rerun],
+    [VERIFIED_OMP, undefined, undefined, VERIFIED_OMP, 'no omp version', rerun],
+    // A recorded release is a refusalField, so a control character in it shows as an escape.
+    [VERIFIED_OMP, '99.0.0\u0085', undefined, VERIFIED_OMP, 'omp "99.0.0\\u0085"', rerun],
+    // `case` runs omp in the project folder, whose version manager picks another release than the one on PATH.
+    [VERIFIED_OMP, VERIFIED_OMP, '99.0.0', '99.0.0', `omp ${VERIFIED_OMP}`, ''],
   ]) {
+    if (inProject === undefined) fs.rmSync(folderVersion, { force: true });
+    else put(project, 'omp-version', `${inProject}\n`);
     const stopped = runCase(installed, recorded);
     assert.equal(stopped.status, 1, stopped.stdout);
-    const record = recorded === undefined ? 'no omp version' : `omp ${recorded}`;
-    const message = `prepare.mjs: omp ${installed} is installed and ${configsFile} records ${record}, but ${PIN_ADVICE}\n`;
+    const message = `prepare.mjs: omp ${named} is installed and ${configsFile} records ${record}, but ${PIN_ADVICE}${advice}\n`;
     assert.ok(stopped.stderr.endsWith(message), stopped.stderr);
     assert.equal(fs.existsSync(ws), false);
   }
+  fs.rmSync(folderVersion);
   const built = runCase(VERIFIED_OMP, VERIFIED_OMP);
   assert.equal(built.status, 0, built.stderr);
   assert.ok(fs.existsSync(path.join(ws, 'code-7', 'C1-low', 'run-1')));
+});
+
+// Plan #399, T3: no omp command of the preflight needs a model call, so one that does not end stops the preflight
+// after its deadline instead of holding the command.
+test('the preflight stops an omp command that does not end in time', () => {
+  const { env } = fakeOmp({ hang: true });
+  assert.throws(() => onBun('prepare.mjs', 'runOmp', [['--version'], { timeout: 300 }], { env }), {
+    message:
+      'omp --version did not end within 0.3 s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again',
+  });
 });
 
 test('the preflight refuses an effort that omp does not list for the model, before it writes', () => {

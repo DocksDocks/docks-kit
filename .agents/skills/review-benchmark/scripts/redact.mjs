@@ -54,7 +54,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { hasDotPart, movedPaths, untrustedFolder } from './capture-flow.mjs';
+import { hasDotPart, movedPaths, unsearchableFolder, untrustedFolder } from './capture-flow.mjs';
 import {
   anyFolderPattern,
   completePathFolder,
@@ -353,9 +353,10 @@ async function main(argv) {
   // this run created.
   const target = path.resolve(output);
   const folder = untrustedFolder(target);
+  if (folder?.unsearchable) fail(`${unsearchableFolder(folder.part)} for ${output}`);
   if (folder !== undefined) {
     fail(
-      `another user can change the folder ${folder} of ${output}, or it is no folder; name an output path whose ` +
+      `another user can change the folder ${folder.part} of ${output}, or it is no folder; name an output path whose ` +
         'folders belong to root or to you and are not writable by their group or by others, or have the sticky bit',
     );
   }

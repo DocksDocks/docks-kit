@@ -620,7 +620,8 @@ test('agents CLI copies a reviewer whose name any YAML form gives', () => {
     flow: (skill) => [`{name: ${skill}, description: Reviews., tools: "read, glob, grep"}`],
     explicit: (skill) => ['? name', `: ${skill}`, 'description: Reviews.', tools],
     merged: (skill) => [`x-base: &b {name: ${skill}}`, '<<: *b', 'description: Reviews.', tools],
-    anchored: (skill) => [`name: &n ${skill}`, 'x-same: *n', 'description: Reviews.', tools],
+    // The description is an alias of the name of the source, so the copy keeps the source name as its description.
+    anchored: (skill) => [`name: &n ${skill}`, 'x-same: *n', 'description: *n', tools],
     fallback: (skill) => [`name:${skill}`, 'description: Reviews.', tools],
   };
   const write = (form) => {
@@ -654,12 +655,16 @@ test('agents CLI copies a reviewer whose name any YAML form gives', () => {
     const { configs } = readJson(path.join(agentDir, 'review-bench-configs.json'));
     assert.ok(configs.length > 0);
     for (const { name } of configs) {
-      for (const side of ['baseline', 'candidate']) {
+      for (const [side, form] of [
+        ['baseline', atRef],
+        ['candidate', inTree],
+      ]) {
         for (const role of roles) {
           const agent = `review-bench-${side}-${role}-${name}`;
+          const description = form === 'anchored' ? `${role}-reviewer` : 'Reviews.';
           const text = readText(path.join(agentDir, `${agent}.md`));
           const { result: record } = onBun('omp.mjs', 'ompFrontmatter', [text.slice(4, text.indexOf('\n---', 3))]);
-          assert.deepEqual([record.name, record.description], [agent, 'Reviews.'], `${side} ${role}: ${text}`);
+          assert.deepEqual([record.name, record.description], [agent, description], `${side} ${role}: ${text}`);
         }
       }
     }

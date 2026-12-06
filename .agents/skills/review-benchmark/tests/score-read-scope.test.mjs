@@ -1098,7 +1098,8 @@ test('transcripts on the probe workspace writes the effort and the served tier o
   const sessions = path.join(root, 'sessions');
   const project = path.join(root, 'project');
   const configs = [CONFIGS['low-fast'], CONFIGS.high];
-  put(project, '.omp/agents/review-bench-configs.json', { configs });
+  // `agents` records the omp that wrote the list, so the probe fixture records the verified release too.
+  put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs });
   const script = path.join(SCRIPTS_DIR, 'prepare.mjs');
   const probe = spawnSync(BUN_RUNTIME, [script, 'probe', '--out', ws, '--project', project], {
     encoding: 'utf8',
@@ -1452,9 +1453,10 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
 // Plan #399, T1: omp 19.4.1 and 19.4.5 cache each web page that a grep reads in the `url-search/` folder of the session
 // (fetch.ts materializeReadUrlToFile), as `<Bun.hash of rendered:<url> or raw:<url>, base 36><ext>`, and the grep
 // result names that file. The run is E1 of the plan: the transcript at `<sessions>/<parent>/<name>.jsonl`, the cache in
-// `<sessions>/<parent>/url-search/`. `calls(cache)` gives the tool calls of the reviewer and the result files of each,
-// as [[name, arguments, files]], for the cache folder `cache`. The result is the read scope that `score.mjs
-// transcripts` writes on Bun, and the folders of the fixture.
+// `<sessions>/<parent>/url-search/`. `transcripts` gets the session folder through a symbolic link, while the results
+// name the cache files by their real path. `calls(folders)` gives the tool calls of the reviewer and the result files
+// of each, as [[name, arguments, files]]; a result file that the call made itself, such as a link, stays as it is. The
+// result is the read scope that `score.mjs transcripts` writes on Bun.
 function urlSearchScope(calls) {
   const root = scratch();
   const ws = path.join(root, 'ws');
@@ -1471,13 +1473,17 @@ function urlSearchScope(calls) {
   const results = {};
   for (const [index, [, , files]] of list.entries()) {
     if (!files) continue;
-    for (const file of files) put(path.dirname(file), path.basename(file), '# Page\n');
+    for (const file of files) {
+      if (fs.lstatSync(file, { throwIfNoEntry: false }) === undefined) put(path.dirname(file), path.basename(file), '# Page\n');
+    }
     results[`call-${index + 1}`] = { files };
   }
   const [{ name }] = namesCommand(ws);
   const toolCalls = list.map(([tool, args]) => [tool, args]);
   put(sessions, `parent-1/${name}.jsonl`, toolTranscript(caseDir, 30, toolCalls, undefined, { results }));
-  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', sessions];
+  const linked = path.join(root, 'sessions-link');
+  fs.symlinkSync(sessions, linked);
+  const args = [path.join(SCRIPTS_DIR, 'score.mjs'), 'transcripts', ws, '--omp-sessions', linked];
   const cli = spawnSync(BUN_RUNTIME, args, { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
   return readJson(path.join(run, 'meta.json')).reviewers.full.readScope;
@@ -1488,8 +1494,9 @@ const SITE = 'https://docs.example.org';
 
 test('transcripts allows a url-search file whose name proves an allowed grep URL', () => {
   const scope = urlSearchScope(({ cache }) => {
-    // Each grep path and the key of the page that omp cached for it: omp drops a last `:conflicts`, then `:raw` and
-    // one line range in either order, and hashes the URL as its HTTP fetch serializes it.
+    // Each grep path, the key of the page that omp 19.4.1 cached for it, and the extension of the cache file: omp drops
+    // a last `:conflicts`, then `:raw` and one line range in either order, by its selector grammar and bounds, and
+    // hashes the URL as its HTTP fetch serializes it.
     const pages = [
       [`${SITE}/manual`, `rendered:${SITE}/manual`],
       [`${SITE}/one;https://two.example.org/b`, 'rendered:https://two.example.org/b'],
@@ -1503,8 +1510,18 @@ test('transcripts allows a url-search file whose name proves an allowed grep URL
       [`${SITE}/manual:conflicts:10-20`, `rendered:${SITE}/manual:conflicts`],
       [`${SITE}/last:raw:conflicts`, `raw:${SITE}/last`],
       ['https://EXAMPLE.org/manual:raw', 'raw:https://example.org/manual'],
+      // Line 0 is no selector of omp, so `:0` stays in the URL.
+      [`${SITE}/zero:0:raw`, `raw:${SITE}/zero:0`],
+      // omp takes every trailing `:raw`.
+      [`${SITE}/twice:raw:raw`, `raw:${SITE}/twice`],
+      // A count without a number is no selector, so `:5+` stays in the URL.
+      [`${SITE}/count:5+`, `rendered:${SITE}/count:5+`],
+      // A colon inside one comma list writes the range dash, so the list is one range list.
+      [`${SITE}/folded:20:40,85:100`, `rendered:${SITE}/folded`],
+      // omp keeps the extension `.tar.gz` whole.
+      [`${SITE}/archive.tar.gz`, `rendered:${SITE}/archive.tar.gz`, '.tar.gz'],
     ];
-    return pages.map(([url, key]) => ['grep', { pattern: 'lock', path: url }, [cachedPage(cache, key)]]);
+    return pages.map(([url, key, ext]) => ['grep', { pattern: 'lock', path: url }, [cachedPage(cache, key, ext)]]);
   });
   assert.deepEqual(scope, { outside: [] });
 });
@@ -1512,11 +1529,21 @@ test('transcripts allows a url-search file whose name proves an allowed grep URL
 test('transcripts keeps every other read of a url-search file outside', () => {
   const benchmark = 'https://github.com/DocksDocks/docks-kit/blob/main/README.md';
   const redirected = 'https://pkg.go.dev/github.com/cli/cli/v2/api?tab=doc:raw';
+  // A whole URL with a literal `…` and an encoded owner: only a cited URL that a search result cut gets the rule of a
+  // cut URL, so this one is read as its decoded URL, which names the benchmark repository.
+  const encoded = 'https://mirror.example.org/…/%44ocksDocks/docks-kit';
+  const malformed = 'https://[bad';
   const expected = [];
-  const scope = urlSearchScope(({ cache, sessions, caseDir }) => {
+  const scope = urlSearchScope(({ root, cache, sessions, caseDir }) => {
     const manual = cachedPage(cache, `rendered:${SITE}/manual`);
     const grep = (target, file) => ['grep', { pattern: 'lock', path: target }, [file]];
     const snapshot = path.join(caseDir, 'snapshot');
+    // A cache file that is a link to a page outside the transcript folder.
+    const away = path.join(root, 'away.md');
+    put(root, 'away.md', '# Away\n');
+    const linkedPage = cachedPage(cache, `rendered:${SITE}/linked`);
+    fs.mkdirSync(cache, { recursive: true });
+    fs.symlinkSync(away, linkedPage);
     const calls = [
       // A read of the live checkout.
       ['read', { path: `${LIVE}/src/sync.mjs` }],
@@ -1534,6 +1561,15 @@ test('transcripts keeps every other read of a url-search file outside', () => {
       // The page of another session, and a file in a subfolder of the cache.
       grep(`${SITE}/manual`, cachedPage(path.join(sessions, 'parent-2', 'url-search'), `rendered:${SITE}/manual`)),
       grep(`${SITE}/manual`, cachedPage(path.join(cache, 'sub'), `rendered:${SITE}/manual`)),
+      // A link out of the transcript folder, with the name of an allowed page.
+      grep(`${SITE}/linked`, linkedPage),
+      // A list with a part that `new URL` refuses allows no file, also the page of its other part.
+      grep(`${SITE}/fine;${malformed}`, cachedPage(cache, `rendered:${SITE}/fine`)),
+      grep(encoded, cachedPage(cache, `rendered:${new URL(encoded).href}`)),
+      // omp refuses the line 0, so the grep fetched nothing.
+      grep(`${SITE}/zero:0`, cachedPage(cache, `rendered:${SITE}/zero:0`)),
+      // omp writes the extension in lowercase.
+      grep(`${SITE}/manual`, cachedPage(cache, `rendered:${SITE}/manual`, '.TXT')),
     ];
     const result = ([, , [file]]) => `grep result: ${file}`;
     expected.push(
@@ -1547,6 +1583,13 @@ test('transcripts keeps every other read of a url-search file outside', () => {
       result(calls[6]),
       result(calls[7]),
       result(calls[8]),
+      result(calls[9]),
+      result(calls[10]),
+      malformed,
+      result(calls[11]),
+      encoded,
+      result(calls[12]),
+      result(calls[13]),
     );
     return calls;
   });

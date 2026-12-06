@@ -339,7 +339,7 @@ test('the shape check names a renamed thinking level field and a retyped usage f
   );
 });
 
-test('the shape check names a missing and a retyped runtime.version of the records that score.mjs reads', () => {
+test('the shape check names a missing, retyped, or empty runtime.version of the records that score.mjs reads', () => {
   const text = fixtureText('ProbeC1LowR1Full.jsonl');
   const rewrite = (change) =>
     records(text)
@@ -354,6 +354,13 @@ test('the shape check names a missing and a retyped runtime.version of the recor
   assert.throws(
     () => checkTranscriptShape(transcriptEntries(retyped, 'retyped.jsonl'), 'retyped.jsonl'),
     /: model_change\.runtime\.version is of type number, not string; thinking_level_change\.runtime\.version is of type number, not string; assistant\.runtime\.version is of type number, not string; toolResult\.runtime\.version is of type number, not string\./,
+  );
+  // An empty version shows no version, also when the other records name the verified release (plan #399).
+  const isAssistant = (entry) => entry.type === 'message' && entry.message?.role === 'assistant';
+  const emptied = rewrite((entry) => (isAssistant(entry) ? { ...entry, runtime: { version: '' } } : entry));
+  assert.throws(
+    () => checkTranscriptShape(transcriptEntries(emptied, 'emptied.jsonl'), 'emptied.jsonl'),
+    /: assistant\.runtime\.version is empty\./,
   );
 });
 

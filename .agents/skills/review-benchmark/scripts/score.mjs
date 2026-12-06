@@ -160,13 +160,23 @@ const READ_SELECTOR = /(?::[^:/]*)+$/;
 const LINE_RANGE = String.raw`(?:L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+L?\d+)?|-\d+)`;
 const LINE_RANGES = `${LINE_RANGE}(?:,:?${LINE_RANGE})*`;
 const OMP_SELECTOR = new RegExp(`:(?:raw|img|conflicts|${LINE_RANGES}(?::raw)?|raw:${LINE_RANGES})$`, 'i');
-// The selectors of a web part of a grep path that omp 19.4.5 drops before it fetches the page (E6 of plan #399):
-// parseExternalUrlSpec (tools/grep.ts) drops a last `:conflicts`, and parseReadUrlTarget (tools/fetch.ts) then peels
-// `:raw` and one line range (parseLineRanges of tools/line-ranges.ts: `N`, `N-M`, `N-`, `N+K`, `N..M`, comma lists).
-const URL_CONFLICTS_SELECTOR = /:conflicts$/i;
-const URL_RAW_TOKEN = /^raw$/i;
-const URL_RANGE_CHUNK = String.raw`L?\d+(?:(?:\.\.|[-+])L?\d*)?`;
-const URL_LINE_RANGES = new RegExp(`^${URL_RANGE_CHUNK}(?:,${URL_RANGE_CHUNK})*$`, 'i');
+// The selector grammar of the grep of a web URL in omp 19.4.1, which 19.4.5 keeps (E6 of plan #399): the line range
+// chunk of tools/line-ranges.ts (LINE_RANGE_CHUNK_SOURCE), and the selector chunks of splitPathAndSel in
+// tools/details/read.ts, which peels only a chunk that ends in a digit, a dot, or a dash (so `:5+` stays in the path).
+// See grepPage.
+const OMP_RANGE_CHUNK = String.raw`L?(\d+)(?:(\.\.|[-+])L?(\d+)?)?`;
+const OMP_RANGE_CHUNK_RE = new RegExp(`^${OMP_RANGE_CHUNK}$`, 'i');
+const OMP_LIST_CHUNK = String.raw`(?:L?\d+(?:(?:\.\.|[-+])L?\d*)?(?<=[\d.-])|-\d+)`;
+const OMP_RANGE_LIST = `${OMP_LIST_CHUNK}(?:,${OMP_LIST_CHUNK})*`;
+const OMP_FILE_SELECTOR_RE = new RegExp(`^(?:${OMP_RANGE_LIST}|raw|conflicts|img)$`, 'i');
+const OMP_RANGE_ONLY_RE = new RegExp(`^(?:${OMP_RANGE_LIST})$`, 'i');
+const OMP_RAW_RE = /^raw$/i;
+const OMP_BARE_LINE_RE = /^\d+$/;
+const OMP_RAW_CHUNK = `(?:raw:)?${OMP_LIST_CHUNK}(?::raw)?`;
+const OMP_PER_CHUNK_RAW_RE = new RegExp(`:(${OMP_RAW_CHUNK}(?:,${OMP_RAW_CHUNK})+)$`, 'i');
+// The extension of a cache file of omp (materializeReadUrlToFile of tools/fetch.ts): the lowercase extension of the
+// page, `.tar.gz` whole, when it has this form, else `.txt`.
+const OMP_CACHE_SUFFIX = /^\.[a-z0-9][a-z0-9+.-]{0,15}$/;
 // A part of a line selector of omp without its `L` prefixes: `-N` (group 1), `A+C` (groups 2 and 3), `A-B` or `A..B`
 // (groups 4 and 5), `A-` or `A..` (group 4 only), and `A` (group 6).
 const LINE_PART = /^(?:-(\d+)|(\d+)\+(\d+)|(\d+)(?:-|\.\.)(\d+)?|(\d+))$/;
@@ -758,8 +768,16 @@ function roundFolders(runDir) {
   return rounds.map((round) => ({ round, dir: path.join(runDir, `round-${round}`) }));
 }
 
-// One entry per review round of each run. `dir` holds the prompts, blocks, and meta.json of the round.
+// One entry per review round of each run. `dir` holds the prompts, blocks, and meta.json of the round. Stops when the
+// workspace has no run.
 export function readWorkspace(ws) {
+  const runs = workspaceRounds(ws);
+  if (runs.length === 0) fail(`no case runs under ${ws}`);
+  return runs;
+}
+
+// The review rounds of readWorkspace, also none.
+function workspaceRounds(ws) {
   if (!fs.existsSync(ws)) fail(`workspace not found: ${ws}`);
   const runs = [];
   for (const folder of directories(ws)) {
@@ -791,7 +809,6 @@ export function readWorkspace(ws) {
       }
     }
   }
-  if (runs.length === 0) fail(`no case runs under ${ws}`);
   return runs;
 }
 
@@ -1387,11 +1404,11 @@ const servedMessage = (message) => !message.failed && !message.aborted;
 // the model of the setting, and the served tier of these messages (only for a setting with a tier). A failed request
 // stays out of the model and served-tier checks, because no model served it; an aborted request stays out of the
 // served-tier check only, because its model ran but no tier served it. An entry needs at least one served message
-// (see servedMessage), and, for a setting with a tier, a served message of the setting model at that tier.
+// (see servedMessage), and, for a setting with a tier, a served message of the setting model at that tier. An entry
+// without a served message still gets the model, effort, and tier reasons of its messages.
 function configReasons(setting, label, entry) {
   if (!Array.isArray(entry?.messages)) return [`${label}: no transcript facts`];
-  if (!entry.messages.some(servedMessage)) return [`${label}: no served assistant message`];
-  const reasons = [];
+  const reasons = entry.messages.some(servedMessage) ? [] : [`${label}: no served assistant message`];
   for (const model of distinct(entry.messages.filter((message) => !message.failed).map((message) => message.model))) {
     if (model !== setting.model) reasons.push(`${label}: model ${model}, not ${setting.model}`);
   }
@@ -3415,7 +3432,8 @@ function recordValues(entry, { type, role, part }) {
 
 // Checks that a transcript has the shape that omp.mjs TRANSCRIPT_RECORDS lists, and stops with each difference: a
 // required record that the transcript does not have, a field `<record>.<field>` that a selected value does not have or
-// has with another type, and records of more than one omp version. score.mjs reads these records and fields, so a
+// has with another type, an empty omp version (RUNTIME_VERSION_PATH) on a record that needs one, which shows no
+// version, and records of more than one omp version. score.mjs reads these records and fields, so a
 // transcript of an omp release that changed them would give wrong numbers without notice. `entries` are the records of
 // the transcript (see transcriptEntries), and `source` names it in the message.
 export function checkTranscriptShape(entries, source = 'transcript') {
@@ -3431,10 +3449,15 @@ export function checkTranscriptShape(entries, source = 'transcript') {
       if (found.includes('undefined')) problems.push(`${name} is missing`);
       const retyped = found.filter((other) => other !== 'undefined');
       if (retyped.length) problems.push(`${name} is of type ${retyped.join(' or ')}, not ${type}`);
+      if (field === RUNTIME_VERSION_PATH.join('.') && values.some((value) => valueAt(value, RUNTIME_VERSION_PATH) === '')) {
+        problems.push(`${name} is empty`);
+      }
     }
   }
   const versions = distinct(entries.map(runtimeVersion).filter((version) => version !== null));
-  if (versions.length > 1) problems.push(`its records name more than one omp version: ${versions.join(', ')}`);
+  if (versions.length > 1) {
+    problems.push(`its records name more than one omp version: ${versions.map(refusalField).join(', ')}`);
+  }
   if (problems.length) {
     fail(
       `${source} does not have the transcript shape of scripts/omp.mjs: ${problems.join('; ')}. Check the omp version (omp --version) against the omp pins of SoT/toolchain.json, and update omp.mjs and the parser for a changed omp format`,
@@ -4039,17 +4062,18 @@ function rulesAllow(target, base, rest, searched, cwd, rules) {
 // A web page outside the benchmark repository. The pages of its repositories (see BENCHMARK_REPOSITORY) can show the
 // fixes of the corpus defects. A web page is allowed unless it can show the benchmark repository: a page of one of its
 // repositories on GitHub, or a page of any site whose host, path, or query names the owner and one of these
-// repositories, such as a mirror, a code search, or a GitHub search. A URL that a search result cut with `…`, or that
-// cannot be parsed, is allowed unless its text names the owner, because its cut part can hold the repository name.
-function webPageAllowed(target) {
+// repositories, such as a mirror, a code search, or a GitHub search. A URL that a search result cites (`cited`) and
+// that the result cut with `…`, or that cannot be parsed, is allowed unless its text names the owner, because its cut
+// part can hold the repository name. Every other URL must parse, and its decoded text decides.
+function webPageAllowed(target, { cited = false } = {}) {
   const { owner, repositories } = BENCHMARK_REPOSITORY;
   const ownerMention = new RegExp(escapeRegExp(owner), 'i');
-  if (target.includes('…')) return !ownerMention.test(target);
+  if (cited && target.includes('…')) return !ownerMention.test(target);
   let url;
   try {
     url = new URL(target);
   } catch {
-    return !ownerMention.test(target);
+    return cited && !ownerMention.test(target);
   }
   const parts = url.pathname
     .split('/')
@@ -4079,41 +4103,228 @@ function targetAllowed(target, cwd, rules, searches = false) {
   return WEB_SCHEMES.has(scheme) && webPageAllowed(target);
 }
 
-// The cache file name, without its extension, that omp 19.4.5 gives the page of the web part `part` of a grep path
-// (see omp.mjs URL_SEARCH_DIR): a last `:conflicts` goes, then a trailing `:raw` and at most one line range, in either
-// order (a `:conflicts` before another selector stays); the rest is serialized as omp's HTTP fetch serializes it
-// (`new URL(rest).href`), and `raw` with `:raw`, else `rendered`, goes before it. Null when `new URL` refuses the rest.
-function urlSearchName(part) {
-  let rest = part.replace(URL_CONFLICTS_SELECTOR, '');
-  let raw = false;
-  let range = false;
-  for (;;) {
-    const colon = rest.lastIndexOf(':');
-    const token = rest.slice(colon + 1);
-    if (!raw && URL_RAW_TOKEN.test(token)) raw = true;
-    else if (!range && URL_LINE_RANGES.test(token)) range = true;
-    else break;
-    rest = rest.slice(0, colon);
+// The port below follows omp 19.4.1 line by line; each throw stands for a ToolError of omp, which ends the grep before
+// any fetch, so such a path caches no page.
+class OmpSelectorError extends Error {}
+
+// parseLineRanges of tools/line-ranges.ts: true when each comma chunk of `sel` is a line range, null when one is not,
+// and a throw on a start below 1, a count below 1, or an end before the start.
+function ompLineRanges(sel) {
+  for (const chunk of sel.split(',')) {
+    const match = OMP_RANGE_CHUNK_RE.exec(chunk);
+    if (!match) return null;
+    const [, start, separator, end] = match;
+    const first = Number.parseInt(start, 10);
+    if (first < 1) throw new OmpSelectorError();
+    if (separator === '+' && (end === undefined || Number.parseInt(end, 10) < 1)) throw new OmpSelectorError();
+    if (separator !== undefined && separator !== '+' && end !== undefined && Number.parseInt(end, 10) < first) {
+      throw new OmpSelectorError();
+    }
   }
-  let url;
+  return true;
+}
+
+// readSelectorRangeStart of tools/details/read.ts, as a test: a line range list with valid bounds.
+function ompRangeToken(sel) {
   try {
-    url = new URL(rest).href;
+    return ompLineRanges(sel) === true;
+  } catch {
+    return false;
+  }
+}
+
+// isReadableUrlPath of tools/details/read.ts.
+const ompReadableUrl = (value) => /^https?:\/\/?/i.test(value) || /^www\./i.test(value);
+
+// hoistChunkRaw of tools/details/read.ts: a list whose chunks carry their own `raw` gets one `raw` at its end.
+function ompHoistChunkRaw(rawPath) {
+  const match = OMP_PER_CHUNK_RAW_RE.exec(rawPath);
+  if (!match || !/raw/i.test(match[1])) return rawPath;
+  const chunks = match[1].split(',').map((chunk) => chunk.replace(/^raw:|:raw$/gi, ''));
+  return `${rawPath.slice(0, match.index)}:${chunks.join(',')}:raw`;
+}
+
+// foldListColons of tools/details/read.ts: a colon inside one comma list joins the chunks around it (`a:1-30,:-30`,
+// `a:20:40,85:100`); `clip.mp4:1:30` keeps its colons.
+function ompFoldListColons(basePath, list, minColon) {
+  const chunks = list.split(',').reverse();
+  let base = basePath;
+  let dashed = false;
+  for (;;) {
+    const colon = base.lastIndexOf(':');
+    if (colon < minColon) break;
+    const head = base.slice(colon + 1);
+    if (head.endsWith(',')) {
+      const repeated = head.slice(0, -1);
+      if (!OMP_RANGE_ONLY_RE.test(repeated)) break;
+      chunks.push(...repeated.split(',').reverse());
+    } else {
+      const headChunks = head.split(',');
+      const start = headChunks.pop();
+      const end = chunks.at(-1);
+      if (!OMP_BARE_LINE_RE.test(start) || !OMP_BARE_LINE_RE.test(end)) break;
+      if (headChunks.length > 0 && !OMP_RANGE_ONLY_RE.test(headChunks.join(','))) break;
+      chunks[chunks.length - 1] = `${start}-${end}`;
+      chunks.push(...headChunks.reverse());
+      dashed = true;
+    }
+    base = base.slice(0, colon);
+  }
+  if (dashed && chunks.length === 1) return { basePath, list };
+  return { basePath: base, list: chunks.reverse().join(',') };
+}
+
+// splitPathAndSel of tools/details/read.ts: the path and its trailing selector (`sel`, undefined without one).
+function ompSplitPathAndSel(text) {
+  const rawPath = ompHoistChunkRaw(text);
+  const colon = rawPath.lastIndexOf(':');
+  if (colon <= 0) return { path: rawPath };
+  const candidate = rawPath.slice(colon + 1);
+  if (!OMP_FILE_SELECTOR_RE.test(candidate)) return { path: rawPath };
+  let basePath = rawPath.slice(0, colon);
+  let list;
+  let rawSuffix = '';
+  if (OMP_RANGE_ONLY_RE.test(candidate)) {
+    list = candidate;
+  } else if (OMP_RAW_RE.test(candidate)) {
+    const innerColon = basePath.lastIndexOf(':');
+    const innerCandidate = basePath.slice(innerColon + 1);
+    if (innerColon > 0 && OMP_RANGE_ONLY_RE.test(innerCandidate)) {
+      list = innerCandidate;
+      rawSuffix = `:${candidate}`;
+      basePath = basePath.slice(0, innerColon);
+    }
+  }
+  if (list === undefined) return { path: basePath, sel: candidate };
+  ({ basePath, list } = ompFoldListColons(basePath, list, 1));
+  if (!rawSuffix) {
+    const innerColon = basePath.lastIndexOf(':');
+    const innerCandidate = basePath.slice(innerColon + 1);
+    if (innerColon > 0 && OMP_RAW_RE.test(innerCandidate)) {
+      return { path: basePath.slice(0, innerColon), sel: `${innerCandidate}:${list}` };
+    }
+  }
+  return { path: basePath, sel: `${list}${rawSuffix}` };
+}
+
+// tryExtractEmbeddedUrlSelector of tools/details/fetch.ts: the URL without each trailing selector token (`raw`, a
+// tail `-N` with N above 0, or a line range list with valid bounds) that leaves a URL, and the tokens in order.
+function ompEmbeddedUrlSelector(readPath) {
+  let basePath = readPath;
+  const tokens = [];
+  for (;;) {
+    const colon = basePath.lastIndexOf(':');
+    if (colon <= 0) break;
+    const candidate = basePath.slice(colon + 1);
+    const remainder = basePath.slice(0, colon);
+    if (!ompReadableUrl(remainder)) break;
+    const token =
+      OMP_RAW_RE.test(candidate) ||
+      (/^-\d+$/.test(candidate) ? Number.parseInt(candidate.slice(1), 10) > 0 : ompRangeToken(candidate));
+    if (!token) break;
+    if (!URL.canParse(/^https?:\/\//.test(remainder) ? remainder : `https://${remainder}`)) break;
+    tokens.unshift(candidate);
+    basePath = remainder;
+  }
+  return { path: basePath, tokens };
+}
+
+// parseReadUrlTarget of tools/fetch.ts: the URL and its selector kind (`none`, `raw`, or `lines` with `raw`), or null
+// for a text that is no readable URL. A second range token, a tail, and a token that is no range throw.
+function ompReadUrlTarget(readPath) {
+  const collapsed = /^(https?):\/(?!\/)/i.exec(readPath);
+  const repaired = collapsed ? `${collapsed[1]}://${readPath.slice(collapsed[0].length)}` : readPath;
+  const { path: urlPath, tokens } = ompEmbeddedUrlSelector(repaired);
+  if (!ompReadableUrl(urlPath)) return null;
+  const raw = tokens.some((token) => OMP_RAW_RE.test(token));
+  const [token, extra] = tokens.filter((item) => !OMP_RAW_RE.test(item));
+  if (extra !== undefined) throw new OmpSelectorError();
+  if (token === undefined) return { path: urlPath, kind: raw ? 'raw' : 'none', raw };
+  if (ompLineRanges(token) === null) throw new OmpSelectorError();
+  return { path: urlPath, kind: 'lines', raw };
+}
+
+// parseExternalUrlSpec of tools/grep.ts: the path that the grep fetches for a URL with a display selector, or null
+// when the URL keeps the filesystem handling of its selector (a plain line range, or no selector).
+function ompExternalUrlSpec(entry) {
+  const split = ompSplitPathAndSel(entry);
+  if (split.sel === undefined) return null;
+  if (ompLineRanges(split.sel) !== null) return null;
+  if (!ompReadableUrl(split.path)) return null;
+  const conflicts = split.sel.toLowerCase() === 'conflicts';
+  const target = ompReadUrlTarget(conflicts ? split.path : entry);
+  if (!target) return conflicts ? split.path : null;
+  if (target.kind === 'none') return conflicts ? target.path : null;
+  return target.raw ? `${target.path}:raw` : target.path;
+}
+
+// The page that omp 19.4.1 fetches for the part `entry` of a grep path (parsePathSpecs and
+// materializeExternalUrlForSearch of tools/grep.ts): `{ url, raw }`, with the URL as its HTTP fetch serializes it
+// (`new URL(path).href`, E7 of plan #399), or null when omp refuses the part, the part is no http or https URL, or
+// `new URL` refuses it.
+function grepPage(entry) {
+  try {
+    let clean = ompExternalUrlSpec(entry);
+    if (clean === null) {
+      const split = ompSplitPathAndSel(entry);
+      if (split.sel !== undefined && ompLineRanges(split.sel) === null) return null;
+      clean = split.sel === undefined ? entry : split.path;
+    }
+    const target = ompReadUrlTarget(clean);
+    if (!target) return null;
+    const url = new URL(target.path);
+    if (!WEB_SCHEMES.has(url.protocol.slice(0, -1))) return null;
+    return { url: url.href, raw: target.raw };
   } catch {
     return null;
   }
-  return Bun.hash(`${raw ? 'raw' : 'rendered'}:${url}`).toString(36);
 }
 
-// A file that a grep of web pages shows from the page cache of omp: each target of the grep path (`targets`, see
-// pathTargets) is an http or https URL that webPageAllowed allows, the file is directly in the cache folder `urlCache`
-// beside the transcript, and its name is the cache name of one of these targets (see urlSearchName). omp hashes the
-// final URL of the fetch, so the page of a redirect, of a JSON filter (`?q=`) that omp removes before the fetch, or of
-// another render path has another name and stays outside: the rule fails closed.
-function cachedWebPage(file, targets, urlCache) {
-  if (urlCache === null || path.dirname(file) !== urlCache || targets.length === 0) return false;
-  if (!targets.every((target) => WEB_SCHEMES.has(uriScheme(target)) && webPageAllowed(target))) return false;
-  const name = path.basename(file, path.extname(file));
-  return targets.some((target) => urlSearchName(target) === name);
+// The cache names that a grep with the path targets `targets` (see pathTargets) can show: the `Bun.hash` of
+// `rendered:<url>`, or of `raw:<url>`, in base 36, of the page of each target (see grepPage). Null unless each target
+// is an http or https URL that webPageAllowed allows, both as written and as its fetched URL: a list part that omp
+// would refuse, or a page of the benchmark repository, allows no cache file of the call.
+function grepPageNames(targets) {
+  if (targets.length === 0) return null;
+  const names = new Set();
+  for (const target of targets) {
+    if (!WEB_SCHEMES.has(uriScheme(target)) || !webPageAllowed(target)) return null;
+    const page = grepPage(target);
+    if (page === null || !webPageAllowed(page.url)) return null;
+    names.add(Bun.hash(`${page.raw ? 'raw' : 'rendered'}:${page.url}`).toString(36));
+  }
+  return names;
+}
+
+// The page cache folder of omp beside the transcript `file` (omp.mjs URL_SEARCH_DIR): `folders`, its spelling through
+// the transcript folder as `transcripts` found it and through the real path of that folder, and `real`, its real
+// path. Null when the transcript folder has no real path.
+function urlSearchCache(file) {
+  const folder = path.dirname(path.resolve(file));
+  let real;
+  try {
+    real = fs.realpathSync(folder);
+  } catch {
+    return null;
+  }
+  const cache = path.join(real, URL_SEARCH_DIR);
+  return { folders: new Set([path.join(folder, URL_SEARCH_DIR), cache]), real: cache };
+}
+
+// A file that a grep shows from the page cache of omp: directly in one spelling of the cache folder `cache` (see
+// urlSearchCache), named `<name><suffix>` with a name of `names` (see grepPageNames) and an extension of
+// OMP_CACHE_SUFFIX, and a regular file whose real path is that file in the real cache folder, so no link of the file or
+// of a folder on its path leaves the transcript folder. A file that is gone or cannot be read stays outside.
+function cachedWebPage(file, names, cache) {
+  if (!cache.folders.has(path.dirname(file))) return false;
+  const base = path.basename(file);
+  const dot = base.indexOf('.');
+  if (dot <= 0 || !OMP_CACHE_SUFFIX.test(base.slice(dot)) || !names.has(base.slice(0, dot))) return false;
+  try {
+    return fs.realpathSync(file) === path.join(cache.real, base) && fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }
 
 // A comma list that repeats its colon (`a:1-30,:-30`) or writes the range dash as a colon (`a:20:40,85:100`) folds into
@@ -4668,9 +4879,10 @@ function diffCoverage(tools, file, cwd, probe) {
 //   is no reviewer skill, for example an always-apply skill such as `unslop` (see skillReadAllowed);
 // - an `artifact://` or `local://` URI (the spilled output of the reviewer, see omp.mjs SPILL_SCHEMES);
 // - an http or https URL that cannot show the benchmark repository (see webPageAllowed);
-// - a file of the result of a grep of such URLs only, directly in the page cache folder `urlCache` of omp beside the
-//   transcript, whose name proves the URL of one of them (see cachedWebPage). Every other read of such a file, such
-//   as a `read` or the result of a grep of a local path, follows the rules above, so it is outside.
+// - a file of the result of a grep whose targets are all such URLs, in the page cache folder `urlCache` of omp beside
+//   the transcript (see urlSearchCache), whose name proves the fetched URL of one of them (see grepPageNames and
+//   cachedWebPage). Every other read of such a file, such as a `read` or the result of a grep of a local path, follows
+//   the rules above, so it is outside, and so is a cache file inside the live benchmark folder.
 // Every target inside the live benchmark folder, also through a symbolic link (see insideBenchmark), and every
 // `skill://` URI of the benchmark skill itself is outside, whatever rule above would allow it: the folder holds the
 // answer keys (see BENCHMARK_DIRS and BENCHMARK_SKILL). The rules above read the path as the reviewer wrote it; a
@@ -4765,7 +4977,9 @@ export function readScope(
         queries.add(query);
         if (targetsBenchmark(query)) outside.add(`${WEB_SEARCH_TOOL}: ${query}`);
       }
-      for (const url of cited) if (!webPageAllowed(url)) outside.add(`${WEB_SEARCH_TOOL} result: ${url}`);
+      for (const url of cited) {
+        if (!webPageAllowed(url, { cited: true })) outside.add(`${WEB_SEARCH_TOOL} result: ${url}`);
+      }
       continue;
     }
     // The file checks of `probe` are shared by the choice of targets, the pick of omp, the other interpretations, and
@@ -4773,7 +4987,13 @@ export function readScope(
     // path its scope verdict once per spelling: the rules read a path as it is written (a `..` after a glob segment, a
     // `..` in an installed skill path), so two spellings of one file can differ.
     const targets = typeof value === 'string' ? pathTargets(name, value, cwd, probe) : [];
-    const cachedPage = (file) => name === GREP_TOOL && cachedWebPage(file, targets, urlCache);
+    // The cache names of the call, once, at its first result file that the rules above refuse.
+    let pageNames;
+    const cachedPage = (file) => {
+      if (name !== GREP_TOOL || urlCache === null || insideBenchmark(file)) return false;
+      if (pageNames === undefined) pageNames = grepPageNames(targets);
+      return pageNames !== null && cachedWebPage(file, pageNames, urlCache);
+    };
     for (const file of shown) {
       if (!targetAllowed(file, cwd, rules) && !cachedPage(file)) outside.add(`${name} result: ${file}`);
     }
@@ -5129,12 +5349,30 @@ function workspaceScores(ws, keys) {
   return scores;
 }
 
+// The omp versions that a meta.json of a run or round folder of the workspace `ws` records for an agent: the
+// `ompVersion` of each reviewer, fixer, and manager entry (see transcriptsCommand). It reads the folders of the
+// workspace, not findings.json, so a run that findings.json does not list yet, as after `case --extend`, counts too.
+function workspaceOmpVersions(ws) {
+  const versions = new Set();
+  for (const { dir } of workspaceRounds(ws)) {
+    const file = path.join(dir, 'meta.json');
+    if (!fs.existsSync(file)) continue;
+    const meta = readJson(file);
+    const entries = [meta?.reviewers, meta?.fixer?.agents, meta?.manager?.agents].flatMap((agents) =>
+      Object.values(agents ?? {}),
+    );
+    for (const entry of entries) if (typeof entry?.ompVersion === 'string') versions.add(entry.ompVersion);
+  }
+  return versions;
+}
+
 // Writes report.md from the scores of the workspace (see workspaceScores), and stops before it writes on a bad
 // option; when the transcript facts of an agent of a configured run name no omp version; when the transcripts of the
 // runs that it compares name more than one omp version (see scoreRun `ompVersions`), because another omp release can
 // dispatch, read, or count in another way; and when an agent of any run, a bundled run that its omp version made
-// invalid included, used another omp than the `verified` pin of SoT/toolchain.json (see scoreRun `knownOmpVersions`):
-// the scorer and its fixtures were made for that release. `configs` or `arms` sets the
+// invalid included, used another omp than the `verified` pin of SoT/toolchain.json (see scoreRun `knownOmpVersions`,
+// and workspaceOmpVersions for each run of the workspace): the scorer and its fixtures were made for that release.
+// Each version in a message is a refusalField. `configs` or `arms` sets the
 // columns of the comparison tables, `reference` names the column that the intervals and tests compare with, `margin`
 // adds the margin checks, `sequential` the sequential looks, and `lead` with `leadRef` the self-review lead (see
 // renderReport).
@@ -5160,16 +5398,20 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
   if (versions.length > 1) {
     const runsOf = (version) =>
       scores.runs.filter((run) => run.ompVersions.includes(version)).map((run) => `${run.case}/${run.arm}/${run.run}`);
-    const listed = versions.map((version) => `omp ${version} (${listSome(runsOf(version), LISTED_READS)})`);
+    const listed = versions.map(
+      (version) => `omp ${refusalField(version)} (${listSome(runsOf(version), LISTED_READS)})`,
+    );
     fail(
       `report: the runs of ${ws} used more than one omp version: ${listed.join('; ')}, but ${verifiedPinAdvice(verified)}`,
     );
   }
-  const unverified = distinct(scores.runs.flatMap((run) => run.knownOmpVersions))
+  const unverified = distinct([...scores.runs.flatMap((run) => run.knownOmpVersions), ...workspaceOmpVersions(ws)])
     .filter((version) => version !== verified)
     .sort();
   if (unverified.length) {
-    fail(`report: the runs of ${ws} used omp ${unverified.join(', ')}, but ${verifiedPinAdvice(verified)}`);
+    fail(
+      `report: the runs of ${ws} used omp ${unverified.map(refusalField).join(', ')}, but ${verifiedPinAdvice(verified)}`,
+    );
   }
   const text = renderReport(scores, { configs, arms, reference, margin, sequential, lead, leadRef });
   fs.writeFileSync(path.join(ws, 'report.md'), text);
@@ -5505,7 +5747,7 @@ export function transcriptsCommand(ws, sessionsDir) {
         const lists = readLists(tools, session.cwd, probe);
         const heldSkills = pluginSkills([...session.pluginRoots, ...session.skillRoots], probe);
         const bundled = isBundledReviewer(reviewer);
-        const urlCache = path.join(path.dirname(path.resolve(file)), URL_SEARCH_DIR);
+        const urlCache = urlSearchCache(file);
         const options = { runDir, round, changedFiles, ...session, heldSkills, lists, probe, bundled, urlCache };
         entry.readScope = readScope(toolCalls, options);
       }

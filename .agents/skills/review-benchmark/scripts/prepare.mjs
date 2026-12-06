@@ -792,13 +792,12 @@ function yamlFlow(value) {
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
 const PINNED_KEYS = ['name', 'model', ompKey(EFFORT_KEY)];
 
-// Checks the final text of a copied agent against the text of its source, each read once as omp 19.4.1 reads it
-// (ompFrontmatterParts, ompFrontmatter): the copy holds no key that sets a prototype (PROTOTYPE_KEYS), no removed key,
-// also one that a merged mapping brings, its pins read as `pins`, it has the nonempty string description that omp
-// needs to load an agent, also after a parse recovery, each other key has the value of the source, and its body is
-// `body`.
-function checkCopiedFrontmatter(sourceText, copyText, removed, pins, body) {
-  const source = ompFrontmatter(ompFrontmatterParts(sourceText).metadata);
+// Checks the final text of a copied agent, read as omp 19.4.1 reads it (ompFrontmatterParts, ompFrontmatter), against
+// `source`, the record that renderAgent read from the agent it copies: the copy holds no key that sets a prototype
+// (PROTOTYPE_KEYS), no removed key, also one that a merged mapping brings, its pins read as `pins`, it has the
+// nonempty string description that omp needs to load an agent, also after a parse recovery, each other key has the
+// value of the source, and its body is `body`.
+function checkCopiedFrontmatter(source, copyText, removed, pins, body) {
   const copyParts = ompFrontmatterParts(copyText);
   const copy = ompFrontmatter(copyParts.metadata);
   const inherited = prototypeKeyPaths(copy);
@@ -852,7 +851,7 @@ export function renderAgent(source, { name, model, effort, pluginRoot }) {
   const withRoot = (text) => (pluginRoot === undefined ? text : pluginRootText(text, pluginRoot));
   const text = `---\n${lines.join('\n')}\n---${withRoot(parts.rawAfter)}`;
   const pins = { name, model, [ompKey(EFFORT_KEY)]: effort };
-  checkCopiedFrontmatter(source, text, removed, pins, withRoot(parts.after).trim());
+  checkCopiedFrontmatter(record, text, removed, pins, withRoot(parts.after).trim());
   return text;
 }
 
@@ -1807,9 +1806,9 @@ function declaredEntries(ws, caseData, options, lists) {
 // (`contractOverlay`). The judge gets the same copy as `<ws>/contracts/<run label>.md` (JUDGE_CONTRACTS), so that it
 // judges the findings of the run under the contract that the reviewer read. When the list of configurations has a
 // manager setting, the meta.json of each run (of round 1 of a loop) records it as `managerConfig`, which marks the run
-// for the manager stage. Before it writes, `case` stops unless the installed omp and the omp that `agents` recorded in
-// the list of configurations are both the `verified` release (see requireVerifiedOmp); `run` runs omp (see runOmp).
-export function prepareCase(options, repo, { run: ompRun = runOmp } = {}) {
+// for the manager stage. Before it writes, `case` stops unless the installed omp, in the dispatch project, and the
+// omp that `agents` recorded in the list of configurations are both the `verified` release (see requireVerifiedOmp).
+export function prepareCase(options, repo) {
   if (!options.case) fail('case needs --case <path to case.json>');
   if (!options.out) fail('case needs --out <workspace dir>');
   if (options.sequential && options.runs !== undefined) {
@@ -1831,7 +1830,7 @@ export function prepareCase(options, repo, { run: ompRun = runOmp } = {}) {
   // A sequential call takes every configuration of the list and keeps the ones that run-plan.json declares.
   const lists = selectConfigs(options.sequential ? { ...options, configs: undefined } : options, repo);
   const { fixer, manager, variants, selfReviewRoots, candidateContractDiff, file: configsFile } = lists;
-  requireVerifiedOmp(ompVersionCheck({ run: ompRun }), lists);
+  requireVerifiedOmp(ompVersionCheck({ cwd: lists.project }), lists);
   const specOf = (arm) => armSpec(caseData.kind, arm, { variants, candidateContractDiff, selfReviewRoots });
   const declared = options.sequential ? declaredEntries(path.resolve(options.out), caseData, options, lists) : null;
   // Each entry is one arm folder: an arm at a configuration.
@@ -2803,6 +2802,7 @@ function selectConfigs(options, repo) {
     bundled,
     ompVersion,
     file,
+    project,
   };
 }
 
@@ -3042,13 +3042,25 @@ function parseSelfReviewRoots(options, repo, { baselineDir, variants, configName
 // The omp preflight of `agents` and `probe` checks, without a model call, that the installed omp is one that the
 // benchmark can measure with: its version against the omp pins of SoT/toolchain.json, the efforts of each model, and
 // the merged settings of the project after `agents` wrote them. `case` runs the version check too, and stops on any
-// release but the verified one (see requireVerifiedOmp).
+// release but the verified one (see requireVerifiedOmp). Each check runs omp in the dispatch project (`--project`),
+// because a version manager can pick the omp of a folder.
+
+// The longest time that one omp command of the preflight may take: none needs a model call.
+const OMP_PREFLIGHT_TIMEOUT_MS = 30_000;
 
 // Runs the omp command on PATH (omp.mjs OMP_COMMAND) with `args` in the folder `cwd`, and gives its exit status and
-// output. A test can give the preflight another runner, or put a fake `omp` first on PATH.
-export function runOmp(args, { cwd } = {}) {
-  const result = spawnSync(OMP_COMMAND, args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT });
-  if (result.error) fail(`${OMP_COMMAND} ${args.join(' ')} did not run: ${result.error.message}; put omp on PATH`);
+// output. It stops when omp does not end within `timeout` milliseconds, when `cwd` does not exist, and when omp does
+// not start. A test can give the preflight another runner, or put a fake `omp` first on PATH.
+export function runOmp(args, { cwd, timeout = OMP_PREFLIGHT_TIMEOUT_MS } = {}) {
+  const command = `${OMP_COMMAND} ${args.join(' ')}${cwd ? ` in ${cwd}` : ''}`;
+  if (cwd && !fs.existsSync(cwd)) fail(`${command} cannot run: the folder ${cwd} does not exist; make the project folder`);
+  const result = spawnSync(OMP_COMMAND, args, { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT, timeout });
+  if (result.error?.code === 'ETIMEDOUT') {
+    fail(
+      `${command} did not end within ${timeout / 1000} s, so the omp preflight stops; check that this omp answers without a prompt or a model call, then run the command again`,
+    );
+  }
+  if (result.error) fail(`${command} did not run: ${result.error.message}; put omp on PATH`);
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
@@ -3076,18 +3088,18 @@ function ompJson(run, args, cwd) {
 // (toolchain.ts belowFloor), and warns above the `verified` release (isNewer): `agents` and `probe` still run there, so
 // that the Pin bump can capture the fixtures of a newer release, but `case` and `score.mjs report` stop on it (see
 // requireVerifiedOmp).
-export function ompVersionCheck({ run = runOmp, pins = ompPins() } = {}) {
-  const output = ompOutput(run, ['--version']).trim();
+export function ompVersionCheck({ run = runOmp, pins = ompPins(), cwd } = {}) {
+  const output = ompOutput(run, ['--version'], cwd).trim();
   const version = OMP_VERSION_OUTPUT.exec(output)?.[1];
   if (!version) fail(`${OMP_COMMAND} --version printed ${JSON.stringify(output)}, not omp/<version>`);
   if (belowFloor(version, pins.floor)) {
     fail(
-      `omp ${version} is below the omp floor ${pins.floor} of SoT/toolchain.json; install omp ${pins.verified}, the verified pin`,
+      `omp ${refusalField(version)} is below the omp floor ${pins.floor} of SoT/toolchain.json; install omp ${pins.verified}, the verified pin`,
     );
   }
   if (isNewer(version, pins.verified)) {
     console.warn(
-      `warning: omp ${version} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified`,
+      `warning: omp ${refusalField(version)} is newer than omp ${pins.verified}, the release that SoT/toolchain.json verified; case and report stop on it until the Pin bump raises verified`,
     );
   }
   return version;
@@ -3095,19 +3107,27 @@ export function ompVersionCheck({ run = runOmp, pins = ompPins() } = {}) {
 
 // The drift stop of `case`: the omp `installed` and the omp that `agents` recorded in the list of configurations
 // `lists` (see selectConfigs) must both be the `verified` release of SoT/toolchain.json (omp.mjs verifiedPinAdvice).
+// With the verified omp installed, only the record is old, so the stop also tells to run `agents` again for the same
+// project, which records the installed omp. Each version is a refusalField.
 function requireVerifiedOmp(installed, lists, { verified } = ompPins()) {
   if (installed === verified && lists.ompVersion === verified) return;
-  const recorded = typeof lists.ompVersion === 'string' ? `omp ${lists.ompVersion}` : 'no omp version';
-  fail(`omp ${installed} is installed and ${lists.file} records ${recorded}, but ${verifiedPinAdvice(verified)}`);
+  const recorded = typeof lists.ompVersion === 'string' ? `omp ${refusalField(lists.ompVersion)}` : 'no omp version';
+  const rerun =
+    installed === verified
+      ? `; omp ${verified} is installed, so run prepare.mjs agents again with --project ${lists.project}, which records it`
+      : '';
+  fail(
+    `omp ${refusalField(installed)} is installed and ${lists.file} records ${recorded}, but ${verifiedPinAdvice(verified)}${rerun}`,
+  );
 }
 
 // Stops when omp does not list a model of `settings` (each `{ model, effort }`), or does not list the effort of a
 // setting for its model (`omp models find <model> --json`, `models[].thinking`).
-export function checkModelEfforts(settings, { run = runOmp } = {}) {
+export function checkModelEfforts(settings, { run = runOmp, cwd } = {}) {
   const efforts = new Map();
   for (const { model, effort } of settings) efforts.set(model, new Set([...(efforts.get(model) ?? []), effort]));
   for (const [model, wanted] of efforts) {
-    const listed = ompJson(run, ['models', 'find', model, '--json'])?.models;
+    const listed = ompJson(run, ['models', 'find', model, '--json'], cwd)?.models;
     const entry = (Array.isArray(listed) ? listed : []).find(
       (item) => item?.selector === model || `${item?.provider}/${item?.id}` === model,
     );
@@ -3207,13 +3227,13 @@ function prepareBundledAgents(options, repo, { run }) {
       `agents --bundled would replace the setup of another agents run in ${project}: ${found.join('; ')}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project ${project}`,
     );
   }
-  const ompVersion = ompVersionCheck({ run });
+  const ompVersion = ompVersionCheck({ run, cwd: project });
   if (ompVersion !== BUNDLED_OMP_VERSION) {
     fail(
       `omp ${ompVersion} is installed, but ${BUNDLED_DIR} holds the bundled agents of omp ${BUNDLED_OMP_VERSION}; run agents --bundled with omp ${BUNDLED_OMP_VERSION}, or vendor the agents of omp ${ompVersion} as SOURCE.md in that folder tells`,
     );
   }
-  checkModelEfforts(configs, { run });
+  checkModelEfforts(configs, { run, cwd: project });
   const sources = Object.entries(BUNDLED_AGENTS).map(([role, name]) => {
     const file = path.join(BUNDLED_DIR, name);
     if (!fs.existsSync(file)) fail(`${file} is missing; restore the vendored agents of omp ${BUNDLED_OMP_VERSION}`);
@@ -3255,8 +3275,8 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
   const fixer = parseHelper(options, 'fixer', FIXER_DEFAULTS);
   const manager = parseHelper(options, 'manager', fixer);
   const project = projectDir(options, repo);
-  const ompVersion = ompVersionCheck({ run });
-  checkModelEfforts([...configs, fixer, manager], { run });
+  const ompVersion = ompVersionCheck({ run, cwd: project });
+  checkModelEfforts([...configs, fixer, manager], { run, cwd: project });
   let baselineDir;
   if (options['baseline-dir']) baselineDir = path.resolve(options['baseline-dir']);
   else if (options.out) baselineDir = path.resolve(options.out, '..', 'baseline-plugin');
@@ -3406,7 +3426,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
 // runs first; `run` runs omp (see runOmp).
 export function prepareProbe(options, repo, { run = runOmp } = {}) {
   if (!options.out) fail('probe needs --out <workspace dir>');
-  ompVersionCheck({ run });
+  ompVersionCheck({ run, cwd: projectDir(options, repo) });
   const { configs, manager, bundled } = selectConfigs(options, repo);
   if (bundled) fail('probe runs the candidate code agent, and a project of agents --bundled has only the bundled agents');
   const caseDir = path.join(path.resolve(options.out), PROBE_CASE.id);

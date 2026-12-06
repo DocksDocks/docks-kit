@@ -109,6 +109,7 @@ import {
   movedPaths,
   pathParts,
   publishCopies,
+  unsearchableFolder,
   untrustedFolder,
   untrustedPart,
 } from './capture-flow.mjs';
@@ -170,10 +171,11 @@ function homeFolder() {
 /**
  * The scratch base of the real home folder `home`, the folder in which `docks-kit scratch new` makes its folder
  * (scratchRoot of cli/src/engine-native/scratch.ts), and the first folder on its path that `docks-kit scratch remove`
- * would not trust, or undefined: untrustedPart of capture-flow.mjs on the parts from `/` down to the base, which ends
- * at the first missing part. A sticky part with a group or other write needs its next part to exist and to belong to
- * root or to you, so only the base itself may be such a part, as its next part is the new scratch root of this run.
- * `docks-kit scratch new` makes each missing part with mode 0700, which no umask widens, and sets the base to 0700.
+ * would not trust, or that cannot be verified, as untrustedPart of capture-flow.mjs gives it (`bad`), or undefined: the
+ * walk reads the parts from `/` down to the base and ends at the first missing part. A sticky part with a group or
+ * other write needs its next part to exist and to belong to root or to you, so only the base itself may be such a
+ * part, as its next part is the new scratch root of this run. `docks-kit scratch new` makes each missing part with
+ * mode 0700, which no umask widens, and sets the base to 0700.
  */
 function scratchBase(home) {
   const base = path.join(home, '.cache', 'docks-kit', 'scratch');
@@ -339,14 +341,16 @@ function captureSeams(stage, redacted, outDir, options) {
 }
 
 /**
- * The absolute path of the new folder `--out` `out`. Stops when another user can replace a part of its path
- * (untrustedFolder of capture-flow.mjs), and then when `out` exists; `out` itself is made by this run (publishCopies).
+ * The absolute path of the new folder `--out` `out`. Stops when another user can replace a part of its path, or a
+ * part cannot be verified (untrustedFolder of capture-flow.mjs), and then when `out` exists; `out` itself is made by
+ * this run (publishCopies).
  */
 function outputPath(out) {
   const folder = untrustedFolder(out);
+  if (folder?.unsearchable) fail(`${unsearchableFolder(folder.part)} for --out ${out}`);
   if (folder !== undefined) {
     fail(
-      `another user can change the folder ${folder} of --out ${out}, or it is no folder; name an --out path whose ` +
+      `another user can change the folder ${folder.part} of --out ${out}, or it is no folder; name an --out path whose ` +
         'parts are folders, not symbolic links, that belong to root or to you and are not writable by their group or ' +
         'by others, or have the sticky bit',
     );
@@ -377,11 +381,12 @@ async function parent(values) {
   const rootProblem = rootsProblem({ 'the checkout': CHECKOUT, 'the home folder': home }, moved);
   if (rootProblem !== undefined) fail(`${rootProblem}; ${ROOT_ADVICE}`);
   const { base, bad } = scratchBase(home);
+  if (bad?.unsearchable) fail(`the scratch base ${base} cannot be checked: ${unsearchableFolder(bad.part)}`);
   if (bad !== undefined) {
     fail(
-      `the scratch base ${base} has the part ${bad}, which is a symbolic link, no folder, a folder that you cannot ` +
-        'search, or a folder that another user can change; capture refuses to make scratch through a symbolic link ' +
-        'or an unsafe folder: make each part a folder of root or of you that only its owner can write',
+      `the scratch base ${base} has the part ${bad.part}, which is a symbolic link, no folder, a folder that you ` +
+        'cannot search, or a folder that another user can change; capture refuses to make scratch through a symbolic ' +
+        'link or an unsafe folder: make each part a folder of root or of you that only its owner can write',
     );
   }
   // A SIGINT or SIGTERM records a stop; the parent ends the worker or the running redaction, removes the scratch root,
@@ -407,8 +412,9 @@ async function parent(values) {
       // Another user can make a part of the base between the check and `scratch new`: the trust walk of the new root
       // finds that part before the worker runs.
       const changeable = untrustedFolder(root);
+      if (changeable?.unsearchable) fail(`the scratch root ${root} cannot be checked: ${unsearchableFolder(changeable.part)}`);
       if (changeable !== undefined) {
-        fail(`the scratch root ${root} has the part ${changeable}, which another user can change; remove that part`);
+        fail(`the scratch root ${root} has the part ${changeable.part}, which another user can change; remove that part`);
       }
       const stage = path.join(root, STAGE_DIR);
       fs.mkdirSync(stage, { mode: 0o700 });

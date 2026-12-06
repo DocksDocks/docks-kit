@@ -41,19 +41,21 @@ export const hasDotPart = (target) => target.split('/').some((part) => part === 
 
 /**
  * The first part of `parts`, absolute paths from `/` down, each the folder of the next, through which another user can
- * replace a part of the path (rename(2)), or that cannot be searched; undefined when there is none. Each part, read
- * with `lstat` (a symbolic link is refused), must be a folder that belongs to root or to this user and that its group
- * and others cannot write, unless it has the sticky bit and its next part belongs to root or to this user; the sticky
- * bit keeps the entries that exist, not a free name. The path that the caller makes below the last part is its own, so
- * that part may be sticky. An lstat that fails with an error other than ENOENT, such as EACCES, cannot judge its part:
- * the walk names the part above it, which cannot be searched. A missing part is refused, or with `missingOk` ends the
- * walk, as the parts below it are missing too, unless the part above it is sticky with a group or other write: another
- * user could make the missing part first. The parts are read from `/` down, so no lookup passes a part that is not yet
- * checked, such as a symbolic link loop. The rule of untrustedParent of cli/src/engine-native/scratch.ts.
+ * replace a part of the path (rename(2)), or that cannot be verified, as `{ part, unsearchable }`; undefined when there
+ * is none. Each part, read with `lstat` (a symbolic link is refused), must be a folder that belongs to root or to this
+ * user and that its group and others cannot write, unless it has the sticky bit and its next part belongs to root or to
+ * this user; the sticky bit keeps the entries that exist, not a free name. The path that the caller makes below the
+ * last part is its own, so that part may be sticky. An lstat that fails with an error other than ENOENT, such as
+ * EACCES, cannot judge its part: the walk names the part above it with `unsearchable: true`, as this user cannot
+ * search it. A missing part is refused, or with `missingOk` ends the walk, as the parts below it are missing too,
+ * unless the part above it is sticky with a group or other write: another user could make the missing part first. The
+ * parts are read from `/` down, so no lookup passes a part that is not yet checked, such as a symbolic link loop. The
+ * rule of untrustedParent of cli/src/engine-native/scratch.ts.
  */
 export function untrustedPart(parts, { missingOk = false, lstat = fs.lstatSync } = {}) {
   const uid = process.getuid();
   const trusted = (entry) => entry.uid === 0 || entry.uid === uid;
+  const refused = (part) => ({ part, unsearchable: false });
   // The part before, when it is sticky with a group or other write: the entry of its next part decides.
   let sticky;
   for (const [index, part] of parts.entries()) {
@@ -61,19 +63,27 @@ export function untrustedPart(parts, { missingOk = false, lstat = fs.lstatSync }
     try {
       entry = lstat(part, { throwIfNoEntry: false });
     } catch (error) {
-      if (error.code !== 'ENOENT') return parts[index - 1] ?? part;
+      if (error.code !== 'ENOENT') return { part: parts[index - 1] ?? part, unsearchable: true };
     }
-    if (entry === undefined) return missingOk ? sticky : part;
-    if (sticky !== undefined && !trusted(entry)) return sticky;
-    if (!entry.isDirectory() || !trusted(entry)) return part;
+    if (entry === undefined) {
+      if (!missingOk) return refused(part);
+      return sticky === undefined ? undefined : refused(sticky);
+    }
+    if (sticky !== undefined && !trusted(entry)) return refused(sticky);
+    if (!entry.isDirectory() || !trusted(entry)) return refused(part);
     sticky = undefined;
     if ((entry.mode & GROUP_OR_OTHER_WRITE) !== 0) {
-      if ((entry.mode & STICKY) === 0) return part;
+      if ((entry.mode & STICKY) === 0) return refused(part);
       sticky = part;
     }
   }
   return undefined;
 }
+
+/** The stop of a folder that untrustedPart could not verify (`unsearchable`), with the advice that repairs it. */
+export const unsearchableFolder = (part) =>
+  `the folder ${part} could not be verified, because you cannot search it; give yourself search permission on it ` +
+  '(chmod u+x), or name a path below folders that you can search';
 
 /** The folders of the absolute path `target` from `/` down to `target` itself. */
 export function pathParts(target) {

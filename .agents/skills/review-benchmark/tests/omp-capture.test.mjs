@@ -754,7 +754,8 @@ test('redact.mjs writes only a new output with mode 0600 in a folder that no oth
   fs.chmodSync(locked, 0o700);
   if (unreadable !== undefined) {
     assert.equal(unreadable.status, 2, unreadable.stderr);
-    assert.ok(unreadable.stderr.startsWith(`redact.mjs: another user can change the folder ${locked} of `));
+    const unverified = `redact.mjs: the folder ${locked} could not be verified, because you cannot search it; `;
+    assert.ok(unreadable.stderr.startsWith(unverified), unreadable.stderr);
     assert.deepEqual(fs.readdirSync(path.join(locked, 'sub')), []);
   }
 
