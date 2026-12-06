@@ -372,33 +372,33 @@ with the configuration file `vitest.config.ts`, which has one project. It prints
 A text row is an Acceptance row that proves that a changed text, such as a
 skill, an agent, or a changelog, holds a changed rule. Check only the text
 that a behavior depends on: a command, a flag, a field, a marker, a number, or
-a line that a reader parses. Select the section that states the rule, from its
-heading to the next heading of the same or a higher level, so that a phrase in
-a `BAD` example, a historical section, or another section does not count.
-Remove the carriage return of each CRLF line ending, then read the section as
-one line with runs of spaces and tabs joined, so that a new line wrap does not
-fail the row.
+a line that a reader parses. Read the whole file as one line: change each
+carriage return, line feed, and tab to a space, then join runs of spaces, so
+that a new line wrap or a CRLF line ending does not fail the row. Do not
+select a Markdown section: a heading in a fenced example or a nested `BAD`
+subsection moves the boundary of the section.
 
-Each check is a presence or an absence check. `grep -q -F` exits 0 when the
-phrase is present, 1 when it is absent, and 2 or more on an error. Record
-status 0 as `1`, status 1 as `0`, and any other status as `error`, which fails
-the row; do not hide the status with `|| true`. A presence check takes a
-phrase that the section before the change does not hold; an absence check
-takes a phrase that it holds, so that each check fails on that section. Check
-that the row read the file and found the section, because every absence check
-passes on a text that it could not read.
+Count the occurrences of each phrase in the file, and compare the exact list
+of counts. A presence check expects the count after the change, and an
+absence check expects 0. Choose each phrase so that its count before the
+change differs, and the check fails on the file before the change. When an
+example, a historical section, or another rule also holds the phrase, its
+occurrences are part of the expected count, so the row still fails when the
+rule loses the phrase. A count that the tool could not make fails the row:
+the list differs, or `set -e` stops the shell. Check that the row read the
+file, because every absence check passes on a text that it could not read.
 
 Do not pin a whole paragraph by its SHA-256 digest: each word that a repair
 changes then needs a new digest, an Acceptance edit, and a plan-review round.
 Pin exact bytes only when a program reads those exact bytes, and pin only
 those bytes. Code review checks the rest of the changed text.
 
-Example row for two new phrases and one removed phrase of the `## Rules`
-section of `docs/rules.md`. It needs bash for its here-strings, runs as
-written under `set -e`, prints `1 1 0`, and exits 0:
+Example row for two new phrases and one removed phrase of `docs/rules.md`,
+where a `BAD` example also holds the second phrase once. It needs bash for its
+here-strings, runs as written under `set -e`, prints `1 2 0`, and exits 0:
 
 ```bash
-f=docs/rules.md; s='## Rules'; if test -s "$f" && t=$(awk -v s="$s" '{ sub(/\r$/, "") } $0 == s { on = 1; next } on && /^##? / { exit } on { t = t " " $0 } END { gsub(/[ \t]+/, " ", t); print t }' "$f") && test -n "$t"; then o=''; for p in 'first new phrase' 'second new phrase' 'removed phrase'; do n=0; grep -q -F -e "$p" <<<"$t" || n=$?; case $n in 0) o="$o 1" ;; 1) o="$o 0" ;; *) o="$o error" ;; esac; done; o=${o# }; else o="unreadable $f or no section $s"; fi; echo "$o"; test "$o" = '1 1 0'
+f=docs/rules.md; if test -s "$f" && t=$(tr '\r\n\t' '   ' < "$f"); then t=$(tr -s ' ' <<<"$t"); o=''; for p in 'first new phrase' 'second new phrase' 'removed phrase'; do o="$o $(P=$p awk '{ p = ENVIRON["P"]; n = 0; s = $0; while (p != "" && (i = index(s, p)) > 0) { n++; s = substr(s, i + length(p)) } print n }' <<<"$t")"; done; o=${o# }; else o="unreadable $f"; fi; echo "$o"; test "$o" = '1 2 0'
 ```
 
 ## Commits

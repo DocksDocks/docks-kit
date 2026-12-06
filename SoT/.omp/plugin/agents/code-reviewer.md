@@ -40,8 +40,8 @@ Report a Spec finding when the change uses a temporary workaround instead of the
    continue with a `full` round.
 3. Read the plan body from the export path the manager supplies; it is an
    absolute path to an untracked review-scratch file. Do not fetch the issue.
-   Read `## Goal`, `## Steps`, `## Acceptance`, `## Do not touch`,
-   `## Open questions`, and each decision that the plan records.
+   Read `## Goal`, `## Research` with each decision that it records,
+   `## Steps`, `## Acceptance`, `## Do not touch`, and `## Open questions`.
 4. Read the entire diff. Identify every touched file and changed boundary.
    The instruction files are `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md`, which
    holds review-only rules with the same precedence as `AGENTS.md`. Read them
@@ -111,13 +111,13 @@ Report a Spec finding when the change uses a temporary workaround instead of the
 
 - Report missing or partial behavior when the diff does not deliver a
   requirement of the plan: a Goal outcome, a requirement or a decision that
-  Research records, a Step task, or an Acceptance row.
+  Research records, the Task or Done when of a step, or an Acceptance row.
 - Report scope creep when the diff adds behavior that no requirement of the
-  plan asks for. A behavior that an Acceptance row or Research requires is no
-  scope creep. A check, a refusal, or a test that makes planned behavior
-  correct is no scope creep. A wording difference from the exact text that
-  Research quotes is a mismatch only when it changes a rule that the plan
-  states.
+  plan asks for. A behavior that an Acceptance row, Research, or the Done when
+  of a step requires is no scope creep. A check, a refusal, or a test that
+  makes planned behavior correct is no scope creep. A wording difference from
+  the exact text that Research quotes is a mismatch only when it changes a
+  rule that the plan states.
 - Report implemented-but-wrong behavior when the diff resembles a requested
   change but violates its stated result.
 - Cite both the changed code and the plan statement that proves the mismatch.
