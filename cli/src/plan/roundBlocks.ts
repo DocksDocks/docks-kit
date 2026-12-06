@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import { checkCodeRoundComment, planRoundReceipt } from "./dispositions";
 import { refusal } from "./gateGit";
 import {
+  blockHiddenExample,
   isField,
   isManagerResponseHeading,
   filingOrArchiveLine,
@@ -18,7 +19,6 @@ import {
   reviewGrammarLine,
   reviewPart,
   reviewRound,
-  unclosedFence,
   unsafeMarkup,
   VERDICT_SEVERITY,
   type ReviewKind,
@@ -54,10 +54,17 @@ export function checkBlock(text: string, index: number, kind: ReviewKind, round:
   const breaks = lineBreakCharacter(text);
   if (breaks !== undefined)
     fail(`${label} holds a line break other than LF or CRLF: line ${breaks}`);
-  const markup = unsafeMarkup(text);
-  if (markup !== undefined) fail(`${label} holds markup that can hide an example: line ${markup}`);
-  const fence = unclosedFence(text);
-  if (fence !== undefined) fail(`${label} leaves the fence of line ${fence} open`);
+  const hidden = blockHiddenExample(text);
+  switch (hidden?.kind) {
+    case "markup":
+      fail(`${label} holds markup that can hide an example: line ${hidden.line}`);
+      break;
+    case "open fence":
+      fail(`${label} leaves the fence of line ${hidden.line} open`);
+      break;
+    case undefined:
+      break;
+  }
   if (parseReviewComment(text)?.kind !== kind) fail(`${label} is no ${kind} review block`);
   const named = reviewRound(text, kind);
   if (named?.round !== round) return fail(`${label} names no ${kind} review round ${round}`);

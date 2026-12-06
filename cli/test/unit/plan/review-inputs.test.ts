@@ -48,19 +48,30 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 const REFUSED = "review-inputs: refused: ";
 const MISSING = "0123456789abcdef0123456789abcdef01234567";
 
-// A code round of plan `number` on the candidate `commits`, with the base-instructions folder `instructions`.
+// A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
+// stop, so the rerun child gets a deadline of its own, well inside the case.
+const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
+
+// A code round of plan `number` on the candidate `commits`, with the base-instructions folder `instructions`, its
+// child ended at `deadlineMs` when given.
 function codeInputs(
   context: PlanCliContext,
   number: number,
   round: number,
   commits: { readonly head: string; readonly base: string; readonly prev?: string },
   instructions: string,
+  deadlineMs?: number,
 ): PlanResult {
-  return reviewInputs(
-    context,
-    number,
+  return context.runWithEnv(
+    { deadlineMs },
+    "review-inputs",
+    String(number),
+    "--repo",
+    REVIEW_TARGET,
+    "--kind",
     "code",
-    round,
+    "--round",
+    String(round),
     "--head",
     commits.head,
     "--base",
@@ -267,6 +278,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // The instruction files of a round, as the phase 6 block writes them.
+  const instructionFilesOfRound = {
+    MANIFEST: "AGENTS.md\nsub/AGENTS.md\n",
+    "AGENTS.md": "# Rules\n",
+    "sub/AGENTS.md": "# Sub rules\n",
+  };
+
   it(
     "records the SHA-256 of each base-instructions file",
     () => {
@@ -277,11 +295,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         { "src/parser.ts": "one\n" },
         { "src/parser.ts": "two\n" },
       );
-      const files = {
-        MANIFEST: "AGENTS.md\nsub/AGENTS.md\n",
-        "AGENTS.md": "# Rules\n",
-        "sub/AGENTS.md": "# Sub rules\n",
-      };
+      const files = instructionFilesOfRound;
       const instructions = baseInstructions(context, number, 1, files);
       const folder = inputsFolder(codeInputs(context, number, 1, { head, base }, instructions));
       const record = readFileSync(join(folder, "inputs.txt"), "utf8").split("\n");
@@ -291,19 +305,46 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
             `instruction ${sha256(files[name as keyof typeof files])} ${Buffer.from(name).toString("hex")}`,
         ),
       );
-      // A folder outside the rules refuses before any input exists.
-      const linked = baseInstructions(context, number, 1, files, "Zz99Yy");
-      symlinkSync("AGENTS.md", join(linked, "link.md"));
-      refuse(
-        codeInputs(context, number, 1, { head, base }, linked),
-        `${REFUSED}--instructions ${linked} holds link.md, which is not a regular file or a folder`,
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A folder outside the rules refuses before any input exists.
+  it.each([
+    {
+      label: "a link in the folder",
+      arrange: (context: PlanCliContext, number: number) => {
+        const linked = baseInstructions(context, number, 1, instructionFilesOfRound, "Zz99Yy");
+        symlinkSync("AGENTS.md", join(linked, "link.md"));
+        return {
+          folder: linked,
+          message: `${REFUSED}--instructions ${linked} holds link.md, which is not a regular file or a folder`,
+        };
+      },
+    },
+    {
+      label: "a folder of another round",
+      arrange: (context: PlanCliContext, number: number) => {
+        const other = baseInstructions(context, number, 2, instructionFilesOfRound, "Qq11Ww");
+        return {
+          folder: other,
+          message: `${REFUSED}--instructions ${other} is not a base-instructions folder of round 1 in the review folder`,
+        };
+      },
+    },
+  ])(
+    "refuses a base-instructions folder outside the rules: $label",
+    ({ arrange }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head } = codeCandidate(
+        context,
+        { "src/parser.ts": "one\n" },
+        { "src/parser.ts": "two\n" },
       );
-      const other = baseInstructions(context, number, 2, files, "Qq11Ww");
-      refuse(
-        codeInputs(context, number, 1, { head, base }, other),
-        `${REFUSED}--instructions ${other} is not a base-instructions folder of round 1 in the review folder`,
-      );
-      expect(inputsFolders(context)).toHaveLength(1);
+      const { folder, message } = arrange(context, number);
+      refuse(codeInputs(context, number, 1, { head, base }, folder), message);
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -726,9 +767,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const file = join(inputsFolder(first), "full.diff");
       const recorded = readFileSync(file);
       change(context, file);
-      expect(codeInputs(context, number, 1, { head, base }, instructions).stdout).toBe(
-        first.stdout,
-      );
+      expect(
+        codeInputs(context, number, 1, { head, base }, instructions, BLOCKING_CHILD_DEADLINE_MS)
+          .stdout,
+      ).toBe(first.stdout);
       expect(lstatSync(file).isFile()).toBe(true);
       expect(readFileSync(file)).toEqual(recorded);
       expect(inputsFolders(context)).toHaveLength(1);

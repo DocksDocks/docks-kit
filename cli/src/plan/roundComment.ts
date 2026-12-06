@@ -39,11 +39,12 @@ import {
   type InputsRecord,
 } from "./roundRecord";
 import {
-  monotonicAfter,
-  monotonicReached,
+  clockReading,
   PlanProcess,
   roundChildDeadline,
   roundPublicationWindow,
+  windowClosed,
+  type PublicationWindow,
 } from "./services";
 import { attempt, fail, UnknownPostError } from "./types";
 
@@ -246,13 +247,18 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           );
     const pinned = yield* pinRepository(options.target, refused);
     const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined, recheck);
-    // The publication window opens at the end of the final read (D19), on the monotonic clock: the checks below and the
-    // start of the mutation fit in it, or the command refuses and posts nothing, as the read cannot be made atomic
-    // with the post.
+    // The publication window opens at the end of the final read (D19), read on both clocks as the first step after
+    // it: the checks below and the start of the mutation fit in it, or the command refuses and posts nothing, as the
+    // read cannot be made atomic with the post.
+    const start = yield* clockReading;
+    const window: PublicationWindow = { start, milliseconds: yield* roundPublicationWindow };
+    const closed = refused(expired(window.milliseconds));
+    // A difference found after the read asks for a rebuild only while the window is open; once it has closed, the
+    // expiry comes first, as a rebuild would not make a late post valid.
+    const changed = Effect.flatMap(windowClosed(window), (closedNow) =>
+      Effect.fail(closedNow ? closed : refused(CHANGED)),
+    );
     const processes = yield* PlanProcess;
-    const window = yield* roundPublicationWindow;
-    const closes = yield* monotonicAfter(window);
-    const closed = refused(expired(window));
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
       return yield* refused(
@@ -260,9 +266,9 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           ? `plan #${number} has no sole assignee`
           : `plan #${number} is owned by ${actors.join(", ")}`,
       );
-    if (!Buffer.from(read.facts.body, "utf8").equals(exported)) return yield* refused(CHANGED);
+    if (!Buffer.from(read.facts.body, "utf8").equals(exported)) return yield* changed;
     if (reviewed !== undefined && read.facts.defaultBranch !== reviewed.defaultBranch)
-      return yield* refused(CHANGED);
+      return yield* changed;
     const posted = (id: string) =>
       printLine(
         `round-comment: posted ${phase} round ${round} of plan #${number} as comment ${id}; it reads ${verdict}`,
@@ -276,35 +282,27 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       );
     // 6. In the window, a code round runs both stop checks and compares HEAD and the tracking ref again; every git
     // child ends when the window closes. Once it has closed, the result of the checks, a mismatch or a failure, is the
-    // expiry: a mismatch would ask for a rebuild that a closed window does not allow.
+    // expiry.
     if (reviewed !== undefined) {
-      yield* processes.setEndTime(closes);
+      yield* processes.setWindow(window);
       const matches = yield* publicationStateMatches(PREFIX, reviewed).pipe(
         Effect.catch((error) =>
-          Effect.flatMap(monotonicReached(closes), (expiredNow) =>
-            Effect.fail(expiredNow ? closed : error),
+          Effect.flatMap(windowClosed(window), (closedNow) =>
+            Effect.fail(closedNow ? closed : error),
           ),
         ),
       );
-      if (yield* monotonicReached(closes)) return yield* closed;
-      if (!matches) return yield* refused(CHANGED);
-      yield* processes.setEndTime(undefined);
+      if (yield* windowClosed(window)) return yield* closed;
+      if (!matches) return yield* changed;
+      yield* processes.setWindow(undefined);
     }
-    // 7. The post, confirmed or reconciled once (D9): the mutation starts while the window is open, checked at its
-    // spawn, and then runs to the child deadline.
+    // 7. The post, confirmed or reconciled once (D9): the mutation starts while the window is open, checked in the
+    // step of its spawn, and then runs to the child deadline.
     const unknown = new UnknownPostError({
       message: `round-comment: unknown: round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });
     yield* posted(
-      yield* postRoundComment(
-        PREFIX,
-        pinned,
-        read,
-        number,
-        body,
-        { closes, expired: closed },
-        unknown,
-      ),
+      yield* postRoundComment(PREFIX, pinned, read, number, body, window, closed, unknown),
     );
   });
   return yield* run.pipe(Effect.mapError(asRoundRefusal(PREFIX)));

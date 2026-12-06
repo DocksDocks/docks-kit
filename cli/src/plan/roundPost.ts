@@ -13,7 +13,7 @@ import {
   type PinnedRepository,
 } from "./github";
 import { trustedComments, type CommentSource } from "./reviews";
-import { PlanProcess } from "./services";
+import { PlanProcess, type PublicationWindow } from "./services";
 import { field, type PlanRefusal, type UnknownPostError } from "./types";
 
 const ADD_COMMENT =
@@ -72,21 +72,15 @@ export const postedComment = (read: PinnedIssue, body: string) =>
     (comment) => comment.body === body && comment.author?.login === read.facts.login,
   );
 
-/** The publication window of a post (D19): the monotonic time by which the mutation starts, and its refusal after. */
-export interface PublicationWindow {
-  readonly closes: bigint;
-  readonly expired: PlanRefusal;
-}
-
 /**
  * Post `body` on the issue node of the last read with the pinned credential, as one JSON request body on stdin, and
  * confirm it by the mutation result or by one reconciliation read; otherwise the post is unknown. The mutation starts
- * only while `window` is open, checked once the request is built and right before the spawn; a mutation that would
- * start later fails with `window.expired` and posts nothing, and a started one runs to the child deadline. Only a
- * successful mutation, a child that exits 0 with a response that holds no `errors`, confirms the post by its result: a
- * failed request can still print a comment node, so it gets the reconciliation read, as a mutation that passes the
- * child deadline does. The read confirms the post only when it names the issue node and the viewer that authorized
- * the mutation. Returns the ID of the posted comment.
+ * only while `window` is open, checked once the request is built and in the same step as the spawn; a mutation that
+ * would start later fails with `expired`, posts nothing, and reads nothing, and a started one runs to the child
+ * deadline. Only a successful mutation, a child that exits 0 with a response that holds no `errors`, confirms the post
+ * by its result: a failed request can still print a comment node, so it gets the reconciliation read, as a mutation
+ * that passes the child deadline does. The read confirms the post only when it names the issue node and the viewer
+ * that authorized the mutation. Returns the ID of the posted comment.
  */
 export const postRoundComment = Effect.fn("plan.roundPost.postRoundComment")(function* (
   prefix: string,
@@ -95,21 +89,20 @@ export const postRoundComment = Effect.fn("plan.roundPost.postRoundComment")(fun
   number: number,
   body: string,
   window: PublicationWindow,
+  expired: PlanRefusal,
   unknown: UnknownPostError,
 ) {
   const processes = yield* PlanProcess;
   const request = JSON.stringify({ query: ADD_COMMENT, variables: { id: read.facts.id, body } });
   const result = yield* processes
-    .runStartingBy(
-      window.closes,
-      "gh",
-      ["api", "graphql", "--hostname", pinned.host, "--input", "-"],
-      { env: pinned.env, input: request },
-    )
+    .runStartingBy(window, "gh", ["api", "graphql", "--hostname", pinned.host, "--input", "-"], {
+      env: pinned.env,
+      input: request,
+    })
     .pipe(
       Effect.catchTags({
         SpawnError: () => Effect.undefined,
-        LateStartError: () => Effect.fail(window.expired),
+        LateStartError: () => Effect.fail(expired),
       }),
     );
   const response =

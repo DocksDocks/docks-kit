@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -10,9 +11,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { BunServices } from "@effect/platform-bun";
+import { Clock, Effect, Layer } from "effect";
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
+import { postRoundComment } from "../../../src/plan/roundPost";
+import { PlanProcess, PlanServicesLive, type PublicationWindow } from "../../../src/plan/services";
+import { LateStartError, PlanRefusal, UnknownPostError } from "../../../src/plan/types";
 
 import {
   LENSES,
@@ -34,6 +43,10 @@ import {
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
+// A command that a regression leaves waiting on a named pipe would block the test worker, which no case deadline can
+// stop, so its child gets a deadline of its own, well inside the case.
+const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
+
 const REFUSED = "round-comment: refused: ";
 const CHANGED = `${REFUSED}the inputs changed; build the round again`;
 const PANEL = `${REFUSED}a code round takes one block with the full or delta heading, or three lens blocks in the order correctness, spec-and-tests, text-and-safety`;
@@ -50,12 +63,39 @@ const pause = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
+// A clock that reads `monotonicMs` on the monotonic clock and `wallMs` on the wall clock.
+function fixedClock(monotonicMs: number, wallMs: number): Clock.Clock {
+  const monotonic = BigInt(monotonicMs) * 1_000_000n;
+  const wall = BigInt(wallMs) * 1_000_000n;
+  return {
+    currentTimeMillisUnsafe: () => wallMs,
+    currentTimeMillis: Effect.succeed(wallMs),
+    currentTimeNanosUnsafe: () => wall,
+    currentTimeNanos: Effect.succeed(wall),
+    monotonicTimeNanosUnsafe: () => monotonic,
+    monotonicTimeNanos: Effect.succeed(monotonic),
+    sleep: () => Effect.void,
+  };
+}
+
+// A publication window of 15 s that opened at zero on both clocks.
+const WINDOW: PublicationWindow = { start: { monotonic: 0n, wall: 0 }, milliseconds: 15_000 };
+
+// The start of `sh`, which writes `marker`, through `runStartingBy` in `WINDOW` on `clock`.
+const startOnClock = (marker: string, clock: Clock.Clock) =>
+  Effect.gen(function* () {
+    const processes = yield* PlanProcess;
+    return yield* processes.runStartingBy(WINDOW, "sh", ["-c", `touch '${marker}'`]);
+  }).pipe(Effect.provide(PlanProcess.layer), Effect.provideService(Clock.Clock, clock));
+
 interface RoundOptions {
   readonly response?: string | Uint8Array;
   readonly instructions?: string;
   readonly repo?: string;
   /** Variables of the command environment, such as the deadline test hook. */
   readonly env?: NodeJS.ProcessEnv;
+  /** The deadline of the command child, for a case whose regression would block on a named pipe. */
+  readonly deadlineMs?: number;
 }
 
 // Write a round file outside the checkout, so that it changes no stop check.
@@ -76,7 +116,7 @@ function roundComment(
 ): PlanResult {
   const files = blocks.map((block, index) => roundFile(context, `block-${index + 1}.md`, block));
   return context.runWithEnv(
-    { env: options.env },
+    { env: options.env, deadlineMs: options.deadlineMs },
     "round-comment",
     String(number),
     "--repo",
@@ -331,37 +371,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "keeps the block and response bytes, CRLF included",
-    () => {
+  it.each([
+    {
+      label: "a CRLF block",
+      round: 1,
+      block: "### Plan review round 1\r\n\r\nplan-review: pass\r\n\r\nÜber alles.\r\n",
+      answer: undefined,
+      expected: (block: string, blob: string): string =>
+        `${block}\nReviewed export: plan-review round 1 blob ${blob}\n`,
+    },
+    {
+      label: "a bare block end and a CRLF response",
+      round: 2,
+      block: "### Plan review round 2\r\n\r\nplan-review: pass",
+      answer: "#### Manager response to round 1\r\n\r\nNo finding to answer.\r\n",
+      expected: (block: string, blob: string): string =>
+        `${block}\n\nReviewed export: plan-review round 2 blob ${blob}\n\n#### Manager response to round 1\r\n\r\nNo finding to answer.\r\n`,
+    },
+  ])(
+    "keeps the block and response bytes, CRLF included: $label",
+    ({ round, block, answer, expected }) => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const blob = blobId(context, body());
-      const first = "### Plan review round 1\r\n\r\nplan-review: pass\r\n\r\nÜber alles.\r\n";
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const folder = inputsFolder(reviewInputs(context, number, "plan", round));
       expect(
         expectPosted(
-          roundComment(context, number, "plan", 1, folder, [first]),
+          roundComment(
+            context,
+            number,
+            "plan",
+            round,
+            folder,
+            [block],
+            answer === undefined ? {} : { response: answer },
+          ),
           context,
           number,
           "plan-review",
-          1,
+          round,
           "pass",
         ),
-      ).toBe(`${first}\nReviewed export: plan-review round 1 blob ${blob}\n`);
-      const second = "### Plan review round 2\r\n\r\nplan-review: pass";
-      const answer = "#### Manager response to round 1\r\n\r\nNo finding to answer.\r\n";
-      const secondFolder = inputsFolder(reviewInputs(context, number, "plan", 2));
-      expect(
-        expectPosted(
-          roundComment(context, number, "plan", 2, secondFolder, [second], { response: answer }),
-          context,
-          number,
-          "plan-review",
-          2,
-          "pass",
-        ),
-      ).toBe(`${second}\n\nReviewed export: plan-review round 2 blob ${blob}\n\n${answer}`);
+      ).toBe(expected(block, blobId(context, body())));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -701,7 +751,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         const saved = join(round.folder, "full.diff");
         unlinkSync(saved);
         expect(spawnSync("mkfifo", [saved]).status).toBe(0);
-        return runCodeRound(context, number, round);
+        return runCodeRound(context, number, round, { deadlineMs: BLOCKING_CHILD_DEADLINE_MS });
       },
     },
     {
@@ -1169,7 +1219,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   );
 
   it(
-    "treats an identical trusted comment as posted and refuses another",
+    "treats an identical trusted comment as posted",
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
@@ -1180,6 +1230,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       expect(again.status, again.stderr).toBe(0);
       expect(again.stdout).toBe(first.stdout);
       expect(postCalls(context)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses another round comment once one is posted",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      expectPosted(
+        roundComment(context, number, "plan", 1, folder, [planBlock(1)]),
+        context,
+        number,
+        "plan-review",
+        1,
+        "pass",
+      );
       const id = comments(context, number).at(-1)?.id;
       refuse(
         roundComment(context, number, "plan", 1, folder, [planBlock(1, "repair")]),
@@ -1567,6 +1635,103 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       expect(postCalls(context)).toHaveLength(1);
       expect(readsAfterPost(context), "one reconciliation read").toBe(2);
       expect(comments(context, number)).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The mutation-start guard in process, on a fixed clock: the expiry at the start of the mutation, apart from the
+  // expiry during the git checks of the window that the end-to-end witness above reaches.
+  it.each([
+    { label: "the monotonic clock at its end", clock: fixedClock(15_000, 0) },
+    // The wall clock also counts a suspended host, which the monotonic clock of Linux leaves out.
+    { label: "the wall clock at its end", clock: fixedClock(0, 15_000) },
+  ])("refuses a mutation start after the window: $label", async ({ clock }) => {
+    const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    const marker = join(folder, "started");
+    const error = await Effect.runPromise(startOnClock(marker, clock).pipe(Effect.flip));
+    expect(error).toBeInstanceOf(LateStartError);
+    expect(existsSync(marker), "no child started").toBe(false);
+  });
+
+  it("starts a mutation inside the window", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "plan-start-bound-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    const marker = join(folder, "started");
+    const result = await Effect.runPromise(startOnClock(marker, fixedClock(14_999, 14_999)));
+    expect(result.status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  // The post of a plan round on the fake gh, in process, in `WINDOW` on `clock`.
+  const postOnClock = (
+    context: PlanCliContext,
+    number: number,
+    clock: Clock.Clock,
+    expired: PlanRefusal,
+  ) => {
+    const pinned: PinnedRepository = {
+      host: "github.com",
+      owner: "DocksDocks",
+      name: "fixture",
+      env: context.env,
+    };
+    const read: PinnedIssue<string> = {
+      facts: {
+        login: "plan-agent",
+        body: body(),
+        actorCount: 1,
+        actors: ["plan-agent"],
+        id: `I_${number}`,
+        defaultBranch: undefined,
+      },
+      comments: [],
+      comment: undefined,
+    };
+    const unknown = new UnknownPostError({ message: "unknown" });
+    return postRoundComment(
+      REFUSED,
+      pinned,
+      read,
+      number,
+      planBlock(1),
+      WINDOW,
+      expired,
+      unknown,
+    ).pipe(
+      Effect.provide(PlanServicesLive.pipe(Layer.provide(BunServices.layer))),
+      Effect.provideService(Clock.Clock, clock),
+    );
+  };
+
+  it(
+    "refuses a post after its window with no mutation and no read",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      context.updateState((state) => {
+        state.calls = [];
+      });
+      const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
+      const error = await Effect.runPromise(
+        postOnClock(context, number, fixedClock(15_000, 0), expired).pipe(Effect.flip),
+      );
+      expect(error).toBe(expired);
+      expect(context.loadState().calls, "no mutation and no reconciliation read").toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "posts in process while its window is open",
+    async () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const expired = new PlanRefusal({ message: `${REFUSED}the window closed` });
+      await Effect.runPromise(
+        postOnClock(context, number, fixedClock(14_999, 14_999), expired).pipe(Effect.ignore),
+      );
+      expect(postCalls(context)).toHaveLength(1);
     },
     SPAWN_TIMEOUT_MS,
   );

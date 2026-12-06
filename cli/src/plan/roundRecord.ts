@@ -151,9 +151,9 @@ export const fileLine = (file: InputFile): string =>
  * Write the inputs folder `<phase>-<n>-round-<k>-inputs-<sha256>` of the review folder `reviews` (D8), named by the
  * SHA-256 of its record: an identical folder stays as it is; otherwise the folder is written again through a `.part`
  * folder, which a failed write or rename removes, keeping the failure. Identical takes the kind rule that
- * `readInputs` checks before a post: a real folder that holds exactly the files, each a regular file with the recorded
- * bytes, so a link, a pipe, or a folder in place of a file is replaced; other I/O failures stay. Returns the folder,
- * as one character per byte.
+ * `readInputs` checks before a post: one real folder, the same before and after its files are read, that holds
+ * exactly the files, each a regular file with the recorded bytes, so a link, a pipe, or a folder in place of a file
+ * is replaced; other I/O failures stay. Returns the folder, as one character per byte.
  */
 export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   reviews: string,
@@ -173,12 +173,17 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
   const folder = path.join(reviews, `${phase}-${number}-round-${round}-inputs-${sha256(record)}`);
   const all: ReadonlyArray<InputFile> = [...inputs, { name: RECORD_FILE, bytes: record }];
   const at = (base: string, name: string): Buffer => Buffer.from(path.join(base, name), "latin1");
-  const held = yield* files.folderEntryCount(Buffer.from(folder, "latin1"));
-  let same = held === all.length;
+  const target = Buffer.from(folder, "latin1");
+  const held = yield* files.folderState(target);
+  let same = held?.entries === all.length;
   for (const file of all) {
     if (!same) break;
     const bytes = yield* files.regularFileBytes(at(folder, file.name));
     same = bytes !== undefined && bytes.equals(file.bytes);
+  }
+  if (same) {
+    const after = yield* files.folderState(target);
+    same = after?.identity === held?.identity && after?.entries === all.length;
   }
   if (same) return folder;
   const part = Buffer.from(`${folder}.part`, "latin1");
@@ -203,11 +208,11 @@ export interface InputsRecord {
 /**
  * The checks of the inputs folder `inputs` (bytes, one character per byte) of `phase` (T5.2) that need no commit: its
  * name is the SHA-256 of its record, the record names the target, the issue, the kind, and the round, and the folder
- * holds exactly the recorded files with their digests. The kind rule is that of `writeInputs`: the folder is a real
- * folder and each file a regular file, neither a link nor a pipe. Returns the record, the names of its files, and the
- * bytes of the dispatched export (`export.md` of a plan round, `plan.md` of a code round); no other file is kept
- * after its digest. Undefined when anything differs, a file or the folder that is gone or of another kind included;
- * other I/O failures stay.
+ * holds exactly the recorded files with their digests. The kind rule is that of `writeInputs`: the folder is one real
+ * folder, the same before and after its files are read, and each file a regular file, neither a link nor a pipe.
+ * Returns the record, the names of its files, and the bytes of the dispatched export (`export.md` of a plan round,
+ * `plan.md` of a code round); no other file is kept after its digest. Undefined when anything differs, a file or the
+ * folder that is gone, replaced, or of another kind included; other I/O failures stay.
  */
 export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   prefix: string,
@@ -222,7 +227,8 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
   const named = new RegExp(
     `^${phase}-${recorded.number}-round-${recorded.round}-inputs-([0-9a-f]{64})$`,
   ).exec(path.basename(folder));
-  const held = yield* files.folderEntryCount(Buffer.from(folder, "latin1"));
+  const target = Buffer.from(folder, "latin1");
+  const held = yield* files.folderState(target);
   if (named === null || held === undefined) return undefined;
   const record = yield* files.regularFileBytes(
     Buffer.from(path.join(folder, RECORD_FILE), "latin1"),
@@ -254,7 +260,8 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
       if (file === exportName) exported = bytes;
     } else fields.set(key, rest.join(" "));
   }
-  if (held !== names.size + 1) return undefined;
+  const after = yield* files.folderState(target);
+  if (after?.identity !== held.identity || after.entries !== names.size + 1) return undefined;
   const read: InputsRecord = { fields, files: fileLines, instructions };
   return { record: read, names, exported };
 });

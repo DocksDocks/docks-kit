@@ -215,15 +215,6 @@ function scanFences(rawLines: ReadonlyArray<string>): {
 const fencedLines = (rawLines: ReadonlyArray<string>): Array<boolean> =>
   scanFences(rawLines).fenced;
 
-/**
- * The 1-based line of the first-column fence that `text` leaves open at its end, as `fencedLines` reads it, or
- * undefined when every fence closes. Joined with the text after it, an open fence would hide that text as an example.
- */
-export function unclosedFence(text: string): number | undefined {
-  const open = scanFences(textLines(text)).open;
-  return open === undefined ? undefined : open + 1;
-}
-
 export function parseReviewComment(
   body: unknown,
 ): { kind: ReviewKind; verdict: Verdict } | undefined {
@@ -446,13 +437,11 @@ export function evidenceLines(
   });
 }
 
-/**
- * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
- * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
- */
-export function unsafeMarkup(text: string): number | undefined {
-  const lines = textLines(text);
-  const fenced = fencedLines(lines);
+// The first line outside every top-level fence of the scanned `lines` that can hide an example (`unsafeMarkup`).
+function markupLine(
+  lines: ReadonlyArray<string>,
+  fenced: ReadonlyArray<boolean>,
+): number | undefined {
   // An indented backtick run whose line holds another backtick is an inline code span, not a fence (GFM).
   const indentedFence = (line: string): boolean => {
     const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -462,6 +451,33 @@ export function unsafeMarkup(text: string): number | undefined {
     (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
   return index < 0 ? undefined : index + 1;
+}
+
+/**
+ * The 1-based number of the first line outside every top-level fence that can hide an example: a line that starts an
+ * HTML block, which can cross blank lines, or a fence after one to three spaces, which `fencedLines` reads as text.
+ */
+export function unsafeMarkup(text: string): number | undefined {
+  const lines = textLines(text);
+  return markupLine(lines, fencedLines(lines));
+}
+
+/** What can hide an example of a review block, with its 1-based line. */
+export type HiddenExample =
+  | { readonly kind: "markup"; readonly line: number }
+  | { readonly kind: "open fence"; readonly line: number };
+
+/**
+ * The first thing in the review block `text` that can hide an example, from one fence scan: markup as `unsafeMarkup`
+ * reads it first, else the first-column fence that the block leaves open at its end, which would hide the text that
+ * the round comment joins after the block. Undefined when the block holds neither.
+ */
+export function blockHiddenExample(text: string): HiddenExample | undefined {
+  const lines = textLines(text);
+  const { fenced, open } = scanFences(lines);
+  const markup = markupLine(lines, fenced);
+  if (markup !== undefined) return { kind: "markup", line: markup };
+  return open === undefined ? undefined : { kind: "open fence", line: open + 1 };
 }
 
 /**
