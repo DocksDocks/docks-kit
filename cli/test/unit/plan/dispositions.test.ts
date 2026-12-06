@@ -1224,18 +1224,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
 
   // A code pass files in any round (contract, Code pass item 4): its pending response, the bound receipt, then its
   // record, all built by `codeFiling`. Round 3 follows the plan filing of round 3; round 1 follows the plan pass of
-  // round 1.
+  // round 1. The round that names the row is also the `--round` of the run, so a thread of another round fails.
   it.each([
-    [3, (values: Values) => filingThread(values), ROUND_3],
-    [
-      1,
-      (values: Values) => [...passedThread(values).slice(0, 3), ...codeFiling(values, 1, 4)],
-      undefined,
-    ],
+    [3, (values: Values) => filingThread(values)],
+    [1, (values: Values) => [...passedThread(values).slice(0, 3), ...codeFiling(values, 1, 4)]],
   ] as const)(
     "takes a code filing record of round %s",
-    (_round, thread, overrides) => {
-      listed(list(gate(planCliContext(), { thread }), overrides));
+    (round, thread) => {
+      listed(list(gate(planCliContext(), { thread }), { round: String(round) }));
     },
     SPAWN_TIMEOUT_MS,
   );
