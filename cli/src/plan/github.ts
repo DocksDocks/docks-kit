@@ -437,6 +437,11 @@ export interface PinnedReadOptions {
   readonly defaultBranch?: boolean;
   /** The `fullDatabaseId` of a comment that the pages must hold and that the final read reads again by its node ID. */
   readonly comment?: string;
+  /**
+   * Work that runs once after the last comments page and before the final read, such as a local check that the
+   * caller wants done before the read that authorizes its write; its failure ends the read.
+   */
+  readonly afterPages?: Effect.Effect<void, PlanRefusal | SpawnError, PlanProcess>;
 }
 
 /** The issue facts that a pinned read compares on every request. */
@@ -550,6 +555,7 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
   }
   if (options.comment !== undefined && named === undefined)
     return yield* refuse(`plan #${number} has no comment ${options.comment}`);
+  if (options.afterPages !== undefined) yield* options.afterPages;
   const data = yield* pinnedGraphql(
     target,
     finalQuery,

@@ -1,25 +1,32 @@
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Layer } from "effect";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { printPlanInputs } from "../../../src/plan/roundInputs";
+import { writeInputs } from "../../../src/plan/roundRecord";
+import { PlanFiles } from "../../../src/plan/services";
+import { FileError } from "../../../src/plan/types";
 
 import {
-  GH_STUB_DIR,
-  PATHS_ARE_BYTES,
   PLAN_CLI_HOST_SUPPORTED,
   REVIEW_TARGET,
-  UNICODE_PATHS_SKIP,
   type PlanCliContext,
   type PlanResult,
   baseInstructions,
@@ -27,7 +34,6 @@ import {
   body,
   codeCandidate,
   commitFiles,
-  docksKitShimEnv,
   inputsFolder,
   planCliContext,
   refuse,
@@ -267,43 +273,57 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a path that is not UTF-8 or lies under another changed path",
-    () => {
-      const nested = planCliContext();
-      const plan = nested.stubPlan();
-      const { base, head } = codeCandidate(
-        nested,
-        { docs: "a file\n" },
-        { docs: null, "docs/guide.md": "a folder\n" },
-      );
+  it.each([
+    {
+      label: "not UTF-8",
+      // The head adds `bad<0xff>.txt` through the index alone, so that no file with that name exists on disk (APFS
+      // refuses such a name); skip-worktree keeps the missing file out of the stop checks.
+      candidate: (context: PlanCliContext): { readonly base: string; readonly head: string } => {
+        const { base, head } = codeCandidate(
+          context,
+          { "src/parser.ts": "one\n" },
+          { "src/parser.ts": "two\n" },
+        );
+        // The index steps take the raw name on stdin; the commit steps run through the fixture's own git.
+        const git = (args: ReadonlyArray<string>, input: string | Buffer): string => {
+          const result = spawnSync("git", args, { cwd: context.scratch, env: context.env, input });
+          expect(result.status, result.stderr.toString("utf8")).toBe(0);
+          return result.stdout.toString("utf8").trim();
+        };
+        const name = Buffer.concat([Buffer.from("bad"), Buffer.from([0xff]), Buffer.from(".txt")]);
+        const blob = git(["hash-object", "-w", "--stdin"], "x\n");
+        git(
+          ["update-index", "--add", "--index-info"],
+          Buffer.concat([Buffer.from(`100644 ${blob}\t`), name, Buffer.from("\n")]),
+        );
+        git(
+          ["update-index", "--skip-worktree", "--stdin"],
+          Buffer.concat([name, Buffer.from("\n")]),
+        );
+        const tree = context.git("write-tree");
+        const named = context.git("commit-tree", tree, "-p", head, "-m", "binary name");
+        context.git("update-ref", "HEAD", named);
+        return { base, head: named };
+      },
+      reason: "the changed path bad\u00ff.txt is not UTF-8",
+    },
+    {
+      label: "under another changed path",
+      candidate: (context: PlanCliContext): { readonly base: string; readonly head: string } =>
+        codeCandidate(context, { docs: "a file\n" }, { docs: null, "docs/guide.md": "a folder\n" }),
+      reason: "the changed path docs/guide.md lies under the changed path docs",
+    },
+  ])(
+    "refuses a path that is not UTF-8 or lies under another changed path: $label",
+    ({ candidate, reason }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const commits = candidate(context);
       refuse(
-        codeInputs(nested, plan, 1, { head, base }, baseInstructions(nested, plan, 1)),
-        `${REFUSED}the changed path docs/guide.md lies under the changed path docs`,
+        codeInputs(context, number, 1, commits, baseInstructions(context, number, 1)),
+        `${REFUSED}${reason}`,
       );
-      expect(inputsFolders(nested)).toEqual([]);
-      if (!PATHS_ARE_BYTES) return;
-      const bytes = planCliContext();
-      const number = bytes.stubPlan();
-      const name = Buffer.concat([Buffer.from("bad"), Buffer.from([0xff]), Buffer.from(".txt")]);
-      const commits = codeCandidate(
-        bytes,
-        { "src/parser.ts": "one\n" },
-        { "src/parser.ts": "two\n" },
-      );
-      writeFileSync(Buffer.concat([Buffer.from(`${bytes.scratch}/`), name]), "x\n");
-      const head2 = commitFiles(bytes, {}, "binary name");
-      refuse(
-        codeInputs(
-          bytes,
-          number,
-          1,
-          { head: head2, base: commits.base },
-          baseInstructions(bytes, number, 1),
-        ),
-        `${REFUSED}the changed path bad\u00ff.txt is not UTF-8`,
-      );
-      expect(inputsFolders(bytes)).toEqual([]);
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -826,107 +846,113 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "trusts no round k-1 comment when the assigned actor count and list disagree",
-    () => {
+  it.each([
+    {
+      label: "plan round",
+      check: (context: PlanCliContext, number: number): void => {
+        const blob = blobId(context, body());
+        context.addIssueComment(number, planRoundComment(1, blob));
+        // GitHub counts two assigned actors but lists only the viewer.
+        context.updateIssue(number, (entry) => {
+          entry.assignedActorCount = 2;
+        });
+        const result = reviewInputs(context, number, "plan", 2);
+        const folder = inputsFolder(result);
+        expect(result.stdout).toBe(
+          `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
+        );
+      },
+    },
+    {
+      label: "code round",
+      check: (context: PlanCliContext, number: number): void => {
+        const { base, head: prev } = codeCandidate(
+          context,
+          { "src/a.ts": "a\n" },
+          { "src/a.ts": "b\n" },
+        );
+        const head = commitFiles(context, { "src/a.ts": "c\n" }, "repair");
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        context.updateIssue(number, (entry) => {
+          entry.assignedActorCount = 2;
+        });
+        refuse(
+          codeInputs(
+            context,
+            number,
+            2,
+            { head, base, prev },
+            baseInstructions(context, number, 2),
+          ),
+          `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`,
+        );
+      },
+    },
+  ])(
+    "trusts no round k-1 comment when the assigned actor count and list disagree: $label",
+    ({ check }) => {
       const context = planCliContext();
-      const number = context.stubPlan();
-      const blob = blobId(context, body());
-      context.addIssueComment(number, planRoundComment(1, blob));
-      // GitHub counts two assigned actors but lists only the viewer.
-      context.updateIssue(number, (entry) => {
-        entry.assignedActorCount = 2;
-      });
-      const result = reviewInputs(context, number, "plan", 2);
-      const folder = inputsFolder(result);
-      expect(result.stdout).toBe(
-        `${planOutput(folder, blob, number, 2)}delta: none (full round)\nprevious: none\n`,
-      );
-      const code = planCliContext();
-      const plan = code.stubPlan();
-      const { base, head: prev } = codeCandidate(
-        code,
-        { "src/a.ts": "a\n" },
-        { "src/a.ts": "b\n" },
-      );
-      const head = commitFiles(code, { "src/a.ts": "c\n" }, "repair");
-      code.addIssueComment(plan, codeRoundComment(1, prev, base));
-      code.updateIssue(plan, (entry) => {
-        entry.assignedActorCount = 2;
-      });
-      refuse(
-        codeInputs(code, plan, 2, { head, base, prev }, baseInstructions(code, plan, 2)),
-        `${REFUSED}no trusted code review round 1 comment establishes the previous head ${prev}`,
-      );
+      check(context, context.stubPlan());
     },
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "prints the inputs folder with the bytes of a working folder that is not UTF-8",
-    (test) => {
-      test.skip(!PATHS_ARE_BYTES, UNICODE_PATHS_SKIP);
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const working = Buffer.concat([Buffer.from(`${context.scratch}/w-`), Buffer.from([0xff])]);
-      try {
-        mkdirSync(working);
-      } catch {
-        test.skip(true, "the file system refuses a name that is not UTF-8");
-      }
-      const shim = docksKitShimEnv(join(context.scratch, ".git", "shim"));
-      const result = spawnSync(
-        "bash",
-        [
-          "-c",
-          `cd "$(printf 'w-\\377')" && git init -q && docks-kit plan review-inputs ${number} --repo ${REVIEW_TARGET} --kind plan --round 1`,
-        ],
-        {
-          cwd: context.scratch,
-          env: { ...context.env, PATH: `${GH_STUB_DIR}${delimiter}${shim["PATH"] ?? ""}` },
-        },
-      );
-      expect(result.status, result.stderr.toString("utf8")).toBe(0);
-      const line = result.stdout.subarray(0, result.stdout.indexOf(0x0a));
-      const prefix = Buffer.concat([
-        Buffer.from("inputs "),
-        working,
-        Buffer.from(`/.git/docks-review/plan-review-${number}-round-1-inputs-`),
-      ]);
-      expect(line.subarray(0, prefix.length)).toStrictEqual(prefix);
-      // The printed path names the folder that the command wrote.
-      const folder = line.subarray("inputs ".length);
-      expect(readFileSync(Buffer.concat([folder, Buffer.from("/export.md")]), "utf8")).toBe(body());
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  // The bytes of a path that is not UTF-8 reach stdout as they are: a string write would encode U+00FF as two bytes.
+  it("prints the inputs folder with the bytes of a path that is not UTF-8", () => {
+    const folder = `/w-\u00ff/.git/docks-review/plan-review-7-round-2-inputs-${"0".repeat(64)}`;
+    const ref = "refs/docks-review/plan-7-plan-round-2";
+    const blob = "b".repeat(40);
+    const written: Array<Buffer> = [];
+    const write = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: string | Uint8Array): boolean => {
+        written.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk));
+        return true;
+      });
+    try {
+      Effect.runSync(printPlanInputs(folder, { blob, ref }, 3, true));
+    } finally {
+      write.mockRestore();
+    }
+    expect(Buffer.concat(written)).toStrictEqual(
+      Buffer.from(
+        `inputs ${folder}\nexport ${folder}/export.md (blob ${blob}, ref ${ref})\ndelta ${folder}/delta.diff (3 lines)\nprevious ${folder}/previous.md\n`,
+        "latin1",
+      ),
+    );
+  });
 
-  it(
-    "removes the staging folder when the inputs cannot be replaced",
-    (test) => {
-      test.skip(
-        process.getuid?.() === 0,
-        "root removes a file from a folder without write permission",
-      );
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      // A folder whose file cannot be removed fails the replacement of the old folder after the staging writes.
-      const locked = join(folder, "locked");
-      mkdirSync(locked);
-      writeFileSync(join(locked, "kept"), "x\n");
-      chmodSync(locked, 0o500);
-      try {
-        const result = reviewInputs(context, number, "plan", 1);
-        expect(result.status, result.stderr).toBe(1);
-        expect(result.stderr.startsWith(REFUSED), result.stderr).toBe(true);
-        expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
-      } finally {
-        chmodSync(locked, 0o700);
-      }
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("removes the staging folder when the inputs cannot be replaced", async () => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+    // The file service of the command, with a rename that fails as a replacement that the system refuses.
+    const refusedRename = Layer.effect(
+      PlanFiles,
+      Effect.gen(function* () {
+        const files = yield* PlanFiles;
+        return PlanFiles.of({
+          ...files,
+          rename: () => Effect.fail(new FileError({ message: "rename refused", code: "EACCES" })),
+        });
+      }),
+    ).pipe(Layer.provide(live));
+    const write = writeInputs(
+      reviews,
+      "plan-review",
+      7,
+      1,
+      ["review-inputs 1"],
+      [{ name: "export.md", bytes: Buffer.from(body()) }],
+      [],
+    );
+    const folder = await Effect.runPromise(write.pipe(Effect.provide(live)));
+    // A file that the record does not name makes the folder differ, so the next write replaces it.
+    writeFileSync(join(folder, "extra"), "x\n");
+    const error = await Effect.runPromise(write.pipe(Effect.flip, Effect.provide(refusedRename)));
+    expect(error).toMatchObject({ _tag: "FileError", message: "rename refused" });
+    expect(existsSync(`${folder}.part`), "no staged review input").toBe(false);
+  });
 
   it(
     "refuses a GitHub read that passes the deadline",
@@ -938,7 +964,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       });
       refuse(
         context.runWithEnv(
-          { env: { PLAN_CLI_DEADLINE_MS: "5000" } },
+          { env: { PLAN_CLI_ROUND_DEADLINE_MS: "5000" } },
           "review-inputs",
           String(number),
           "--repo",

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "cb6b4f8eaa93638297799a7af1c6f1e852a74183d529f619370e25d4af18c8fb"
+  content_hash: "e7a08c1413c36ebd9ed864270674fb5397d6d3c76fa01e71011ac0c552fee8a1"
 ---
 
 # Plan Manager
@@ -196,23 +196,26 @@ so that every shell read takes the commits and files that the helpers read:
 export GIT_NO_REPLACE_OBJECTS=1
 scratch=$(git rev-parse --git-path docks-review)
 mkdir -p "$scratch" && chmod 700 "$scratch"
-git fetch origin -- "refs/heads/<default>"
+git fetch origin -- "+refs/heads/<default>:refs/remotes/origin/<default>"
 tip=$(git rev-parse --verify "refs/remotes/origin/<default>") && head=$(git rev-parse HEAD)
 base=$(git merge-base "$tip" "$head")
 ```
 
-When `git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from
-the default branch (merge it into the linked branch), commit, and set the
-commits again before the folder build. A code round reviews only committed
-bytes, as the contract's Code-review rounds says: every input comes from
-`$base`, `$head`, and `$prev`, never from the working tree. The
+The refspec updates that tracking ref even in a single-branch clone. When the
+fetch or `git rev-parse --verify` fails, stop and dispatch nothing. When
+`git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from the
+default branch (merge it into the linked branch), commit, and set the commits
+again before the folder build. A code round reviews only committed bytes, as
+the contract's Code-review rounds says: every input comes from `$base`,
+`$head`, and `$prev`, never from the working tree. The
 base-instructions block below and `docks-kit plan review-inputs` take the same
 three variables. Right before the dispatch, read
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`;
-when it differs from `$tip`, discard the pending dispatch, fetch, update the
-branch from the default branch and commit when the new tip is not an ancestor
-of HEAD, set the commits again, build the base-instructions folder again, and
-run `review-inputs` again before any dispatch.
+when it differs from `$tip`, discard the pending dispatch, run the fetch of the
+block above, update the branch from the default branch and commit when the new
+tip is not an ancestor of HEAD, set the commits again, build the
+base-instructions folder again, and run `review-inputs` again before any
+dispatch.
 
 Build the base-instructions folder for every round too. It holds
 the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the

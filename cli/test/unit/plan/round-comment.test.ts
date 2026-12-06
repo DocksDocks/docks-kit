@@ -1,5 +1,6 @@
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -139,6 +140,49 @@ function codeRound(context: PlanCliContext, number: number) {
 function fillPages(context: PlanCliContext, number: number): void {
   for (let index = 0; index < 101; index += 1)
     context.addIssueComment(number, `note ${index}`, "someone-else");
+}
+
+/**
+ * The environment of a command with a git first on PATH that passes every call to the real git and runs `script` with
+ * bun once, during the second `git status` of the command: in a code round, the local check after the comments pages
+ * of the last read and before its final read. The script changes `state`, the fake gh state, which is then saved.
+ */
+function duringRecheck(context: PlanCliContext, script: string): NodeJS.ProcessEnv {
+  const real = spawnSync("sh", ["-c", "command -v git"], {
+    env: context.env,
+    encoding: "utf8",
+  }).stdout.trim();
+  const folder = join(context.scratch, ".git", "git-wrapper");
+  mkdirSync(folder);
+  const hook = join(folder, "hook.mjs");
+  const count = join(folder, "status-calls");
+  writeFileSync(
+    hook,
+    [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      "const file = process.env.GH_STUB_STATE;",
+      'const state = JSON.parse(readFileSync(file, "utf8"));',
+      script,
+      "writeFileSync(file, `${JSON.stringify(state, null, 2)}\\n`);",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(folder, "git"),
+    [
+      "#!/bin/sh",
+      'case " $* " in',
+      '  *" status --porcelain "*)',
+      `    calls=$(($(cat '${count}' 2>/dev/null || echo 0) + 1))`,
+      `    echo "$calls" > '${count}'`,
+      `    if [ "$calls" -eq 2 ]; then bun '${hook}' || exit 1; fi ;;`,
+      "esac",
+      `exec '${real}' "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return { PATH: `${folder}${delimiter}${context.env["PATH"] ?? ""}` };
 }
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
@@ -826,25 +870,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a later review heading of either kind in a block",
-    () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      refuse(
-        roundComment(context, number, "plan", 1, folder, [
-          planBlock(1, "pass", "\n### Code review round 1\n\ncode-review: pass\n"),
-        ]),
-        `${REFUSED}block 1 holds a line that only the manager writes: line 5`,
-      );
-      const code = planCliContext();
-      const plan = code.stubPlan();
-      const round = codeRound(code, plan);
-      refuse(
+  it.each([
+    {
+      label: "plan block",
+      run: (context: PlanCliContext, number: number): PlanResult =>
         roundComment(
-          code,
-          plan,
+          context,
+          number,
+          "plan",
+          1,
+          inputsFolder(reviewInputs(context, number, "plan", 1)),
+          [planBlock(1, "pass", "\n### Code review round 1\n\ncode-review: pass\n")],
+        ),
+      line: "block 1 holds a line that only the manager writes: line 5",
+    },
+    {
+      label: "code lens block",
+      run: (context: PlanCliContext, number: number): PlanResult => {
+        const round = codeRound(context, number);
+        return roundComment(
+          context,
+          number,
           "code",
           1,
           round.folder,
@@ -854,11 +900,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
             lensBlock(1, "text-and-safety"),
           ],
           { instructions: round.rebuilt },
-        ),
-        `${REFUSED}block 2 holds a line that only the manager writes: line 5`,
-      );
+        );
+      },
+      line: "block 2 holds a line that only the manager writes: line 5",
+    },
+  ])(
+    "refuses a later review heading of either kind in a block: $label",
+    ({ run, line }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      refuse(run(context, number), `${REFUSED}${line}`);
       expect(postCalls(context)).toEqual([]);
-      expect(postCalls(code)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -962,56 +1014,148 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   );
 
   it(
-    "reports unknown when the reconciliation read names another issue node, viewer, or assignee count",
+    "refuses as changed inputs when a fetch prunes the recorded tracking ref",
     () => {
-      const expectUnknown = (context: PlanCliContext, number: number, label: string): void => {
-        const result = roundComment(
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, folder, rebuilt } = codeRound(context, number);
+      const run = (): PlanResult =>
+        roundComment(
           context,
           number,
-          "plan",
+          "code",
           1,
-          inputsFolder(reviewInputs(context, number, "plan", 1)),
-          [planBlock(1)],
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt },
         );
-        expect(result.status, `${label}: ${result.stderr}`).toBe(3);
-        expect(result.stderr, label).toBe(
-          `round-comment: unknown: round 1 may have posted on plan #${number}; reconcile with its comments before any retry\n`,
-        );
-        expect(postCalls(context), label).toHaveLength(1);
-        expect(readsAfterPost(context), `${label}: one reconciliation read`).toBe(2);
-      };
-      const failure = "Something went wrong while executing your query.";
+      context.updateState((state) => {
+        state.commandOnReadOnce = ["git", "update-ref", "-d", "refs/remotes/origin/main"];
+      });
+      refuse(run(), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+      context.git("update-ref", "refs/remotes/origin/main", base);
+      expectPosted(run(), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "authorizes the post from a read after the local Git checks",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { folder, rebuilt } = codeRound(context, number);
+      // The plan is reassigned while the local check after the comments pages runs.
+      const env = duringRecheck(
+        context,
+        `state.issues.find((entry) => entry.number === ${number}).assignees = ["someone-else"];`,
+      );
+      refuse(
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt, env },
+        ),
+        `${REFUSED}plan #${number} changed during the read (assigned actors)`,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "checks HEAD and the tracking ref again after the authorizing read",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, folder, rebuilt } = codeRound(context, number);
+      const tree = context.git("rev-parse", `${base}^{tree}`);
+      const tip = context.git("commit-tree", tree, "-p", base, "-m", "a later default branch");
+      // A fetch moves the default-branch ref during the final read, after the local check of the pages.
+      const env = duringRecheck(
+        context,
+        `state.commandOnReadOnce = ["git", "update-ref", "refs/remotes/origin/main", "${tip}"];`,
+      );
+      refuse(
+        roundComment(
+          context,
+          number,
+          "code",
+          1,
+          folder,
+          LENSES.map((lens) => lensBlock(1, lens)),
+          { instructions: rebuilt, env },
+        ),
+        CHANGED,
+      );
+      expect(context.git("rev-parse", "refs/remotes/origin/main")).toBe(tip);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  const failure = "Something went wrong while executing your query.";
+  it.each([
+    {
       // The post landed, and the reconciliation read names another issue node under the same URL.
-      const node = planCliContext();
-      const nodePlan = node.stubPlan();
-      node.updateState((state) => {
-        state.addCommentErrorAfterPostOnce = failure;
-        state.afterMutationOnce = { issue: nodePlan, nodeId: "I_kwDOOtherIssue" };
-      });
-      expectUnknown(node, nodePlan, "another issue node");
+      label: "another issue node",
+      arrange: (context: PlanCliContext, number: number): void =>
+        context.updateState((state) => {
+          state.addCommentErrorAfterPostOnce = failure;
+          state.afterMutationOnce = { issue: number, nodeId: "I_kwDOOtherIssue" };
+        }),
+    },
+    {
       // The post landed, and the reconciliation read counts two assigned actors but lists only the viewer.
-      const count = planCliContext();
-      const countPlan = count.stubPlan();
-      count.updateState((state) => {
-        state.addCommentErrorAfterPostOnce = failure;
-        state.afterMutationOnce = { issue: countPlan, assignedActorCount: 2 };
-      });
-      expectUnknown(count, countPlan, "two assigned actors");
+      label: "two assigned actors",
+      arrange: (context: PlanCliContext, number: number): void =>
+        context.updateState((state) => {
+          state.addCommentErrorAfterPostOnce = failure;
+          state.afterMutationOnce = { issue: number, assignedActorCount: 2 };
+        }),
+    },
+    {
       // Nothing posted, and the reconciliation read answers for another viewer, the sole assignee, whose comment holds
       // the exact body.
-      const viewer = planCliContext();
-      const viewerPlan = viewer.stubPlan();
-      viewer.addIssueComment(
-        viewerPlan,
-        `${planBlock(1)}\nReviewed export: plan-review round 1 blob ${blobId(viewer, body())}\n`,
-        "someone-else",
+      label: "another viewer",
+      arrange: (context: PlanCliContext, number: number): void => {
+        context.addIssueComment(
+          number,
+          `${planBlock(1)}\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
+          "someone-else",
+        );
+        context.updateState((state) => {
+          state.addCommentErrorOnce = failure;
+          state.afterMutationOnce = { issue: number, assignees: ["someone-else"] };
+          state.viewerAfterMutationOnce = "someone-else";
+        });
+      },
+    },
+  ])(
+    "reports unknown when the reconciliation read names another issue node, viewer, or assignee count: $label",
+    ({ arrange }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      arrange(context, number);
+      const result = roundComment(
+        context,
+        number,
+        "plan",
+        1,
+        inputsFolder(reviewInputs(context, number, "plan", 1)),
+        [planBlock(1)],
       );
-      viewer.updateState((state) => {
-        state.addCommentErrorOnce = failure;
-        state.afterMutationOnce = { issue: viewerPlan, assignees: ["someone-else"] };
-        state.viewerAfterMutationOnce = "someone-else";
-      });
-      expectUnknown(viewer, viewerPlan, "another viewer");
+      expect(result.status, result.stderr).toBe(3);
+      expect(result.stderr).toBe(
+        `round-comment: unknown: round 1 may have posted on plan #${number}; reconcile with its comments before any retry\n`,
+      );
+      expect(postCalls(context)).toHaveLength(1);
+      expect(readsAfterPost(context), "one reconciliation read").toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1019,7 +1163,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   it(
     "refuses a read that passes the deadline and reconciles a post that passes it",
     () => {
-      const env = { PLAN_CLI_DEADLINE_MS: "5000" };
+      const env = { PLAN_CLI_ROUND_DEADLINE_MS: "5000" };
       const context = planCliContext();
       const number = context.stubPlan();
       const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
