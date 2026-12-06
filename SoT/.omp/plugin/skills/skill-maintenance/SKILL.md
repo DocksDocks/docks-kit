@@ -4,8 +4,8 @@ description: "Use when project-local SKILL.md files need validation or refresh a
 user-invocable: false
 metadata:
   pattern: reviewer
-  updated: "2026-12-03"
-  content_hash: "cdc5486541f1fb3aadca57d0dfafe38080e8c72ac88645db6c89e4f887f92b1a"
+  updated: "2026-12-06"
+  content_hash: "7536feb90f94d703733500bd8acf6eeeab306ba934357276dbc8e6c07b6e7732"
 ---
 
 # Skill Maintenance
@@ -120,7 +120,7 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 | Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
 | Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
 | Source path changed | Compare `metadata.source_files` with filesystem | Update paths and claims |
-| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite a line number or another value that changes with ordinary edits |
+| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
 | Reference file missing | List `references/` and links from body | Restore file or remove pointer |
 | Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
 | Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |

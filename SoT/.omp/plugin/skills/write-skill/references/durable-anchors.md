@@ -11,7 +11,9 @@
 - [Self-check (inline, no tooling required)](#self-check-inline-no-tooling-required)
 
 This file is the one home of the durable-docs rules (A, B, C). Other skills restate the
-rule they need inline; they do not copy this file.
+rule they need inline; they do not copy this file. The line-anchor rule (the Self-check
+section: its prose and its block) is the exception: other skills point to it by a path
+relative to the citing file and do not restate it.
 
 ## A. Durable doc or point-in-time artifact
 
@@ -21,13 +23,14 @@ against the commit it was written at.
 
 | Artifact | Class | Anchor form |
 |---|---|---|
-| Every AGENTS.md node, every SKILL.md and `references/` file, knowledge-bundle concepts, README-style docs a skill writes into a user repo | **durable** | rules B and C; bare `path:NN` forbidden unless the path is fictional (teaching example) and has no `.` or `..` part |
+| Every AGENTS.md node, every SKILL.md and `references/` file, knowledge-bundle concepts, README-style docs a skill writes into a user repo | **durable** | rules B and C; bare `path:NN` forbidden unless the path is fictional (teaching example), relative, and has no `.` or `..` part |
 | Plan issues (every section, including `## Research`), review/security/refactor findings, pipeline working notes, incident notes, release evidence, dated audit records | **point-in-time** (EXEMPT) | `file:line` REQUIRED (precision at creation is the job) |
 
 The test: *will anyone read this after the cited code has changed?* Yes → durable.
 A fenced code block that teaches a BAD example is exempt inside a durable doc.
-The exemption does not cover line anchors: a `path:NN` whose path has a `.` or `..` part, or
-names a file, is a live line anchor inside or outside a fence. The anchor scan of the
+The exemption does not cover line anchors: a `path:NN` that is no URL host and whose path
+has a `.` or `..` part, is absolute, or names a file, is a live line anchor inside or
+outside a fence. The anchor scan of the
 Self-check block reads fenced text too, and the repository gate does the same for the files
 it covers.
 
@@ -58,7 +61,7 @@ GOOD — (in api/AGENTS.md) Lint and release commands: `AGENTS.md` (root) owns t
 
 NEVER write in a durable doc:
 
-- a line number or a line range (`file.ts:42`, a `lines` range in `metadata.source_files`), even if it is accurate today;
+- a line anchor that the Self-check below reports, a line range of a cited file, or a `lines` range in `metadata.source_files`, even if it is accurate today. The full line-anchor rule of the Self-check section also forbids a `path:NN` that the scan cannot read, such as one whose path holds a space: find that one by reading the doc;
 - a live version, count, size, score, or date that changes when code changes ("9 tabs",
   "floor 14" as a bare number without its source, "v2.3");
 - "currently", "as of today", "now has", "recently";
@@ -135,29 +138,72 @@ Pointers here name concepts, not coordinates — if a path or symbol moved, trus
 
 ## Self-check (inline, no tooling required)
 
-Before shipping a durable doc, run the block below from the repository root with the doc path as its argument (`bash -c "$block" _ <doc.md>`). It refuses a doc whose path has a symbolic link in any component and scans nothing then. A `path:NN` whose path has a `.` or `..` part, or names a file from the root or from the folder of the doc, is a live line anchor;
-a fictional example path without a `.` or `..` part is fine. Time words flag point-in-time phrasing:
+Before shipping a durable doc, run the block below from the repository root with the doc path as its argument (`bash -c "$block" _ <doc.md>`). For a draft that is not yet at its path, pass the draft first and its intended path second; the block refuses a link in either path. It scans the draft, and it looks each relative path up from the root and from the folder of the intended path (the doc's own path when you pass one argument), never from the folder of the draft. It refuses a doc whose path has a symbolic link in any component and scans nothing then. A `path:NN` that is no URL host and whose path has a `.` or `..` part, is absolute, or names a file from the root or from the folder of the intended path, is a live line anchor;
+a fictional relative example path without a `.` or `..` part is fine.
+
+The block prints each live line anchor first, then each time-word candidate with its own prefix. A time word flags point-in-time phrasing (rule C): rewrite each candidate unless it is inside a BAD example. The block exits 1 when it refuses a path, 2 when a scan does not complete (`refused: the anchor scan failed` or `refused: the time-word scan failed`), and 0 after a complete scan, with or without findings. A caller stops on a refusal or a failed scan of a draft and never reads that draft as clean:
 
 ```bash
-f="$1"; x="${f%/}"; case "$f" in */*) d="${f%/*}" ;; *) d=. ;; esac
-while :; do
-  if [ -L "$x" ]; then echo "refused: $x is a symbolic link; skill folders hold regular files only"; exit 1; fi
-  case "$x" in */*) x="${x%/*}" ;; *) break ;; esac
-  if [ -z "$x" ]; then break; fi
+f="$1"; y="${2:-$1}"; case "$y" in */*) d="${y%/*}" ;; *) d=. ;; esac
+for x in "$f" "$y"; do
+  x="${x%/}"
+  while :; do
+    if [ -L "$x" ]; then echo "refused: $x is a symbolic link; skill folders hold regular files only"; exit 1; fi
+    case "$x" in */*) x="${x%/*}" ;; *) break ;; esac
+    if [ -z "$x" ]; then break; fi
+  done
 done
-LC_ALL=C grep -anoE '[A-Za-z0-9_./-]+:[0-9]+' < "$f" | while IFS=: read -r n p l; do
-  case "/$p/" in
-    */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" ;;
-    *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l"; fi ;;
+LC_ALL=C awk '{
+  n = length($0); F = 0
+  for (i = 1; i < n; i++) {
+    if (substr($0, i, 1) != ":" || substr($0, i + 1, 1) !~ /[0-9]/) continue
+    e = i + 1; while (e < n && substr($0, e + 1, 1) ~ /[0-9]/) e++
+    j = i - 1
+    while (j > F && substr($0, j, 1) ~ /[A-Za-z0-9_.\/-]/) j--
+    if (j < i - 1) {
+      p = substr($0, j + 1, i - 1 - j); k = "lookup"
+      if (p ~ /^\//) k = "absolute"
+      if (p ~ /^\/\/[^\/]+$/) {
+        b = j - 1; while (b > 1 && substr($0, b, 1) ~ /[A-Za-z]/) b--
+        w = substr($0, b, j - b + 1)
+        if (w ~ /(^|[^A-Za-z0-9])[A-Za-z][A-Za-z]+:$/ && w !~ /(^|[^A-Za-z0-9])[Ff][Ii][Ll][Ee]:$/) k = "url"
+      }
+      print NR ":" k ":" p ":" substr($0, i + 1, e - i); F = e
+    }
+    i = e
+  }
+}' < "$f" | while IFS=: read -r n k p l; do
+  case "$k/$p/" in
+    url/*) ;;
+    absolute/* | */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2 ;;
+    *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2; fi ;;
   esac
 done
-grep -niE '\b(currently|as of|now has|recently)\b' < "$f"   # rewrite each hit (rule C)
+if [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" != 00 ]; then echo "refused: the anchor scan failed"; exit 2; fi
+case "$f" in -*) g="./$f" ;; *) g="$f" ;; esac
+grep -aniE '\b(currently|as of today|now has|recently)\b' -- "$g" | while IFS= read -r t; do
+  echo "time-word candidate (rewrite unless inside a BAD example, rule C): $f:$t" || exit 2
+done
+case "${PIPESTATUS[0]}${PIPESTATUS[1]}" in 00 | 10) ;; *) echo "refused: the time-word scan failed"; exit 2 ;; esac
 ```
 
 To run the block, save it to a file such as `anchor-check.sh`, load it with
 `block=$(cat anchor-check.sh)`, and pass the doc path as one quoted argument:
 `bash -c "$block" _ 'docs/guide.md'`. The `<doc.md>` above names that argument; it is not shell syntax.
 
+By kit policy, an absolute path is any path that starts with `/`, whatever
+the number of leading slashes (POSIX leaves exactly two implementation-defined;
+the kit counts them as absolute too). It is a machine path, so it counts
+whatever it names. Only a URL host is no absolute path, and the scan skips it
+before any other check: `//` and a host with
+no `/` right before the line number, after a scheme of two or more letters
+that starts a word and is not `file`, as in `https://127.0.0.1:4010`. So
+`file://x`, `file:///x`, `https://h/x`, `1http://h`, and `C://x` are absolute. The scan reads an anchor path only from ASCII letters,
+digits, `_`, `.`, `/`, and `-`. In an anchor whose path holds another
+character, such as the space of `docs/release notes.md:4`, it reads only the
+part after that character (`notes.md:4`), so it can miss that anchor. The rule
+still forbids such an anchor: find it by reading the doc.
+
 Then read each number, version, and list in the doc: it needs a `verify:` cue, a rule that
 produces it, an owning file it points to, or a check that compares it with disk. Leave
-fictional teaching paths without a `.` or `..` part (`src/api/users.ts:87`) alone — they do not resolve and cannot drift.
+fictional relative teaching paths without a `.` or `..` part (`src/api/users.ts:87`) alone — they do not resolve and cannot drift.

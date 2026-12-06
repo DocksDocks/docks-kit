@@ -4,8 +4,8 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-04"
-  content_hash: "db6b396a5aaac86cfb62ff4cbfb2697a85376631c756c3ab1189a93162b65159"
+  updated: "2026-12-06"
+  content_hash: "879201206432c0265469114e6da1b7ddb93f37d1c4093b870cbee093dfa9073c"
 ---
 
 # Write a Skill (docks conventions)
@@ -181,13 +181,13 @@ Writing ALWAYS/NEVER in caps is the yellow flag: state the consequence instead (
 
 ## Durable docs and agent-first output
 
-Skill bodies and `references/` are durable docs, and so is every AGENTS.md or README-style doc a skill writes into a user repo. Rules, BAD/GOOD pairs, and the inline self-check: [`references/durable-anchors.md`](references/durable-anchors.md). A skill that emits docs states the rules it needs inline in its own body. Check each row before shipping:
+Skill bodies and `references/` are durable docs, and so is every AGENTS.md or README-style doc a skill writes into a user repo. Rules, BAD/GOOD pairs, and the inline self-check: [`references/durable-anchors.md`](references/durable-anchors.md). A skill that emits docs states the rules it needs inline in its own body, except the line-anchor rule: it points to `durable-anchors.md` by a path relative to its own file (from another skill's `SKILL.md`, `../write-skill/references/durable-anchors.md`) and does not restate it. Check each row before shipping:
 
 | Check | Applies to | Pass when |
 |---|---|---|
 | A. Durable vs point-in-time | every skill that writes docs | durable outputs (AGENTS.md nodes, README-style docs, skills) follow B and C; point-in-time outputs (findings, plan evidence, audit records) carry a date and keep `file:line` |
 | B. One fact, one home | every skill that writes docs | each fact has one owning file; other files name it as a backticked repo-root-relative path; `@path` import only when the target must always be in context; a fact is copied only when it is deleted from its source |
-| C. Durable facts only | every skill that writes docs | no live `path:NN`, no bare version/count/size/date, no "currently"/"as of"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
+| C. Durable facts only | every skill that writes docs | no live `path:NN` (the line-anchor rule of `references/durable-anchors.md`), no bare version/count/size/date, no "currently"/"as of today"/"now has"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
 | D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md; `claude-md-migration` moves its content into AGENTS.md) |
 
 A failed row is a defect in the skill, not in one output: fix the template or the instruction that produces the doc.
@@ -207,7 +207,7 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 | Mixed terminology — "field"/"box"/"element" for the same thing | Pick one term and use it throughout; the model treats synonyms as potentially distinct concepts. |
 | Dated conditionals — "before Aug 2025 use the old API" | Document the current method; park legacy in a collapsed "old patterns" block. |
 | Bare MCP tool names (`create_issue`) | Fully qualify as `Server:tool` (`GitHub:create_issue`) — bare names misresolve when several servers are connected. |
-| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only on fictional example paths without a `.` or `..` part. |
+| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only where the line-anchor rule of `references/durable-anchors.md` allows them. |
 | A line range in `metadata.source_files` (`lines: "1-726"`) | List paths only. The path already routes the reader, and a range goes stale on the next edit above it. Name code inside a file by symbol (`references/durable-anchors.md`). |
 
 ## Transforming skills (split / migrate / rewrite existing content)
