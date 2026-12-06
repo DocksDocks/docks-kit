@@ -321,8 +321,10 @@ these lists:
   class instance that the repair fixed (Repairs). Each `Repaired` line of a code
   finding also names the rating and kind that the manager reproduced for it
   (Code pass item 2), in every repair round, and the posted response is the
-  only record of that rating. When a `Repaired` line names several locators
-  with different reproduced ratings, it names the rating of each locator.
+  only record of that rating. Every repaired locator, each class instance
+  listed under a `Repaired` line included, carries the rating and kind that the
+  manager reproduced for it; a shared rating counts only when the record
+  applies it to each locator explicitly.
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
@@ -853,7 +855,10 @@ resolved filing of the code phase: a pass that reuses it creates nothing and
 follows Code pass. A pass that would create a new issue under Code pass item
 4, with neither a pending response nor a filing for that round on the
 timeline, stops the adopting session for the user before any write (Follow-up
-issues). The
+issues). The adopting session runs this check in its read-only adoption
+preflight, right after the filing check of yolo adoption step 1 or of Startup
+step 3 of Ultra-yolo runs, and before its first write: no Goal edit, no grant
+post, and no pending grant record comes first. The
 `Reviewed head:` line of the trusted round comment shows which head and base
 tip a round reviewed; a round comment without that line cannot establish them.
 When the round comment has no such line, when the head or the base tip changed

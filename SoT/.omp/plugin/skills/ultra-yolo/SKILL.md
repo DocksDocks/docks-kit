@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "efa0227a8e1371fcd64fdf22b96d335bc0bd59d4389c737554ddbf3b12ed3897"
+  content_hash: "1296d480a8930a63c4f9ab8c26dd0889dc45d21eb24abb5954586f2a7a187b3e"
 ---
 
 # Ultra-yolo
@@ -112,7 +112,10 @@ with evidence against the finding itself, never because fixes failed.
    one edit of that copy with the ultra-yolo line, the Mode line, and the
    pending record, the prior event from the `authority:`
    line right before the post, one grant post, the Grant check, and the
-   verified record. A plan
+   verified record. Right after that filing check and before the pending
+   record, apply the adoption stop of Code pass in the contract: when an
+   adopted code pass would create a new issue under Code pass item 4 and no
+   filing started, stop the run before any write. A plan
    that those rules skip gets no Goal edit and no post; a named child with
    unfinished Depends still gets its startup grant and waits to implement.
    For each plan that the run creates, a child included, run every Startup
@@ -136,7 +139,10 @@ with evidence against the finding itself, never because fixes failed.
    current head and the current base tip but the `Landing:` line is missing,
    resume that round: apply the contract's Code pass to it, and post the
    `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. Dispatch a fresh round on the
+   findings follow Repairs and the next round. A pass that would create a new
+   issue under Code pass item 4 of the contract, with no filing started, never
+   resumes here and never goes to Repairs: the adoption stop of step 4 already
+   stopped the run. Dispatch a fresh round on the
    current head when that `Reviewed head:` line is missing or names another
    head or another base tip, also when an update from the default branch left
    the head unchanged.
