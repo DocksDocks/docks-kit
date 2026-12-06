@@ -1148,7 +1148,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     !repo ||
     !pending ||
     !phase ||
-    !roundValue ||
+    roundValue === undefined ||
     !title?.trim() ||
     !bodyFile ||
     reviewedBlob === undefined

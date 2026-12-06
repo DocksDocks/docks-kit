@@ -162,7 +162,7 @@ LC_ALL=C awk '{
     while (j > F && substr($0, j, 1) ~ /[A-Za-z0-9_.\/-]/) j--
     if (j < i - 1) {
       p = substr($0, j + 1, i - 1 - j); k = "lookup"
-      if (p ~ /^\//) k = "absolute"
+      if (p ~ /^\//) k = "absolute"; else if (p ~ /(^|\/)\.\.?(\/|$)/) k = "dot"
       if (p ~ /^\/\/[^\/]+$/) {
         b = j - 1; while (b > 1 && substr($0, b, 1) ~ /[A-Za-z]/) b--
         w = substr($0, b, j - b + 1)
@@ -175,7 +175,7 @@ LC_ALL=C awk '{
 }' < "$f" | while IFS=: read -r n k p l; do
   case "$k/$p/" in
     url/*) ;;
-    absolute/* | */./* | */../*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2 ;;
+    absolute/* | dot/*) echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2 ;;
     *) if [ -f "./$p" ] || [ -f "$d/$p" ]; then echo "live line anchor (convert to durable grammar): $f:$n $p:$l" || exit 2; fi ;;
   esac
 done
@@ -190,6 +190,8 @@ case "${PIPESTATUS[0]}${PIPESTATUS[1]}" in 00 | 10) ;; *) echo "refused: the tim
 To run the block, save it to a file such as `anchor-check.sh`, load it with
 `block=$(cat anchor-check.sh)`, and pass the doc path as one quoted argument:
 `bash -c "$block" _ 'docs/guide.md'`. The `<doc.md>` above names that argument; it is not shell syntax.
+
+The awk scan labels each candidate `url`, `absolute`, `dot` (a path with a `.` or `..` part), or `lookup` (any other relative path). The block skips each `url` candidate, reports each `absolute` and `dot` candidate, and reports a `lookup` candidate only when it names a file. A check that runs the awk scan alone reports only the `lookup` candidates that pass its own file or planned-file check; any other `lookup` candidate, such as a fictional `src/api/users.ts:87`, stays a candidate, not a finding.
 
 By kit policy, an absolute path is any path that starts with `/`, whatever
 the number of leading slashes (POSIX leaves exactly two implementation-defined;

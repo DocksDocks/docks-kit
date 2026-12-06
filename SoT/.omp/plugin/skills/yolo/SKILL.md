@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "4b7e068816a05b5bb4dc64ece793368ded941a86bf8fa775900860fc9daa5cf8"
+  content_hash: "602cf3f31ac0b633f1fec1f3e196cc30d8db230742a69ae0c8276ff4777d38ac"
 ---
 
 # Yolo
@@ -30,7 +30,7 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.26, whose `review-inputs` and `round-comment` commands build
+is older than 0.33.27, whose `review-inputs` and `round-comment` commands build
 and post each review round, stop and tell the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.

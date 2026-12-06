@@ -1186,6 +1186,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       listed(list(g));
       // A pass that files a follow-up issue completes with its pending response, its bound receipt, then its record.
       listed(list(gate(planCliContext(), { thread: filingThread }), ROUND_3));
+      // A code pass files in any round: a round-1 pending response, its bound receipt, then its record.
+      const firstRound = gate(planCliContext(), {
+        thread: codePass(({ S, R }) => [
+          `#### Manager response to round 1\n\n${landingLine(R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+          (posted) => `${FOLLOW_UP}\nFor: ${posted[4]}`,
+          `${codeRecord(R, S, REOPENED, 4)}\n${FOLLOW_UP}`,
+        ]),
+      });
+      listed(list(firstRound));
       // A receipt may end in one line ending, CRLF included.
       const crlf = gate(planCliContext(), {
         thread: (values) =>

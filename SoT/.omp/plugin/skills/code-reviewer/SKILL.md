@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "77bbaa869150e4d87a2e447888291333087e4a2325a940ba4bb221a2bbd0f4fc"
+  content_hash: "c0859a5d35d1bb31faba19a42155141e0e7503597e5bb54b26190622c71a4b23"
 ---
 
 # Code Reviewer
@@ -209,7 +209,10 @@ line shows that step. A race names its two actors. The attacker that the
 threat model allows is no inferred step. When a finding needs both marks,
 start its defect text with `Unreached:` and then `Hypothesis:`, rate it `LOW`
 as an unreached fault, and name the callers, fixtures, and inputs that you
-checked and the inferred step. The manager checks reach and impact again
+checked and the inferred step. In a `delta` round, rate each instance that
+remains of an open previous finding again by these rules on the current head,
+and repeat the finding with that rating, not with the rating of an earlier
+round. The manager checks reach and impact again
 and decides which pass lands, as Code pass in the plan contract says; an open
 `Security` finding never lands there.
 

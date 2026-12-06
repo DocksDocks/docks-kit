@@ -22,8 +22,11 @@ Every finding line in it is a previous finding.
      still has the defect keeps the finding `open`, with that instance as a
      locator.
    - `open`: the delta does not fix the defect, or it fixes only part of it.
-     Repeat the finding as a normal finding line under its axis, with its
-     severity and the locators that remain.
+     Rate each instance that remains on the current head with the Severity and
+     verdict rubric of `SKILL.md`, its `Unreached:` and `Hypothesis:` rules
+     included, and never carry the rating of an earlier round over. Repeat the
+     finding as a normal finding line under its axis, with that rating and the
+     locators that remain.
    - `rejected`: the rejection comment rejects the finding with evidence. Do not
      repeat the finding. Treat a rejection without evidence as `open`.
 2. Verify every delta hunk on both axes with this file alone: load no lens

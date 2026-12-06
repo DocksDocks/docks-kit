@@ -813,7 +813,11 @@ evidence.
    round, a `delta` round with the rejection comment file only when Code-review
    rounds allows one. A confirmed `HIGH` or `CRITICAL` finding or an open
    `Security` finding follows item 6. Only the selection of item 5 happens once
-   per code loop.
+   per code loop. When a run stops after the commit of this item and before
+   its pass response is posted, the session that adopts or recovers the run
+   rebuilds the selected set and the deferred set from the posted review blocks
+   of that pass by the rule of this item. It posts that pass response as its
+   own comment, after the comment check, before the next round.
 6. Every other pass does not land: it holds an open `Security` finding, a
    confirmed `HIGH` or `CRITICAL` finding, or an open finding that item 5
    selected. Fix each reproduced finding as Repairs says and reject the others
@@ -845,7 +849,11 @@ pending-response filing its receipt, but not its record comment, post the
 record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when that
-round reviewed the current head on the current base tip. The
+round reviewed the current head on the current base tip. On an adoption by
+another session, a round-1 or round-2 pass that qualifies for filing under
+Code pass item 4, with neither a pending response nor a filing for that round
+on the timeline, gets a fresh round on the current head instead, once that
+check passes (Follow-up issues). The
 `Reviewed head:` line of the trusted round comment shows which head and base
 tip a round reviewed; a round comment without that line cannot establish them.
 When the round comment has no such line, when the head or the base tip changed
@@ -927,6 +935,14 @@ round, directly after Plan pass or Code pass decides that the pass files:
    0.33.17, first check that the printed URL is an issue URL (below); when it
    is not, post nothing, stop as after exit 3, and never run it again. For a gated plan,
    post the record comment of the pass after this receipt (Disposition gate).
+
+Another session never files for a pass that it did not post. When a session
+adopts a code pass of round 1 or 2 that qualifies for filing under Code pass
+item 4, and the timeline shows neither a pending response nor a filing for
+that round, it files nothing for that round: once the filing check passes, it
+dispatches a fresh round on the current head, as Code-review rounds says. From
+round 3, the filing check stops on such a round instead. A pending response
+without its receipt still stops every later reader, as the filing check says.
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
 is `<c>`, has a later trusted receipt whose second line is `For: <c>`, compared
@@ -1030,8 +1046,8 @@ later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
 The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
 turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
-needs docks-kit 0.33.26 or later.
-By run type: every run needs docks-kit 0.33.26 and Git 2.45, because each
+needs docks-kit 0.33.27 or later.
+By run type: every run needs docks-kit 0.33.27 and Git 2.45, because each
 review round runs `review-inputs` and `round-comment` and a code pass can file
 in any round.
 A run checks its minimums before its first write: it runs `docks-kit --version`

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "69519f2935dcab306c7efd13e45d3ba2c9144cea5c1a15eae14f8ad22dbeb482"
+  content_hash: "5a7395996f778ab7b7dbd979002531264121e8c738f87c19107a25f0ed7026c1"
 ---
 
 # Ultra-yolo
@@ -32,7 +32,7 @@ docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
 of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
 and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
-filing before round 3 needs 0.33.26 or later, so this run needs 0.33.26 or
+filing before round 3 needs 0.33.27 or later, so this run needs 0.33.27 or
 later; `docks-kit update` installs it. If these files are
 missing, stop and name the missing docks-kit kit plugin.
 
@@ -97,7 +97,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.26, stop before any write and tell the
+   When docks-kit is older than 0.33.27, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
@@ -136,10 +136,16 @@ with evidence against the finding itself, never because fixes failed.
    current head and the current base tip but the `Landing:` line is missing,
    resume that round: apply the contract's Code pass to it, and post the
    `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. Dispatch a fresh round on the
-   current head when that `Reviewed head:` line is missing or names another
-   head or another base tip, also when an update from the default branch left
-   the head unchanged.
+   findings follow Repairs and the next round. When that round is round 1 or
+   2, its pass qualifies for filing under the contract's Code pass item 4, and
+   the timeline shows neither a pending response nor a filing for it, dispatch
+   a fresh round on the current head instead, once the filing check passes,
+   because only the session that posted a pass files for it. Dispatch a fresh
+   round on the current head when that `Reviewed head:` line is missing or
+   names another head or another base tip, also when an update from the
+   default branch left the head unchanged. When the head moved by the repair
+   commit of Code pass item 5 and that pass response is missing, first post it
+   as the contract's Code pass item 5 says.
 
 ## Grant events
 

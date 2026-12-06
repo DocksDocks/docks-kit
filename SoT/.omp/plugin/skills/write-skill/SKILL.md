@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-06"
-  content_hash: "879201206432c0265469114e6da1b7ddb93f37d1c4093b870cbee093dfa9073c"
+  content_hash: "085d8a3fd7f37b6e35ee870a85ac44cb5084f99e983b0b8b2459ed173e1fc028"
 ---
 
 # Write a Skill (docks conventions)

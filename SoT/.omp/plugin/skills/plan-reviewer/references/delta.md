@@ -35,8 +35,10 @@ full review and use the full heading.
    when it cites a changed line, or a line that a change made false, and quote
    that change; for example, a changed Research claim can make a step false.
 3. Do not verify an unchanged claim again when no changed line affects it, and
-   report no `research_gap` on unchanged Research. Write each other observation
-   in the `Notes:` list, never a `security_risk` finding.
+   report no `research_gap` on unchanged Research. This limit covers only a
+   new finding: an open finding of the previous round, a `research_gap`
+   included, stays under duty 1 until the repair resolves it. Write each other
+   observation in the `Notes:` list, never a `security_risk` finding.
 4. Do not repeat a finding that the manager rejected with evidence. Mark it
    `rejected`.
 

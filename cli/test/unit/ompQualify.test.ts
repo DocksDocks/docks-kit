@@ -2357,6 +2357,44 @@ describe.skipIf(WINDOWS)(
       ]);
     });
 
+    it("keeps the runner failure apart from the hold reason of a launcher group", () => {
+      const pids = join(root, "held-launcher-pids.txt");
+      const folders = join(root, "held-launcher-folders.txt");
+      const release = releaseAfterTest(pids);
+      removeAfterTest(() => fileLines(folders));
+      // The runner waits for the process group of the call until its deadline, so a short one keeps the case fast.
+      const qualifier = readFileSync(SCRIPT, "utf8");
+      expect(qualifier).toContain("const LAUNCHER_TIMEOUT_MS = 30_000;");
+      const copy = checkoutCopy({
+        "cli/scripts/omp-qualify.ts": qualifier.replace(
+          "const LAUNCHER_TIMEOUT_MS = 30_000;",
+          "const LAUNCHER_TIMEOUT_MS = 8_000;",
+        ),
+      });
+      // The `scratch new` of the config home leaves a process in its group that outlives it, and prints a folder.
+      wrapLauncher(copy, [
+        `case "$1 $2 $3" in "scratch new omp-qualify-config")`,
+        `  env -i sh -c ${shellQuote(waitForRelease(shellQuote(release)))} > /dev/null 2>&1 &`,
+        `  echo $! >> ${shellQuote(pids)}`,
+        `  dir=$(mktemp -d ${shellQuote(join(root, "held-launcher-"))}XXXXXX) || exit 1`,
+        `  printf '%s\\n' "$dir" >> ${shellQuote(folders)}`,
+        `  printf '%s\\n' "$dir"`,
+        "  exit 0 ;;",
+        "esac",
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expect(check(run, "config")).toMatchObject({
+        reason: "./docks-kit scratch new failed",
+        details: {
+          exit: null,
+          runner: "the process group was not confirmed empty after its program ended",
+          held: "its process group was not confirmed empty",
+        },
+      });
+    });
+
     it("stops the standalone V6 driver before its registry folder when its printed scratch folder is gone", () => {
       const tmp = realpathSync(mkdtempSync(join(temporary, "gone-standalone-")));
       const copy = checkoutCopy({});
