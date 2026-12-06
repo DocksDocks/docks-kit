@@ -328,69 +328,56 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a gitlink in the base, head, or previous tree",
-    () => {
-      // A commit whose tree holds the gitlink `vendor/lib`; its empty folder keeps the checkout clean.
-      const gitlink = (context: PlanCliContext, commit: string, message: string): string => {
-        mkdirSync(join(context.scratch, "vendor", "lib"), { recursive: true });
-        context.git("update-index", "--add", "--cacheinfo", `160000,${commit},vendor/lib`);
-        context.git("commit", "--quiet", "-m", message);
-        return context.git("rev-parse", "HEAD");
-      };
-      // The head tree.
-      const inHead = planCliContext();
-      const headPlan = inHead.stubPlan();
-      const headCommits = codeCandidate(inHead, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
-      const linkedHead = gitlink(inHead, headCommits.base, "gitlink");
+  // A commit whose tree holds the gitlink `vendor/lib`; its empty folder keeps the checkout clean.
+  const gitlink = (context: PlanCliContext, commit: string, message: string): string => {
+    mkdirSync(join(context.scratch, "vendor", "lib"), { recursive: true });
+    context.git("update-index", "--add", "--cacheinfo", `160000,${commit},vendor/lib`);
+    context.git("commit", "--quiet", "-m", message);
+    return context.git("rev-parse", "HEAD");
+  };
+
+  it.each([
+    {
+      label: "head",
+      arrange: (context: PlanCliContext) => {
+        const { base } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+        return { round: 1, commits: { head: gitlink(context, base, "gitlink"), base } };
+      },
+    },
+    {
+      label: "base",
+      arrange: (context: PlanCliContext) => {
+        const first = commitFiles(context, { "src/a.ts": "a\n" }, "first");
+        const base = gitlink(context, first, "base with a gitlink");
+        context.git("update-ref", "refs/remotes/origin/main", base);
+        context.git("checkout", "--quiet", "-b", "work");
+        context.git("rm", "--quiet", "--cached", "vendor/lib");
+        const head = commitFiles(context, { "src/a.ts": "b\n" }, "candidate");
+        return { round: 1, commits: { head, base } };
+      },
+    },
+    {
+      label: "previous",
+      arrange: (context: PlanCliContext, number: number) => {
+        const { base } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+        const prev = gitlink(context, base, "gitlink");
+        context.git("rm", "--quiet", "--cached", "vendor/lib");
+        const head = commitFiles(context, { "src/a.ts": "c\n" }, "repair");
+        context.addIssueComment(number, codeRoundComment(1, prev, base));
+        return { round: 2, commits: { head, base, prev } };
+      },
+    },
+  ])(
+    "refuses a gitlink in the base, head, or previous tree: $label tree",
+    ({ label, arrange }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { round, commits } = arrange(context, number);
       refuse(
-        codeInputs(
-          inHead,
-          headPlan,
-          1,
-          { head: linkedHead, base: headCommits.base },
-          baseInstructions(inHead, headPlan, 1),
-        ),
-        `${REFUSED}the head tree holds a gitlink: vendor/lib`,
+        codeInputs(context, number, round, commits, baseInstructions(context, number, round)),
+        `${REFUSED}the ${label} tree holds a gitlink: vendor/lib`,
       );
-      // The base tree.
-      const inBase = planCliContext();
-      const basePlan = inBase.stubPlan();
-      const first = commitFiles(inBase, { "src/a.ts": "a\n" }, "first");
-      const linkedBase = gitlink(inBase, first, "base with a gitlink");
-      inBase.git("update-ref", "refs/remotes/origin/main", linkedBase);
-      inBase.git("checkout", "--quiet", "-b", "work");
-      inBase.git("rm", "--quiet", "--cached", "vendor/lib");
-      const unlinked = commitFiles(inBase, { "src/a.ts": "b\n" }, "candidate");
-      refuse(
-        codeInputs(
-          inBase,
-          basePlan,
-          1,
-          { head: unlinked, base: linkedBase },
-          baseInstructions(inBase, basePlan, 1),
-        ),
-        `${REFUSED}the base tree holds a gitlink: vendor/lib`,
-      );
-      // The previous tree.
-      const inPrev = planCliContext();
-      const prevPlan = inPrev.stubPlan();
-      const prevCommits = codeCandidate(inPrev, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
-      const prev = gitlink(inPrev, prevCommits.base, "gitlink");
-      inPrev.git("rm", "--quiet", "--cached", "vendor/lib");
-      const head = commitFiles(inPrev, { "src/a.ts": "c\n" }, "repair");
-      inPrev.addIssueComment(prevPlan, codeRoundComment(1, prev, prevCommits.base));
-      refuse(
-        codeInputs(
-          inPrev,
-          prevPlan,
-          2,
-          { head, base: prevCommits.base, prev },
-          baseInstructions(inPrev, prevPlan, 2),
-        ),
-        `${REFUSED}the previous tree holds a gitlink: vendor/lib`,
-      );
-      for (const context of [inHead, inBase, inPrev]) expect(inputsFolders(context)).toEqual([]);
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -746,13 +733,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       expect(readFileSync(join(folder, "inputs.txt"), "utf8")).toContain(
         `\ndelta-base ${MISSING}\n`,
       );
-      // The same export as round 1 has no plan diff either.
-      const same = planCliContext();
-      const plan = same.stubPlan();
-      const blob = blobId(same, body());
-      inputsFolder(reviewInputs(same, plan, "plan", 1));
-      same.addIssueComment(plan, planRoundComment(1, blob));
-      expect(reviewInputs(same, plan, "plan", 2).stdout).toContain("delta: none (full round)\n");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports delta: none when the export equals the previous blob",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      inputsFolder(reviewInputs(context, number, "plan", 1));
+      context.addIssueComment(number, planRoundComment(1, blob));
+      expect(reviewInputs(context, number, "plan", 2).stdout).toContain(
+        "delta: none (full round)\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -883,6 +883,7 @@ function respondMutation(query: string, variables: VariableRecord): never {
   const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
   const data: GqlObject = {};
   const errors: Array<StubGraphqlErrorEntry> = [];
+  let failedWithNode: StubState["addCommentFailsWithNodeOnce"];
   for (const field of fields) {
     const input = graphqlValue(field.args.get("input") ?? "null", variables);
     if (!input || typeof input !== "object" || Array.isArray(input))
@@ -932,6 +933,24 @@ function respondMutation(query: string, variables: VariableRecord): never {
       const commentBody = input["body"];
       if (typeof commentBody !== "string" || !commentBody)
         die("AddCommentInput.body must be a non-empty string");
+      // `addCommentFailsWithNodeOnce` posts nothing and still answers with the node of the comment that it would post.
+      if (state.addCommentFailsWithNodeOnce) {
+        failedWithNode = state.addCommentFailsWithNodeOnce;
+        delete state.addCommentFailsWithNodeOnce;
+        const unposted: StubComment = {
+          id: state.nextComment ?? 1,
+          body: commentBody,
+          author: state.viewerLogin,
+          createdAt: issue.updatedAt,
+        };
+        if (failedWithNode.error !== undefined)
+          errors.push({ path: [field.key], message: failedWithNode.error });
+        data[field.key] = mutationPayload(field, {
+          subject: issueObject(issue, variables),
+          commentEdge: { node: commentJson(unposted, issue) },
+        });
+        continue;
+      }
       if (state.addCommentErrorOnce) {
         data[field.key] = null;
         errors.push({ path: [field.key], message: state.addCommentErrorOnce });
@@ -1011,6 +1030,12 @@ function respondMutation(query: string, variables: VariableRecord): never {
   if (state.stallOnce === "post" && fields.some((field) => field.name === "addComment")) {
     delete state.stallOnce;
     stall();
+  }
+  if (failedWithNode !== undefined) {
+    emit(JSON.stringify(errors.length ? { data, errors } : { data }));
+    save();
+    if (failedWithNode.exit !== 0) console.error("gh: the request failed");
+    process.exit(failedWithNode.exit);
   }
   if (errors.length) failGraphql(data, errors);
   respondGraphql(data, "mutation");

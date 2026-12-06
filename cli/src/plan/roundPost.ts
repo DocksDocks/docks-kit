@@ -50,8 +50,12 @@ export const readRoundIssue = Effect.fn("plan.roundPost.readRoundIssue")(functio
   });
 });
 
-/** The posted comment of a mutation response: its ID when the node names the viewer and the exact body. */
+/**
+ * The posted comment of a mutation response: its ID when the response holds no `errors` and its node names the viewer
+ * and the exact body.
+ */
 const confirmedId = (data: unknown, login: string, body: string): string | undefined => {
+  if (field(data, "errors") !== undefined) return undefined;
   const node = field(field(field(field(data, "data"), "addComment"), "commentEdge"), "node");
   const id = field(node, "fullDatabaseId");
   return typeof id === "string" &&
@@ -70,9 +74,11 @@ export const postedComment = (read: PinnedIssue, body: string) =>
 
 /**
  * Post `body` on the issue node of the last read with the pinned credential, as one JSON request body on stdin, and
- * confirm it by the mutation result or by one reconciliation read; otherwise the post is unknown. A mutation that
- * fails or passes the child deadline gets that read too. The read confirms the post only when it names the issue node
- * and the viewer that authorized the mutation. Returns the ID of the posted comment.
+ * confirm it by the mutation result or by one reconciliation read; otherwise the post is unknown. Only a successful
+ * mutation, a child that exits 0 with a response that holds no `errors`, confirms the post by its result: a failed
+ * request can still print a comment node, so it gets the reconciliation read, as a mutation that passes the child
+ * deadline does. The read confirms the post only when it names the issue node and the viewer that authorized the
+ * mutation. Returns the ID of the posted comment.
  */
 export const postRoundComment = Effect.fn("plan.roundPost.postRoundComment")(function* (
   prefix: string,
@@ -91,7 +97,7 @@ export const postRoundComment = Effect.fn("plan.roundPost.postRoundComment")(fun
     })
     .pipe(Effect.catchTag("SpawnError", () => Effect.undefined));
   const response =
-    result?.error === undefined && result?.stdout
+    result?.error === undefined && result?.status === 0 && result.stdout
       ? yield* parseJson(result.stdout, "gh api graphql").pipe(
           Effect.catchTag("GhError", () => Effect.undefined),
         )

@@ -192,7 +192,7 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
     ...(delta === undefined ? [] : [delta]),
     ...(previous === undefined ? [] : [previous]),
   ];
-  const { reviews } = yield* reviewFolder(PREFIX);
+  const reviews = yield* reviewFolder(PREFIX);
   const folder = yield* writeInputs(
     reviews,
     "plan-review",
@@ -238,6 +238,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   });
   const given = options.instructions ?? { bytes: "", shown: "" };
   const instructions = yield* instructionFiles(PREFIX, given.bytes, given.shown, number, round);
+  if (!instructions.ok) return yield* refusal(instructions.cause, PREFIX);
   const previous =
     prior !== undefined && reviewed !== undefined
       ? { name: "previous.md", bytes: Buffer.from(reviewPart(prior.body), "utf8") }
@@ -247,7 +248,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
     { name: "plan.md", bytes: Buffer.from(read.facts.body, "utf8") },
     ...(previous === undefined ? [] : [previous]),
   ];
-  const { reviews } = yield* reviewFolder(PREFIX);
+  const reviews = yield* reviewFolder(PREFIX);
   const folder = yield* writeInputs(
     reviews,
     "code-review",
@@ -262,7 +263,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       `default ${defaultBranch}`,
     ],
     inputs,
-    instructions,
+    instructions.value,
   );
   yield* printBytes(`inputs ${folder}`);
   yield* printBytes(`full ${folder}/full.diff (${patches.fullLines} lines)`);

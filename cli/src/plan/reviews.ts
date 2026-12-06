@@ -635,12 +635,15 @@ export function reviewPart(body: string): string {
 /**
  * The 1-based number of the first line of a review block that only the manager writes: an unfenced manager response
  * heading, an evidence line that starts `Reviewed export:` or `Reviewed head:`, a line that starts `Plan pass:` or
- * `Landing:` at any line start that record discovery reads, or a later line that opens a block of either review kind.
- * Undefined when the block holds none.
+ * `Landing:` at any line start that record discovery reads, or an unfenced line after the first nonblank line that
+ * opens a block of either review kind. The fence mask and the first line are those of `parseReviewComment`, which
+ * reads the trimmed comment, so a heading that a first-column fence quotes opens no block. Undefined when the block
+ * holds none.
  */
 export function managerOwnedLine(body: string): number | undefined {
   const lines = textLines(body);
   const fenced = fencedLines(lines);
+  const first = lines.findIndex((line) => line.trim() !== "");
   const evidence = new Set(
     evidenceLines(body)
       .filter(
@@ -654,7 +657,7 @@ export function managerOwnedLine(body: string): number | undefined {
       (!fenced[position] && isManagerResponseHeading(line)) ||
       evidence.has(position) ||
       RECORD_DISCOVERY.test(line) ||
-      (position > 0 && blockHeadingKind(line) !== undefined),
+      (position > first && !fenced[position] && blockHeadingKind(line) !== undefined),
   );
   return index < 0 ? undefined : index + 1;
 }

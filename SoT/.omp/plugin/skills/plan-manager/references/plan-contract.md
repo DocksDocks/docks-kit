@@ -264,7 +264,13 @@ Run this review loop for plan review and for code review:
    the lens order of Code-review rounds. It first checks the inputs folder
    again, and in the last read that authorizes the post, after every comment
    page, that the issue body still equals the dispatched export. When a check
-   fails, it posts nothing, and the round runs again under the same number.
+   fails, it posts nothing. Only a correctable input failure, the refusal
+   `the inputs changed`, runs the round again under the same number, from
+   inputs built again; a refused block or response goes back to its reviewer
+   or gets corrected. Any failed Comment check stops the run as that check
+   says: no sole assignee, an `is owned by` refusal, an authorizing read that
+   fails or disagrees with a page before it, or checks after that read that
+   pass the publication window of `round-comment`.
    Then it puts the line `Reviewed export: plan-review round <k> blob <oid>`
    after the blocks, with a blank line before it. A receipt that directly
    follows a block is no receipt: `land-check` stops at gate 6 with

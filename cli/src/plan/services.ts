@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
-import { Context, Duration, Effect, FileSystem, Layer, Predicate } from "effect";
+import { Clock, Context, Duration, Effect, FileSystem, Layer, Predicate } from "effect";
 
 import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
@@ -19,15 +19,35 @@ export const LANDING_READ_DEADLINE_MS = 120_000;
 // The deadline of each child of `review-inputs` and `round-comment`, a GitHub read or the post: a child that does not
 // finish in this time fails.
 const ROUND_CHILD_DEADLINE_MS = 120_000;
-// `PLAN_CLI_ROUND_DEADLINE_MS` (a test hook) replaces the child deadline of the round commands, so that a case need not
-// wait for it. No other command reads it.
+// The publication window of `round-comment` (D19): the checks after the final read that authorizes the post, both stop
+// checks and the HEAD and tip comparison, and the start of the mutation fit in it, counted from the end of that read.
+// GitHub's addComment checks neither the assignee nor the checkout, so no order of calls makes the read and the post
+// atomic; a short window bounds how old the authorization can be. 15 s holds four local git calls on a slow disk and
+// stays far below the child deadline, so a stalled git call refuses instead of posting minutes later.
+const ROUND_PUBLICATION_WINDOW_MS = 15_000;
+// Test hooks: `PLAN_CLI_ROUND_DEADLINE_MS` replaces the child deadline and `PLAN_CLI_ROUND_WINDOW_MS` the publication
+// window of the round commands, so that a case need not wait for them. No other command reads them.
 const ROUND_DEADLINE_HOOK = "PLAN_CLI_ROUND_DEADLINE_MS";
+const ROUND_WINDOW_HOOK = "PLAN_CLI_ROUND_WINDOW_MS";
 
-/** The child deadline of `review-inputs` and `round-comment`: the positive integer of the test hook, or 120 seconds. */
-export const roundChildDeadline: Effect.Effect<number> = Effect.sync(() => {
-  const hook = Number(process.env[ROUND_DEADLINE_HOOK]);
-  return Number.isSafeInteger(hook) && hook > 0 ? hook : ROUND_CHILD_DEADLINE_MS;
-});
+/** The positive integer of the test hook `hook`, or `fallback`; zero and any other value give `fallback`. */
+const hookedMilliseconds = (hook: string, fallback: number): Effect.Effect<number> =>
+  Effect.sync(() => {
+    const value = Number(process.env[hook]);
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  });
+
+/** The child deadline of `review-inputs` and `round-comment`: the test hook, or 120 seconds. */
+export const roundChildDeadline: Effect.Effect<number> = hookedMilliseconds(
+  ROUND_DEADLINE_HOOK,
+  ROUND_CHILD_DEADLINE_MS,
+);
+
+/** The publication window of `round-comment` in milliseconds: the test hook, or 15 seconds. */
+export const roundPublicationWindow: Effect.Effect<number> = hookedMilliseconds(
+  ROUND_WINDOW_HOOK,
+  ROUND_PUBLICATION_WINDOW_MS,
+);
 
 export interface ProcessOptions {
   readonly cwd?: string;
@@ -72,21 +92,50 @@ export class PlanProcess extends Context.Service<
      * and round commands set it before their first child; the other commands run their children without a deadline.
      */
     readonly setDeadline: (ms: number) => Effect.Effect<void>;
+    /**
+     * End every later child by the clock time `at` (epoch milliseconds) too: a child gets the shorter of its deadline
+     * and the time left, and a child with no time left does not start; either result carries the error code
+     * `ETIMEDOUT`. Undefined lifts the bound. `round-comment` sets it for the checks of its publication window.
+     */
+    readonly setEndTime: (at: number | undefined) => Effect.Effect<void>;
   }
 >()("docks-kit/plan/PlanProcess") {
   static readonly layer = Layer.effect(
     PlanProcess,
     Effect.sync(() => {
       let deadline: number | undefined;
+      let endTime: number | undefined;
       const setDeadline = (ms: number) =>
         Effect.sync(() => {
           deadline = ms;
+        });
+      const setEndTime = (at: number | undefined) =>
+        Effect.sync(() => {
+          endTime = at;
         });
       const run = Effect.fn("PlanProcess.run")(function* (
         command: string,
         args: ReadonlyArray<string>,
         options: ProcessOptions = {},
       ) {
+        const left = endTime === undefined ? undefined : endTime - (yield* Clock.currentTimeMillis);
+        if (left !== undefined && left <= 0) {
+          const expired: ProcessResult = {
+            status: null,
+            stdout: "",
+            stderr: "",
+            error: { code: "ETIMEDOUT", message: `spawnSync ${command} ETIMEDOUT` },
+          };
+          return expired;
+        }
+        // The child timer counts whole milliseconds and can end a child up to one millisecond early, so a child that
+        // the end time bounds gets one more: when it ends, the clock has reached the end time.
+        const timeout =
+          left === undefined
+            ? deadline
+            : deadline === undefined || left < deadline
+              ? left + 1
+              : deadline;
         const result = yield* Effect.try({
           try: () =>
             spawnSync(command, [...args], {
@@ -95,9 +144,9 @@ export class PlanProcess extends Context.Service<
               cwd: options.cwd,
               input: options.input,
               env: options.env,
-              timeout: deadline,
+              timeout,
               // A child that handles SIGTERM still ends at the deadline; an untimed child keeps the defaults.
-              ...(deadline === undefined ? {} : { killSignal: "SIGKILL" as const }),
+              ...(timeout === undefined ? {} : { killSignal: "SIGKILL" as const }),
               stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
             }),
           catch: (error) => new SpawnError({ message: errorMessage(error) }),
@@ -113,7 +162,7 @@ export class PlanProcess extends Context.Service<
         };
         return processResult;
       });
-      return PlanProcess.of({ run, setDeadline });
+      return PlanProcess.of({ run, setDeadline, setEndTime });
     }),
   );
 }

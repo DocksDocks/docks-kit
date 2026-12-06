@@ -54,6 +54,14 @@ export const roundGit =
       input: options.input,
     });
 
+/** The commit that HEAD names, or undefined when HEAD names no commit, as on an unborn branch. */
+const headCommit = Effect.fn("plan.roundGit.headCommit")(function* (prefix: string) {
+  const head = yield* roundGit(prefix)(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+    accepted: [0, 1],
+  });
+  return head.status === 0 ? head.stdout.trim() : undefined;
+});
+
 /** The commit that the tracking ref of the default branch names, or undefined when that ref names no commit. */
 const trackingTip = Effect.fn("plan.roundGit.trackingTip")(function* (
   prefix: string,
@@ -76,7 +84,8 @@ const trackingTip = Effect.fn("plan.roundGit.trackingTip")(function* (
  * The checks of the commits of a code round (D3), with no fetch: HEAD is `head`, the merge base of that commit and
  * `origin/<default>` is `base`, and that tip is an ancestor of it. Each check after the first reads the commit IDs
  * that the earlier reads resolved, not the names, which can move meanwhile. Returns the tip, or the reason of a
- * difference; a tracking ref that names no commit, such as one that a fetch pruned, is a difference.
+ * difference; a HEAD or a tracking ref that names no commit, such as an unborn branch or a ref that a fetch pruned, is
+ * a difference.
  */
 export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(function* (
   prefix: string,
@@ -84,7 +93,8 @@ export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(fu
   defaultBranch: string,
 ) {
   const git = roundGit(prefix);
-  const current = (yield* git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
+  const current = yield* headCommit(prefix);
+  if (current === undefined) return { ok: false as const, reason: "HEAD names no commit" };
   if (current !== commits.head)
     return { ok: false as const, reason: `HEAD is ${current}, not ${commits.head}` };
   const remote = `origin/${defaultBranch}`;
@@ -141,17 +151,17 @@ export const localStateMatches = Effect.fn("plan.roundGit.localStateMatches")(fu
 });
 
 /**
- * Whether HEAD and the tracking ref of the default branch still name the recorded head and tip: two `rev-parse` calls,
- * the bounded check between the authorizing read and the post.
+ * Whether the checkout and the refs still match a code round in its publication window, after the read that authorizes
+ * the post: both stop checks pass, and HEAD and the tracking ref of the default branch name the recorded head and tip.
+ * Four local git calls, with no merge-base walk.
  */
-export const headAndTipMatch = Effect.fn("plan.roundGit.headAndTipMatch")(function* (
-  prefix: string,
-  round: CodeRound,
-) {
-  const head = (yield* roundGit(prefix)(["rev-parse", "--verify", "HEAD"])).stdout.trim();
-  if (head !== round.head) return false;
-  return (yield* trackingTip(prefix, round.defaultBranch)) === round.tip;
-});
+export const publicationStateMatches = Effect.fn("plan.roundGit.publicationStateMatches")(
+  function* (prefix: string, round: CodeRound) {
+    if (!(yield* checkoutClean(prefix))) return false;
+    if ((yield* headCommit(prefix)) !== round.head) return false;
+    return (yield* trackingTip(prefix, round.defaultBranch)) === round.tip;
+  },
+);
 
 /** The default branch of a code round, which names a ref only after the name checks (D13). */
 export const checkDefaultBranch = Effect.fn("plan.roundGit.checkDefaultBranch")(function* (
@@ -304,35 +314,41 @@ export const codePatches = Effect.fn("plan.roundGit.codePatches")(function* (
   });
   const fullLines = yield* lineCount(base);
   const focus = new Map<Lens, number | "full">();
+  // Each changed path is read and classified once: its literal pathspec and the lenses whose focus patch holds it.
+  const classified = changed.map((name) => {
+    const text = pathText(name);
+    return { spec: `:(literal)${text}`, lenses: pathLenses(text) };
+  });
   // The full patch and the focus patches; the full patch is held only until the last lens that reuses it.
   const fullAndFocus = Effect.fn("plan.roundGit.fullAndFocus")(function* () {
     const full = yield* patch(base);
     take({ name: "full.diff", bytes: full, lines: fullLines });
     for (const lens of LENS_ORDER) {
-      const paths = changed.filter((name) => pathLenses(pathText(name)).has(lens));
-      if (paths.length === 0) {
+      const specs = classified.filter((entry) => entry.lenses.has(lens)).map((entry) => entry.spec);
+      if (specs.length === 0) {
         focus.set(lens, "full");
         take({ name: `${lens}.diff`, bytes: full });
         continue;
       }
       // Pathspecs in path order, in calls of at most PATHSPEC_BYTES; a longer path gets a call of its own.
-      const parts: Array<Buffer> = [];
-      let chunk: Array<string> = [];
+      const chunks: Array<Array<string>> = [[]];
       let size = 0;
-      for (const name of paths) {
-        const spec = `:(literal)${pathText(name)}`;
+      for (const spec of specs) {
         const bytes = Buffer.byteLength(spec) + 1;
+        const chunk = chunks[chunks.length - 1];
         if (chunk.length > 0 && size + bytes > PATHSPEC_BYTES) {
-          parts.push(yield* patch(base, chunk));
-          chunk = [];
-          size = 0;
+          chunks.push([spec]);
+          size = bytes;
+        } else {
+          chunk.push(spec);
+          size += bytes;
         }
-        chunk.push(spec);
-        size += bytes;
       }
-      parts.push(yield* patch(base, chunk));
-      focus.set(lens, paths.length);
-      take({ name: `${lens}.diff`, bytes: Buffer.concat(parts) });
+      const parts: Array<Buffer> = [];
+      for (const chunk of chunks) parts.push(yield* patch(base, chunk));
+      focus.set(lens, specs.length);
+      // A focus patch of one call is that call's buffer, with no copy.
+      take({ name: `${lens}.diff`, bytes: parts.length === 1 ? parts[0] : Buffer.concat(parts) });
     }
   });
   yield* fullAndFocus();

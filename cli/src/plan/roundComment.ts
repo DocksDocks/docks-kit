@@ -4,7 +4,7 @@
  * evidence line, reads the result with the grammar of the disposition gate, runs the comment check on the last read of
  * the plan, and posts once. It prints refused (exit 1), posted (exit 0), or unknown (exit 3).
  */
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
 import { refusal, requireGit } from "./gateGit";
@@ -23,10 +23,10 @@ import {
 import {
   asRoundRefusal,
   codePatches,
-  headAndTipMatch,
   LENS_ORDER,
   localStateMatches,
   OBJECT_ID,
+  publicationStateMatches,
   roundGit,
   type CodeRound,
 } from "./roundGit";
@@ -38,12 +38,14 @@ import {
   readInputs,
   type InputsRecord,
 } from "./roundRecord";
-import { PlanProcess, roundChildDeadline } from "./services";
+import { PlanProcess, roundChildDeadline, roundPublicationWindow } from "./services";
 import { attempt, fail, UnknownPostError } from "./types";
 
 const PREFIX = "round-comment: refused: ";
 const USAGE = "round-comment requires an issue, --repo, --kind, --round, --inputs, and --block";
 const CHANGED = "the inputs changed; build the round again";
+const expired = (window: number) =>
+  `the checks after the authorizing read passed the publication window of ${window} ms; nothing was posted`;
 const OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--kind",
@@ -145,7 +147,8 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
     options.number,
     options.round,
   );
-  if (instructionLines(instructions).join("\n") !== record.instructions.join("\n"))
+  if (!instructions.ok) return undefined;
+  if (instructionLines(instructions.value).join("\n") !== record.instructions.join("\n"))
     return undefined;
   return round;
 });
@@ -237,6 +240,12 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
           );
     const pinned = yield* pinRepository(options.target, refused);
     const read = yield* readRoundIssue(pinned, number, PREFIX, reviewed !== undefined, recheck);
+    // The publication window opens at the end of the final read (D19): the checks below and the start of the mutation
+    // fit in it, or the command refuses and posts nothing, as the read cannot be made atomic with the post.
+    const processes = yield* PlanProcess;
+    const window = yield* roundPublicationWindow;
+    const closes = (yield* Clock.currentTimeMillis) + window;
+    const late = Effect.map(Clock.currentTimeMillis, (now) => now >= closes);
     const { login, actors, actorCount } = read.facts;
     if (actorCount !== 1 || actors.length !== 1 || actors[0] !== login)
       return yield* refused(
@@ -258,10 +267,22 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       return yield* refused(
         `plan #${number} already holds ${phase} round ${round} as comment ${other.fullDatabaseId}`,
       );
-    // 6. Between the authorizing read and the post, only HEAD and the tracking ref are compared again.
-    if (reviewed !== undefined && !(yield* headAndTipMatch(PREFIX, reviewed)))
-      return yield* refused(CHANGED);
-    // 7. The post, confirmed or reconciled once (D9).
+    // 6. In the window, a code round runs both stop checks and compares HEAD and the tracking ref again; every git
+    // child ends when the window closes, and a check that fails once it has closed is the expiry, not a diagnostic.
+    if (reviewed !== undefined) {
+      yield* processes.setEndTime(closes);
+      const matches = yield* publicationStateMatches(PREFIX, reviewed).pipe(
+        Effect.catch((error) =>
+          Effect.flatMap(late, (expiredNow) =>
+            Effect.fail(expiredNow ? refused(expired(window)) : error),
+          ),
+        ),
+      );
+      if (!matches) return yield* refused(CHANGED);
+    }
+    if (yield* late) return yield* refused(expired(window));
+    // 7. The post, confirmed or reconciled once (D9), with the child deadline only: the window bounds its start.
+    yield* processes.setEndTime(undefined);
     const unknown = new UnknownPostError({
       message: `round-comment: unknown: round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });

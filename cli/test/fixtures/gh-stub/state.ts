@@ -201,6 +201,12 @@ export type StubState = {
   /** The next addComment field posts its comment and then fails with this message. */
   addCommentErrorAfterPostOnce?: string;
   /**
+   * The next addComment field posts nothing and answers with the node of the comment that it would post, as a failed
+   * request whose response still names a comment: with `error`, the response holds that GraphQL error; gh exits with
+   * `exit`.
+   */
+  addCommentFailsWithNodeOnce?: { error?: string; exit: 0 | 1 };
+  /**
    * A change, in the form of a scheduled change, that lands right after one `gh issue view` of the issue: the first
    * view once the issue has served `afterReads` GraphQL reads. The view shows the issue before the change.
    */

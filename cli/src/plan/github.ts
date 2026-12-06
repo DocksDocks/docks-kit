@@ -390,16 +390,21 @@ const pinnedGraphql = (
     { env: target.env },
   );
 
-const PINNED_COMMENT_FIELDS = "id fullDatabaseId body author{login} createdAt lastEditedAt";
-const PinnedComment = Schema.Struct({
+// A comment that the named-comment read of `follow-up` keeps, with the fields that it selected before the round reads.
+const NAMED_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
+const NamedComment = Schema.Struct({
   id: Schema.NonEmptyString,
   fullDatabaseId: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/)),
   body: Schema.String,
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
-  createdAt: ParsableTime,
   lastEditedAt: Schema.NullOr(Schema.String),
 });
-/** A comment of the pinned read, with its node ID and its last edit time. */
+/** A comment of the named-comment read, with its node ID and its last edit time. */
+export type NamedComment = typeof NamedComment.Type;
+// A comment of a read that keeps every comment: the round reads, whose trust rule orders comments by `createdAt`.
+const PINNED_COMMENT_FIELDS = `${NAMED_COMMENT_FIELDS} createdAt`;
+const PinnedComment = Schema.Struct({ ...NamedComment.fields, createdAt: ParsableTime });
+/** A comment of the pinned read that keeps every comment, with its creation time. */
 export type PinnedComment = typeof PinnedComment.Type;
 const decodePinnedRepository = malformed(
   Schema.Struct({
@@ -425,7 +430,11 @@ const decodePinnedComments = malformed(
   Schema.Struct({ nodes: Schema.Array(PinnedComment), pageInfo: PageInfo }),
   "issue comments",
 );
-const decodeFinalComment = malformed(Schema.NullOr(PinnedComment), "issue comments");
+const decodeNamedComments = malformed(
+  Schema.Struct({ nodes: Schema.Array(NamedComment), pageInfo: PageInfo }),
+  "issue comments",
+);
+const decodeFinalComment = malformed(Schema.NullOr(NamedComment), "issue comments");
 
 /** The selections of a pinned read. */
 export interface PinnedReadOptions {
@@ -435,7 +444,10 @@ export interface PinnedReadOptions {
   readonly nodeId?: boolean;
   /** Read the name of the default branch of the repository. */
   readonly defaultBranch?: boolean;
-  /** The `fullDatabaseId` of a comment that the pages must hold and that the final read reads again by its node ID. */
+  /**
+   * The `fullDatabaseId` of a comment that the pages must hold and that the final read reads again by its node ID. The
+   * read then selects the comment fields of `follow-up`, with no `createdAt`, and keeps no other comment.
+   */
   readonly comment?: string;
   /**
    * Work that runs once after the last comments page and before the final read, such as a local check that the
@@ -466,7 +478,7 @@ export interface PinnedIssue<Id extends string | undefined = string | undefined>
   readonly comments: ReadonlyArray<PinnedComment>;
   /** With `comment`: that comment as the pages showed it and as the final read showed it (null when it is gone). */
   readonly comment:
-    | { readonly paged: PinnedComment; readonly final: PinnedComment | null }
+    | { readonly paged: NamedComment; readonly final: NamedComment | null }
     | undefined;
 }
 
@@ -491,11 +503,13 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
   // The facts that every request selects: the viewer, the repository, and the issue URL, body, and assigned actors
   // with their count, with the issue node ID and the default branch on request.
   const facts = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner${options.defaultBranch ? " defaultBranchRef{name}" : ""} issue(number:$number){${options.nodeId ? "id " : ""}number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
-  const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){${facts} comments(first:100,after:$after){nodes{${PINNED_COMMENT_FIELDS}} ${PAGE_INFO}}}}}`;
+  const commentFields =
+    options.comment === undefined ? PINNED_COMMENT_FIELDS : NAMED_COMMENT_FIELDS;
+  const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){${facts} comments(first:100,after:$after){nodes{${commentFields}} ${PAGE_INFO}}}}}`;
   const finalQuery =
     options.comment === undefined
       ? `query($owner:String!,$name:String!,$number:Int!){${facts}}}}`
-      : `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${facts}}} node(id:$id){... on IssueComment{${PINNED_COMMENT_FIELDS}}}}`;
+      : `query($owner:String!,$name:String!,$number:Int!,$id:ID!){${facts}}} node(id:$id){... on IssueComment{${NAMED_COMMENT_FIELDS}}}}`;
   const readFacts = Effect.fn("plan.readPinnedFacts")(function* (data: unknown) {
     const login = yield* decodeLogin(field(field(data, "viewer"), "login"));
     const repo = field(data, "repository");
@@ -525,6 +539,20 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
       ? Effect.fail(refuse(`plan #${number} changed during the read (${changes.join(", ")})`))
       : Effect.void;
   };
+  // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
+  const comments: Array<PinnedComment> = [];
+  let named: NamedComment | undefined;
+  // Decode the comments of one page, keep them or the named comment, and return the page info.
+  const takeComments = Effect.fn("plan.readPinnedComments")(function* (raw: unknown) {
+    if (options.comment === undefined) {
+      const page = yield* decodePinnedComments(raw);
+      comments.push(...page.nodes);
+      return page.pageInfo;
+    }
+    const page = yield* decodeNamedComments(raw);
+    named ??= page.nodes.find((entry) => entry.fullDatabaseId === options.comment);
+    return page.pageInfo;
+  });
   const readPage = Effect.fn("plan.readPinnedPage")(function* (after: string | undefined) {
     const data = yield* pinnedGraphql(
       target,
@@ -532,18 +560,12 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
       after === undefined ? { number } : { number, after },
     );
     const { facts: pageFacts, rawIssue } = yield* readFacts(data);
-    return { facts: pageFacts, comments: yield* decodePinnedComments(field(rawIssue, "comments")) };
+    return { facts: pageFacts, pageInfo: yield* takeComments(field(rawIssue, "comments")) };
   });
   const first = yield* readPage(undefined);
-  // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
-  const comments: Array<PinnedComment> = [];
-  let named: PinnedComment | undefined;
   const seen = new Set<string>();
-  for (let page = first.comments; ;) {
-    if (options.comment === undefined) comments.push(...page.nodes);
-    else named ??= page.nodes.find((entry) => entry.fullDatabaseId === options.comment);
-    if (!page.pageInfo.hasNextPage) break;
-    const cursor = page.pageInfo.endCursor;
+  for (let pageInfo = first.pageInfo; pageInfo.hasNextPage;) {
+    const cursor = pageInfo.endCursor;
     if (!cursor || seen.has(cursor))
       return yield* new GraphqlError({
         message: "gh api graphql returned malformed comments cursor",
@@ -551,7 +573,7 @@ const pinnedReadIssue = Effect.fn("plan.readPinnedIssue")(function* (
     seen.add(cursor);
     const next = yield* readPage(cursor);
     yield* changed(first.facts, next.facts);
-    page = next.comments;
+    pageInfo = next.pageInfo;
   }
   if (options.comment !== undefined && named === undefined)
     return yield* refuse(`plan #${number} has no comment ${options.comment}`);
@@ -608,7 +630,7 @@ export interface FollowUpRead {
   /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
-  readonly comment: PinnedComment;
+  readonly comment: NamedComment;
 }
 
 /**

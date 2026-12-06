@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "e7a08c1413c36ebd9ed864270674fb5397d6d3c76fa01e71011ac0c552fee8a1"
+  content_hash: "b8d8c6769af8c30e61eb3836a136741f8cf20af0ed4e5400bc20ca7ae3a1aca7"
 ---
 
 # Plan Manager
@@ -299,12 +299,15 @@ finding, post nothing and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
 round, and from round 2 `--response <file>`. It sends only those bytes and
-prints one outcome. `refused` wrote nothing to the issue: on
-`the inputs changed`, update the branch from the default branch when it moved,
-commit, set the commits again, and run the round again under the same number;
-on `plan #<n> is owned by <login>`, stop as the contract's Comment check says;
-on a block or a response that the grammar refuses, dispatch that reviewer
-again or correct the response. `posted` names the comment. `unknown` means
+prints one outcome. `refused` wrote nothing to the issue. Only on
+`the inputs changed`, a correctable input failure, update the branch from the
+default branch when it moved, commit, set the commits again, and run the round
+again under the same number. On a block or a response that the grammar
+refuses, dispatch that reviewer again or correct the response. On any failed
+Comment check, stop as the contract's Comment check says: no sole assignee,
+`plan #<n> is owned by <login>`, an authorizing read that fails or disagrees
+with a page before it, or checks after that read that pass the publication
+window. `posted` names the comment. `unknown` means
 that the post may have landed: reconcile with the issue comments before any
 retry.
 Record the models of each round in the `Models` list of its manager response,
