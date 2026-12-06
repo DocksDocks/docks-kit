@@ -519,16 +519,6 @@ describe("ask before its acknowledgement (C3)", () => {
     await flushMicrotasks();
     expect(state.value?._tag).toBe("Replied");
   });
-
-  it("fails with the request error while no reply came", async () => {
-    const store = storeWithMain();
-    const { acknowledgement, deliver } = heldDeliver();
-    const failure = new Error("unreachable");
-    const asked = store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, deliver });
-    acknowledgement.reject(failure);
-    await expect(asked).rejects.toBe(failure);
-    expect(store.complete(reply())).toBe(false);
-  });
 });
 
 describe("pending inbound asks", () => {

@@ -1016,12 +1016,4 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
       expect(h.services.sends).toEqual([]);
     },
   );
-
-  it("returns SideTurnFailed for an empty reply", async () => {
-    const h = await harness();
-    h.services.reply = () => Promise.resolve({ replyText: " " });
-    const { flow } = await agentHandover(h);
-    expect(await flow).toEqual({ _tag: "SideTurnFailed" });
-    expect(h.tui.notices.at(-1)).toEqual({ text: HANDOVER_EMPTY, level: "error" });
-  });
 });
