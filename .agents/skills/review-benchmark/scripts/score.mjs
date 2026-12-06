@@ -44,7 +44,7 @@ import { codeFindingFields, codeFindingLine, normalizeFile, parseLocator, splitF
 export { parseLocator };
 
 const USAGE =
-  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | names <ws>';
+  'usage: score.mjs findings <ws> | pairs <ws> --cases <cases-dir> [--keys <keys-dir>] | report <ws> [--keys <keys-dir>] [--configs <name,...> | --arms <folder,...>] [--reference <column>] [--margin <per 50 known>] [--sequential] [--lead <folder,...> --lead-ref <folder>] | power <ws> [--keys <keys-dir>] [--arms <folder>,<folder>] [--margins <per 50 known,...>] [--cases <cases-dir>] [--reviewer <code-reviewer|plan-reviewer>] [--split <dev|heldout>] | corpus --cases <cases-dir> [--keys <keys-dir>] | sample <ws> [--seed <n>] | transcripts <ws> --omp-sessions <dir> | settings <ws> | names <ws>';
 const CASE_KINDS = new Set(['code', 'code-delta', 'plan', 'plan-delta']);
 const REVIEWER_ORDER = ['full', 'correctness', 'spec-and-tests', 'text-and-safety', 'delta', 'plan'];
 const RUN_DIR = /^run-(\d+)$/;
@@ -666,15 +666,26 @@ function bundledReleaseStatus(recorded) {
   return recorded === BUNDLED_OMP_VERSION ? 'current' : 'stale';
 }
 
+// The characters that change how a terminal or a bidi-aware display shows the text around them: the control
+// characters (C0, DEL, and C1 such as U+0085 NEXT LINE), the Unicode line and paragraph separators, and the bidi
+// controls (U+061C ARABIC LETTER MARK, U+200E and U+200F, the embeddings and overrides U+202A to U+202E, and the
+// isolates U+2066 to U+2069).
+const DISPLAY_CONTROLS = '\\p{Cc}\\p{Zl}\\p{Zp}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069';
+const DISPLAY_CONTROL = new RegExp(`[${DISPLAY_CONTROLS}]`, 'gu');
+const PLAIN_FIELD = new RegExp(`^[^,()"\\\\${DISPLAY_CONTROLS}]+$`, 'u');
+
+// `text` with each DISPLAY_CONTROLS character as a `\uXXXX` escape, so it shows as inert text.
+export const escapeDisplay = (text) =>
+  text.replace(DISPLAY_CONTROL, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`);
+
 // A run label or a recorded release in a line of a refusal: the text as it is when it is not empty and has no comma,
-// parenthesis, quote, backslash, control character, or Unicode line or paragraph separator; else the text as a JSON
-// string in which each such character that JSON.stringify keeps raw (DEL, the C1 controls such as U+0085 NEXT LINE,
-// and the line and paragraph separators) is a JSON escape too. So a value stays on its line also for a reader that
-// splits lines at U+0085, the commas and parentheses of the line separate the values, and a plain value never looks
-// like a quoted one.
+// parenthesis, quote, backslash, or DISPLAY_CONTROLS character; else the text as a JSON string in which each
+// DISPLAY_CONTROLS character that JSON.stringify keeps raw is a JSON escape too (see escapeDisplay). So a value stays
+// on its line also for a reader that splits lines at U+0085, no bidi control reorders the line, the commas and
+// parentheses of the line separate the values, and a plain value never looks like a quoted one.
 export function refusalField(text) {
-  if (/^[^,()"\\\p{Cc}\p{Zl}\p{Zp}]+$/u.test(text)) return text;
-  return JSON.stringify(text).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`);
+  if (PLAIN_FIELD.test(text)) return text;
+  return escapeDisplay(JSON.stringify(text));
 }
 
 // The locator text and the file of one location of a structured finding.
@@ -4301,27 +4312,46 @@ function grepPageNames(targets) {
   return names;
 }
 
-// The page cache folder of omp beside the transcript `file` (omp.mjs URL_SEARCH_DIR): `folders`, its spelling through
-// the transcript folder as `transcripts` found it and through the real path of that folder, and `real`, its real
-// path. Null when the transcript folder has no real path.
+// The page cache folder of omp beside the transcript `file` (omp.mjs URL_SEARCH_DIR):
+// - `roots`: each spelling of the folder under which a path is in it: through the transcript folder as `transcripts`
+//   found it, through the real path of the transcript folder, and its own real path when it exists;
+// - `folders`: the first two, in which a grep result names a cache file, and `real`, the second;
+// - `linked`: true when the transcript folder or the cache folder is a symbolic link, or a lookup of them fails with
+//   another error than a missing cache folder. Then no file counts as a cache file, and every path in a root stays
+//   outside (see readScope).
 function urlSearchCache(file) {
   const folder = path.dirname(path.resolve(file));
-  let real;
+  const lexical = path.join(folder, URL_SEARCH_DIR);
+  const isLink = (item) => {
+    try {
+      return fs.lstatSync(item, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+    } catch {
+      return true;
+    }
+  };
+  let realFolder;
   try {
-    real = fs.realpathSync(folder);
+    realFolder = fs.realpathSync(folder);
   } catch {
-    return null;
+    return { roots: [lexical], folders: new Set(), real: null, linked: true };
   }
-  const cache = path.join(real, URL_SEARCH_DIR);
-  return { folders: new Set([path.join(folder, URL_SEARCH_DIR), cache]), real: cache };
+  const real = path.join(realFolder, URL_SEARCH_DIR);
+  const roots = [lexical, real];
+  let linked = isLink(folder) || isLink(lexical);
+  try {
+    roots.push(fs.realpathSync(lexical));
+  } catch (error) {
+    if (error.code !== 'ENOENT') linked = true;
+  }
+  return { roots: distinct(roots), folders: new Set([lexical, real]), real, linked };
 }
 
 // A file that a grep shows from the page cache of omp: directly in one spelling of the cache folder `cache` (see
-// urlSearchCache), named `<name><suffix>` with a name of `names` (see grepPageNames) and an extension of
-// OMP_CACHE_SUFFIX, and a regular file whose real path is that file in the real cache folder, so no link of the file or
-// of a folder on its path leaves the transcript folder. A file that is gone or cannot be read stays outside.
+// urlSearchCache), which is no link, named `<name><suffix>` with a name of `names` (see grepPageNames) and an extension
+// of OMP_CACHE_SUFFIX, and a regular file whose real path is that file in the real cache folder, so no link of the file
+// or of a folder on its path leaves the transcript folder. A file that is gone or cannot be read stays outside.
 function cachedWebPage(file, names, cache) {
-  if (!cache.folders.has(path.dirname(file))) return false;
+  if (cache.linked || !cache.folders.has(path.dirname(file))) return false;
   const base = path.basename(file);
   const dot = base.indexOf('.');
   if (dot <= 0 || !OMP_CACHE_SUFFIX.test(base.slice(dot)) || !names.has(base.slice(0, dot))) return false;
@@ -4332,18 +4362,50 @@ function cachedWebPage(file, names, cache) {
   }
 }
 
-// True when the local path `target`, relative to `cwd`, is in the page cache folder `cache` of the transcript (see
-// urlSearchCache), as written in either spelling of the folder or through its real path. Such a file is read only
-// through the grep proof of cachedWebPage, whatever other rule would allow its folder.
+// True when the local path `target` is a candidate of the page cache `cache` of the transcript (see urlSearchCache):
+// its spelling, or the real path of its deepest existing folder with the rest of its parts (see deepestRealPath), is
+// under a root of the cache. A path whose real path cannot be found is a candidate too, so an alias that the scorer
+// cannot follow stays outside. A relative path is resolved against `cwd`, the working folder of the transcript; without
+// one it is no candidate, and the other rules refuse it. Such a file is read only through the grep proof of
+// cachedWebPage, whatever other rule would allow its folder.
 function inUrlCache(target, cwd, cache) {
   if (uriScheme(target) !== undefined) return false;
-  const resolved = path.resolve(cwd, target);
-  const under = (folder, item) => item === folder || item.startsWith(`${folder}${path.sep}`);
-  if ([...cache.folders].some((folder) => under(folder, resolved))) return true;
-  try {
-    return under(cache.real, fs.realpathSync(resolved));
-  } catch {
-    return false;
+  if (!path.isAbsolute(target) && typeof cwd !== 'string') return false;
+  const resolved = path.isAbsolute(target) ? path.resolve(target) : path.resolve(cwd, target);
+  const under = (item) => cache.roots.some((root) => item === root || item.startsWith(`${root}${path.sep}`));
+  if (under(resolved)) return true;
+  const real = deepestRealPath(resolved);
+  return real === null || under(real);
+}
+
+// The longest chain of dangling links that deepestRealPath follows, as the 40 links of Linux (MAXSYMLINKS).
+const MAX_LINK_HOPS = 40;
+
+// The real path of the absolute path `resolved`: the real path of its deepest folder that exists, joined with the
+// parts below it, so an alias into a folder keeps its target also for a file that is gone. A dangling link on the way
+// is followed to its target, so an alias of a file that is gone keeps its target too. Null when a lookup fails with
+// another error than ENOENT or ENOTDIR, or after MAX_LINK_HOPS dangling links, such as a link loop.
+function deepestRealPath(resolved, hops = 0) {
+  const rest = [];
+  for (let base = resolved; ; base = path.dirname(base)) {
+    try {
+      return path.join(fs.realpathSync(base), ...rest);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+    }
+    let entry;
+    try {
+      entry = fs.lstatSync(base, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) {
+        if (hops >= MAX_LINK_HOPS) return null;
+        const target = path.resolve(path.dirname(base), fs.readlinkSync(base));
+        return deepestRealPath(path.join(target, ...rest), hops + 1);
+      }
+    } catch {
+      return null;
+    }
+    if (path.dirname(base) === base) return null;
+    rest.unshift(path.basename(base));
   }
 }
 
@@ -5655,6 +5717,32 @@ export function namesCommand(ws) {
     .map(({ prompt, name }) => ({ prompt: path.relative(ws, prompt), name }));
 }
 
+// The setting check of `report` (configReasons and the revived mark) for each run or round folder of the workspace
+// `ws`, after `transcripts`: each reviewer of a prompt of the folder against the configuration (`config`), and the
+// manager against the manager setting (`managerConfig`), from the meta.json of the folder or of round 1 of its run. A
+// folder without a configuration gets the reason `no configuration`. The probe uses it, so the probe accepts a
+// configuration with the rules of `report`. Each entry is `{ folder, reasons }`, `folder` relative to `ws`.
+export function settingsCommand(ws) {
+  const metaIn = (dir) => {
+    const file = path.join(dir, 'meta.json');
+    return fs.existsSync(file) ? readJson(file) : {};
+  };
+  return readWorkspace(ws).map(({ dir, round, prompts }) => {
+    const meta = metaIn(dir);
+    const first = round === undefined ? meta : metaIn(path.join(path.dirname(dir), 'round-1'));
+    const config = meta.config ?? first.config ?? null;
+    const managerConfig = meta.managerConfig ?? first.managerConfig ?? null;
+    const reasons = config === null ? ['no configuration'] : [];
+    const agents = [...prompts].sort(byReviewer).map((reviewer) => [reviewer, config, meta.reviewers?.[reviewer]]);
+    if (managerConfig !== null) agents.push([MANAGER_NAME, managerConfig, meta.manager?.agents?.[MANAGER_NAME]]);
+    for (const [label, setting, entry] of agents) {
+      if (entry?.revived) reasons.push(`${label}: ${REVIVED_AGENT}`);
+      if (setting !== null) reasons.push(...configReasons(setting, label, entry));
+    }
+    return { folder: path.relative(ws, dir), reasons };
+  });
+}
+
 // The fields of a reviewer entry that only the current transcript of the reviewer gives.
 const TRANSCRIPT_ONLY_FIELDS = ['readScope', 'diffCoverage', 'ompVersion', 'revived', 'replyError'];
 
@@ -5944,6 +6032,18 @@ const COMMANDS = {
   transcripts: {
     required: ['--omp-sessions'],
     run: (ws, options) => `meta.json: ${transcriptsCommand(ws, options['--omp-sessions']).length} reviewers updated`,
+  },
+  // One line per folder, `ok` or its reasons, as inert text (escapeDisplay); any reason stops with status 1.
+  settings: {
+    run: (ws) => {
+      const results = settingsCommand(ws);
+      const lines = results.map(({ folder, reasons }) =>
+        escapeDisplay(`${folder}: ${reasons.length ? reasons.join('; ') : 'ok'}`),
+      );
+      const failing = results.filter(({ reasons }) => reasons.length).length;
+      if (failing) fail(`settings: ${failing} of ${results.length} folders do not show their setting:\n${lines.join('\n')}`);
+      return lines.join('\n');
+    },
   },
   names: {
     run: (ws) =>

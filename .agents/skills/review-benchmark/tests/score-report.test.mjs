@@ -1883,3 +1883,48 @@ test('pairs and report read held-out keys from --keys instead of the cases folde
     new RegExp(`${escapeRegExp(path.join(keys, 'plan-3.key.json'))} is missing`),
   );
 });
+
+// Plan #399, second Stall rule record: the probe accepts a configuration with the setting check of `report`
+// (configReasons), for each reviewer and for the manager, so no hand-written predicate can disagree with the scorer.
+// Each line shows its reasons as inert text: a bidi control of a transcript model shows as an escape.
+test('settings gives the setting reasons of report for each probe run', () => {
+  const ws = path.join(scratch(), 'probe-ws');
+  const caseDir = path.join(ws, 'probe');
+  put(caseDir, 'case.json', { id: 'probe', kind: 'code', split: 'dev' });
+  const managerSetting = { model: MODEL, effort: 'high', tier: 'priority' };
+  const fast = CONFIGS['xhigh-fast'];
+  const fallback = 'other/evil\u202emodel';
+  const write = (arm, meta) => {
+    put(caseDir, `${arm}/run-1/prompts/full.txt`, 'agent: review-bench-candidate-code-probe\n\nReady.\n');
+    put(caseDir, `${arm}/run-1/meta.json`, meta);
+  };
+  const proven = (config) => ({ config, reviewers: { full: provenCost(config, 5, 100) } });
+  write('C1-low', proven(CONFIGS.low));
+  // A fallback model served the reviewer, and the manager ran at another effort than its setting.
+  const fallbackMessages = [{ model: fallback, effort: 'high', servedTier: 'default' }];
+  write('C1-high', { config: CONFIGS.high, reviewers: { full: provenCost(CONFIGS.high, 5, 100, { messages: fallbackMessages }) } });
+  const lowManager = provenCost({ ...managerSetting, effort: 'low' }, 5, 100);
+  write('C1-xhigh-fast', { ...proven(fast), managerConfig: managerSetting, manager: { agents: { 'manager-1': lowManager } } });
+  const settings = () => spawnSync(BUN_RUNTIME, [path.join(SCRIPTS_DIR, 'score.mjs'), 'settings', ws], { encoding: 'utf8' });
+  const refused = settings();
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.equal(
+    refused.stderr,
+    [
+      'settings: 2 of 3 folders do not show their setting:',
+      `probe/C1-high/run-1: full: model other/evil\\u202emodel, not ${MODEL}; full: no message served at tier default`,
+      'probe/C1-low/run-1: ok',
+      'probe/C1-xhigh-fast/run-1: manager-1: effort low, not high',
+      '',
+    ].join('\n'),
+  );
+  write('C1-high', proven(CONFIGS.high));
+  write('C1-xhigh-fast', {
+    ...proven(fast),
+    managerConfig: managerSetting,
+    manager: { agents: { 'manager-1': provenCost(managerSetting, 5, 100) } },
+  });
+  const accepted = settings();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, 'probe/C1-high/run-1: ok\nprobe/C1-low/run-1: ok\nprobe/C1-xhigh-fast/run-1: ok\n');
+});

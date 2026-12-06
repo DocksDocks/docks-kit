@@ -342,28 +342,28 @@ The probe proves that each configuration reaches its reviewer. Run it after `age
 
 1. `bun "$skill/scripts/prepare.mjs" probe --out "$bench/probe"` runs the omp version check of the preflight (see omp compatibility), then writes the case folder `probe/` with an empty `full.diff` and one run `C1-<config>/run-1/` per configuration. The probe changes no file, so its `full.diff` is empty; `transcripts` reads it for the read scope of the run. Its prompt `full.txt` gives the candidate code agent of the configuration a short task with the path of its run folder, because `transcripts` needs a path of the workspace in each task (see step 3 of the procedure). Its `meta.json` records the configuration. When the list of configurations has a manager setting, the run of the first configuration also gets `manager/manager-1.txt`, the same task for the agent `review-bench-manager`, and its `meta.json` records `managerConfig`: the manager has one setting for every configuration, and plan #133 lost its kept recall to a manager served at the tier `null`. `--configs` and `--project` work as for `case`.
 2. Dispatch every probe prompt as in step 3 of the procedure, at most 8 at a time.
-3. Read the transcripts. The task tool writes `<task name>.jsonl` to the session folder: the path of the dispatching session's `.jsonl` file without the extension. For a nested dispatch, omp can write `<session>/<parent>/<parent>.<task name>.jsonl`, so change the paths of the script below to match.
+3. Check the transcripts with the scorer: run `bun "$skill/scripts/score.mjs" transcripts "$bench/probe" --omp-sessions <session folder>`, then `bun "$skill/scripts/score.mjs" settings "$bench/probe"`. `settings` applies the setting check of `report` to each reviewer of each probe run and to the manager of the run with `managerConfig`, and prints one line per run folder: `<folder>: ok`, or the setting reasons of the folder, after which it exits with status 1. A configuration passes the probe only when `settings` prints `ok` for each of its probe runs. The script below only helps to read a reason and decides nothing: it shows the raw transcript fields with `jq -a`, which writes every character outside ASCII as an escape. The task tool writes `<task name>.jsonl` to the session folder: the path of the dispatching session's `.jsonl` file without the extension. For a nested dispatch, omp can write `<session>/<parent>/<parent>.<task name>.jsonl`, so change the paths of the script to match.
 
    ```bash
    sessions="<session folder>"
    bun "$skill/scripts/score.mjs" names "$bench/probe" | while IFS=$'\t' read -r prompt name; do
      echo "$prompt"
-     jq -c 'select(.type == "model_change" or .type == "thinking_level_change" or .type == "service_tier_change")
+     jq -a -c 'select(.type == "model_change" or .type == "thinking_level_change" or .type == "service_tier_change")
        | [.type, .model // .thinkingLevel // .serviceTier]' "$sessions/$name.jsonl"
-     jq -c 'select(.type == "message" and .message.role == "assistant")
+     jq -a -c 'select(.type == "message" and .message.role == "assistant")
        | [.message.provider, .message.model, .message.serviceTier, .message.stopReason]' "$sessions/$name.jsonl"
    done
    ```
 
-A run used its configuration when its transcript shows these values. The same check applies to every benchmark run: `score.mjs transcripts` records the values in `meta.json`, and `report` checks them (see step 4 of the procedure). A message with the stop reason `error` or `aborted` and no `serviceTier` is an unserved request, which is no evidence of a served model or tier. Every other message was served, also one that stopped with `error` but records a `serviceTier`, as `transcripts` counts it. Each reviewer needs at least one served message, and, for a configuration with a tier, a served message whose `serviceTier` is that tier. The model of every message but a failed request (`error` without a `serviceTier`) must be the model of the configuration.
+A run used its configuration when `report` finds no setting reason for it. The same check applies to every benchmark run: `score.mjs transcripts` records the facts in `meta.json`, and `report` and `settings` check them with one rule (see step 4 of the procedure). The facts come from these transcript fields:
 
-| Transcript entry | Field | Expected value |
+| Transcript entry | Field | Fact in `meta.json` |
 |---|---|---|
-| last `model_change` | `model` | the model of the configuration |
-| the last `thinking_level_change` before each assistant message | `thinkingLevel` | the effort (the effort of that message). A change before the first assistant message is setup |
-| last `service_tier_change` | `serviceTier` | the tier for the provider family of the model (the requested tier), for example `{"openai": "default"}`; no check for a configuration with the tier `null` |
-| each assistant message | `provider` and `model` | the model of the configuration |
-| each assistant message | `serviceTier` | the tier (the tier that served the response); no check for a configuration with the tier `null`, whose messages omp records with `serviceTier: null` |
+| the last `thinking_level_change` before each assistant message | `thinkingLevel` | the effort of that message (`messages[].effort`). A change before the first assistant message is setup |
+| last `service_tier_change` | `serviceTier` | the requested tier (`requestedTier`), for example `{"openai": "default"}` |
+| each assistant message | `provider` and `model` | the model of the message (`messages[].model`) |
+| each assistant message | `serviceTier` | the tier that served the response (`messages[].servedTier`); omp records `serviceTier: null` for a model in no tier family |
+| each assistant message | `stopReason` | `failed: true` for `error` without a `serviceTier`, and `aborted: true` for `aborted` without one |
 
 An assistant message from another model (for example after a usage fallback), a message of the configured model at another effort, or a message of the configured model with another served tier shows that the run did not use its configuration. The served-tier check applies only to a configuration with a tier: a configuration with the tier `null` (a model in no tier family) has no tier to prove. A failed request, an assistant message with `stopReason` `error` and no `serviceTier`, stays out of the model and served-tier checks, because no model served it. An aborted request, an assistant message with `stopReason` `aborted` and no `serviceTier`, stays out of the served-tier check. An entry needs a served message that is neither failed nor aborted, and, for a configuration with a tier, one at that tier.
 
@@ -521,18 +521,10 @@ bun "$skill/scripts/prepare.mjs" agents --baseline-ref "$ref" --model <model> --
 ```
 
 1. `agents` runs the omp preflight (see omp compatibility), then writes to `$project/.omp/agents/` one agent file for each side, role, and configuration, one self-review agent for each configuration, the fixer agent `review-bench-fixer`, the manager agent `review-bench-manager`, and the list of configurations. With `--variants`, it also writes one plan agent for each variant and configuration, and the plugin copy `variant-<name>-<commit>-plugin/` of each variant next to the baseline copy (see Configurations). It writes the tier of each agent of a configuration with a tier to `task.agentServiceTierOverrides` in `$project/.omp/config.yml`, and checks with `omp config get` that omp loads each of them (see Configurations). Dispatch the reviewers from the top-level omp session, or from a subagent that you start after `agents`: in the a6 check of plan #100, a subagent that started before `agents` dispatched reviewers with the parent's tier, not with the override.
-2. Probe: run `bun "$skill/scripts/prepare.mjs" probe --out "$bench/probe" --project "$project"`, dispatch its prompts, and run `bun "$skill/scripts/score.mjs" transcripts "$bench/probe" --omp-sessions <session folder>`. Each line of the command below gives the configuration name, the configuration model, the configuration effort, and the configuration tier, and then, for each reviewer, the models of its messages without the failed requests, the efforts of its messages, the requested tier, and the served tiers. The models of each reviewer must hold only the configuration model, so a fallback model fails the probe. The message efforts must hold only the configuration effort. The served tiers of each reviewer must be a nonempty list, for every configuration, also one with the tier `null`: an empty list means that every request of the reviewer failed or was aborted, so no message was served. Then, for a configuration with a tier, the requested tier must equal the configuration tier, and the served tiers must hold only the configuration tier (see Probe). A configuration with the tier `null` has no tier check: it is a model in no tier family. Do not continue until each line does. When the requested tier is another tier, the dispatching session did not use the override: dispatch the probe again from a session or subagent that started after `agents`. To probe again, for example after a new `agents` call, move `$bench/probe` away first or give another `--out`, because `probe` refuses an existing probe folder.
+2. Probe: run `bun "$skill/scripts/prepare.mjs" probe --out "$bench/probe" --project "$project"`, dispatch its prompts, and run `bun "$skill/scripts/score.mjs" transcripts "$bench/probe" --omp-sessions <session folder>`, then the command below. It applies the setting check of `report` to the reviewers of each probe run and to the manager (see Probe step 3); for the manager, `agents` writes a tier override too (see Configurations), and a manager served at another tier gives no kept recall (see Stages). Do not continue until it prints `ok` for every probe run: a configuration with a setting reason fails the probe. When a reason names another served tier, read the requested tier (`requestedTier`) of the reviewer in its `meta.json`: another requested tier means that the dispatching session did not use the override, so dispatch the probe again from a session or subagent that started after `agents`. To probe again, for example after a new `agents` call, move `$bench/probe` away first or give another `--out`, because `probe` refuses an existing probe folder.
 
    ```bash
-   jq -c '[.config.name, .config.model, .config.effort, .config.tier, (.reviewers[] | ([.messages[] | select(.failed != true) | .model] | unique), ([.messages[].effort] | unique), .requestedTier, ([.messages[] | select(.failed != true and .aborted != true) | .servedTier] | unique))]' \
-     "$bench/probe"/probe/C1-*/run-1/meta.json
-   ```
-
-   For the manager, `agents` writes a tier override too (see Configurations). The models of the manager must hold only the model of `managerConfig`, and its requested tier and served tiers must equal the tier of `managerConfig`; a manager served at another tier gives no kept recall (see Stages):
-
-   ```bash
-   jq -c 'select(.managerConfig) | [.managerConfig.model, .managerConfig.tier, (.manager.agents["manager-1"] | ([.messages[] | select(.failed != true) | .model] | unique), .requestedTier, ([.messages[] | select(.failed != true and .aborted != true) | .servedTier] | unique))]' \
-     "$bench/probe"/probe/C1-*/run-1/meta.json
+   bun "$skill/scripts/score.mjs" settings "$bench/probe"
    ```
 
 3. Build the workspace of a split. A `code` case runs as a loop with `C3`, the `panel-delta` loop, a `plan` case with `P1`, a `plan-delta` case with `Pd`, and a `code-delta` case with `Cd`. The current held-out keys are in the repository, so `keys` stays empty; a new held-out set keeps its keys outside the repository (see Cases) and gives their folder with `--keys`.

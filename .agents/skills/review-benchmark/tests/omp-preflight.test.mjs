@@ -311,6 +311,11 @@ test.each([
     message: () => `${MODEL} does not take the effort low: omp lists high, "x\\u009b2J" for it`,
   },
   {
+    label: 'a bidi control in a listed effort',
+    omp: { thinking: ['high', 'x\u202ey'] },
+    message: () => `${MODEL} does not take the effort low: omp lists high, "x\\u202ey" for it`,
+  },
+  {
     label: 'an effort list of another shape',
     omp: { thinking: 'high\u009b2J' },
     message: () => `omp models find ${MODEL} --json lists the efforts "\\"high\\u009b2J\\"", not a list of effort names`,
