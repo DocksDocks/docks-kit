@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "2c58ac5a6d90316cf73fae9628d7c709fbebe95e30460974da1f1a87942df0c6"
+  content_hash: "29834cf04d9587dff6bc9d9b9639ea4b64b2d4760b4ce59f3fa1480853ed9355"
 ---
 
 # Ultra-yolo
@@ -141,12 +141,14 @@ with evidence against the finding itself, never because fixes failed.
    timeline shows neither a pending response nor a filing for it, dispatch a
    fresh round on the current head instead, once the filing check passes,
    because only the session that posted a pass files for it; that round
-   carries the deferred set forward. When the round has the pass response of
-   Code pass item 5 and no repair commit follows it, make that commit first,
-   as the contract's Code pass item 5 says. Dispatch a fresh round on the
-   current head when that `Reviewed head:` line is missing or names another
-   head or another base tip, also when an update from the default branch left
-   the head unchanged.
+   carries the deferred set forward. When a trusted item 5 selection record
+   follows the round and no later round exists, make the repair commit when
+   the head is still the reviewed head of the record, write the manager
+   response to that round from the record and the commit, and run the next
+   round with it, as the contract's Code pass item 5 says. Dispatch a fresh
+   round on the current head when that `Reviewed head:` line is missing or
+   names another head or another base tip, also when an update from the
+   default branch left the head unchanged.
 
 ## Grant events
 

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "c6fcbbd11680bddde7c7bf564f9919269e3de64c4e838a7f4e36352391bdc293"
+  content_hash: "25c731e3a16771517f27cfa2e5b9d7ab31e8db0237f3c64cc7f11bd4c41e6387"
 ---
 
 # Plan Manager
@@ -320,7 +320,10 @@ exact block and response files: when they disclose a credential or a sensitive
 finding, post nothing and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
-round, and from round 2 `--response <file>`. It sends only those bytes and
+round, and from round 2 `--response <file>`. After the contract's Code pass
+item 5, that file is the manager response to the item 5 round, written after
+the repair commit with its `Repaired` and `Deferred` lists; the item 5
+selection record that precedes the commit is no response. It sends only those bytes and
 prints one outcome. `refused` wrote nothing to the issue. Only on
 `the inputs changed`, a correctable input failure, update the branch from the
 default branch when it moved, commit, set the commits again, and run the round

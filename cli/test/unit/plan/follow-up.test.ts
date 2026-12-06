@@ -111,8 +111,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // One plan per case: the contract allows one follow-up issue per pass. A code pass files in any round (contract,
-  // Code pass item 4), and each head width files. `%s` prints the whole title, which the plan's test row names.
+  // One plan per case: the code phase files only one follow-up issue, and a later pass reuses it. A code pass files
+  // in any round (contract, Code pass item 4), and each head width files. `%s` prints the whole title, which the plan's
+  // test row names.
   it.each([
     ["files a code pass with a reviewed head of 40 hex digits", 5, HEAD],
     ["files a code pass with a reviewed head of 64 hex digits", 5, HEAD_256],

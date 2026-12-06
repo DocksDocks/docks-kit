@@ -291,8 +291,9 @@ Run this review loop for plan review and for code review:
    Then reproduce each finding that stays in the plan. Fix confirmed defects as
    Repairs says, and reject the others with evidence; after a code pass that
    enters Code pass item 5, fix only the findings that item 5 names. Write the
-   manager response to round k; after Code pass item 5, that response is its
-   pass response, which precedes the repair commit. Then start the next round.
+   manager response to round k; after Code pass item 5, write it after the
+   repair commit, which its selection record precedes. Then start the next
+   round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
    `Redesigned`. When the same finding returns after two different approaches,
@@ -333,12 +334,12 @@ these lists:
   transfer closes no finding: the sibling reproduces it, then repairs or rejects
   it, before its work starts. The next round of the plan then reviews the whole
   export, not a `delta`.
-- `Deferred`: in the pass response of a code pass that enters Code pass item 5
-  and in each later response of that loop, one line per finding of the deferred
-  set, named by its round and locator, with its rating.
-- `Selected`: only in the pass response of a code pass that enters Code pass
-  item 5, one line per finding that item 5 selects, named by its round and
-  locator, with its rating.
+- `Deferred`: in the manager response to the round of a code pass that enters
+  Code pass item 5 and in each later response of that loop, one line per
+  finding of the deferred set, named by its round and locator, with its rating.
+  That first response is written after the repair commit. The selection record
+  of Code pass item 5, which is no manager response, holds the `Selected:` and
+  `Deferred:` lists before that commit.
 - `Redesigned`: one entry per finding that returned after a repair (item 5): the
   new approach, the approaches that you rejected with their reasons, and the
   evidence. The finding also gets its `Repaired` line for the part that a change
@@ -368,9 +369,10 @@ response line reads as a severity or as a review kind. When a run stops between
 rounds, at a block or before the question of item 5 or of the Round ceiling,
 first post the pending response as its own comment. When a loop ends on a
 pass, post the manager response to that round as its own comment right after
-the pass: the pass response. A code pass that enters Code pass item 5 posts
-its pass response as its own comment too, before its repair commit, and its
-loop goes on. When a plan pass or a code pass ends its loop
+the pass: the pass response. A code pass that enters Code pass item 5 posts no
+pass response: its selection record precedes the repair commit, and the
+manager response to its round goes with the next round, as for any repair
+round (Code pass item 5). When a plan pass or a code pass ends its loop
 with open findings, its pass response holds the rating of each open finding.
 Only a pass that files (Plan pass item 3, Code pass item 4) also holds the
 line `Follow-up issue: pending`, and a receipt comment records the follow-up
@@ -804,15 +806,21 @@ evidence.
    findings in product code, a path that is neither a test path nor a prose
    path of the focus table in Code-review rounds, it enters item 5: it selects
    those findings and lands nothing. Before its repair commit, run the comment
-   check and post its pass response as its own comment: it holds no `Landing:`
-   line, and its `Selected` list names each selected finding. That response
-   records the deferred set in its `Deferred` list: each open finding of the
-   pass that the commit does not fix. Then fix all selected findings in one
-   commit, and record that commit in the `Repaired` list of the next manager
-   response, the response to the round on that commit; the round comment on
-   that commit holds no second response to the round of item 5. An adoption or
-   a recovery that finds that pass response, with the reviewed head still
-   current, makes the repair commit first. Each later manager
+   check and post its selection record as its own comment, which is no manager
+   response and holds no `Landing:` line: its first line is exactly
+   `Item 5 selection: code round <k>, reviewed head <sha>`, then come a
+   `Selected:` list and a `Deferred:` list, one finding per line, each named by
+   its round and locator with its rating. Use no bracketed severity in it. Then
+   fix all selected findings in one commit, and write the manager response to
+   round k as for any repair round: its `Repaired` list names the commit and each
+   repaired instance (Repairs). That response records the deferred set in its
+   `Deferred` list: each open finding of the pass that the commit does not fix.
+   Give it to the reviewers of the next round at dispatch, as Phases and review
+   comments says, and post it unchanged with that round through
+   `round-comment --response`. An adoption or a recovery that finds a
+   selection record and no later round makes the repair commit when the head
+   is still the reviewed head of the record, then writes that response from
+   the record and the commit, and runs the next round. Each later manager
    response of the loop carries forward only the deferred findings that stay
    open, without a finding that a later repair fixed or that a `Rejected` line
    refutes with evidence. Run a fresh round on that commit, a `delta` round
@@ -1028,7 +1036,9 @@ exists, when:
   pass, by the verdict that `show <n>` derives from all its blocks, and holds a
   finding line has no trusted manager response to that round
   (`#### Manager response to round <k>`, in its own comment or after the
-  blocks of the next round). The check covers every such round, not only the
+  blocks of the next round). A round that its trusted item 5 selection record
+  follows (Code pass item 5) started no filing and waits for its repair, so it
+  is no such round. The check covers every such round, not only the
   latest: under docks-kit 0.33.15 or earlier, a filing created its issue
   before its pass response;
 - a trusted manager response with `Plan pass: item 3` or
