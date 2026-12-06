@@ -565,11 +565,12 @@ const PARSER_SOURCE = /(?:^|\/)node_modules\/@babel\/parser\//;
 const MAIN_SOURCE = "../src/main.ts";
 /**
  * A source path in the format that build:bundle writes, relative to `cli/dist/`: leading `../` segments, then plain
- * segments of `[A-Za-z0-9@._-]`, none of them `.` or `..`. A path in this format resolves to itself as a URL path, so
- * its text is the path that a debugger reads: it holds no percent escape, query, fragment, or dot segment.
+ * segments of `[A-Za-z0-9@+._-]`, none of them `.` or `..`; `+` appears in a Bun isolated install, as in
+ * `node_modules/.bun/@babel+parser@8.1.5/`. A path in this format resolves to itself as a URL path, so its text is
+ * the path that a debugger reads: it holds no percent escape, query, fragment, or dot segment.
  */
 const BUILDER_SOURCE_PATH =
-  /^(?:\.\.\/)*(?!\.\.?(?:\/|$))[A-Za-z0-9@._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9@._-]+)*$/;
+  /^(?:\.\.\/)*(?!\.\.?(?:\/|$))[A-Za-z0-9@+._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9@+._-]+)*$/;
 
 /** The findings of the source map check, and the counts of its dependency and cli/src sources. */
 interface SourceMapInspection {

@@ -397,6 +397,16 @@ it("names a var with a test runner initializer off the top of its function as un
       found(3, 36, offScopeVar("choose")),
     ],
     [
+      { lines: ["const choose = describe.skipIf; if (enabled) var run = choose(true);"] },
+      // The alias keeps the `skipIf` method, so its call also reads the literal condition.
+      {
+        findings: [
+          { line: 3, column: 50, form: offScopeVar("run") },
+          { line: 3, column: 56, form: "unconditional skip" },
+        ],
+      },
+    ],
+    [
       { lines: ['describe("g", () => custom.only("a", f)); { var custom = test.extend({}); }'] },
       found(3, 49, offScopeVar("custom")),
     ],

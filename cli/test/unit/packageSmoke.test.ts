@@ -297,6 +297,18 @@ describe("source map check", () => {
       { ...BUNDLE_MAP, sources: [MAIN, `${SCAN}?raw`, PARSER] },
       ["1 source path(s) outside the build:bundle path format"],
     ],
+    [
+      "lists an isolated install parser path",
+      {
+        ...BUNDLE_MAP,
+        sources: [
+          MAIN,
+          SCAN,
+          "../../node_modules/.bun/@babel+parser@8.1.5/node_modules/@babel/parser/lib/index.js",
+        ],
+      },
+      [],
+    ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
     expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);
