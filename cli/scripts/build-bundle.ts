@@ -23,8 +23,7 @@ export const DEPENDENCY_SOURCE = /(?:^|\/)node_modules\//;
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
-/** The last line of a bundle that build:bundle writes: its debug id, which the map repeats. */
-export const DEBUG_ID_LINE = /^\/\/# debugId=[0-9A-Fa-f]+$/;
+const DEBUG_ID_LINE = /^\/\/# debugId=([0-9A-Fa-f]+)$/;
 const SOURCE_MAPPING_URL_LINE = /^\/\/# sourceMappingURL=/m;
 const STRAY_OUTPUT = /\.js(\.map)?$/;
 
@@ -72,13 +71,25 @@ export function strayOutputs(srcDir: string): ReadonlyArray<string> {
     .sort();
 }
 
+/** The last line of a bundle: the text after its last newline, without one final newline. */
+export function bundleLastLine(bundle: string): string {
+  const end = bundle.endsWith("\n") ? bundle.length - 1 : bundle.length;
+  return bundle.slice(bundle.lastIndexOf("\n", end - 1) + 1, end);
+}
+
+/**
+ * The debug id of a bundle as build:bundle writes it: the hex of its last line `//# debugId=<hex>`; none for another
+ * last line, a blank line after the debug id included.
+ */
+export function bundleDebugId(bundle: string): string | undefined {
+  return DEBUG_ID_LINE.exec(bundleLastLine(bundle))?.[1];
+}
+
 /** The ways a bundle's text breaks the package contract; empty when it holds. */
 export function bundleProblems(bundle: string): ReadonlyArray<string> {
-  const lines = bundle.split("\n");
-  if (lines.at(-1) === "") lines.pop();
   const problems: Array<string> = [];
-  if (lines[0] !== SHEBANG) problems.push(`the first line is not "${SHEBANG}"`);
-  if (!DEBUG_ID_LINE.test(lines.at(-1) ?? "")) {
+  if (bundle.split("\n", 1)[0] !== SHEBANG) problems.push(`the first line is not "${SHEBANG}"`);
+  if (bundleDebugId(bundle) === undefined) {
     problems.push('the last line is not "//# debugId=<hex>"');
   }
   if (SOURCE_MAPPING_URL_LINE.test(bundle))
@@ -106,8 +117,10 @@ function main(): void {
     for (const problem of problems) console.error(`[build-bundle] ${problem}`);
     process.exit(1);
   }
-  const debugId = (bundle.trimEnd().split("\n").at(-1) ?? "").slice("//# debugId=".length);
-  console.log(`[build-bundle] ${BUNDLE_PATH} and ${BUNDLE_PATH}.map, debug id ${debugId}`);
+  // `bundleProblems` found the debug id line, so `bundleDebugId` gives it.
+  console.log(
+    `[build-bundle] ${BUNDLE_PATH} and ${BUNDLE_PATH}.map, debug id ${bundleDebugId(bundle) ?? ""}`,
+  );
   // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
   const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
   const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapSources;

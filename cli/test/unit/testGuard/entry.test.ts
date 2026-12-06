@@ -212,16 +212,18 @@ it("guard reports the findings of each operand in operand order", () => {
     "t/a.test.ts": [IMPORT, 'it.only("a", f);', ""].join("\n"),
     "u/b.test.ts": [IMPORT, 'it.skip("a", f);', ""].join("\n"),
   });
-  expect(guardIn(cwd, ["guard", "t", "u"])).toEqual({
+  const run = (operands: ReadonlyArray<string>) => guardIn(cwd, ["guard", ...operands]);
+  const result = (findings: ReadonlyArray<string>) => ({
     status: 1,
-    stdout: [
-      "t/a.test.ts:2:1: focus mark",
-      "u/b.test.ts:2:1: unconditional skip",
-      "tests guard: checked 2 test file(s), 2 finding(s)",
-      "",
-    ].join("\n"),
+    stdout: [...findings, "tests guard: checked 2 test file(s), 2 finding(s)", ""].join("\n"),
     stderr: "",
   });
+  const focus = "t/a.test.ts:2:1: focus mark";
+  const skip = "u/b.test.ts:2:1: unconditional skip";
+  expect([run(["t", "u"]), run(["u", "t"])]).toEqual([
+    result([focus, skip]),
+    result([skip, focus]),
+  ]);
 });
 
 it("a folder operand of a root with a final /. walks the root", async () => {

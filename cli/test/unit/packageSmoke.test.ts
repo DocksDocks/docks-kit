@@ -263,6 +263,24 @@ describe("source map check", () => {
       },
       ["no source under node_modules/@babel/parser/"],
     ],
+    [
+      "sets a sourceRoot",
+      { ...BUNDLE_MAP, sourceRoot: "../../node_modules/example/dist" },
+      ['the map sets sourceRoot "../../node_modules/example/dist"'],
+    ],
+    [
+      "lists a path with an inner .. segment",
+      { ...BUNDLE_MAP, sources: [MAIN, SCAN, "../../node_modules/@babel/parser/../../x/a.js"] },
+      [
+        "1 source path(s) with an empty, ., or .. segment after the leading ../",
+        "no source under node_modules/@babel/parser/",
+      ],
+    ],
+    [
+      "lists a path with a . segment",
+      { ...BUNDLE_MAP, sources: [MAIN, "../src/./testGuard/scan.ts", PARSER] },
+      ["1 source path(s) with an empty, ., or .. segment after the leading ../"],
+    ],
   ])("names a map that %s", (_label, map, findings) => {
     expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
     expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);

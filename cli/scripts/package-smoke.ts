@@ -14,7 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
-import { BUNDLE_BANNER, BUNDLE_PATH, DEBUG_ID_LINE, DEPENDENCY_SOURCE } from "./build-bundle";
+import {
+  BUNDLE_BANNER,
+  BUNDLE_PATH,
+  DEPENDENCY_SOURCE,
+  bundleDebugId,
+  bundleLastLine,
+} from "./build-bundle";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const PACKED_BUNDLE = `package/${BUNDLE_PATH}`;
@@ -557,7 +563,14 @@ function assertTestGuardRuns(
 /** A parser source: `node_modules/@babel/parser/` after a path separator or at the start. */
 const PARSER_SOURCE = /(?:^|\/)node_modules\/@babel\/parser\//;
 const MAIN_SOURCE = "../src/main.ts";
-const DEBUG_ID_PREFIX = "//# debugId=";
+/** The leading `../` segments of a source path, which build:bundle writes relative to `cli/dist/`. */
+const LEADING_PARENTS = /^(?:\.\.\/)*/;
+/** An empty, `.`, or `..` segment, which build:bundle writes only as a leading `../`. */
+const NON_CANONICAL_SEGMENT = /(?:^|\/)\.{0,2}(?:\/|$)/;
+
+/** A source path as build:bundle writes it: leading `../` segments, then no empty, `.`, or `..` segment. */
+const isCanonicalSource = (path: string): boolean =>
+  !NON_CANONICAL_SEGMENT.test(path.slice(LEADING_PARENTS.exec(path)?.[0].length ?? 0));
 
 /** The findings of the source map check, and the counts of its dependency and cli/src sources. */
 interface SourceMapInspection {
@@ -568,12 +581,14 @@ interface SourceMapInspection {
 
 /**
  * Inspect a parsed source map in one pass over its sources. ECMA-426 gives each `sources` entry and each
- * `sourcesContent` slot as a string or null and pairs them by index. build:bundle writes `null` in the slot of each
- * dependency source (a string source with a `node_modules/` segment) and keeps the text of each cli/src source (any
- * other string source). The findings, one per broken property, in this order: the shape of the map, its debug id
- * against the one of the bundle, its source entries, the length and the slots of `sourcesContent`, the parser
- * source, dependency slots that are not `null`, text at an entry that names no source, the `../src/main.ts` source,
- * and the text of each cli/src source. A map of another revision can pass: the check reads the map, not the checkout.
+ * `sourcesContent` slot as a string or null, pairs them by index, and resolves each path against `sourceRoot`.
+ * build:bundle writes no `sourceRoot` and only canonical paths, so each path reads as written; it writes `null` in
+ * the slot of each dependency source (a string source with a `node_modules/` segment) and keeps the text of each
+ * cli/src source (any other string source). The findings, one per broken property, in this order: the shape of the
+ * map, its debug id against the one of the bundle, a `sourceRoot`, its source entries, paths that are not canonical,
+ * the length and the slots of `sourcesContent`, the parser source, dependency slots that are not `null`, text at an
+ * entry that names no source, the `../src/main.ts` source, and the text of each cli/src source. A map of another
+ * revision can pass: the check reads the map, not the checkout.
  */
 function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
   if (
@@ -593,6 +608,7 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
     "sourcesContent" in map && Array.isArray(map.sourcesContent) ? map.sourcesContent : undefined;
   const debugId = "debugId" in map ? map.debugId : undefined;
   let invalidSources = 0;
+  let nonCanonical = 0;
   let invalidSlots = 0;
   let dependencies = 0;
   let dependencyText = 0;
@@ -608,6 +624,8 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
     if (typeof source !== "string") {
       if (source !== null) invalidSources += 1;
       if (typeof slot === "string" && slot !== "") unnamedText += 1;
+    } else if (!isCanonicalSource(source)) {
+      nonCanonical += 1;
     } else if (DEPENDENCY_SOURCE.test(source)) {
       dependencies += 1;
       listsParser ||= PARSER_SOURCE.test(source);
@@ -624,8 +642,16 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
       `debug id ${JSON.stringify(debugId)} differs from the bundle debug id ${JSON.stringify(bundleId)}`,
     );
   }
+  if ("sourceRoot" in map) {
+    findings.push(`the map sets sourceRoot ${JSON.stringify(map.sourceRoot)}`);
+  }
   if (invalidSources > 0) {
     findings.push(`${invalidSources} source entries that are neither a string nor null`);
+  }
+  if (nonCanonical > 0) {
+    findings.push(
+      `${nonCanonical} source path(s) with an empty, ., or .. segment after the leading ../`,
+    );
   }
   if (contents === undefined) {
     findings.push("the map has no sourcesContent array");
@@ -651,23 +677,20 @@ export function sourceMapFindings(map: unknown, bundleId: string): ReadonlyArray
 }
 
 /**
- * The source map of the tarball under test: the installed bundle ends with a debug id line, as build:bundle writes
- * it, and the map passes `inspectSourceMap` against that id.
+ * The source map of the tarball under test: the installed bundle ends with a debug id line by the rule of
+ * build:bundle (`bundleDebugId`), and the map passes `inspectSourceMap` against that id.
  */
 function assertMapMatchesBundle(mapPath: string, bundle: string): void {
-  const trailer = bundle.trimEnd().split("\n").at(-1) ?? "";
-  if (!DEBUG_ID_LINE.test(trailer)) {
+  const bundleId = bundleDebugId(bundle);
+  if (bundleId === undefined) {
     fail(
       `assertion "the installed bundle ends with a debug id line" failed: observed the last line ` +
-        `${JSON.stringify(trailer)}. Repair: build the bundle with build:bundle, which ends it with ` +
-        `${DEBUG_ID_PREFIX}<hex>.`,
+        `${JSON.stringify(bundleLastLine(bundle))}. Repair: build the bundle with build:bundle, which ends it ` +
+        `with //# debugId=<hex>.`,
     );
   }
   const map: unknown = JSON.parse(readFileSync(mapPath, "utf8"));
-  const { findings, dependencies, firstParty } = inspectSourceMap(
-    map,
-    trailer.slice(DEBUG_ID_PREFIX.length),
-  );
+  const { findings, dependencies, firstParty } = inspectSourceMap(map, bundleId);
   if (findings.length > 0) {
     fail(
       `assertion "the source map belongs to the bundle, keeps the cli/src text, and holds no dependency source ` +

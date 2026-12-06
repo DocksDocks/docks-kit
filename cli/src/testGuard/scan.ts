@@ -850,7 +850,8 @@ class TestScan {
    */
   private assertCall(links: ReadonlyArray<Link>): boolean {
     const start = links.findIndex((link) => link.kind !== "member" || link.name !== "strict");
-    const [first, second] = start === -1 ? [] : links.slice(start);
+    const first = start === -1 ? undefined : links[start];
+    const second = start === -1 ? undefined : links[start + 1];
     if (first?.kind === "call") return this.literalArguments(first.args);
     return (
       first?.kind === "member" &&
@@ -1121,16 +1122,19 @@ class TestScan {
 
   /**
    * Bind a variable whose initializer is a runner chain. A `var` that is no direct statement of its `var` scope
-   * (`offScope`) binds no runner and is named instead, a destructuring pattern included: which calls its binding
-   * reaches depends on the order in which the code runs, which the guard does not model.
+   * (`offScope`) binds no runner; when its initializer is a runner API that the table names, or an alias of one, it
+   * is named instead, a destructuring pattern included: which calls its binding reaches depends on the order in
+   * which the code runs, which the guard does not model.
    */
   private declarator(node: VariableDeclarator, offScope: boolean): void {
     const binding = node.init ? this.runnerBinding(node.init) : undefined;
-    if (binding !== undefined && offScope) {
-      this.report(
-        node,
-        `unsupported test API: var ${patternNames(node.id).join(", ")} outside the direct body of its var scope`,
-      );
+    if (offScope) {
+      if (binding?.api !== undefined) {
+        this.report(
+          node,
+          `unsupported test API: var ${patternNames(node.id).join(", ")} outside the direct body of its var scope`,
+        );
+      }
     } else if (binding !== undefined && node.id.type === "Identifier") {
       this.rebind(node.id.name, binding);
     }
