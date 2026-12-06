@@ -76,8 +76,7 @@ describe("foo", () => {
 import { parseDuration } from "@/utils/parse-duration"; // verified path
 import { describe, it, expect } from "vitest";
 describe("parseDuration", () => {
-  it("parses '1h30m' to 5400000 ms", () => { /* assertion in step 4 */ });
-  it("parses '750ms' to 750", () => { /* assertion in step 4 */ });
+  it.each([["1h30m", 5_400_000], ["750ms", 750]])("parses %s to %i ms", (input, ms) => { /* assertion in step 4 */ });
   it("throws on invalid input '7 furlongs'", () => { /* assertion in step 4 */ });
 });
 ```
@@ -97,7 +96,7 @@ Now write the setup → act → assert per test. Use the inventory from Step 2 a
 
 Read the test file you just wrote. For each test, ask:
 
-- **Would this test fail if the behavior that it names broke?** Check it against [test-purpose.md](test-purpose.md). For example, when the function returns a value, a test that asserts `expect(result).toBeDefined()` passes for any non-null result — tighten it.
+- **Would this test fail if the behavior that it names broke?** Check it against [test-purpose.md](test-purpose.md). For example, when the function returns a value, a test that asserts `expect(result).toBeDefined()` passes for any result except `undefined`, `null` included. Assert the value that the contract names; keep `toBeDefined()` only when the contract promises no more than a defined result.
 - **Would this test fail if a critical branch were removed?** If you mock the dependency that contains the branch, the test no longer covers that branch. Redesign — either don't mock, or add a separate test that exercises the real code path.
 - **Are mocks set up to match reality?** Read the real implementation of the mocked function. If your mock returns `{ data: [] }` but the real function returns `[]`, the test passes against the mock but breaks against reality.
 - **Spot-check 5+ file:line references** — every `import` path, every `vi.mock("...")` path, every `from "..."`. Run `Glob` or `Read` on each to confirm.

@@ -27,7 +27,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, sep } from "node:path";
-import { afterAll, describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { parse, stringify } from "yaml";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
@@ -41,6 +41,7 @@ import { BUN_RUNTIME } from "../lib/cliEntry";
 import { REPO_DIR } from "../lib/goldenResources";
 import { CASES, shellCalls } from "../lib/ompTriggerCases";
 import { TRIGGER_RULE_NAMES, toolArgumentText, type TriggerToolCall } from "../lib/ompTriggerRules";
+import { registerSuiteCleanup } from "../lib/suiteCleanup";
 
 const WINDOWS = process.platform === "win32";
 const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
@@ -79,10 +80,19 @@ const longestFixtureSocket = join(realpathSync(temporary), "dkt-XXXXXX", socketF
 function expectShortTemporaryRoot(): void {
   expect(Buffer.byteLength(longestFixtureSocket)).toBeLessThanOrEqual(103);
 }
-afterAll(() => {
+
+/** Removes the fixture roots of the file, one after the other. */
+function removeFixtureRoots(): void {
   rmSync(root, { recursive: true, force: true });
   rmSync(temporary, { recursive: true, force: true });
-});
+}
+/**
+ * The limit of the suite cleanup. Before the cleanup, `root` held about 58,000 entries; a tree of that size took
+ * 0.85 s to remove idle and 3.73 s with 40 busy processes and four direct-I/O writers (plan #396, E9), and the
+ * release runner overran the default 10 s hook limit. 60 s is 16 times the loaded removal time.
+ */
+const SUITE_CLEANUP_MS = 60_000;
+registerSuiteCleanup(removeFixtureRoots, SUITE_CLEANUP_MS);
 
 let stubCount = 0;
 
@@ -831,8 +841,9 @@ describe.skipIf(WINDOWS)(
      * With `times.registryPause`, the qualifier of the copy pauses before each registry folder (`registryPause`).
      * With `times.rootsProbe`, the copy of `scratch.ts` appends the script path of its process (`process.argv[1]`)
      * to that file each time `allowedRemovalRoots` starts, so a test sees which process looked up the removal roots.
-     * With `times.stallLookup`, the copy of `smokeFolders.ts` gives `pathState` a lookup that never settles for a
-     * path that holds `fragment`, in the process whose script path ends with `program`, once the file `marker` exists.
+     * With `times.stallLookup`, the copy of `smokeFolders.ts` logs each `pathState` lookup of a path that holds
+     * `fragment`, in the process whose script path ends with `program`, once the file `marker` exists, to
+     * `<marker>.lookups`; the first `settled` of them (0 by default) run, and each later one never settles.
      */
     function smokeCopy(
       times: {
@@ -845,6 +856,7 @@ describe.skipIf(WINDOWS)(
           readonly program: string;
           readonly marker: string;
           readonly fragment: string;
+          readonly settled?: number;
         };
       },
       driver?: readonly string[],
@@ -886,14 +898,18 @@ describe.skipIf(WINDOWS)(
         replaced[file] = source.replace(pattern, (header) => `${header}${probe}`);
       }
       if (times.stallLookup !== undefined) {
-        const { program, marker, fragment } = times.stallLookup;
+        const { program, marker, fragment, settled = 0 } = times.stallLookup;
         const file = ".agents/skills/verify/scripts/smokeFolders.ts";
         const source = readFileSync(join(REPO_DIR, file), "utf8");
         const pattern = /export function pathState\([\s\S]*?\): Promise<PathState> \{\n/;
         expect(source).toMatch(pattern);
+        const lookups = JSON.stringify(`${marker}.lookups`);
         const stall = [
-          `  if (process.argv[1]?.endsWith(${JSON.stringify(program)}) && require("node:fs").existsSync(${JSON.stringify(marker)}) && path.includes(${JSON.stringify(fragment)}))`,
-          "    lstat = () => Promise.withResolvers<never>().promise;",
+          `  if (process.argv[1]?.endsWith(${JSON.stringify(program)}) && require("node:fs").existsSync(${JSON.stringify(marker)}) && path.includes(${JSON.stringify(fragment)})) {`,
+          `    require("node:fs").appendFileSync(${lookups}, \`\${path}\\n\`);`,
+          `    if (require("node:fs").readFileSync(${lookups}, "utf8").split("\\n").filter(Boolean).length > ${String(settled)})`,
+          "      lstat = () => Promise.withResolvers<never>().promise;",
+          "  }",
           "",
         ].join("\n");
         replaced[file] = source.replace(pattern, (header) => `${header}${stall}`);
@@ -2082,6 +2098,10 @@ describe.skipIf(WINDOWS)(
       ]);
       expect(removed.filter((path) => existsSync(path))).toEqual([]);
       const report = parseJson(readFileSync(reportPath, "utf8"));
+      const heldCall = {
+        held: "it was in flight when the run was interrupted",
+        runner: expect.stringContaining("stopped by its caller"),
+      };
       expect(report).toMatchObject({
         exitCode: 130,
         interrupted: {
@@ -2089,10 +2109,21 @@ describe.skipIf(WINDOWS)(
           problems: [
             {
               call: "scratch new omp-qualify-plugin",
-              held: "it was in flight when the run was interrupted",
+              ...heldCall,
               folder: "not known: the call printed no folder path",
             },
           ],
+        },
+        // The snapshot result keeps the output of the call, its runner failure, and its hold reason apart.
+        checks: {
+          smoke: {
+            details: {
+              snapshot: {
+                reason: "./docks-kit scratch new failed for the plugin snapshot",
+                details: { created: { exit: null, stdout: "", stderr: "", ...heldCall } },
+              },
+            },
+          },
         },
       });
 
@@ -2170,7 +2201,8 @@ describe.skipIf(WINDOWS)(
 
     /**
      * Launcher wrapper lines that make the folder of each `scratch new <label>` of `labels` with the real launcher of
-     * `copy`, remove it again, and print its path: the call exits 0, but the folder is gone when the caller resumes.
+     * `copy`, remove it again, and print `gone-stdout` and its path, and `gone-stderr` on standard error: the call
+     * exits 0, but the folder is gone when the caller resumes.
      */
     function goneFolderLines(copy: string, labels: readonly string[]): string[] {
       const real = shellQuote(join(copy, "docks-kit.real"));
@@ -2179,10 +2211,29 @@ describe.skipIf(WINDOWS)(
         `case "$1 $2 $3" in ${cases})`,
         `  out=$(${real} "$@") || exit $?`,
         `  rmdir "$(printf '%s\\n' "$out" | tail -n 1)"`,
+        "  echo gone-stdout",
         `  printf '%s\\n' "$out"`,
+        "  echo gone-stderr >&2",
         "  exit 0 ;;",
         "esac",
       ];
+    }
+
+    /**
+     * Asserts that `reason` reports a folder that a `goneFolderLines` call printed as unusable, after `prefix` (a
+     * pattern), and that `launcher` keeps that call apart: exit 0, `gone-stdout` and the folder on standard output,
+     * and `gone-stderr` on standard error.
+     */
+    function expectGoneFolder(reason: unknown, prefix: string, launcher: unknown): void {
+      const folder = String(reason).match(
+        new RegExp(`^${prefix} cannot be used: (/.*) does not exist$`),
+      )?.[1];
+      expect(folder, String(reason)).toBeDefined();
+      expect(launcher).toEqual({
+        exit: 0,
+        stdout: `gone-stdout\n${String(folder)}\n`,
+        stderr: "gone-stderr\n",
+      });
     }
 
     /** The `dkt-` entries of the temporary root `tmp` and of the kit scratch root. */
@@ -2213,12 +2264,24 @@ describe.skipIf(WINDOWS)(
       expectSummary(run, "INVALID config", 1);
       expectSummary(run, "INVALID smoke", 1);
       // The home of the config check is not set up: the bounded check of the printed folder fails first.
-      expect(JSON.stringify(check(run, "config"))).toContain("does not exist");
+      const config = check(run, "config");
+      const configDetails = config["details"];
+      expectGoneFolder(
+        config["reason"],
+        "the folder that \\./docks-kit scratch new printed",
+        configDetails !== undefined && isObject(configDetails)
+          ? configDetails["launcher"]
+          : undefined,
+      );
       const modes = smokeModes(run).filter((mode) => mode["status"] !== "unavailable");
       expect(modes.length).toBeGreaterThan(0);
       for (const mode of modes) {
         expect(mode["status"]).toBe("invalid");
-        expect(JSON.stringify(mode["provision"])).toContain("does not exist");
+        expectGoneFolder(
+          mode["provision"],
+          "the folder that \\./docks-kit scratch new printed",
+          mode["launcher"],
+        );
       }
       // No mode made a registry folder or started its driver, and no folder was left to remove but the version home.
       expect(registryFolders(tmp).filter((path) => !before.has(path))).toEqual([]);
@@ -2229,6 +2292,69 @@ describe.skipIf(WINDOWS)(
           basename(call.slice("scratch remove ".length)).replace(/-[^-]+$/, ""),
         ),
       ).toEqual(["omp-qualify-version"]);
+    });
+
+    it("reports a gone plugin snapshot folder as a folder check failure with the exit and output of scratch new", () => {
+      const records = join(root, "gone-plugin-records.txt");
+      const copy = smokeCopy({ deadline: "60_000", modes: ["load"] }, stubDriver(records));
+      wrapLauncher(copy, goneFolderLines(copy, ["omp-qualify-plugin"]));
+      const run = qualify(stubOmp({}), ["--checks", "smoke"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const details = check(run, "smoke")["details"];
+      const snapshot = details !== undefined && isObject(details) ? details["snapshot"] : undefined;
+      const snapshotDetails =
+        snapshot !== undefined && isObject(snapshot) ? snapshot["details"] : undefined;
+      expectGoneFolder(
+        snapshot !== undefined && isObject(snapshot) ? snapshot["reason"] : undefined,
+        "the plugin snapshot folder that \\./docks-kit scratch new printed",
+        snapshotDetails !== undefined && isObject(snapshotDetails)
+          ? snapshotDetails["launcher"]
+          : undefined,
+      );
+      // The driver did not start.
+      expect(existsSync(records)).toBe(false);
+    });
+
+    it("keeps the reason and the launcher record of a refused home folder when its release fails too", () => {
+      const refused = join(root, "refused-home-paths.txt");
+      // The printed folder becomes a file, which the folder check refuses and the test removes afterwards.
+      onTestFinished(() => {
+        for (const path of fileLines(refused)) rmSync(path, { force: true });
+      });
+      const copy = checkoutCopy({});
+      const real = shellQuote(join(copy, "docks-kit.real"));
+      wrapLauncher(copy, [
+        `case "$1 $2 $3" in "scratch new omp-qualify-config")`,
+        `  out=$(${real} "$@") || exit $?`,
+        `  path=$(printf '%s\\n' "$out" | tail -n 1)`,
+        `  rmdir "$path" && : > "$path" || exit 1`,
+        `  printf '%s\\n' "$path" >> ${shellQuote(refused)}`,
+        `  printf '%s\\n' "$out"`,
+        "  exit 0 ;;",
+        "esac",
+        `if [ "$1 $2" = "scratch remove" ] && grep -qxF -- "$3" ${shellQuote(refused)} 2>/dev/null; then`,
+        "  echo remove refused >&2",
+        "  exit 1",
+        "fi",
+      ]);
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID config", 1);
+      const [path] = fileLines(refused);
+      expect(path).toBeDefined();
+      const config = check(run, "config");
+      expect(config["reason"]).toBe(
+        `the folder that ./docks-kit scratch new printed cannot be used: ${String(path)} is not a directory`,
+      );
+      expect(config["details"]).toEqual({
+        launcher: { exit: 0, stdout: `${String(path)}\n`, stderr: "" },
+      });
+      expect(config["release"]).toEqual([
+        { folder: path, removal: { exit: 1, stdout: "", stderr: "remove refused\n" } },
+      ]);
     });
 
     it("stops the standalone V6 driver before its registry folder when its printed scratch folder is gone", () => {
@@ -2338,6 +2464,35 @@ describe.skipIf(WINDOWS)(
       expect(removals).toContain(`scratch remove ${recorded.scratch}`);
       expect(removals).not.toContain(`scratch remove ${recorded.registry}`);
       expect(existsSync(recorded.registry)).toBe(true);
+    });
+
+    it("reads the registry removal of its slot and starts no second lookup of the registry folder", () => {
+      const records = join(root, "slot-registry-omp.txt");
+      removeAfterTest(() => [
+        ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
+      ]);
+      // The real V6 driver in the load mode; once omp ran, the first lookup of the registry folder runs, and each
+      // later one never settles.
+      const copy = smokeCopy({
+        modes: ["load"],
+        stallLookup: {
+          program: "omp-smoke.ts",
+          marker: records,
+          fragment: `${sep}dkt-`,
+          settled: 1,
+        },
+      });
+      const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      const [load] = smokeModes(run);
+      const recorded = recordedFolders(records)[0];
+      expect(recorded).toBeDefined();
+      if (recorded === undefined) return;
+      const stdout = String(load?.["stdout"] ?? "");
+      expect(stdout).toContain(`cleanup: removed ${recorded.registry}\n`);
+      expect(stdout).toMatch(/^ok registry-removed(?::|$)/m);
+      expect(fileLines(`${records}.lookups`)).toEqual([recorded.registry]);
     });
   },
 );

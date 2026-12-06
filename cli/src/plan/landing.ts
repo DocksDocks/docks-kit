@@ -28,7 +28,12 @@ import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber } from "./records";
 import { reviewDirectory } from "./repository";
-import { holdsRoundHeading, receiptCandidate, type ReceiptCandidate } from "./reviews";
+import {
+  holdsRoundHeading,
+  isPendingFilingLine,
+  receiptCandidate,
+  type ReceiptCandidate,
+} from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { attempt, field, type IssueComment, type PlanFailure } from "./types";
 
@@ -86,7 +91,7 @@ const LAND_CONFIRM_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
 };
 
 // The default branch names that the record and the REST paths take.
-const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
+export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 // The step of the full workflow that logs the candidate, and its `run` line in `parity.yml`.
 const RECORD_STEP = "Record the candidate";
 const RECORD_PRINTF = `printf 'Head %s\\nBase %s\\nTest merge %s\\n' "$HEAD_SHA" "$BASE_SHA" "$GITHUB_SHA"`;
@@ -112,7 +117,6 @@ const FILING_QUERY =
 const MERGED_EVENT_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
-const PENDING_LINE = "Follow-up issue: pending";
 // The most bytes of the `--checklist` file that gate 3 reads.
 const CHECKLIST_LIMIT = 65_536;
 
@@ -1024,7 +1028,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   }
   for (const [index, comment] of trusted.entries()) {
     const id = comment.fullDatabaseId;
-    if (!comment.body.split(/\r\n|\r|\n/).some((line) => line.trim() === PENDING_LINE)) continue;
+    if (!comment.body.split(/\r\n|\r|\n/).some(isPendingFilingLine)) continue;
     const receipts = (bound.get(id) ?? [])
       .filter((entry) => entry.position > index)
       .map((entry) => entry.receipt);

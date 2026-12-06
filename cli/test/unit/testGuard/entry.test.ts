@@ -193,3 +193,61 @@ it("guard prints an unsupported test API finding and exits 2", () => {
     stderr: "",
   });
 });
+
+it("guard walks a test file whose name holds a line separator", () => {
+  const cwd = fixture({ "t/a\u2028b.test.ts": [IMPORT, 'it.only("a", f);', ""].join("\n") });
+  expect(guardIn(cwd, ["guard", "t/"])).toEqual({
+    status: 1,
+    stdout: [
+      "t/a\\u2028b.test.ts:2:1: focus mark",
+      "tests guard: checked 1 test file(s), 1 finding(s)",
+      "",
+    ].join("\n"),
+    stderr: "",
+  });
+});
+
+it("guard reports the findings of each operand in operand order", () => {
+  const cwd = fixture({
+    "t/a.test.ts": [IMPORT, 'it.only("a", f);', ""].join("\n"),
+    "u/b.test.ts": [IMPORT, 'it.skip("a", f);', ""].join("\n"),
+  });
+  const run = (operands: ReadonlyArray<string>) => guardIn(cwd, ["guard", ...operands]);
+  const result = (findings: ReadonlyArray<string>) => ({
+    status: 1,
+    stdout: [...findings, "tests guard: checked 2 test file(s), 2 finding(s)", ""].join("\n"),
+    stderr: "",
+  });
+  const focus = "t/a.test.ts:2:1: focus mark";
+  const skip = "u/b.test.ts:2:1: unconditional skip";
+  expect([run(["t", "u"]), run(["u", "t"])]).toEqual([
+    result([focus, skip]),
+    result([skip, focus]),
+  ]);
+});
+
+it("a folder operand of a root with a final /. walks the root", async () => {
+  // Loaded inside the test, as in the walk test above, so that a module that fails to load fails this test alone.
+  const { TestFiles } = await import("../../../src/testGuard/files");
+  const { collectTestFiles } = await import("../../../src/testGuard/commands");
+  const windows = process.platform === "win32";
+  // Each operand and its root list the same entries, as on disk; the walked path must name the root.
+  const cases: ReadonlyArray<readonly [string, string, string]> = [
+    ["/.", "/", "/a.test.ts"],
+    ...(windows ? ([["C:\\.", "C:\\", "C:\\a.test.ts"]] as const) : []),
+  ];
+  const folders = new Set(cases.flatMap(([operand, root]) => [operand, root]));
+  const layer = Layer.succeed(
+    TestFiles,
+    TestFiles.of({
+      entryType: (path) => Effect.succeed(folders.has(path) ? "folder" : "missing"),
+      readFolder: (folder) =>
+        Effect.succeed(folders.has(folder) ? [{ name: "a.test.ts", type: "file" as const }] : []),
+      readFile: () => Effect.succeed(`${IMPORT}\n`),
+    }),
+  );
+  const walked = cases.map(([operand]) =>
+    Effect.runPromise(collectTestFiles([operand]).pipe(Effect.provide(layer))),
+  );
+  expect(await Promise.all(walked)).toEqual(cases.map(([, , path]) => [path]));
+});
