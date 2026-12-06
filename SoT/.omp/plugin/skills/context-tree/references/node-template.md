@@ -15,8 +15,9 @@ editing.>
 ## Conventions
 <The rules owned by this folder, stated in full. Tables and BAD/GOOD beat
 prose. Anchor code by `path` — `symbol` — purpose (verify: `command`), never
-by bare `path:NN` line numbers. For a volatile fact (count, version, size,
-date), never write the value: write the identity + the rule that produces it
+by a `path:NN` that the line-anchor rule of
+`../../write-skill/references/durable-anchors.md` reports. For a volatile fact
+(count, version, size, date), never write the value: write the identity + the rule that produces it
 + (verify: `command`).>
 
 ## Owned elsewhere
@@ -42,9 +43,9 @@ Keep it ≤500 lines (kit policy, enforced by the kit's checks; distinct from th
 - [ ] Every rule owned by this folder is stated in THIS file (actionable when it is the only file loaded)
 - [ ] Every fact owned elsewhere is a backticked repo-root-relative path, not a copy (no `duplicated-fact`)
 - [ ] No "see root", "refer to parent", or "as described elsewhere" without a path; every backticked path resolves (no `dead-pointer`)
-- [ ] No volatile value: no line number, live count, version, size, score, or date, no "currently" / "now has" / "recently" — identity + rule + `verify:` command instead (no `volatile-value`)
+- [ ] No volatile value: no live count, version, size, score, or date, no "currently" / "now has" / "recently" — identity + rule + `verify:` command instead (no `volatile-value`)
 - [ ] No hand-kept list of things that change unless a check compares it with disk (no `unchecked-list`)
-- [ ] No live `path:NN` line anchors — durable anchors only; the stale-tolerance line is present
+- [ ] No `path:NN` that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports — durable anchors only; the stale-tolerance line is present
 - [ ] Every "X enforces/automates/blocks Y" claim carries a cue that EXERCISES the behavior (should-fail probe), not an existence check — or the claim is cut
 - [ ] Reads correctly if it's the ONLY context file loaded (the agent opened it from the root table, or a task subagent read it)
 - [ ] No `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` in this folder or above it (each keeps instructions outside AGENTS.md; report it for `claude-md-migration`)

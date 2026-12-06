@@ -4,8 +4,8 @@ description: "Use when a repo's root AGENTS.md grew too large and per-area conve
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-11-20"
-  content_hash: "32c45cd94305f95ce56e05295dcb4352f5008845faef4bc851b6531d823b6e85"
+  updated: "2026-12-06"
+  content_hash: "b5a2350940ff526b41cef46fce56522ac33a2c7f8ba538e940aced2473bd7df1"
 ---
 
 # Context Tree — per-folder AGENTS.md
@@ -21,7 +21,7 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 </constraint>
 
 <constraint>
-**Durable facts only.** A node is read as current state, so it never holds a value that changes when code changes: no line numbers (`file.ts:42`), no live counts, versions, sizes, scores, or dates, no "currently" / "as of today" / "now has" / "recently". Write the durable identity (symbol, file name, constant, config key) + the rule that produces the value + `(verify: <command>)` that re-derives it. A stable policy threshold that IS the rule (e.g. "a node is at most 500 lines") is durable in the file that owns the rule. A hand-kept list of things that change is allowed only when it is the single home of that fact AND a check compares it with disk: the root Context-tree routing table qualifies because `audit` checks it against the AGENTS.md files on disk; any other enumeration is an `unchecked-list` finding.
+**Durable facts only.** A node is read as current state, so it never holds a value that changes when code changes: no line anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, no live counts, versions, sizes, scores, or dates, no "currently" / "as of today" / "now has" / "recently". Write the durable identity (symbol, file name, constant, config key) + the rule that produces the value + `(verify: <command>)` that re-derives it. A stable policy threshold that IS the rule (e.g. "a node is at most 500 lines") is durable in the file that owns the rule. A hand-kept list of things that change is allowed only when it is the single home of that fact AND a check compares it with disk: the root Context-tree routing table qualifies because `audit` checks it against the AGENTS.md files on disk; any other enumeration is an `unchecked-list` finding.
 </constraint>
 
 <constraint>
@@ -83,8 +83,9 @@ Skill count (verify: `find plugins/docks/skills -name SKILL.md | wc -l`).
 line anchor rots on the next edit above it and then misleads. Anchor by
 `` `path` — `symbol/config key` — purpose (verify: `command`) ``. For a volatile fact
 (count, floor, version), never write the value: write its identity, the rule that produces
-it, and the `verify:` command that re-derives it. Line numbers survive only in
-clearly-fictional teaching examples. Each emitted node carries one stale-tolerance line:
+it, and the `verify:` command that re-derives it. Line numbers survive only where the
+line-anchor rule of `../write-skill/references/durable-anchors.md` allows them. Each
+emitted node carries one stale-tolerance line:
 "Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated
 purpose and re-locate it (grep the symbol) before acting."
 
@@ -115,7 +116,7 @@ scripts/AGENTS.md
 
 ## Workflow — `refresh` / `audit`
 
-- `audit` first lists every legacy CLAUDE.md (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, root or nested) as a `legacy-claude-md` finding, with its omp effect: a standalone `CLAUDE.md` next to an `AGENTS.md` is ignored; a standalone `CLAUDE.md` alone at its depth loads in place of a node; a `.claude/CLAUDE.md` wins over the `AGENTS.md` of its folder when the session starts there; a `CLAUDE.local.md` does not load by default. The fix owner is `claude-md-migration`; `audit` and `refresh` never edit or delete a CLAUDE.md. Then `audit` walks tracked nodes and verifies every source-anchored claim (path, symbol, snippet, identifier, and any live `path:NN` line anchor, which is itself a `line-anchor` finding: convert to the durable form, don't just re-point the number) against **current source** — content, not just existence — re-derived from disk and ignoring git history; it reports drift with the count of claims checked, and never writes. The same pass reports the durable-docs findings, each with its fix: `volatile-value` (a line number, live count/version/size/date, or "currently" / "now has" — replace with identity + rule + `verify:` command), `duplicated-fact` (a fact restated from its owning file — replace with a backticked path to the owner), `dead-pointer` (a backticked repo path that does not resolve — re-locate the owner by its stated purpose and fix the path, or cut the pointer), `unchecked-list` (a hand-kept enumeration of changing things with no check against disk — replace with the rule + the `find`/`grep` command that lists them), `eager-import` (a bare `@path` outside backticks and fences in any AGENTS.md, root included — omp expands that file into every session that loads the AGENTS.md; put it in backticks unless the target must always be in context). After the per-claim pass it runs the cross-node **graph Lint**: contradictions between nodes (two nodes asserting incompatible rules), orphan nodes with no inbound link (unreferenced by the root `## Context tree` table or any sibling), concepts mentioned but lacking a node, missing cross-references, and web-fillable data gaps. Full procedure: [`references/conflict-resolution.md`](references/conflict-resolution.md). Use it to decide whether a `refresh` is warranted.
+- `audit` first lists every legacy CLAUDE.md (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, root or nested) as a `legacy-claude-md` finding, with its omp effect: a standalone `CLAUDE.md` next to an `AGENTS.md` is ignored; a standalone `CLAUDE.md` alone at its depth loads in place of a node; a `.claude/CLAUDE.md` wins over the `AGENTS.md` of its folder when the session starts there; a `CLAUDE.local.md` does not load by default. The fix owner is `claude-md-migration`; `audit` and `refresh` never edit or delete a CLAUDE.md. Then `audit` walks tracked nodes and verifies every source-anchored claim (path, symbol, snippet, identifier, and any `path:NN` that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, which is itself a `line-anchor` finding: convert to the durable form, don't just re-point the number) against **current source** — content, not just existence — re-derived from disk and ignoring git history; it reports drift with the count of claims checked, and never writes. The same pass reports the durable-docs findings, each with its fix: `volatile-value` (a live count/version/size/date, or "currently" / "now has" — replace with identity + rule + `verify:` command), `duplicated-fact` (a fact restated from its owning file — replace with a backticked path to the owner), `dead-pointer` (a backticked repo path that does not resolve — re-locate the owner by its stated purpose and fix the path, or cut the pointer), `unchecked-list` (a hand-kept enumeration of changing things with no check against disk — replace with the rule + the `find`/`grep` command that lists them), `eager-import` (a bare `@path` outside backticks and fences in any AGENTS.md, root included — omp expands that file into every session that loads the AGENTS.md; put it in backticks unless the target must always be in context). After the per-claim pass it runs the cross-node **graph Lint**: contradictions between nodes (two nodes asserting incompatible rules), orphan nodes with no inbound link (unreferenced by the root `## Context tree` table or any sibling), concepts mentioned but lacking a node, missing cross-references, and web-fillable data gaps. Full procedure: [`references/conflict-resolution.md`](references/conflict-resolution.md). Use it to decide whether a `refresh` is warranted.
 - `refresh <folder>` regenerates one node only if the maintainer's content predicate says something semantic changed (avoids nudge write-loops). `refresh` (no arg) re-runs the full convention across every node behind the intent-aware manager handoff.
 
 Drift handling, existing-file merges, and the already-a-node detection live in [`references/conflict-resolution.md`](references/conflict-resolution.md).
@@ -155,7 +156,7 @@ Any `LOST SECTION` / `NET SHRINK` line ⇒ restore root from `"$SOURCE_BEFORE"`,
 | Used a byte-% "didn't shrink more than X%" as the loss check | Backwards for a split — scaffolding inflates output. Use per-section presence; byte-delta is only a net-shrink tripwire. |
 | The nudge leads to `refresh` after every edit, and `refresh` rewrites unchanged nodes | `refresh <folder>` must first re-derive whether anything semantic changed and no-op when nothing did. |
 | `audit` passed a node as "no drift" on a file-exists check | Existence ≠ accuracy — a renamed validator or changed rule sails through. `audit` verifies every claim's content against current source and states the count checked. |
-| Node cites a live `path:NN` line anchor | It rots on the next edit. Convert to the durable form — `` `path` — `symbol` — purpose (verify: `command`) `` — and keep line numbers only on fictional example paths. |
+| Node cites a live `path:NN` line anchor | It rots on the next edit. Convert to the durable form — `` `path` — `symbol` — purpose (verify: `command`) `` — and keep line numbers only where the line-anchor rule of `../write-skill/references/durable-anchors.md` allows them. |
 | AGENTS.md grew past 500 lines | Past the node-body ceiling (kit policy, enforced by the kit's checks). Split the folder or tighten to keep every node ≤500 lines. |
 
 ## When NOT to use
