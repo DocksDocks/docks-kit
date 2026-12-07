@@ -55,15 +55,18 @@ import {
   reviewedHead,
   REOPENED_FIELD,
   REVIEWED_PLAN_FIELD,
+  trustedComments,
   unsafeMarkup,
+  type CommentSource,
   type Decision,
   type DecidingRecord,
   type ReviewedHead,
   type ReceiptCandidate,
+  type ReviewKind,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
 import { escapeControls, refusal, refused, requireGit, runGit } from "./gateGit";
-import { attempt, fail, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
+import { attempt, fail, field, PlanRefusal, type IssueComment } from "./types";
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
@@ -627,7 +630,7 @@ export function checkReceipt(receipt: ReceiptCandidate, id: string, where: strin
  * its round.
  */
 export function checkPlanReceipt(
-  issue: PlanIssue,
+  issue: CommentSource,
   blob: string,
 ): { readonly deciding: DecidingRecord; readonly round: number } {
   const deciding = decidingRecord(issue, "plan");
@@ -672,7 +675,7 @@ export function planRoundReceipt(body: string, round: number, blob?: string): st
 }
 
 /** The plan record (contract, Disposition gate): the passing plan review of round k reviewed the export `blob`. */
-function checkPlanRecord(issue: PlanIssue, blob: string): void {
+function checkPlanRecord(issue: CommentSource, blob: string): void {
   const { deciding, round } = checkPlanReceipt(issue, blob);
   const record = singleRecord(
     deciding,
@@ -712,7 +715,7 @@ export function checkCodeRoundComment(body: string, round: number, head: string)
 
 /** The code record: the passing code review of round `round` landed `head` on the reviewed plan `blob`. */
 function checkCodeRecord(
-  issue: PlanIssue,
+  issue: CommentSource,
   round: number,
   head: string,
   blob: string,
@@ -900,6 +903,129 @@ function checkReopened(
   for (const id of counts.keys())
     if (!rejected.has(id))
       refused(`the code record reopens nothing for ${id}, which the map does not reject`);
+}
+
+/** The reviewed export of the latest plan pass, from its blob, with the closures of its Goal in `nameWithOwner`. */
+export interface PassExport {
+  readonly plan: ParsedPlan;
+  readonly blob: string;
+  readonly closures: ReadonlyArray<string>;
+  readonly nameWithOwner: string;
+}
+
+/** The field lines of a pass record, and the record comment of the window that already holds them. */
+export interface PassRecord {
+  readonly lines: ReadonlyArray<string>;
+  readonly posted: IssueComment | undefined;
+}
+
+/**
+ * Where the record lines `given` first differ from the built `lines`: `at line <n>, where the record reads <line>` or
+ * `where the record ends`; undefined when they are the same.
+ */
+export function recordDifference(
+  given: ReadonlyArray<string>,
+  lines: ReadonlyArray<string>,
+): string | undefined {
+  const length = Math.max(given.length, lines.length);
+  for (let index = 0; index < length; index += 1) {
+    if (given[index] === lines[index]) continue;
+    const built = lines[index];
+    return built === undefined
+      ? `at line ${index + 1}, where the record ends`
+      : `at line ${index + 1}, where the record reads ${escapeControls(built)}`;
+  }
+  return undefined;
+}
+
+/**
+ * The record comment of the `phase` pass of round `round` (contract, Disposition gate), built with the readers of the
+ * gate: the one decision line of the completion response; for the code pass that lands, `Reviewed plan: blob <oid>` of
+ * the reviewed export and one `Reopened: none (<id>)` line per rejected ID or part of its Dispositions list, in list
+ * order; and the `Follow-up issue:` line of a filing pass. The record is returned only when the gate's own record checks
+ * take it as the latest comment of `viewer`, appended unless the window holds it already; a record of the window with
+ * other lines refuses, as it cannot be repaired.
+ */
+export function passRecord(
+  source: CommentSource,
+  viewer: string,
+  phase: ReviewKind,
+  round: number,
+  exported: PassExport,
+): PassRecord {
+  const label = `${phase} review`;
+  const deciding = decidingRecord(source, phase);
+  if (deciding?.verdict !== "pass")
+    return refused(`${label} reads ${deciding?.verdict ?? "none"}, not pass`);
+  if (deciding.round !== round)
+    refused(`the latest ${label} is round ${deciding.round ?? "none"}, not ${round}`);
+  // The window of the review ends at the next review of either kind, so a record after that review counts for none.
+  const trusted = trustedComments(source);
+  if (trusted.length - trusted.indexOf(deciding.review) - 1 !== deciding.window.length)
+    refused(`a later review follows ${label} round ${round}`);
+  if (deciding.record === "ambiguous")
+    return refused(`${label} round ${round} has two record candidates`);
+  const posted = deciding.record === "none" ? undefined : deciding.record;
+  const response = completionResponse(deciding, posted?.comment, round);
+  if (typeof response === "string")
+    return refused(`${label} round ${round} has no single completion response`);
+  const decisions = decisionLines(response.body);
+  if (decisions.length !== 1)
+    refused(`the pass response to ${phase} round ${round} holds ${decisions.length} pass lines`);
+  const [decision] = decisions;
+  const lines = [decision];
+  let files: boolean;
+  let check: (checked: CommentSource) => void;
+  if (phase === "plan") {
+    const pass =
+      PLAN_PASS_FIELD.exec(decision) ??
+      refused(`the pass response to plan round ${round} holds no Plan pass line`);
+    files = pass[1] === "3";
+    check = (checked) => checkPlanRecord(checked, exported.blob);
+  } else {
+    const landing =
+      LANDING_FIELD.exec(decision) ??
+      refused(`the pass response to code round ${round} holds no Landing line`);
+    files = landing[1] === "4";
+    const research = exported.plan.sections.get("Research") ?? "";
+    const { closures, nameWithOwner } = exported;
+    const inventory = findingInventory(research, closures, nameWithOwner);
+    const list = dispositionList(research, inventory, closures, nameWithOwner);
+    lines.push(`Reviewed plan: blob ${exported.blob}`);
+    for (const entry of list)
+      if (entry.kind === "rejected") lines.push(`Reopened: none (${entry.id})`);
+    check = (checked) =>
+      checkReopened(checkCodeRecord(checked, round, landing[2], exported.blob), list);
+  }
+  if (files) {
+    const where = `the pass response to ${phase} round ${round}`;
+    const receipts = filingReceipts(deciding, response, posted?.comment);
+    lines.push(
+      filingEvidence(response, receipts, phase, String(round), where) ??
+        refused(`${where} files a follow-up issue, and no receipt names its URL`),
+    );
+  }
+  if (posted !== undefined) {
+    const difference = recordDifference(posted.lines, lines);
+    if (difference !== undefined)
+      refused(`comment ${posted.comment.fullDatabaseId} differs from the record ${difference}`);
+    check(source);
+    return { lines, posted: posted.comment };
+  }
+  // The record as the viewer's next comment: dated no earlier than any comment, and last in the thread order.
+  const createdAt = source.comments.reduce(
+    (latest, comment) =>
+      Date.parse(comment.createdAt) > Date.parse(latest) ? comment.createdAt : latest,
+    deciding.review.createdAt,
+  );
+  const next: IssueComment = {
+    fullDatabaseId: "0",
+    body: `${lines.join("\n")}\n`,
+    createdAt,
+    author: { login: viewer },
+  };
+  check({ assignees: source.assignees, comments: [...source.comments, next] });
+  return { lines, posted: undefined };
 }
 
 /**

@@ -105,6 +105,7 @@ import {
 } from "./reviews";
 import { dispositions, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
+import { recordComment } from "./recordComment";
 import { roundComment } from "./roundComment";
 import { reviewInputs } from "./roundInputs";
 import {
@@ -154,7 +155,7 @@ const REOPEN_SETTLE_MS = 10_000;
 // A child plan that closed as completed, not planned, or duplicate runs no more work.
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -1628,6 +1629,7 @@ const COMMANDS: Readonly<
   "land-confirm": landConfirm,
   "review-inputs": reviewInputs,
   "round-comment": roundComment,
+  record: recordComment,
 };
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
@@ -1635,8 +1637,8 @@ const printFailure = (error: PlanFailure): Effect.Effect<number> =>
 
 /**
  * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown and a `round-comment` whose post is unknown
- * exit 3. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
+ * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown, and a `round-comment` or `record` whose post is
+ * unknown, exit 3. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
  */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;

@@ -583,14 +583,14 @@ export function decidingRecord(issue: CommentSource, kind: ReviewKind): Deciding
 /**
  * The completion response of a deciding record: among the comments of its window before the record whose first line is
  * exactly `#### Manager response to round <round>`, the one with a decision evidence line of either kind. A pending
- * response without such a line is skipped.
+ * response without such a line is skipped. Without a record, as before its post, the whole window counts.
  */
 export function completionResponse(
   deciding: DecidingRecord,
-  record: IssueComment,
+  record: IssueComment | undefined,
   round: number,
 ): IssueComment | "none" | "ambiguous" {
-  const end = deciding.window.indexOf(record);
+  const end = record === undefined ? -1 : deciding.window.indexOf(record);
   const responses = deciding.window
     .slice(0, end < 0 ? undefined : end)
     .filter(
@@ -736,15 +736,15 @@ export const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<
 
 /**
  * The receipt candidates after a pass response (contract, Follow-up issues): those of the trusted comments of the
- * window after `response` and before `record`.
+ * window after `response` and before `record`, or to the window end without a record.
  */
 export function filingReceipts(
   deciding: DecidingRecord,
   response: IssueComment,
-  record: IssueComment,
+  record: IssueComment | undefined,
 ): Array<ReceiptCandidate> {
   const from = deciding.window.indexOf(response);
-  const to = deciding.window.indexOf(record);
+  const to = record === undefined ? -1 : deciding.window.indexOf(record);
   return receiptCandidates(deciding.window.slice(from + 1, to < 0 ? undefined : to));
 }
 

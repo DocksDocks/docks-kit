@@ -735,7 +735,7 @@ function delimiterOffsets(row: string): Array<number> {
 // The Steps section as written, with only the text of the Status cell of each eight-cell table row left out, so that a
 // step status edit is no change while every other character, the header and the delimiter row included, still counts.
 // The section is read as the disposition gate reads it (`parseRawPlan`).
-function stepsWithoutStatus(plan: ParsedPlan): string {
+export function stepsWithoutStatus(plan: ParsedPlan): string {
   const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
   if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
   const first = parsed.end - parsed.rows.length;

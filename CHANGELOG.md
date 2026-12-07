@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-07 - docks-kit 0.33.32: The plan helper posts record comments and writes the post-pass plan diff
+
+### Added
+
+- `docks-kit plan record` builds the record comment of a pass from the plan and its comments,
+  checks it as the disposition gate reads it, and posts it once. It refuses a record file or a
+  posted record that differs, naming the first line that differs, so a wrong record no longer
+  costs another review round.
+- `docks-kit plan review-inputs --kind code` writes `plan.diff`, the patch from the export of
+  the latest plan pass to the plan copy, and prints its changed sections and whether only
+  Verification Results, Open questions, and step Status cells changed. `round-comment` builds it
+  again and posts nothing when it differs.
+
+### Changed
+
+- The plan-manager, yolo, and ultra-yolo skills need docks-kit 0.33.32, and post each record
+  comment with `docks-kit plan record`.
+
 ## 2026-12-07 - docks-kit 0.33.31: the reviewers fall back to Sonnet 5.5
 
 ### Changed

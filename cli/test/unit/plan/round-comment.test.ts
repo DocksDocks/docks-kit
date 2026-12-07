@@ -407,6 +407,65 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A plan pass of round 1 on the stored export `body()`, then a Verification Results edit of the live body, so that
+  // a code round gets a plan diff.
+  function passedPlan(context: PlanCliContext, number: number): void {
+    inputsFolder(reviewInputs(context, number, "plan", 1));
+    context.addIssueComment(
+      number,
+      `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
+    );
+    context.updateIssue(number, (entry) => {
+      entry.body = body().replace("Not run.", "Rows pass.");
+    });
+  }
+
+  const FULL_BLOCK =
+    "### Code review round 1\n\ncode-review: fixes-required\n\n- [HIGH] Bug - src/a.ts:1 - b drops a record\n";
+
+  it(
+    "posts a code round with a plan diff",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      passedPlan(context, number);
+      const { folder, rebuilt } = codeRound(context, number);
+      expect(existsSync(join(folder, "plan.diff"))).toBe(true);
+      expectPosted(
+        roundComment(context, number, "code", 1, folder, [FULL_BLOCK], { instructions: rebuilt }),
+        context,
+        number,
+        "code-review",
+        1,
+        "fixes-required",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a code round after a new plan pass",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      passedPlan(context, number);
+      const { folder, rebuilt } = codeRound(context, number);
+      // A plan pass of the plan copy after the inputs: their plan diff no longer starts at the latest plan pass.
+      const copy = blobId(context, readFileSync(join(folder, "plan.md")));
+      context.addIssueComment(
+        number,
+        `### Plan review round 2\n\nplan-review: pass\n\nReviewed export: plan-review round 2 blob ${copy}\n\n#### Manager response to round 1\n\nNo finding to answer.\n`,
+      );
+      refuse(
+        roundComment(context, number, "code", 1, folder, [FULL_BLOCK], { instructions: rebuilt }),
+        CHANGED,
+      );
+      expect(comments(context, number)).toHaveLength(2);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.each([
     {
       label: "a CRLF block",

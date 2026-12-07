@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-06"
-  content_hash: "2a1d2eea8d74083983d73b55d76e101dcaf445a195e101eef53e80c7c293f3ce"
+  updated: "2026-12-07"
+  content_hash: "074cc9fae188231b29dbe543ca5ad54d6dac82e0202b49c88d9f93122c87583d"
 ---
 
 # Yolo
@@ -30,8 +30,9 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.29, whose `review-inputs` and `round-comment` commands build
-and post each review round, stop and tell the user to run `docks-kit update`;
+is older than 0.33.32, whose `review-inputs`, `round-comment`, and `record`
+commands build and post each review round and its record comment, stop and tell
+the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.
 
@@ -210,7 +211,9 @@ previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the
-ceiling. Right before each post, run the publication preflight of
+ceiling. Post each record comment through `docks-kit plan record` after the
+pass response, or after its receipt when the pass files a follow-up issue.
+Right before each post, run the publication preflight of
 `../plan-manager/references/github-issue-publication.md` on the exact block and
 response files. When they would make an undisclosed vulnerability, a
 credential location, or another sensitive finding public, post nothing and
