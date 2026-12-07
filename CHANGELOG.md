@@ -8,10 +8,9 @@
   comma inside a backticked Files path as part of that path, so replacing
   `src/a,b.ts` with `src/a, b.ts` is a changed path that needs a plan-review
   round. A path in two backticks names the same file as in one.
-- After a plan pass, `docks-kit plan edit` compares the finding inventory and
-  the Dispositions list of the published body as the disposition gate reads
-  them, so an edit that drops the hard-break spaces of a list item gets the
-  advice of a list change.
+- After a plan pass, an edit through `docks-kit plan edit` that drops the
+  hard-break spaces of a finding inventory or Dispositions item gets the
+  advice of a list change when the disposition gate can read both bodies.
 
 ## 2026-12-06 - docks-kit 0.33.29: plan findings block or note, and edits after a pass skip a round
 

@@ -876,16 +876,19 @@ export type ReplayReading =
   | { readonly kind: "read"; readonly before: ParsedPlan; readonly after: ParsedPlan }
   /** The published body refuses, so the gate refuses it: `before` and `after` are the normalized readings. */
   | { readonly kind: "publishedRefused"; readonly before: ParsedPlan; readonly after: ParsedPlan }
-  /** Only the body before the edit refuses: no reading shows that the lists stayed. */
-  | { readonly kind: "preEditRefused"; readonly bodiesDiffer: boolean };
+  /**
+   * Only the body before the edit refuses: no reading shows that the lists stayed. Equal bodies read alike, so the
+   * published body that reads differs from the body that refuses.
+   */
+  | { readonly kind: "preEditRefused" };
 
 /**
  * The Research case of an edit. When both bodies read, it is decided as step d of the replay decides it:
  * `reviewedWorkChanges` tells whether Research changed, and `keepsFindingLists` whether the finding lists stayed, so
  * the advice tells a list change exactly when the replay would refuse it. When the published body refuses, the gate
  * refuses that body, so the normalized readings decide, as before 0.33.30. When only the body before the edit refuses,
- * the published body reaches the gate but no reading shows that the lists stayed, so any change of the body counts as a
- * list change.
+ * the published body reaches the gate but no reading shows that the lists stayed, and the body changed, so the case
+ * counts as a list change.
  */
 export function findingListChange(reading: ReplayReading): FindingListChange {
   switch (reading.kind) {
@@ -902,7 +905,7 @@ export function findingListChange(reading: ReplayReading): FindingListChange {
         listsKept: keepsFindingLists(reading.before, reading.after),
       };
     case "preEditRefused":
-      return { researchChanged: reading.bodiesDiffer, listsKept: !reading.bodiesDiffer };
+      return { researchChanged: true, listsKept: false };
   }
 }
 

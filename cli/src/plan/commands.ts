@@ -562,7 +562,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     strictAfter._tag === "Failure"
       ? { kind: "publishedRefused", before: parsed, after: incomingPlan }
       : strictBefore._tag === "Failure"
-        ? { kind: "preEditRefused", bodiesDiffer: issue.body !== body }
+        ? { kind: "preEditRefused" }
         : { kind: "read", before: strictBefore.success, after: strictAfter.success };
   const lists = findingListChange(reading);
   yield* files.writeFile(fileBytes, body);
