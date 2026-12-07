@@ -312,17 +312,32 @@ describe("plan records", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it("shared-path advice matches a path inside a padded code span", () => {
-    // A code span with inner spaces names the same path as the bare text.
-    const rows = [
-      FIRST_ROW,
-      "| 2 | parse_dates | Parse dates | ` src/parser.mjs ` | - | local | planned | Dates parse |",
-    ].join("\n");
-    const { advice } = normalizePlan(body().replace(FIRST_ROW, rows));
-    expect(advice.filter((message) => message.includes(" share "))).toStrictEqual([
-      "steps fix_parser and parse_dates share src/parser.mjs with no Depends link",
-    ]);
-  });
+  // The shared-path advice of steps added below FIRST_ROW, each a code span: a padded span names the same path as the
+  // bare text, and a comma inside a span belongs to its path, so two such paths share no first part such as `` `src/a ``.
+  const sharedPaths: Array<
+    [name: string, rows: ReadonlyArray<string>, advised: ReadonlyArray<string>]
+  > = [
+    [
+      "shared-path advice matches a path inside a padded code span",
+      [
+        "| 2 | parse_dates | Parse dates | ` src/parser.mjs ` | - | local | planned | Dates parse |",
+      ],
+      ["steps fix_parser and parse_dates share src/parser.mjs with no Depends link"],
+    ],
+    [
+      "shared-path advice reads a comma inside a code span as part of the path",
+      [
+        "| 2 | parse_dates | Parse dates | `src/a,b.mjs` | - | local | planned | Dates parse |",
+        "| 3 | format_dates | Format dates | `src/a,c.mjs` | - | local | planned | Dates format |",
+      ],
+      [],
+    ],
+  ];
+  for (const [name, rows, advised] of sharedPaths)
+    it(name, () => {
+      const { advice } = normalizePlan(body().replace(FIRST_ROW, [FIRST_ROW, ...rows].join("\n")));
+      expect(advice.filter((message) => message.includes(" share "))).toStrictEqual(advised);
+    });
 
   it("effect advice asks only for a non-local step that is not done or skipped", () => {
     // A done or skipped step does not run again; its ask reminder only adds noise to show and step output.

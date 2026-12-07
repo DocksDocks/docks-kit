@@ -27,6 +27,7 @@ const planRoundAdvice = (sections: string): string =>
   `${PASSED}; changed sections: ${sections}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
 const RESEARCH_ROUND_ADVICE = `${PASSED}; changed sections: Research; review the Research edits that a later step relies on in one plan-review round before the landing pull request`;
 const CODE_ROUND_ADVICE = `${PASSED}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`;
+const SCOPE_KEPT_ADVICE = `${PASSED}; the Steps edit keeps the existing Steps scope, so it needs no plan-review round; the next code-review round checks the plan diff`;
 const PARENT_ADVICE = `${PASSED}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`;
 
 // A planned Steps row with Files `src/<id>.mjs` and Effect `effect`.
@@ -40,6 +41,19 @@ const LISTS_BODY = body().replace(
   "The parser loses mixed-case records.",
   "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` The parser keeps the case.\n\n### Dispositions\n\n- `#41-1` fixed: A1",
 );
+// LISTS_BODY whose inventory item ends in two Markdown hard-break spaces, which a plan write trims: the gate reads the
+// lists as written, so that write changes a list.
+const HARD_BREAK_BODY = LISTS_BODY.replace(
+  "- `#41-1` The parser keeps the case.",
+  "- `#41-1` The parser keeps the case.  ",
+);
+// A Research correction outside the finding lists, and an edit of Verification Results only.
+const researchCorrection = (text: string): string =>
+  text.replace(
+    "The parser loses mixed-case records.",
+    "The parser (`src/parser.mjs`) loses mixed-case records.",
+  );
+const verificationEdit = (text: string): string => text.replace("Not run.", "Smoke passed.");
 
 // A plan whose latest trusted review is a plan-review pass, so that `plan edit` advises on each edit after it.
 function passedPlan(context: PlanCliContext, text = body()): number {
@@ -820,15 +834,20 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // Each edit that needs no plan-review round, alone: the next code round checks it in the plan diff.
-  const codeRoundEdits: Array<[name: string, edit: (text: string) => string]> = [
+  // Each edit that needs no plan-review round, alone, from `text` or the default body, with its advice: the next code
+  // round checks it in the plan diff.
+  const codeRoundEdits: Array<
+    [name: string, edit: (text: string) => string, advised: string, text?: string]
+  > = [
     [
       "an added Files path",
       (text) => text.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+      CODE_ROUND_ADVICE,
     ],
     [
       "an appended local step",
       (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+      CODE_ROUND_ADVICE,
     ],
     [
       // The code round reviews the work of an appended step, so its Status does not matter.
@@ -838,17 +857,26 @@ describe("plan reviews", () => {
           FIX_PARSER_ROW,
           `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
         ),
+      CODE_ROUND_ADVICE,
+    ],
+    [
+      // A code span of one backtick and one of two read the same path, its comma included (CommonMark), so the edit
+      // keeps the scope.
+      "a Files path rewritten with two backticks",
+      (text) => text.replace("| `src/a,b.ts` |", "| ``src/a,b.ts`` |"),
+      SCOPE_KEPT_ADVICE,
+      body().replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
     ],
   ];
-  for (const [name, transform] of codeRoundEdits)
+  for (const [name, transform, advised, text] of codeRoundEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
       `plan edit advises no plan-review round for ${name} after a plan pass`,
       () => {
         const context = planCliContext();
-        const plan = passedPlan(context);
+        const plan = passedPlan(context, text);
         const edited = context.edit(plan, transform);
         expectSuccess(edited, `edit Steps after a plan pass: ${name}`);
-        expect(advice(edited)).toStrictEqual([CODE_ROUND_ADVICE]);
+        expect(advice(edited)).toStrictEqual([advised]);
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -867,6 +895,62 @@ describe("plan reviews", () => {
       );
       expectSuccess(researchEdit, "edit research after a plan pass");
       expect(advice(researchEdit)).toStrictEqual([RESEARCH_ROUND_ADVICE]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // When a body refuses the replay's reader, the advice falls back to the normalized readings and the edit goes on: here
+  // an indented fence holds a heading at column 0, which the strict reading refuses.
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit takes a Research edit beside an indented fenced heading after a plan pass",
+    () => {
+      const context = planCliContext();
+      const plan = passedPlan(
+        context,
+        body().replace(
+          "The parser loses mixed-case records.",
+          "The parser loses mixed-case records.\n\n   ```md\n## Example\n   ```",
+        ),
+      );
+      const edited = context.edit(plan, researchCorrection);
+      expectSuccess(edited, "edit research beside an indented fence after a plan pass");
+      expect(advice(edited)).toStrictEqual([RESEARCH_ROUND_ADVICE]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A results edit changes no finding list that the replay reads: unchanged duplicate lists stay ambiguous but
+  // unchanged, and CRLF line ends read as LF, as the replay reads them.
+  const quietEdits: Array<[name: string, text: string]> = [
+    [
+      "beside unchanged duplicate lists",
+      LISTS_BODY.replace(
+        "- `#41-1` fixed: A1",
+        "- `#41-1` fixed: A1\n\n### Dispositions\n\n- `#41-1` fixed: A1",
+      ),
+    ],
+    ["of a CRLF plan", LISTS_BODY.replaceAll("\n", "\r\n")],
+  ];
+  for (const [name, text] of quietEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises no round for a results edit ${name}`,
+      () => {
+        const context = planCliContext();
+        const edited = context.edit(passedPlan(context, text), verificationEdit);
+        expectSuccess(edited, `edit verification results after a plan pass: ${name}`);
+        expect(advice(edited)).toStrictEqual([]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit gives no post-pass advice for a list edit before a plan pass",
+    () => {
+      const context = planCliContext();
+      const draft = context.createPlan("draft plan", HARD_BREAK_BODY);
+      const edited = context.edit(draft, researchCorrection);
+      expectSuccess(edited, "edit the lists of a plan without a plan pass");
+      expect(advice(edited)).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -917,10 +1001,32 @@ describe("plan reviews", () => {
       "Steps",
     ],
     [
+      // A comma inside backticks belongs to the path, so a space after it names another file.
+      "a Files path changed at a quoted comma",
+      body().replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+      (text) => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
+      "Steps",
+    ],
+    [
       // The gate replays the finding lists, so a change to one cannot wait for landing.
       "a changed finding list",
       LISTS_BODY,
       (text) => text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+      "Research",
+    ],
+    [
+      "a Research edit that drops hard-break spaces",
+      HARD_BREAK_BODY,
+      researchCorrection,
+      "Research",
+    ],
+    ["a results edit that drops hard-break spaces", HARD_BREAK_BODY, verificationEdit, "Research"],
+    [
+      // The body before the edit refuses the replay's reader and the published body reads, so no reading shows that the
+      // lists stayed: the edit counts as a list change.
+      "a removed fence that the strict reader refuses",
+      body().replace("Not run.", "Not run.\n\n   ```md\n## Example\n   ```"),
+      (text) => text.replace("\n\n   ```md\n## Example\n   ```", ""),
       "Research",
     ],
   ];
@@ -1001,6 +1107,7 @@ describe("plan reviews", () => {
           "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` a\n\n### Finding inventory\n\n- `#41-2` b",
         ),
     ],
+    ["hard-break spaces dropped from a list of a parent", HARD_BREAK_BODY, researchCorrection],
   ];
   for (const [name, text, transform] of parentListEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(

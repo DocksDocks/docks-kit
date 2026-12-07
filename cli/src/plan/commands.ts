@@ -47,6 +47,7 @@ import {
   contractVersion,
   dependencyStep,
   delegationLinesRemovedOnly,
+  findingListChange,
   hasClosingKeyword,
   headerStrip,
   isPhaseLabel,
@@ -67,6 +68,7 @@ import {
   refuseStuck,
   render,
   replaceTable,
+  type ReplayReading,
   RESEARCH_PLACEHOLDER,
   researchFilled,
   scopeChanged,
@@ -101,7 +103,7 @@ import {
   type Authority,
   type GrantState,
 } from "./reviews";
-import { dispositions } from "./dispositions";
+import { dispositions, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { roundComment } from "./roundComment";
 import { reviewInputs } from "./roundInputs";
@@ -551,6 +553,18 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     seenIds.add(row.id);
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
+  // The Research case as the disposition replay decides it (its step d), from the body before the edit and the body
+  // that the edit publishes, both read before the write by the replay's reader (`findingListChange`).
+  const label = `plan #${issue.number}`;
+  const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
+  const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
+  const reading: ReplayReading =
+    strictAfter._tag === "Failure"
+      ? { kind: "publishedRefused", before: parsed, after: incomingPlan }
+      : strictBefore._tag === "Failure"
+        ? { kind: "preEditRefused", bodiesDiffer: issue.body !== body }
+        : { kind: "read", before: strictBefore.success, after: strictAfter.success };
+  const lists = findingListChange(reading);
   yield* files.writeFile(fileBytes, body);
   const owners = yield* writeIssueIfUnchanged(issue, { body });
   // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
@@ -567,8 +581,8 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   yield* printLine(headerStrip(issue, status));
   yield* printLine(`changed: ${changes.length} line(s)`);
   for (const line of changes) yield* printLine(line);
-  let changedWork =
-    reviewVerdicts(issue).plan === "pass" ? plannedWorkChanges(parsed, incomingPlan) : [];
+  const passed = reviewVerdicts(issue).plan === "pass";
+  let changedWork = passed ? plannedWorkChanges(parsed, incomingPlan) : [];
   // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
   // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
@@ -576,14 +590,15 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
-  const extra = [
-    ...postPassAdvice(
-      changedWork,
-      parsed,
-      incomingPlan,
-      isParentPlan({ issue, parsed: incomingPlan }),
-    ),
-  ];
+  // Post-pass advice only follows a plan pass, so an edit of a draft gets none.
+  const extra: Array<string> = passed
+    ? [
+        ...postPassAdvice(changedWork, parsed, incomingPlan, {
+          parent: isParentPlan({ issue, parsed: incomingPlan }),
+          lists,
+        }),
+      ]
+    : [];
   // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {

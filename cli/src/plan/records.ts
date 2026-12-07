@@ -289,14 +289,16 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
-/**
- * The text of a single-backtick code span as CommonMark reads it: when the content begins and ends with a U+0020 space
- * and is not all spaces, one U+0020 goes from each end; a no-break space or a tab stays. Other text stays as it is.
- */
+// The content of a code span as CommonMark reads it: when it begins and ends with a U+0020 space and holds a character
+// other than U+0020, one U+0020 goes from each end; a no-break space, a tab, or a line separator stays.
+const spanContent = (content: string): string =>
+  content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
+    ? content.slice(1, -1)
+    : content;
+
+/** The text of a single-backtick code span as CommonMark reads it (`spanContent`). Other text stays as it is. */
 export function unquoteCode(value: string): string {
-  if (!/^`[^`]+`$/.test(value)) return value;
-  const content = value.slice(1, -1);
-  return /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
+  return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
 }
 
 export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
@@ -435,15 +437,42 @@ export const dependencyStep = <S extends StepRef>(
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-// The paths of a Files cell. A backticked path reads as a CommonMark code span (`unquoteCode`), so it keeps every other
-// character inside its backticks: two paths that differ only in a no-break space at an end stay two paths.
-export const filePaths = (cell: string): Set<string> =>
-  new Set(
-    cell
-      .split(",")
-      .map((part) => unquoteCode(part.trim()))
-      .filter((part) => part && part !== "-"),
-  );
+/**
+ * The paths of a Files cell, read by the code spans of the cell (`codeSpans`). The cell splits only at commas outside
+ * every span, so a comma inside backticks belongs to its path. A part that is exactly one span, of any backtick run,
+ * reads as the span's content (`spanContent`): `` `src/a,b.ts` `` and ``` ``src/a,b.ts`` ``` name one path, and two paths
+ * that differ only in a no-break space at an end stay two paths. One forward cursor walks the ordered spans for both
+ * the commas and the paths, so the walk over the computed spans is linear.
+ */
+export function filePaths(cell: string): Set<string> {
+  const spans = codeSpans(cell);
+  const paths = new Set<string>();
+  // The next comma at or after `from`, or the end of the cell.
+  const commaFrom = (from: number): number => {
+    const comma = cell.indexOf(",", from);
+    return comma < 0 ? cell.length : comma;
+  };
+  // The first span that no part so far holds.
+  let next = 0;
+  let from = 0;
+  for (;;) {
+    let to = commaFrom(from);
+    const first = next;
+    // Each span that starts before the end of the part belongs to it; a comma inside one moves the end past it.
+    while (next < spans.length && spans[next].start < to) {
+      if (spans[next].end > to) to = commaFrom(spans[next].end);
+      next += 1;
+    }
+    const part = cell.slice(from, to);
+    const start = from + part.length - part.trimStart().length;
+    const end = to - (part.length - part.trimEnd().length);
+    const whole = next - first === 1 && spans[first].start === start && spans[first].end === end;
+    const path = whole ? spanContent(spans[first].text) : cell.slice(start, end);
+    if (path && path !== "-") paths.add(path);
+    if (to === cell.length) return paths;
+    from = to + 1;
+  }
+}
 
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
 export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
@@ -830,27 +859,88 @@ export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolea
   );
 }
 
+/** The Research case of an edit, as the disposition replay decides it (`findingListChange`). */
+export interface FindingListChange {
+  /** The replay sees a change of Research. */
+  readonly researchChanged: boolean;
+  /** Both finding lists stay, as `keepsFindingLists` reads them. */
+  readonly listsKept: boolean;
+}
+
+/**
+ * How the reader of the disposition replay (`strictPlan`) read the bodies of an edit. The replay reads only the
+ * reviewed export and the published body, never the body before the edit.
+ */
+export type ReplayReading =
+  /** Both bodies read: `before` and `after` are the replay's readings. */
+  | { readonly kind: "read"; readonly before: ParsedPlan; readonly after: ParsedPlan }
+  /** The published body refuses, so the gate refuses it: `before` and `after` are the normalized readings. */
+  | { readonly kind: "publishedRefused"; readonly before: ParsedPlan; readonly after: ParsedPlan }
+  /** Only the body before the edit refuses: no reading shows that the lists stayed. */
+  | { readonly kind: "preEditRefused"; readonly bodiesDiffer: boolean };
+
+/**
+ * The Research case of an edit. When both bodies read, it is decided as step d of the replay decides it:
+ * `reviewedWorkChanges` tells whether Research changed, and `keepsFindingLists` whether the finding lists stayed, so
+ * the advice tells a list change exactly when the replay would refuse it. When the published body refuses, the gate
+ * refuses that body, so the normalized readings decide, as before 0.33.30. When only the body before the edit refuses,
+ * the published body reaches the gate but no reading shows that the lists stayed, so any change of the body counts as a
+ * list change.
+ */
+export function findingListChange(reading: ReplayReading): FindingListChange {
+  switch (reading.kind) {
+    case "read":
+      return {
+        researchChanged: reviewedWorkChanges(reading.before, reading.after, false).includes(
+          "Research",
+        ),
+        listsKept: keepsFindingLists(reading.before, reading.after),
+      };
+    case "publishedRefused":
+      return {
+        researchChanged: false,
+        listsKept: keepsFindingLists(reading.before, reading.after),
+      };
+    case "preEditRefused":
+      return { researchChanged: reading.bodiesDiffer, listsKept: !reading.bodiesDiffer };
+  }
+}
+
 // The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
 const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
 const PASSED_ADVICE = "plan review passed before this edit";
 
+/** The context of `postPassAdvice`. */
+export interface PostPassOptions {
+  /** The edited plan is a parent. */
+  readonly parent: boolean;
+  /** The finding lists from the issue body before the edit to the published body (`findingListChange`). */
+  readonly lists: FindingListChange;
+}
+
 /**
- * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix:
- * `changed` holds the sections of `plannedWorkChanges` after the exemptions of the delegation line, and `parent` tells
- * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding
- * list needs the round of Goal or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not
- * touch, a finding list, and another Steps edit; any other Research edit gets one round before landing.
+ * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix;
+ * call it only after a plan pass. `changedWork` holds the sections of `plannedWorkChanges` after the exemptions of the
+ * delegation line. When the replay sees a change of Research and a finding list that did not stay (`lists`), Research
+ * counts as changed even when the normalized reading of `changedWork` misses it, as when a write trims hard-break
+ * spaces. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding list needs the round of Goal
+ * or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not touch, a finding list, and
+ * another Steps edit; any other Research edit gets one round before landing.
  */
 export function postPassAdvice(
-  changed: ReadonlyArray<string>,
+  changedWork: ReadonlyArray<string>,
   before: ParsedPlan,
   after: ParsedPlan,
-  parent: boolean,
+  { parent, lists }: PostPassOptions,
 ): ReadonlyArray<string> {
+  const changed =
+    lists.researchChanged && !lists.listsKept && !changedWork.includes("Research")
+      ? PLANNED_WORK_SECTIONS.filter((name) => name === "Research" || changedWork.includes(name))
+      : changedWork;
   if (changed.length === 0) return [];
   const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
   // The gate replays both finding lists, so a change to either keeps the round of Goal or Steps, in a parent too.
-  const listsKept = keepsFindingLists(before, after);
+  const { listsKept } = lists;
   const roundAdvice = (sections: ReadonlyArray<string>): string =>
     `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
   const reviewed = changed.filter(
@@ -876,9 +966,24 @@ export function postPassAdvice(
     );
   if (stepsExempt)
     advice.push(
-      `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
+      stepsScopeKept(before, after)
+        ? `${PASSED_ADVICE}; the Steps edit keeps the existing Steps scope, so it needs no plan-review round; the next code-review round checks the plan diff`
+        : `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
     );
   return advice;
+}
+
+// Whether a Steps edit that needs no round keeps the scope as it was: the same rows, each with the same Files paths,
+// as when a path is rewrapped in another code span.
+function stepsScopeKept(before: ParsedPlan, after: ParsedPlan): boolean {
+  return (
+    before.steps.length === after.steps.length &&
+    before.steps.every((was, index) => {
+      const paths = filePaths(after.steps[index].files);
+      const wasPaths = filePaths(was.files);
+      return paths.size === wasPaths.size && [...wasPaths].every((path) => paths.has(path));
+    })
+  );
 }
 
 // Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text
