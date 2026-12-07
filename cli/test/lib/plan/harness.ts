@@ -717,6 +717,9 @@ export function blobId(context: PlanCliContext, bytes: string | Uint8Array): str
   return result.stdout.trim();
 }
 
+/** `text` with its Verification Results edited, an edit that needs no plan-review round. */
+export const resultsEdit = (text: string): string => text.replace("Not run.", "Rows pass.");
+
 /**
  * A plan pass of round 1 on the export `body()` of plan `number`, stored in the object store by a plan round of
  * `review-inputs` unless `store` is false, and then the live body `edited`, so that a code round gets the plan diff

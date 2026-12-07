@@ -43,6 +43,7 @@ import {
   reviewInputs,
   sha256,
   shellQuote,
+  resultsEdit,
   storedPlanPass,
 } from "../../lib/plan/harness";
 import {
@@ -224,14 +225,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     return codeInputs(context, number, 1, { head, base }, baseInstructions(context, number, 1));
   }
 
-  const RESULTS_EDIT = (text: string): string => text.replace("Not run.", "Rows pass.");
   const STATUS_EDIT = (text: string): string =>
     text.replace("| local | planned |", "| local | in-flight |");
 
   it.each([
     {
       label: "an exempt plan diff",
-      edited: STATUS_EDIT(RESULTS_EDIT(body())),
+      edited: STATUS_EDIT(resultsEdit(body())),
       lines: 4,
       sections: "Steps (Status cells only), Verification Results; exempt only: yes",
     },
@@ -263,7 +263,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     {
       // A line before the first heading next to a results edit: the patch holds an edit that no exempt part covers.
       label: "a plan diff before the first heading",
-      edited: RESULTS_EDIT(body()).replace(
+      edited: resultsEdit(body()).replace(
         "<!-- plan-contract: v5 -->\n",
         "<!-- plan-contract: v5 -->\nDraft.\n",
       ),
@@ -315,7 +315,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const blob = storedPlanPass(context, number, RESULTS_EDIT(body()), false);
+      const blob = storedPlanPass(context, number, resultsEdit(body()), false);
       refuse(
         codeRoundOne(context, number),
         `${REFUSED}the export of plan-review round 1, blob ${blob}, is not in the object store; store it with git hash-object -w`,

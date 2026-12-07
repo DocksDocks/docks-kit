@@ -154,13 +154,15 @@ const planReview = (digest: string, round = 1): string =>
 const planPassLine = (round = 1): string => `Plan pass: item 1, round ${round}`;
 const planResponse = (round = 1): string =>
   `#### Manager response to round ${round}\n\n${planPassLine(round)}`;
-// A code review round comment with the `Reviewed head:` footer of the contract's Code-review rounds.
-const codeReview = (head: string, round = 1, findings = "None."): string =>
-  `### Code review round ${round}\n\nCode-review: pass\n\n${findings}\n\nReviewed head: ${head} base tip ${head}`;
+// A code review round comment with the `Reviewed head:` footer of the contract's Code-review rounds, `pass` unless
+// `verdict` says otherwise.
+const codeReview = (head: string, round = 1, findings = "None.", verdict = "pass"): string =>
+  `### Code review round ${round}\n\nCode-review: ${verdict}\n\n${findings}\n\nReviewed head: ${head} base tip ${head}`;
 // The one open LOW finding of a code pass that files a follow-up issue (contract, Code pass item 4).
 const LOW_FINDING =
   "- [LOW] Maintainability - src/parser.mjs:1 - The parser could name its constant.";
-const landingLine = (head: string, item = 1): string =>
+// The landing line of a code pass; a string item keeps its digits as written, such as `04`.
+const landingLine = (head: string, item: number | string = 1): string =>
   `Landing: Code pass item ${item}, reviewed head ${head}`;
 const codeResponse = (head: string, item = 1): string =>
   `#### Manager response to round 1\n\n${landingLine(head, item)}`;
@@ -169,7 +171,7 @@ const codeRecord = (
   head: string,
   digest: string,
   reopened: ReadonlyArray<string> = REOPENED,
-  item = 1,
+  item: number | string = 1,
 ): string => [landingLine(head, item), `Reviewed plan: blob ${digest}`, ...reopened].join("\n");
 
 // A function entry gets the comment IDs that the thread posted before it, such as the ID that a receipt names.
@@ -2919,23 +2921,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     return g;
   }
 
+  // The arguments of a code round 1 record.
+  const CODE_ROUND: ReadonlyArray<string> = ["--phase", "code", "--round", "1"];
+
+  // A `record` run of `g` with `args` after the issue number and `--repo`, the code round 1 arguments by default, and
+  // the variables `env`.
   function record(
     g: Gate,
-    phase: "plan" | "code",
-    round: number,
-    ...extra: ReadonlyArray<string>
+    args: ReadonlyArray<string> = CODE_ROUND,
+    env?: NodeJS.ProcessEnv,
   ): PlanResult {
     return g.context.runWithEnv(
-      {},
+      { env },
       "record",
       String(g.number),
       "--repo",
       REVIEW_TARGET,
-      "--phase",
-      phase,
-      "--round",
-      String(round),
-      ...extra,
+      ...args,
     );
   }
 
@@ -2950,7 +2952,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     "prints the code record of a gated plan",
     () => {
       const g = stored({ thread: unrecorded });
-      const result = record(g, "code", 1, "--print");
+      const result = record(g, [...CODE_ROUND, "--print"]);
       expect(result.status, result.stderr).toBe(0);
       // `#41/extra` is a rejected part that only the Dispositions list names, beside the inventory IDs.
       expect(result.stdout).toBe(`${codeRecord(g.R, g.S)}\n`);
@@ -2968,14 +2970,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
       g.context.updateState((state) => {
         state.clock = 1_000;
       });
-      const first = record(g, "code", 1);
+      const first = record(g);
       expect(first.status, first.stderr).toBe(0);
       const id = /as comment (\d+)$/m.exec(first.stdout)?.[1];
       expect(first.stdout).toBe(
         `record: posted the record of code round 1 of plan #${g.number} as comment ${id}\n`,
       );
       // A second run finds the record in the window and posts nothing.
-      const second = record(g, "code", 1);
+      const second = record(g);
       expect(second.status, second.stderr).toBe(0);
       expect(second.stdout).toBe(first.stdout);
       expect(postCalls(g)).toBe(1);
@@ -3011,7 +3013,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     ({ thread, args, reason }) => {
       const g = stored({ thread });
       refuse(
-        record(g, "code", 1, ...args(g)),
+        record(g, [...CODE_ROUND, ...args(g)]),
         `${RECORD_REFUSED}${reason(g)} at line 4, where the record reads ${REOPENED[1]}`,
       );
       expect(postCalls(g)).toBe(0);
@@ -3024,7 +3026,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     () => {
       // The plan part of `filingThread`: the review of round 3, its pending response, and the receipt.
       const g = stored({ thread: (values) => filingThread(values).slice(0, 3) });
-      const result = record(g, "plan", 3, "--print");
+      const result = record(g, ["--phase", "plan", "--round", "3", "--print"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(`Plan pass: item 3, round 3\n${FOLLOW_UP}\n`);
     },
@@ -3039,7 +3041,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
         thread: unrecorded,
       });
       refuse(
-        record(g, "code", 1),
+        record(g),
         `${RECORD_REFUSED}plan #${g.number} closes no other issue in its reviewed Goal, so it takes no record comment`,
       );
       expect(postCalls(g)).toBe(0);
@@ -3058,32 +3060,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A `record` run of `g` with `args` after the issue number, the code round 1 arguments by default, and `env`.
-  function recordRun(
-    g: Gate,
-    args: ReadonlyArray<string> = ["--phase", "code", "--round", "1"],
-    env?: NodeJS.ProcessEnv,
-  ): PlanResult {
-    return g.context.runWithEnv(
-      { env },
-      "record",
-      String(g.number),
-      "--repo",
-      REVIEW_TARGET,
-      ...args,
-    );
-  }
-
   // A record file of `g` holding `text`, outside the checkout.
   const recordFile = (g: Gate, text: string): Array<string> => {
     const file = join(g.context.scratch, ".git", "record.txt");
     writeFileSync(file, text);
-    return ["--phase", "code", "--round", "1", "--file", file];
+    return [...CODE_ROUND, "--file", file];
   };
-
-  // A code review of round 1 that asks for fixes, with the `Reviewed head:` footer.
-  const fixesRequired = (head: string): string =>
-    `### Code review round 1\n\nCode-review: fixes-required\n\n${LOW_FINDING}\n\nReviewed head: ${head} base tip ${head}`;
 
   interface RecordCommandRefusal {
     readonly label: string;
@@ -3141,6 +3123,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
       reason: (g) => `plan #${g.number} is owned by someone-else`,
     },
     {
+      label: "a plan with no assignee",
+      thread: unrecorded,
+      arrange: (g) =>
+        g.context.updateIssue(g.number, (entry) => {
+          entry.assignees = [];
+        }),
+      reason: (g) => `plan #${g.number} has no sole assignee`,
+    },
+    {
       label: "a plan without a plan pass",
       thread: (values) => passedThread(values).slice(3, 5),
       reason: (g) => `plan #${g.number} has no plan pass`,
@@ -3154,7 +3145,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     },
     {
       label: "a code review that does not pass",
-      thread: (values) => [...passedThread(values).slice(0, 3), fixesRequired(values.R)],
+      thread: (values) => [
+        ...passedThread(values).slice(0, 3),
+        codeReview(values.R, 1, LOW_FINDING, "fixes-required"),
+      ],
       reason: () => "code review reads fixes-required, not pass",
     },
     {
@@ -3222,25 +3216,56 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
       const options: GateOptions = { thread, live };
       const g = store === false ? gate(planCliContext(), options) : stored(options);
       arrange?.(g);
-      refuse(recordRun(g, args?.(g), env?.(g)), `${RECORD_REFUSED}${reason(g)}`);
+      refuse(record(g, args?.(g), env?.(g)), `${RECORD_REFUSED}${reason(g)}`);
       expect(postCalls(g)).toBe(0);
     },
     SPAWN_TIMEOUT_MS,
   );
 
-  // The gate reads `item 03` as item 3, a filing pass, so the record names its follow-up issue.
-  it(
-    "prints the record of plan pass item 03",
-    () => {
-      const g = stored({
-        thread: (values) => [
-          filingThread(values)[0],
-          `#### Manager response to round 3\n\nPlan pass: item 03, round 3\n\n${FOLLOW_UP}`,
-        ],
-      });
-      const result = recordRun(g, ["--phase", "plan", "--round", "3", "--print"]);
+  // The gate reads a filing item with a leading zero as its number, so the record of `item 03` or `item 04` names the
+  // follow-up issue of the inline line of its response.
+  it.each([
+    {
+      label: "plan pass item 03",
+      thread: (values: Values): Array<Entry> => [
+        filingThread(values)[0],
+        `#### Manager response to round 3\n\nPlan pass: item 03, round 3\n\n${FOLLOW_UP}`,
+      ],
+      args: ["--phase", "plan", "--round", "3", "--print"],
+      expected: (): string => `Plan pass: item 03, round 3\n${FOLLOW_UP}\n`,
+    },
+    {
+      label: "code pass item 04",
+      thread: (values: Values): Array<Entry> => [
+        ...passedThread(values).slice(0, 3),
+        codeReview(values.R, 1, LOW_FINDING),
+        `#### Manager response to round 1\n\n${landingLine(values.R, "04")}\n\n${FOLLOW_UP}`,
+      ],
+      args: [...CODE_ROUND, "--print"],
+      expected: (g: Gate): string => `${codeRecord(g.R, g.S, REOPENED, "04")}\n${FOLLOW_UP}\n`,
+    },
+  ])(
+    "prints the record of $label",
+    ({ thread, args, expected }) => {
+      const g = stored({ thread });
+      const result = record(g, args);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe(`Plan pass: item 03, round 3\n${FOLLOW_UP}\n`);
+      expect(result.stdout).toBe(expected(g));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A publication window shorter than the 2 s uptime allowance is closed before the first check, so the post never
+  // starts.
+  it(
+    "refuses a post after its publication window",
+    () => {
+      const g = stored({ thread: unrecorded });
+      refuse(
+        record(g, CODE_ROUND, { PLAN_CLI_ROUND_WINDOW_MS: "1" }),
+        `${RECORD_REFUSED}the checks after the authorizing read passed the publication window of 1 ms; nothing was posted`,
+      );
+      expect(postCalls(g)).toBe(0);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -3267,7 +3292,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
         state.addCommentErrorOnce = "Something went wrong while executing your query.";
       });
       const before = g.context.issue(g.number).comments?.length ?? 0;
-      const result = recordRun(g, ["--phase", "code", "--round", String(round)]);
+      const result = record(g, ["--phase", "code", "--round", String(round)]);
       expect(result.status, result.stderr).toBe(3);
       expect(result.stderr).toBe(
         `record: unknown: the record of code round ${round} may have posted on plan #${g.number}; reconcile with its comments before any retry\n`,

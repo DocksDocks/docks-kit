@@ -83,16 +83,19 @@ const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
   "--export-blob": OBJECT_ID,
   "--round": ROUND_NUMBER,
 };
+// The pass items that file a follow-up issue: Plan pass item 3 and Code pass item 4 (contract, Plan pass and Code pass).
+const PLAN_FILING_ITEM = 3;
+const CODE_FILING_ITEM = 4;
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
-const COMPLETING_PLAN_ITEMS: ReadonlySet<number> = new Set([1, 3]);
-const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, 4]);
+const COMPLETING_PLAN_ITEMS: ReadonlySet<number> = new Set([1, PLAN_FILING_ITEM]);
+const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, CODE_FILING_ITEM]);
 
 /**
- * Whether the pass item `item` of a `phase` pass files a follow-up issue: Plan pass item 3 or Code pass item 4, read as
- * a number, so that the gate and `record` read `item 03` alike.
+ * Whether the pass item `item` of a `phase` pass files a follow-up issue: its filing item, read as a number, so that
+ * the gate and `record` read `item 03` alike.
  */
 const filesFollowUp = (phase: ReviewKind, item: string): boolean =>
-  Number(item) === (phase === "plan" ? 3 : 4);
+  Number(item) === (phase === "plan" ? PLAN_FILING_ITEM : CODE_FILING_ITEM);
 // The record fields that a record holds at most once. `Reopened:` repeats, once per rejected ID or part.
 const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
   ["Reviewed export", RECEIPT_FIELD],
@@ -694,7 +697,7 @@ function checkPlanRecord(issue: CommentSource, blob: string): void {
   if (!COMPLETING_PLAN_ITEMS.has(Number(pass[1])) || Number(pass[2]) !== round)
     refused(`the Plan pass line reads item ${pass[1]}, round ${pass[2]}`);
   // A filing pass counts only from round 3 (contract, Plan pass item 3).
-  if (Number(pass[1]) === 3 && round < 3)
+  if (filesFollowUp("plan", pass[1]) && round < 3)
     refused(`Plan pass item 3 counts only from round 3, not round ${round}`);
   checkResponse(
     deciding,
