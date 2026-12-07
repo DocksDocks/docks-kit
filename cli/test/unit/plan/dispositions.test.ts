@@ -3087,7 +3087,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     readonly reason: (g: Gate) => string;
   }
 
-  // Each refusal of `record`, from its arguments to the comparison of a record file, on the `passedThread` variants.
+  // Each refusal of `record`, from its arguments to the publication window of the post, on the `passedThread` variants.
   // A refusal posts nothing.
   it.each<RecordCommandRefusal>([
     {
