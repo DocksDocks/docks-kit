@@ -312,9 +312,9 @@ describe("plan records", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The shared-path advice of steps added below FIRST_ROW, each a code span: a padded span names the same path as the
-  // bare text, a comma inside a span belongs to its path, so two such paths share no first part such as `` `src/a ``,
-  // and the reader goes on after a quoted comma, so a path after one is still compared.
+  // The shared-path advice of steps added below FIRST_ROW, whose Files cells hold code spans and bare paths: a padded
+  // span names the same path as the bare text, a comma inside a span belongs to its path, so two such paths share no
+  // first part such as `` `src/a ``, and the reader goes on after a quoted comma, so a bare path after one is compared.
   const sharedPaths: Array<
     [name: string, rows: ReadonlyArray<string>, advised: ReadonlyArray<string>]
   > = [
