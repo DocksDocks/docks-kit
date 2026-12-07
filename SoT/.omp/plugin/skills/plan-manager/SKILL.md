@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-07"
-  content_hash: "2f75b0e5c13ba7181a12ba5390501dd10ff33e68e380199292598caad0d36877"
+  content_hash: "4a1834b1c25e90cacf6e9fd2829086b6bf0475907c06b06da603d61941333e78"
 ---
 
 # Plan Manager
@@ -302,10 +302,13 @@ Then run
 with `--prev "$prev"` when `prev` is set. It fetches nothing. It refuses, and
 you dispatch nothing, when HEAD is not `$head`, the merge base with
 `origin/<default>` is not `$base`, a given commit is not readable, the checkout
-holds an uncommitted or untracked file, or the candidate holds a path or a tree
-that it does not support. It writes the full, focus, and delta patches, the
-plan copy, the plan diff `plan.diff`, and `previous.md` into the inputs folder
-that it prints, and prints the line counts and the delta facts. Name the
+holds an uncommitted or untracked file, the candidate holds a path or a tree
+that it does not support, or the latest plan pass has no stored export or a
+malformed `Reviewed export:` line. It writes the full, focus, and delta
+patches, the plan copy, `previous.md`, and the plan diff `plan.diff` from the
+export of the latest plan pass, written only when the plan copy differs from
+that export, into the inputs folder that it prints, and prints the line counts
+and the delta facts. Name the
 base-instructions folder in every dispatch, because the reviewer reads
 instruction files only from it. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer

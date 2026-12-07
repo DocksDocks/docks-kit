@@ -11,7 +11,13 @@ import { refusal, requireGit } from "./gateGit";
 import { pinRepository } from "./github";
 import { BRANCH_NAME } from "./landing";
 import { printLine } from "./output";
-import { parseIssueNumber, parseOptions, parseRepoTarget, type RepoTarget } from "./records";
+import {
+  parseIssueNumber,
+  parseOptions,
+  parseRepoTarget,
+  ROUND_NUMBER,
+  type RepoTarget,
+} from "./records";
 import { priorReview, type ReviewKind } from "./reviews";
 import {
   checkBlock,
@@ -72,7 +78,6 @@ const OPTIONS: ReadonlySet<string> = new Set([
   "--response",
   "--instructions",
 ]);
-const ROUND = /^[1-9][0-9]{0,5}$/;
 
 const refused = (reason: string) => refusal(reason, PREFIX);
 
@@ -111,7 +116,7 @@ function commentArguments(
   )
     return fail(USAGE);
   if (kind !== "plan" && kind !== "code") return fail(`invalid --kind: ${kind} (use plan or code)`);
-  if (!ROUND.test(round)) return fail(`invalid --round: ${round}`);
+  if (!ROUND_NUMBER.test(round)) return fail(`invalid --round: ${round}`);
   const shown = values.get("--instructions");
   return {
     number,

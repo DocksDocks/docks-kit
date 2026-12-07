@@ -1,7 +1,7 @@
 /**
- * The Git side of the round commands (`review-inputs`, `round-comment`): the git call with the command's refusal
- * prefix, the checks of the commits and the checkout of a code round, and the full, focus, and delta patches. Every git
- * call reads objects with lazy fetches turned off and fetches nothing.
+ * The Git side of the round commands (`review-inputs`, `round-comment`) and `record`: the git call with the command's
+ * refusal prefix, the checks of the commits and the checkout of a code round, and the full, focus, delta, and plan
+ * patches. Every git call reads objects with lazy fetches turned off and fetches nothing.
  */
 import path from "node:path";
 

@@ -318,13 +318,18 @@ export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array
 export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
-function sectionMap(body: string, strictInfo = false): Map<string, string> {
+/** The section heading lines of `body`, outside fenced regions, in the reading of `sectionMap`. */
+function sectionHeadings(body: string, strictInfo: boolean): Array<RegExpExecArray> {
   // The raw reader (`strictInfo`) takes a heading only at column 0 and ends lines only at LF, so U+2028 and U+2029 end
   // no heading line.
   const headingLine = strictInfo
     ? /(?<=^|\n)##[ \t]+([^\n]+)(?=\n|$)/g
     : /^ {0,3}##[ \t]+([^\n]+)$/gm;
-  const headings = [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
+  return [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
+}
+
+function sectionMap(body: string, strictInfo = false): Map<string, string> {
+  const headings = sectionHeadings(body, strictInfo);
   const sections = new Map<string, string>();
   headings.forEach((heading, index) => {
     const title = heading[1].trim();
@@ -605,6 +610,15 @@ export function parsePlan(text: string): ParsedPlan {
 export function parseRawPlan(text: string): ParsedPlan {
   // Lines end at LF or CRLF; the text of each line stays as written.
   return parsedSections(text.replaceAll("\r\n", "\n"), true);
+}
+
+/**
+ * The text of `text` before its first section heading, as `parseRawPlan` reads it: the contract marker and anything a
+ * direct body edit puts before `## Goal`, which no section holds.
+ */
+export function rawPreamble(text: string): string {
+  const body = text.replaceAll("\r\n", "\n");
+  return body.slice(0, sectionHeadings(body, true)[0]?.index ?? body.length);
 }
 
 function parsedSections(body: string, strictInfo = false): ParsedPlan {
@@ -1035,6 +1049,12 @@ export function changedLines(before: string, after: string): Array<string> {
   }
   return changes;
 }
+
+/**
+ * The round number of a review round: a positive decimal with no leading zero and at most 6 digits, as `round-comment
+ * --round` and the helper's own writers take it.
+ */
+export const ROUND_NUMBER = /^[1-9][0-9]{0,5}$/;
 
 export function parseIssueNumber(value: string | undefined, kind = "plan issue"): number {
   const match = /^#?([1-9]\d*)$/.exec(String(value ?? ""));

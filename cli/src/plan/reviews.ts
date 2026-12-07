@@ -409,6 +409,13 @@ export const holdsRoundHeading = (body: string): boolean =>
   );
 
 /**
+ * The record lines of `text`, as the gate reads a record: its lines at CRLF, CR, and LF, without the blank ones, which
+ * hold only spaces and tabs (`isBlank`); a line of any other space, a no-break space included, stays.
+ */
+export const recordLines = (text: string): Array<string> =>
+  textLines(text).filter((line) => !isBlank(line));
+
+/**
  * The non-blank lines of a record candidate: a comment that is no manager response (`responseRound`) and in whose raw
  * body a line start begins with `Plan pass:` or `Landing:`, of either phase. Discovery reads the raw body before any
  * split or trim, so no line break form or field value can hide a candidate; the caller checks its line breaks, that
@@ -416,7 +423,7 @@ export const holdsRoundHeading = (body: string): boolean =>
  */
 function recordCandidate(body: string): Array<string> | undefined {
   return responseRound(body) === undefined && RECORD_DISCOVERY.test(body)
-    ? textLines(body).filter((line) => !isBlank(line))
+    ? recordLines(body)
     : undefined;
 }
 

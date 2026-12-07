@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { planRoundReceipt } from "./dispositions";
 import { refusal } from "./gateGit";
 import { OBJECT_ID } from "./objectId";
-import { parseRawPlan, stepsWithoutStatus } from "./records";
+import { parseRawPlan, rawPreamble, ROUND_NUMBER, stepsWithoutStatus } from "./records";
 import { decidingRecord, type CommentSource } from "./reviews";
 import { blobPatch, roundGit, type InputFile } from "./roundGit";
 import { attempt } from "./types";
@@ -72,8 +72,12 @@ export interface PlanDiffSections {
   readonly exemptOnly: boolean;
 }
 
+// The name of the text before the first heading in the sections line; no exempt part covers it.
+const PREAMBLE = "text before the first heading";
+
 /**
- * The sections of either body whose text, read as written (`parseRawPlan`), differs from `before` to `after`: `Steps`
+ * The parts of either body whose text, read as written (`parseRawPlan`), differs from `before` to `after`: first the
+ * text before the first heading (`rawPreamble`), which a direct body edit can change, then each section, where `Steps`
  * reads `Steps (Status cells only)` when only its Status cells changed. Only Verification Results, Open questions, and
  * Status cells are exempt. A body that the reader refuses gives `unreadable`, never exempt.
  */
@@ -89,12 +93,13 @@ export const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(func
     return unreadable;
   }
   const [old, now] = read.success;
-  const names = [...new Set([...old.sections.keys(), ...now.sections.keys()])].flatMap((name) => {
+  const changed = [...new Set([...old.sections.keys(), ...now.sections.keys()])].flatMap((name) => {
     if (old.sections.get(name) === now.sections.get(name)) return [];
     return name === "Steps" && stepsWithoutStatus(old) === stepsWithoutStatus(now)
       ? [STATUS_ONLY]
       : [name];
   });
+  const names = rawPreamble(before) === rawPreamble(after) ? changed : [PREAMBLE, ...changed];
   const sections: PlanDiffSections = {
     names,
     exemptOnly: names.length > 0 && names.every((name) => EXEMPT.has(name)),
@@ -110,10 +115,7 @@ export const planPassLine = (pass: PlanPass | undefined): string =>
 export function recordedPlanPass(value: string): PlanPass | undefined | "invalid" {
   if (value === "-") return undefined;
   const [round, blob, ...rest] = value.split(" ");
-  return /^[1-9][0-9]{0,5}$/.test(round) &&
-    blob !== undefined &&
-    OBJECT_ID.test(blob) &&
-    rest.length === 0
+  return ROUND_NUMBER.test(round) && blob !== undefined && OBJECT_ID.test(blob) && rest.length === 0
     ? { round: Number(round), blob }
     : "invalid";
 }

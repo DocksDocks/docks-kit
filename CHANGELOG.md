@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-07 - docks-kit 0.33.33: Plan record and the plan diff read records and plans as the gate does
+
+### Fixed
+
+- `docks-kit plan record` reads the blank lines and filing items of a record as the disposition gate does:
+  a `--file` line of a no-break space is a record line, and `Plan pass: item 03` files a follow-up issue.
+- `docks-kit plan review-inputs --kind code` names an edit of the text before the first heading in its
+  `plan diff sections:` line, and such an edit is never exempt.
+- An unconfirmed `record` or `round-comment` post no longer matches an older comment with the same body,
+  such as the record of an earlier round on the same head; it exits 3 for a reconciliation.
+
 ## 2026-12-07 - docks-kit 0.33.32: The plan helper posts record comments and writes the post-pass plan diff
 
 ### Added

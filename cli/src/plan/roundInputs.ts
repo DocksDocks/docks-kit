@@ -18,6 +18,7 @@ import {
   parseIssueNumber,
   parseOptions,
   parseRepoTarget,
+  ROUND_NUMBER,
   type RepoTarget,
 } from "./records";
 import { priorReview, reviewedHead, reviewPart, type ReviewKind } from "./reviews";
@@ -50,7 +51,6 @@ const OPTIONS: ReadonlySet<string> = new Set([
   "--prev",
   "--instructions",
 ]);
-const ROUND = /^[1-9][0-9]{0,5}$/;
 
 /** Print a line that holds a path as one character per byte with the bytes of that path, as `export` does. */
 const printBytes = (line: string): Effect.Effect<void> =>
@@ -81,7 +81,7 @@ function inputsArguments(
   const round = values.get("--round");
   if (repo === undefined || kind === undefined || round === undefined) return fail(USAGE);
   if (kind !== "plan" && kind !== "code") return fail(`invalid --kind: ${kind} (use plan or code)`);
-  if (!ROUND.test(round)) return fail(`invalid --round: ${round}`);
+  if (!ROUND_NUMBER.test(round)) return fail(`invalid --round: ${round}`);
   const commit = (flag: string): string | undefined => {
     const value = values.get(flag);
     if (value !== undefined && !OBJECT_ID.test(value)) fail(`invalid ${flag}: ${value}`);
