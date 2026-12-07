@@ -17,7 +17,6 @@ The two read-only wrappers are `plan-reviewer` and `code-reviewer`.
 If the kit plugin is not synced, report that prerequisite. Do not invent a
 local copy.
 
-`docs/plans/finished/` is frozen pre-GitHub history, not lifecycle input.
 An optional `docs/PLAN-QUEUE.md` is a human note only. No helper reads it.
 
 ## Project rules

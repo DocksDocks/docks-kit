@@ -1056,11 +1056,6 @@ function readKeyFile(dir, caseId) {
   };
 }
 
-// The known defects in `<dir>/<caseId>.key.json` (see readKeyFile), or undefined when the file does not exist.
-export function readKey(dir, caseId) {
-  return readKeyFile(dir, caseId)?.known;
-}
-
 // The case file `<casesDir>/<split>/<caseId>.json`, else `<casesDir>/<caseId>.json`.
 export function caseFilePath(casesDir, caseId, split) {
   const caseFile = [path.join(casesDir, split ?? '', `${caseId}.json`), path.join(casesDir, `${caseId}.json`)].find(

@@ -3,11 +3,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   consumerSdkScopeFolders,
+  inspectSourceMap,
   installConsumer,
   installedPackageDirs,
   sdkBoundaryFindings,
   sdkDeclarations,
-  sourceMapFindings,
   startTimeWithinLimit,
 } from "../../scripts/package-smoke";
 import { tempDir } from "../lib/extensions/harness";
@@ -183,7 +183,6 @@ describe("source map check", () => {
   } as const;
 
   it("passes the map of the bundle with the cli/src text and no dependency text", () => {
-    expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
     // One row per install layout: hoisted, and Bun's isolated `node_modules/.bun/<scope>+<name>@<version>/`.
     const layouts = [
       BUNDLE_MAP,
@@ -196,7 +195,7 @@ describe("source map check", () => {
         ],
       },
     ];
-    expect(layouts.map((map) => sourceMapFindings(map, BUNDLE_ID))).toEqual([[], []]);
+    expect(layouts.map((map) => inspectSourceMap(map, BUNDLE_ID).findings)).toEqual([[], []]);
   });
 
   it.each([
@@ -317,8 +316,7 @@ describe("source map check", () => {
       ["the map has a sections field: build:bundle writes no index map"],
     ],
   ])("names a map that %s", (_label, map, findings) => {
-    expect(typeof sourceMapFindings, "sourceMapFindings is exported").toBe("function");
-    expect(sourceMapFindings(map, BUNDLE_ID)).toEqual(findings);
+    expect(inspectSourceMap(map, BUNDLE_ID).findings).toEqual(findings);
   });
 });
 
