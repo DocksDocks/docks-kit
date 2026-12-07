@@ -818,22 +818,6 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "a plan-review pass covers evidence edits (#78)",
-    () => {
-      const { addIssueComment, createPlan, edit } = planCliContext();
-      // A plan-review pass covers the body that the reviewer read (#78).
-      const reviewed = createPlan("reviewed plan");
-      addIssueComment(reviewed, PLAN_PASS);
-      const resultsEdit = edit(reviewed, (text) => text.replace("Not run.", "Smoke passed."));
-      expectSuccess(resultsEdit, "edit verification results after a plan pass");
-      expect(resultsEdit.stdout, "evidence edits need no new round").not.toMatch(
-        /plan review passed before this edit/,
-      );
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
   // Each edit that needs no plan-review round, alone, from `text` or the default body, with its advice: the next code
   // round checks it in the plan diff.
   const codeRoundEdits: Array<
@@ -919,8 +903,8 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A results edit changes no finding list that the replay reads: unchanged duplicate lists stay ambiguous but
-  // unchanged, and CRLF line ends read as LF, as the replay reads them.
+  // A results edit changes no finding list that the replay reads: a plain body has none, unchanged duplicate lists stay
+  // ambiguous but unchanged, and CRLF line ends read as LF, as the replay reads them.
   const quietEdits: Array<[name: string, text: string]> = [
     [
       "beside unchanged duplicate lists",
@@ -930,6 +914,7 @@ describe("plan reviews", () => {
       ),
     ],
     ["of a CRLF plan", LISTS_BODY.replaceAll("\n", "\r\n")],
+    ["of a passed plan", body()],
   ];
   for (const [name, text] of quietEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
@@ -1023,10 +1008,11 @@ describe("plan reviews", () => {
     ["a results edit that drops hard-break spaces", HARD_BREAK_BODY, verificationEdit, "Research"],
     [
       // The body before the edit refuses the replay's reader and the published body reads, so no reading shows that the
-      // lists stayed: the edit counts as a list change.
+      // lists stayed: the edit counts as a list change. `### Example` hides no section, so only the strict reader, not
+      // `parseRawPlan`, refuses the indented fence.
       "a removed fence that the strict reader refuses",
-      body().replace("Not run.", "Not run.\n\n   ```md\n## Example\n   ```"),
-      (text) => text.replace("\n\n   ```md\n## Example\n   ```", ""),
+      body().replace("Not run.", "Not run.\n\n   ```md\n### Example\n   ```"),
+      (text) => text.replace("\n\n   ```md\n### Example\n   ```", ""),
       "Research",
     ],
   ];

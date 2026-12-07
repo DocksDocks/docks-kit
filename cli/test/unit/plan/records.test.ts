@@ -313,7 +313,8 @@ describe("plan records", () => {
   );
 
   // The shared-path advice of steps added below FIRST_ROW, each a code span: a padded span names the same path as the
-  // bare text, and a comma inside a span belongs to its path, so two such paths share no first part such as `` `src/a ``.
+  // bare text, a comma inside a span belongs to its path, so two such paths share no first part such as `` `src/a ``,
+  // and the reader goes on after a quoted comma, so a path after one is still compared.
   const sharedPaths: Array<
     [name: string, rows: ReadonlyArray<string>, advised: ReadonlyArray<string>]
   > = [
@@ -331,6 +332,14 @@ describe("plan records", () => {
         "| 3 | format_dates | Format dates | `src/a,c.mjs` | - | local | planned | Dates format |",
       ],
       [],
+    ],
+    [
+      "shared-path advice finds a path after a quoted comma",
+      [
+        "| 2 | parse_dates | Parse dates | `src/a,b.mjs`, src/shared.mjs | - | local | planned | Dates parse |",
+        "| 3 | format_dates | Format dates | `src/c,d.mjs`, src/shared.mjs | - | local | planned | Dates format |",
+      ],
+      ["steps parse_dates and format_dates share src/shared.mjs with no Depends link"],
     ],
   ];
   for (const [name, rows, advised] of sharedPaths)
